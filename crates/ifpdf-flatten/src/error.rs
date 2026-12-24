@@ -34,7 +34,7 @@ pub const ANNOTATION_VIEW: &str = "flatten.annotation_view";
 /// The content of a hidden layer or the appearance of an annotation hidden by a layer was
 /// neutralized (T15).
 pub const LAYERS: &str = "flatten.layers";
-/// The flattened page loses structure marks (T15; P1b).
+/// The flattened page loses structure marks (T15).
 pub const STRUCTURE: &str = "flatten.structure";
 /// Nodes of the form field tree were taken out with their widgets painted into the raster
 /// at `Render`; whether `/AcroForm` was removed (P4, D8).

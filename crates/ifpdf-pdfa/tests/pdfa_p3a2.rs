@@ -1558,8 +1558,8 @@ fn verapdf_agrees_on_p3a2_rules() {
     );
 }
 
-/// Check 7 of the P3a-2 brief (after the model of P3a-1b): the check does not change the document;
-/// the reports are the same in the process and in two child processes.
+/// The check does not change the document; the reports are the same in the process and in two
+/// child processes.
 #[test]
 fn check_does_not_change_the_document() {
     use ifpdf_conform::Options;

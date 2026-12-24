@@ -40,8 +40,8 @@ pub const SETS: [&'static dyn RuleSet; 2] = [&ifpdf_pdfx::SET, &ifpdf_pdfa::SET]
 ///
 const CONVERTED: [&'static dyn RuleSet; 2] = [&ifpdf_pdfx::SET, &ifpdf_pdfa::SET];
 
-/// The policy on a broken claim: drop and write, as gs without `-dPDFX`, `-dPDFA` (measurement
-/// P2v, step 0). There is no key of its own.
+/// The policy on a broken claim: drop and write, as gs without `-dPDFX`, `-dPDFA`. There is no
+/// key of its own.
 pub const ON_BREAK: OnBreak = OnBreak::Drop;
 
 /// What the guard does with the document: the result of [`begin`], the input of [`save`].

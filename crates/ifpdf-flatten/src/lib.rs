@@ -81,8 +81,8 @@ pub struct Color {
 /// Annotations on a flattenable page (T10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Annotations {
-    /// Drawn ones stay annotations; a drawn transparent one gives `flatten.annotation`
-    /// (P1b).
+    /// Drawn ones stay annotations; a drawn transparent one gives
+    /// `flatten.annotation`.
     Keep,
     /// Drawn ones are flattened into the raster and removed (P2).
     Render,
@@ -140,7 +140,7 @@ pub struct AnnotRef {
     pub id: Option<ObjId>,
 }
 
-/// A flattened page (P1b, step 8).
+/// A flattened page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageReport {
     pub page: u32,
@@ -178,7 +178,7 @@ pub struct Report {
     /// `Render` are in
     /// [`PageReport`].
     pub dropped_annotations: Vec<AnnotRef>,
-    /// Images of the flattening raster: the image step does not touch them (T6; P1b).
+    /// Images of the flattening raster: the image step does not touch them (T6).
     pub images: Vec<ObjId>,
     /// Nodes taken out of the form field tree (fields and widget kids) because their
     /// widgets were painted into the raster at `Render`, ascending (P4, D8).
@@ -230,10 +230,10 @@ pub fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Result<Pre
     Ok(Prepared { plan })
 }
 
-/// Flattens document transparency (P1a: without flattenable pages, neutralization only):
-/// [`prepare`], then one transaction: `/LastModified` of the flattenable pages with `/PieceInfo`
-/// (ISO 32000-2 §7.7.3.3, Table 31) and [`Prepared::commit`]. Nothing to write: the document is
-/// not touched.
+/// Flattens document transparency (without flattenable pages, neutralization only): [`prepare`],
+/// then one transaction: `/LastModified` of the flattenable pages with `/PieceInfo` (ISO 32000-2
+/// §7.7.3.3, Table 31) and [`Prepared::commit`]. Nothing to write: the document is not touched.
+///
 pub fn flatten(doc: &mut Document, flatten: &Flatten, limits: &Limits) -> Result<Report, Error> {
     let prepared = prepare(doc, flatten, limits)?;
     if prepared.is_empty() {

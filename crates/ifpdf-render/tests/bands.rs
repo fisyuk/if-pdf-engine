@@ -1947,7 +1947,7 @@ fn a_memory(o: &mut Options) -> u64 {
 /// T3 (g): the served memory plan. [`served_page`] with `limits.memory` for four passes of 299
 /// rows by today's plan, and B = `u64::MAX`: the rows of B = 0 at that memory, at least four sink
 /// calls, phase A once (the one-pass render's operators), where B = 0 repeats it per pass. 299
-/// rows give the largest C of four passes at α_m = ¼: 119 rows of `live` (P4 step 4).
+/// rows give the largest C of four passes at α_m = ¼: 119 rows of `live`.
 #[test]
 fn memory_plan_is_served() {
     let doc = open(&served_page().bytes());

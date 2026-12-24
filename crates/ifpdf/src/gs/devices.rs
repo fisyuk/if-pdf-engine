@@ -42,7 +42,7 @@ const fn dev(name: &'static str, family: Family, landing: &'static str, seekable
         family,
         Family::Null | Family::Pdfwrite | Family::Cmyk | Family::Rgb | Family::Gray | Family::Text
     );
-    // Proof by key — all RGB and gray devices (P5a, P5b).
+    // Proof by key — all RGB and gray devices.
     let proof = matches!(family, Family::Rgb | Family::Gray);
     // The `tiffscaled*` family: 600 ppi, as gs (measure p5_dev2).
     let ppi = match name.as_bytes() {
@@ -138,9 +138,9 @@ pub fn null() -> &'static Device {
     &DEVICES[0]
 }
 
-/// The device is in the table, but its part is ahead — `device.not_ready` (P1, step 4).
-/// The eight RGB and grey devices run with `-d<PREFIX>Proof` (print proof) and without it
-/// (output in the device colour space).
+/// The device is in the table, but its part is ahead — `device.not_ready`. The eight RGB
+/// and grey devices run with `-d<PREFIX>Proof` (print proof) and without it (output in
+/// the device colour space).
 pub fn ready(device: &Device) -> Result<(), CliError> {
     if device.ready {
         Ok(())

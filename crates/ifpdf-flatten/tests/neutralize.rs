@@ -110,7 +110,7 @@ fn call_errors_are_refused_before_detection() {
 
 #[test]
 fn forced_page_is_flattened() {
-    // T19: a page from `force` is flattened without a flag — a raster (P1b).
+    // T19: a page from `force` is flattened without a flag — a raster.
     let objects = single("", "", OPAQUE, Vec::new());
     let mut flatten = params();
     flatten.force = vec![0];

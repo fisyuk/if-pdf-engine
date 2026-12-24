@@ -1,5 +1,5 @@
-//! Input repair: reading by the standard with any set (P1, step 2) and writing the inputs of
-//! step 2 (step 6, check (zh)).
+//! Input repair: reading by the standard with any set and writing the inputs of step 2 (step 6,
+//! check (zh)).
 //!
 //! Catches: a repaired file whose objects or kinds ≠ gs, and repair work that grows faster than
 //! the input; axes: the repair set (standard, gs) — the reading path; the damage kind (header
@@ -719,8 +719,8 @@ fn patch(bytes: &mut [u8], from: &[u8], to: &[u8]) {
     bytes[at..at + to.len()].copy_from_slice(to);
 }
 
-/// P1, step 5 (R4, T2, G6, G7): the kinds of the body level and of writing. `off()` — a refusal,
-/// `gs()` — the data of stream 4 and the kind code; a correct `/Length` is taken with any set.
+/// The kinds of the body level and of writing. `off()` — a refusal, `gs()` — the data of stream
+/// 4 and the kind code; a correct `/Length` is taken with any set.
 #[test]
 fn body_kinds_read_like_gs() {
     const DATA: &[u8] = b"0 0 1 1 re";
@@ -1109,11 +1109,11 @@ fn after_stream(body: &[u8]) -> Vec<u8> {
     [&head[..], body].concat()
 }
 
-/// P1, step 7 (R8, check (d)): size ×4 — time at most ×8; the result at both sizes is the same. The
-/// bombs give `pdf.limit` or a read, not a hang.
-/// The time is the CPU time of the test thread ([`cpu`]), the least of `cpu_time::ROUNDS` samples
-/// per size. The bound ×8 lies a factor 2 from a linear rebuild (×4; up to ×4.7 measured) and from
-/// a quadratic one (×16).
+/// Size ×4 — time at most ×8; the result at both sizes is the same. The bombs give `pdf.limit` or a
+/// read, not a hang. The time is the CPU time of the test thread ([`cpu`]), the least of
+/// `cpu_time::ROUNDS` samples per size. The bound ×8 lies a factor 2 from a linear rebuild (×4; up
+/// to ×4.7 measured) and from a quadratic one (×16).
+///
 #[test]
 fn rebuild_bombs_are_linear() {
     let _timing = timing();

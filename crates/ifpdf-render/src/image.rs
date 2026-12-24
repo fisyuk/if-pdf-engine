@@ -9,12 +9,13 @@
 //! to the chosen pixels (§2.9) by a device region. The rows go as they are decompressed; for a
 //! codec — the whole image within R13.
 //!
-//! The kinds as the pass goes (R3, R16): G — into the gs complaints of the page ('Ilya'), R7+ —
+//! The kinds as the pass goes (R3, R16): G — into the gs complaints of the page ('gs-repair'), R7+ —
 //! into not-ready 'R7+', class 2 — the warnings `pdf.image`, by the standard where gs differs —
 //! `pdf.by_standard` (decision of 2026-11-29).
 //!
 
 use std::cell::Cell;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use ifpdf_color::{Converter, ImageFork, Ink, Intent, Painted, indexed_index, intent_of};
@@ -2539,14 +2540,16 @@ fn draw_opened(
     note_mask_fit(dev, place, &visible, lay, |placement| {
         placement_filter(filter, image, placement, off)
     });
-    // The area the loops sample, cut to the window's held area for an eligible draw (the
-    // `/Interpolate` filter, a colour key and `sgray` are not cut). A draw is cut from its first
-    // row over `held` in any placement and with any number of components (no warm evaluation, no
-    // values pass), unless its space can evaluate a tint function (D5 (c)). A tint image whose
-    // function is proven fault-free on `[0, 1]^m` (`tint_safe`) is cut in exact mode too; draws
-    // whose visible bounds miss `held` paint nothing and cut eagerly.
-    let vis = visible.intersect(&placement.bounds());
-    let guards = interp.is_none() && !key && sgray.is_none() && dev.cuttable();
+    // The area the loops sample, cut to the window's held area for an eligible draw (a colour key
+    // and `sgray` are not cut; an output of it does not depend on the range it is asked in). A
+    // draw is cut from its first row over `held` in any placement and with any number of
+    // components (no warm evaluation, no values pass), unless its space can evaluate a tint
+    // function (D5 (c)). A tint image whose function is proven fault-free on `[0, 1]^m`
+    // (`tint_safe`) is cut in exact mode too; draws whose visible bounds miss `held` paint
+    // nothing and cut eagerly.
+    let bounds = (interp.as_ref()).map_or_else(|| placement.bounds(), |interp| interp.rect);
+    let vis = visible.intersect(&bounds);
+    let guards = !key && sgray.is_none() && dev.cuttable();
     let cut = if !guards {
         false
     } else if dev.image_cut.rough() || !tinted(&space) || dev.image_cut.misses(&vis) {
@@ -2565,8 +2568,8 @@ fn draw_opened(
     };
     let upright = placement.orientation != Orientation::Skew;
     // The site of the reading, by today's eligibility. A `Skew` placement keeps no record, nor
-    // does a stream with external data.
-    let site = if guards {
+    // does a stream with external data, nor a draw by the filter.
+    let site = if guards && interp.is_none() {
         colour_cuttable(dev, &space)
     } else {
         ColourCut::No
@@ -2647,7 +2650,7 @@ fn draw_opened(
                 &mut colors,
                 Some(&palette),
                 area,
-                visible,
+                held,
                 work,
             );
         }
@@ -2671,7 +2674,7 @@ fn draw_opened(
             &mut colors,
             None,
             area,
-            visible,
+            held,
             work,
         );
     }
@@ -6169,9 +6172,9 @@ fn mask_rows(
 
 // ---------- /Interpolate ----------
 
-/// An image with `/Interpolate` (§4.4, variant (A) R9): the filter of the visible part of the
-/// output by the components of the source space, then the number by `/Decode` (item 6) and the
-/// colour.
+/// An image with `/Interpolate` (§4.4, variant (A) R9): the filter of the part `vis` of the output
+/// (what is visible) by the components of the source space, then the number by `/Decode` (item 6)
+/// and the colour.
 #[allow(clippy::too_many_arguments)]
 fn interpolated(
     dev: &mut Device<'_>,
@@ -6181,7 +6184,7 @@ fn interpolated(
     colors: &mut Colors,
     palette: Option<&[u8]>,
     area: &Area,
-    visible: PixelRect,
+    vis: PixelRect,
     work: &mut Data,
 ) -> Result<(), Error> {
     // `Indexed` (1–8 bit, §4.4 item 1): the input — the bytes of a palette record, the number is
@@ -6214,22 +6217,23 @@ fn interpolated(
         target: Target::Image,
         reverse_row: interp.reverse_row,
     };
-    let (cols, rows) = interp.ranges(&visible);
+    let (cols, rows) = interp.ranges(&vis);
     let mut filter = new_filter(dev, &spec, cols.clone(), rows, 0)?;
     let decode = opened.decode().clone();
     let (columns, mut input) = filter_row(dev, &filter, comps, filter.memory())?;
     let mut numbers = vec![0f32; comps];
     let mut failure: Option<Error> = None;
     opened.room(dev);
-    let notes = opened.rows(work, |j, row| {
-        if failure.is_some() || !filter.needs().contains(&j) {
-            return Flow::Continue;
-        }
-        // The cancel flag, once per source row: the rows of one image are one loop over a whole
-        // plane in phase A, between two hand-overs of a window.
+    let needs = filter.needs();
+    let notes = opened.rows_wanted(work, filter_wanted(&needs), |j, row| {
+        // The cancel flag, once per source row, one the filter does not read too, and in
+        // [`filter_row_out`].
         if dev.cancel.is_cancelled() {
             failure = Some(Error::Cancelled);
             return Flow::Stop;
+        }
+        if !needs.contains(&j) {
+            return Flow::Continue;
         }
         for x in columns.clone() {
             let at = (x - columns.start) as usize * comps;
@@ -6249,10 +6253,7 @@ fn interpolated(
         }
         let mut inner: Option<Error> = None;
         let pushed = filter.push_window(j, columns.start, &input, |out_row, out| {
-            if inner.is_some() {
-                return;
-            }
-            for (n, col) in cols.clone().enumerate() {
+            inner = filter_row_out(dev, &cols, |dev, n, col| {
                 let (x, y) = interp.device(col, out_row);
                 for (c, slot) in numbers.iter_mut().enumerate() {
                     let v = out.get(n * comps + c).copied().unwrap_or(0);
@@ -6261,18 +6262,16 @@ fn interpolated(
                         None => decode.filter_number(c, v),
                     };
                 }
-                let result = colors.get(dev, &numbers).and_then(|slot| match slot {
+                match colors.get(dev, &numbers)? {
                     Some(k) => {
                         let (values, mask) = colors.slot(k);
                         span(dev, area, y, x, x + 1, values, mask, source, None)
                     }
                     None => Ok(()),
-                });
-                if let Err(error) = result {
-                    inner = Some(error);
-                    return;
                 }
-            }
+            })
+            .err();
+            go_on(&inner)
         });
         let result = match (pushed, inner) {
             (_, Some(error)) => Err(error),
@@ -6294,6 +6293,43 @@ fn interpolated(
         failure = Some(error);
     }
     finish(dev, notes, failure, memory)
+}
+
+/// The output columns of the filter painted between two looks at the cancel flag.
+const CANCEL_COLUMNS: usize = 4096;
+
+/// An output row of a filter, `paint` for each of its columns (its place in the row and its
+/// number). The cancel flag is asked before every [`CANCEL_COLUMNS`] of them: one source row of an
+/// enlargement gives many output rows, and a row of a sheet is long.
+fn filter_row_out(
+    dev: &mut Device<'_>,
+    cols: &std::ops::Range<u32>,
+    mut paint: impl FnMut(&mut Device<'_>, usize, u32) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for (n, col) in cols.clone().enumerate() {
+        if n % CANCEL_COLUMNS == 0 && dev.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        paint(dev, n, col)?;
+    }
+    Ok(())
+}
+
+/// The push of a filter goes on while no output row failed.
+fn go_on(failure: &Option<Error>) -> ControlFlow<()> {
+    match failure {
+        Some(_) => ControlFlow::Break(()),
+        None => ControlFlow::Continue(()),
+    }
+}
+
+/// The rows [`Reader::rows_wanted`] is to give a filter that reads the rows `needs`, of those
+/// the data hold.
+fn filter_wanted(
+    needs: &std::ops::Range<u32>,
+) -> impl FnOnce(u64) -> Option<Option<(u32, u32)>> + use<> {
+    let needs = (needs.start, needs.end);
+    move |rows| skew_wanted(needs, u32::try_from(rows).unwrap_or(u32::MAX))
 }
 
 /// The sample `x` of the row `row` at 1–8 bits (one component).
@@ -6431,6 +6467,7 @@ fn stencil(
         );
     }
     if let Some(interp) = interp {
+        let vis = window_part(dev, visible.intersect(&interp.rect));
         return mask_coverage(
             dev,
             opened,
@@ -6440,7 +6477,7 @@ fn stencil(
             &values,
             &mask,
             area,
-            visible,
+            vis,
             work,
             |input: &mut [u16], row: &[u8], start: u32| {
                 for (i, slot) in (start..).zip(input.iter_mut()) {
@@ -6449,13 +6486,7 @@ fn stencil(
             },
         );
     }
-    let vis = visible.intersect(&placement.bounds());
-    // The fill colour is evaluated once, before the rows.
-    let vis = if dev.cuttable() {
-        dev.image_cut.take(vis)
-    } else {
-        vis
-    };
+    let vis = window_part(dev, visible.intersect(&placement.bounds()));
     let mut failure: Option<Error> = None;
     opened.room(dev);
     let notes = opened.rows(work, |j, row| {
@@ -6481,6 +6512,17 @@ fn stencil(
     finish(dev, notes, failure, 0)
 }
 
+/// The part of a stencil's visible box `vis` that its loop samples: cut to the window. The fill
+/// colour is evaluated once, before the rows.
+///
+fn window_part(dev: &mut Device<'_>, vis: PixelRect) -> PixelRect {
+    if dev.cuttable() {
+        dev.image_cut.take(vis)
+    } else {
+        vis
+    }
+}
+
 /// A stencil row by the nearest neighbour.
 #[allow(clippy::too_many_arguments)]
 fn stencil_row(
@@ -6495,7 +6537,12 @@ fn stencil_row(
 ) -> Result<(), Error> {
     let left = dev.limits.work.saturating_sub(dev.spent.work);
     let mut inner: Option<Error> = None;
+    let mut line = None;
     let spans = placement.row_spans(j, vis, left, |y, x0, x1, i| {
+        // One row of a small mask covers many device rows: the cancel flag at each.
+        if line.replace(y) != Some(y) && dev.cancel.is_cancelled() {
+            inner = Some(Error::Cancelled);
+        }
         if inner.is_none() && paints(i) {
             inner = span(dev, area, y, x0, x1, values, mask, None, None).err();
         }
@@ -6507,9 +6554,35 @@ fn stencil_row(
     }
 }
 
+/// The input row `j` of the coverage filter (its samples `input` from the number `start`) and the
+/// output rows it completes, painted.
+fn cover_row(
+    dev: &mut Device<'_>,
+    filter: &mut Filter,
+    (interp, cols): (&Interpolation, &std::ops::Range<u32>),
+    (j, start, input): (u32, u32, &[u16]),
+    (values, mask): (&[u16], &[bool]),
+    area: &Area,
+) -> Result<(), Error> {
+    let mut inner: Option<Error> = None;
+    let pushed = filter.push_window(j, start, input, |out_row, out| {
+        inner = filter_row_out(dev, cols, |dev, n, col| {
+            let (x, y) = interp.device(col, out_row);
+            let a = out.get(n).copied().unwrap_or(0).min(255) as u8;
+            coverage(dev, area, y, x, a, values, mask)
+        })
+        .err();
+        go_on(&inner)
+    });
+    match inner {
+        Some(error) => Err(error),
+        None => pushed.map_err(|error| dev.raster_error(error)),
+    }
+}
+
 /// The `ImageMask` coverage by the filter (§4.4 item 7): the input — 255 at a painting sample, the
-/// output — the coverage a, blended with the fill colour. `fill(input, row, start)` — the row input
-/// from the sample `start`.
+/// output — the coverage a, blended with the fill colour, in the part `vis` of the output.
+/// `fill(input, row, start)` — the row input from the sample `start`.
 #[allow(clippy::too_many_arguments)]
 fn mask_coverage(
     dev: &mut Device<'_>,
@@ -6520,63 +6593,41 @@ fn mask_coverage(
     values: &[u16],
     mask: &[bool],
     area: &Area,
-    visible: PixelRect,
+    vis: PixelRect,
     work: &mut Data,
     fill: impl Fn(&mut [u16], &[u8], u32),
 ) -> Result<(), Error> {
-    let spec = FilterSpec {
-        x: Axis {
-            n: width,
-            m: interp.wout,
-        },
-        y: Axis {
-            n: height,
-            m: interp.hout,
-        },
-        components: 1,
-        depth: Depth::Byte,
-        target: Target::Mask,
-        reverse_row: interp.reverse_row,
-    };
-    let (cols, rows) = interp.ranges(&visible);
+    let spec = cover_spec(width, height, interp);
+    let (cols, rows) = interp.ranges(&vis);
     let mut filter = new_filter(dev, &spec, cols.clone(), rows, 0)?;
     let (columns, mut input) = filter_row(dev, &filter, 1, filter.memory())?;
     let mut failure: Option<Error> = None;
-    let mut push_row = |dev: &mut Device<'_>, j: u32, row: &[u8]| -> Result<(), Error> {
-        if !filter.needs().contains(&j) {
-            return Ok(());
-        }
-        fill(&mut input, row, columns.start);
-        let mut inner: Option<Error> = None;
-        let pushed = filter.push_window(j, columns.start, &input, |out_row, out| {
-            for (n, col) in cols.clone().enumerate() {
-                if inner.is_some() {
-                    return;
-                }
-                let (x, y) = interp.device(col, out_row);
-                let a = out.get(n).copied().unwrap_or(0).min(255) as u8;
-                inner = coverage(dev, area, y, x, a, values, mask).err();
-            }
-        });
-        match (pushed, inner) {
-            (_, Some(error)) => Err(error),
-            (Ok(()), None) => Ok(()),
-            (Err(error), None) => Err(dev.raster_error(error)),
-        }
-    };
+    let needs = filter.needs();
     opened.room(dev);
-    let notes = opened.rows(work, |j, row| {
-        if failure.is_some() {
+    let notes = opened.rows_wanted(work, filter_wanted(&needs), |j, row| {
+        // The cancel flag: as in [`interpolated`].
+        if dev.cancel.is_cancelled() {
+            failure = Some(Error::Cancelled);
+            return Flow::Stop;
+        }
+        if !needs.contains(&j) {
             return Flow::Continue;
         }
-        if let Err(error) = push_row(dev, j, row) {
+        fill(&mut input, row, columns.start);
+        if let Err(error) = cover_row(
+            dev,
+            &mut filter,
+            (interp, &cols),
+            (j, columns.start, &input),
+            (values, mask),
+            area,
+        ) {
             failure = Some(error);
             return Flow::Stop;
         }
         Flow::Continue
     });
     opened.spent(dev);
-    drop(push_row);
     let done = filter.work();
     let memory = filter.memory();
     if failure.is_none()
@@ -6609,9 +6660,8 @@ fn draw_upscaled_mask(
 ) -> Result<(), Error> {
     let (w, h) = (layout.width, layout.height);
     let (big_w, big_h) = (u64::from(w) * 4, u64::from(h) * 4);
-    let input = (layout.row_bytes as u64).saturating_mul(u64::from(h));
     let output = big_w.div_ceil(8).saturating_mul(big_h);
-    // The ×16 enlargement — before the allocation (A5).
+    // The ×16 enlargement — before the allocation (A5); of the whole mask, whatever part is made.
     if output > dev.limits.image_bytes || big_w > u64::from(u32::MAX) || big_h > u64::from(u32::MAX)
     {
         return Err(Error::Limit {
@@ -6620,10 +6670,6 @@ fn draw_upscaled_mask(
             limit: dev.limits.image_bytes,
         });
     }
-    hold(dev, 0, input.saturating_add(output))?;
-    // The work of the smoothing enlargement — 16·w·h output samples, before decompression.
-    //
-    charge(dev, big_w.saturating_mul(big_h))?;
     let big = Placement::new(
         ctm,
         big_w as u32,
@@ -6645,93 +6691,249 @@ fn draw_upscaled_mask(
         );
         return Ok(());
     }
-    let mut bits: Vec<u8> = Vec::new();
+    // The enlarged rows and columns that the paint reads, of the part of the page visible in the
+    // window.
+    let bounds = (interp.as_ref()).map_or_else(|| big.bounds(), |interp| interp.rect);
+    let vis = window_part(dev, visible.intersect(&bounds));
+    let cover = (interp.as_ref()).map(|interp| {
+        let spec = cover_spec(big_w as u32, big_h as u32, interp);
+        (spec, interp.ranges(&vis))
+    });
+    let (rows, columns) = match &cover {
+        Some((spec, (cols, rows))) => spec.reads(cols, rows, &FilterRules::default()),
+        None => {
+            let (j0, j1) = big.rows_meeting(&vis);
+            (j0..j1, 0..big_w as u32)
+        }
+    };
+    let mut part = MaskPart::new((w, h, layout.row_bytes), &rows, &columns);
+    let (input, output) = part.bytes();
+    hold(dev, 0, input.saturating_add(output))?;
+    // The work of the smoothing enlargement, 16 output samples for a sample, before
+    // decompression.
+    charge(dev, part.samples().saturating_mul(16))?;
     // Short data: gs uses the present part of the incomplete row (after the bytes before
     // `endstream`, rule T) and takes every missing sample as 1; drawn so, the E1 kind in `drawn`.
     //
+    let mut cancelled = false;
     opened.room(dev);
-    let notes = opened.rows_padded(work, 0xFF, |_, row| {
-        bits.extend_from_slice(row);
+    let notes = opened.rows_padded(work, 0xFF, |j, row| {
+        cancelled = dev.cancel.is_cancelled();
+        if cancelled {
+            return Flow::Stop;
+        }
+        part.take(j, row);
         Flow::Continue
     });
     opened.spent(dev);
+    if cancelled {
+        return Err(Error::Cancelled);
+    }
     let notes = match notes {
         Ok(notes) => notes,
         Err(error) => return refused(dev, error),
     };
     dev.images.add(notes);
-    let scaled = ifpdf_image::upscale_mask(&bits, w, h, layout.row_bytes);
-    drop(bits);
-    release(dev, input);
-    let out_row = big_w.div_ceil(8) as usize;
+    // The first block before the filter: a mask of one block gives its input back first, so the
+    // two are never held beside the filter.
+    let mut blocks = part.blocks();
+    let mut first = blocks.next().map(|block| (part.enlarged(&block), block));
+    if blocks.len() == 0 {
+        part.bits = Vec::new();
+        release(dev, input);
+    }
+    let mut cover = match cover {
+        Some((spec, (cols, rows))) => {
+            let filter = new_filter(dev, &spec, cols.clone(), rows, 0)?;
+            let (columns, line) = filter_row(dev, &filter, 1, filter.memory())?;
+            Some((filter, cols, columns, line))
+        }
+        None => None,
+    };
+    let shift = part.shift();
     let paints = |row: &[u8], i: u32| -> bool {
         let mut number = [0f32; 1];
-        decode.numbers(row, i, &mut number);
+        decode.numbers(row, i - shift, &mut number);
         number[0] == 0.0
     };
-    match interp {
-        Some(interp) => {
-            let spec = FilterSpec {
-                x: Axis {
-                    n: big_w as u32,
-                    m: interp.wout,
-                },
-                y: Axis {
-                    n: big_h as u32,
-                    m: interp.hout,
-                },
-                components: 1,
-                depth: Depth::Byte,
-                target: Target::Mask,
-                reverse_row: interp.reverse_row,
-            };
-            let (cols, rows) = interp.ranges(&visible);
-            let mut filter = new_filter(dev, &spec, cols.clone(), rows, 0)?;
-            let (columns, mut input) = filter_row(dev, &filter, 1, filter.memory())?;
-            for (j, row) in scaled.chunks(out_row.max(1)).enumerate() {
-                let j = j as u32;
-                if !filter.needs().contains(&j) {
-                    continue;
-                }
-                for (i, slot) in (columns.start..).zip(input.iter_mut()) {
-                    *slot = if paints(row, i) { 255 } else { 0 };
-                }
-                let mut inner: Option<Error> = None;
-                let pushed = filter.push_window(j, columns.start, &input, |out_row, out| {
-                    for (n, col) in cols.clone().enumerate() {
-                        if inner.is_some() {
-                            return;
-                        }
-                        let (x, y) = interp.device(col, out_row);
-                        let a = out.get(n).copied().unwrap_or(0).min(255) as u8;
-                        inner = coverage(dev, area, y, x, a, values, mask).err();
+    while let Some((scaled, block)) = first
+        .take()
+        .or_else(|| blocks.next().map(|block| (part.enlarged(&block), block)))
+    {
+        // The cancel flag at each block ([`MaskPart::blocks`]) and each of its rows.
+        for (j, row) in (block.start * 4..).zip(scaled.chunks(part.out_row().max(1))) {
+            if dev.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if !rows.contains(&j) {
+                continue;
+            }
+            match (&interp, cover.as_mut()) {
+                (Some(interp), Some((filter, cols, columns, line))) => {
+                    for (i, slot) in (columns.start..).zip(line.iter_mut()) {
+                        *slot = if paints(row, i) { 255 } else { 0 };
                     }
-                });
-                if let Some(error) = inner {
-                    return Err(error);
+                    cover_row(
+                        dev,
+                        filter,
+                        (interp, cols),
+                        (j, columns.start, line),
+                        (values, mask),
+                        area,
+                    )?;
                 }
-                pushed.map_err(|e| dev.raster_error(e))?;
+                _ => stencil_row(dev, &big, j, &vis, area, values, mask, |i| paints(row, i))?,
             }
-            let done = filter.work();
-            let now = dev
-                .memory_now()
-                .saturating_add(dev.images.held)
-                .saturating_add(filter.memory());
-            dev.spent.memory = dev.spent.memory.max(now);
-            charge(dev, done)
         }
-        None => {
-            let vis = visible.intersect(&big.bounds());
-            if vis.is_empty() {
-                return Ok(());
-            }
-            for (j, row) in scaled.chunks(out_row.max(1)).enumerate() {
-                stencil_row(dev, &big, j as u32, &vis, area, values, mask, |i| {
-                    paints(row, i)
-                })?;
-            }
-            Ok(())
+    }
+    let Some((filter, ..)) = cover else {
+        return Ok(());
+    };
+    let now = dev
+        .memory_now()
+        .saturating_add(dev.images.held)
+        .saturating_add(filter.memory());
+    dev.spent.memory = dev.spent.memory.max(now);
+    charge(dev, filter.work())
+}
+
+/// The filter of a mask's coverage: `width` x `height` samples to the pixels of `interp`.
+fn cover_spec(width: u32, height: u32, interp: &Interpolation) -> FilterSpec {
+    FilterSpec {
+        x: Axis {
+            n: width,
+            m: interp.wout,
+        },
+        y: Axis {
+            n: height,
+            m: interp.hout,
+        },
+        components: 1,
+        depth: Depth::Byte,
+        target: Target::Mask,
+        reverse_row: interp.reverse_row,
+    }
+}
+
+/// The part of a stencil mask that [`draw_upscaled_mask`] enlarges, by blocks of rows.
+struct MaskPart {
+    /// The mask's rows whose enlarged rows are read.
+    rows: std::ops::Range<u32>,
+    /// The mask's rows kept: `rows` and the [`MaskPart::REACH`] rows on each side.
+    kept: std::ops::Range<u32>,
+    /// The bytes of a mask's row kept: those of the enlarged columns that are read and one on each
+    /// side, which holds the samples the outermost ones see. Whole bytes, as the enlargement of a
+    /// sample depends on its place in its byte (§4.3).
+    columns: std::ops::Range<usize>,
+    /// The samples in the kept bytes of a row, without the padding bits of the mask's last byte.
+    width: u32,
+    bits: Vec<u8>,
+}
+
+impl MaskPart {
+    /// The rows and columns of samples around one that decide its enlargement (§4.3: a window of
+    /// 5 x 5).
+    const REACH: u32 = 2;
+    /// The samples of a block, at least [`MaskPart::ROWS`] rows of them.
+    const BLOCK: u32 = 1 << 18;
+    /// The least rows of a block: the rows of [`MaskPart::REACH`] around it are enlarged twice.
+    const ROWS: u32 = 128;
+
+    /// The part of a mask of `width` x `height` samples, `row_bytes` bytes a row, for the enlarged
+    /// `rows` and `columns`.
+    fn new(
+        (width, height, row_bytes): (u32, u32, usize),
+        rows: &std::ops::Range<u32>,
+        columns: &std::ops::Range<u32>,
+    ) -> MaskPart {
+        if rows.is_empty() || columns.is_empty() {
+            return MaskPart {
+                rows: 0..0,
+                kept: 0..0,
+                columns: 0..0,
+                width: 0,
+                bits: Vec::new(),
+            };
         }
+        let rows = rows.start / 4..rows.end.div_ceil(4);
+        let from = (columns.start as usize / 32).saturating_sub(1);
+        let to = (columns.end.div_ceil(32) as usize + 1).min(row_bytes);
+        MaskPart {
+            kept: rows.start.saturating_sub(Self::REACH)
+                ..rows.end.saturating_add(Self::REACH).min(height),
+            rows,
+            columns: from..to,
+            width: width.min(to as u32 * 8) - from as u32 * 8,
+            bits: Vec::new(),
+        }
+    }
+
+    /// The bytes of the kept rows and those of the largest enlarged block.
+    fn bytes(&self) -> (u64, u64) {
+        let input = self.columns.len() as u64 * u64::from(self.kept.end - self.kept.start);
+        let rows = self.blocks().map(|block| self.around(&block).len() as u64);
+        (input, rows.max().unwrap_or(0) * 4 * self.out_row() as u64)
+    }
+
+    /// The samples enlarged, without those of the rows around a block.
+    fn samples(&self) -> u64 {
+        u64::from(self.width) * self.rows.len() as u64
+    }
+
+    /// The enlarged columns before the kept ones.
+    fn shift(&self) -> u32 {
+        self.columns.start as u32 * 32
+    }
+
+    /// The bytes of an enlarged row.
+    fn out_row(&self) -> usize {
+        (4 * self.width as usize).div_ceil(8)
+    }
+
+    /// The row `j` of the mask.
+    fn take(&mut self, j: u32, row: &[u8]) {
+        if self.kept.contains(&j) {
+            self.bits
+                .extend_from_slice(row.get(self.columns.clone()).unwrap_or_default());
+        }
+    }
+
+    /// The blocks of rows enlarged at once: each a bounded cost between two looks at the cancel
+    /// flag, and memory for one of them. A part under two blocks is one.
+    fn blocks(&self) -> impl ExactSizeIterator<Item = std::ops::Range<u32>> + use<> {
+        let rows = self.rows.clone();
+        let count = (Self::BLOCK / self.width.max(1)).max(Self::ROWS);
+        let step = match rows.len() as u32 / 2 < count {
+            true => (rows.len() as u32).max(1),
+            false => count,
+        };
+        (rows.clone().step_by(step as usize)).map(move |a| a..a.saturating_add(step).min(rows.end))
+    }
+
+    /// The rows of `block` and those around it that decide its enlargement.
+    fn around(&self, block: &std::ops::Range<u32>) -> std::ops::Range<u32> {
+        block.start.saturating_sub(Self::REACH).max(self.kept.start)
+            ..block.end.saturating_add(Self::REACH).min(self.kept.end)
+    }
+
+    /// The enlarged rows of `block`. Past the rows handed to the enlargement every sample is 1, as
+    /// past the mask (§4.3): within the mask only the rows around the block see that, and they are
+    /// dropped.
+    fn enlarged(&self, block: &std::ops::Range<u32>) -> Vec<u8> {
+        let stride = self.columns.len();
+        let around = self.around(block);
+        let at = |j: u32| (j - self.kept.start) as usize * stride;
+        let bits = self.bits.get(at(around.start)..at(around.end));
+        let mut scaled = ifpdf_image::upscale_mask(
+            bits.unwrap_or_default(),
+            self.width,
+            around.len() as u32,
+            stride,
+        );
+        let row = 4 * self.out_row();
+        scaled.truncate((block.end - around.start) as usize * row);
+        scaled.drain(..(block.start - around.start) as usize * row);
+        scaled
     }
 }
 
@@ -7228,6 +7430,96 @@ mod marks_tests {
                 ..Strip::new(turns(2))
             }
             .check("a piece beside a pixel", want);
+        }
+    }
+}
+
+#[cfg(test)]
+mod mask_part_tests {
+    use super::MaskPart;
+    use ifpdf_image::upscale_mask;
+
+    /// The blocks of a part of a mask, enlarged one by one, are the rows and columns of the whole
+    /// enlargement that the paint asked for: masks of 1 to 40 columns and rows, every part of the
+    /// enlarged rows from a few starts, every length of a block.
+    #[test]
+    fn blocks_equal_the_whole_enlargement() {
+        let mut state = 0x5323_u64;
+        let mut below = |n: u32| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) as u32 % n
+        };
+        for _ in 0..400 {
+            let (w, h) = (1 + below(40), 1 + below(40));
+            let stride = w.div_ceil(8) as usize;
+            let bits: Vec<u8> = (0..stride * h as usize).map(|_| below(256) as u8).collect();
+            let whole = upscale_mask(&bits, w, h, stride);
+            let whole_row = (4 * w as usize).div_ceil(8);
+            let (c0, r0) = (below(4 * w), below(4 * h));
+            let (columns, rows) = (
+                c0..c0 + 1 + below(4 * w - c0),
+                r0..r0 + 1 + below(4 * h - r0),
+            );
+            let mut part = MaskPart::new((w, h, stride), &rows, &columns);
+            for (j, row) in bits.chunks(stride).enumerate() {
+                part.take(j as u32, row);
+            }
+            assert_eq!(part.bits.len() as u64, part.bytes().0);
+            let step = 1 + below(9);
+            let (first, last) = (part.rows.start, part.rows.end);
+            let mut seen = rows.start / 4;
+            for a in (first..last).step_by(step as usize) {
+                let block = a..(a + step).min(last);
+                assert_eq!(block.start, seen);
+                seen = block.end;
+                let scaled = part.enlarged(&block);
+                assert_eq!(scaled.len(), block.len() * 4 * part.out_row());
+                for (j, row) in (block.start * 4..).zip(scaled.chunks(part.out_row())) {
+                    for i in columns.clone().filter(|_| rows.contains(&j)) {
+                        let bit = |row: &[u8], i: u32| row[i as usize / 8] >> (7 - i % 8) & 1;
+                        assert_eq!(
+                            bit(row, i - part.shift()),
+                            bit(&whole[j as usize * whole_row..], i),
+                            "{w} x {h}, {rows:?} {columns:?}, block {block:?}: ({i}, {j})"
+                        );
+                    }
+                }
+            }
+            assert!(seen * 4 >= rows.end);
+        }
+    }
+
+    /// The blocks follow on over the rows, each of a bounded cost, and what is held at once for a
+    /// mask of many is less than the enlargement of the whole mask.
+    #[test]
+    fn blocks_are_bounded() {
+        for (w, h) in [
+            (1, 1),
+            (8, 5_000_000),
+            (300, 1747),
+            (5000, 255),
+            (5000, 256),
+            (60_000, 999),
+        ] {
+            let stride = w as usize / 8 + 1;
+            let part = MaskPart::new((w, h, stride), &(0..4 * h), &(0..4 * w));
+            let mut seen = 0;
+            for block in part.blocks() {
+                assert_eq!(block.start, seen);
+                seen = block.end;
+                let samples = u64::from(w) * block.len() as u64;
+                let most = u64::from(MaskPart::BLOCK).max(u64::from(w * MaskPart::ROWS));
+                assert!(samples < 2 * most, "{w} x {h}: {block:?}");
+            }
+            assert_eq!(seen, h);
+            let (input, output) = part.bytes();
+            let whole = 4 * u64::from(h) * (4 * u64::from(w)).div_ceil(8);
+            match part.blocks().len() {
+                1 => assert_eq!(output, whole),
+                _ => assert!(input + output < whole, "{w} x {h}: {input} + {output}"),
+            }
         }
     }
 }

@@ -4,7 +4,7 @@
 //! Reading is only through `Batch`: with two claims the second call sees the edits of the first.
 //! Only the properties and keys that already exist are written; the XMP packet is edited in place
 //! (`ifpdf_xmp::set_text`, `ifpdf_xmp::remove`) and put without a filter. The code of all refusals
-//! is [`CODE`]; a refusal rolls back the `batch` (the mechanism, P2a).
+//! is [`CODE`]; a refusal rolls back the `batch` (the mechanism).
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -101,7 +101,7 @@ fn follow(batch: &Batch<'_>, id: ObjId) -> Result<Reached, (ObjId, ifpdf_model::
 
 /// The catalog XMP packet. The catalog is not read — a refusal. No key, `null` or a reference to a
 /// missing object — `None`; not a stream, a read or decompression error, an image filter, an
-/// unparseable packet — `Some(Err(…))`: maintenance refuses, removal leaves the packet alone (P2v).
+/// unparseable packet — `Some(Err(…))`: maintenance refuses, removal leaves the packet alone.
 /// `/Metadata` is read past a reference chain ([`follow`]; ISO 32000-2 §7.3.10): the packet is the
 /// stream at the chain's end, a `null` or undefined end is `None`, a chain that loops is
 /// `Some(Err(…))` at the catalog; the links are not touched.
@@ -331,7 +331,7 @@ pub(crate) fn maintain(
 /// GTS_PDFXConformance`). Dates and output intents are not touched; nothing to remove — no edits. A
 /// packet that is not read (not a stream, a read or decompression error, an image filter, does not
 /// parse or is cut by nesting) — the packet is not touched, `/Info` is removed: there is no claim
-/// in such a packet, also for `identify` (P2v). An unreadable catalog — a refusal.
+/// in such a packet, also for `identify`. An unreadable catalog — a refusal.
 pub(crate) fn drop_claim(batch: &mut Batch<'_>, claim: &Claim) -> Result<(), Error> {
     if let Some(Ok(metadata)) = metadata(batch)? {
         let claimed = |property: &Property| {

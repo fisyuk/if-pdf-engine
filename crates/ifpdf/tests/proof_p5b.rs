@@ -1,4 +1,4 @@
-//! P5b: the `-difPDFProof` colour proof on `jpeg`, `tiff24nc`, `pnggray`, `jpeggray`, `tiffgray`
+//! The `-difPDFProof` colour proof on `jpeg`, `tiff24nc`, `pnggray`, `jpeggray`, `tiffgray`
 //! (K8-P5b, DQT, K5, the classes of item 6 and `-dJPEGQ`, the action of keys). The output is
 //! checked against the `ifpdf_preview` API chain in the same run.
 mod common;
@@ -565,7 +565,7 @@ fn switches_act() {
 /// The proof JPEG at ppi above 65,535: JFIF without density — in APP0 units 0, density 1 × 1
 /// (bytes 13–17); outside them the file equals the `-r65535` file (a page 1 × 1 pt — the same
 /// raster: 65,535 and 65,536 ppi give 910 pixels each). `jpeggray` — as `jpeg`, `jpeg` has the
-/// earlier one (P5b).
+/// earlier one.
 #[test]
 fn jpeg_density_beyond_16_bits() {
     let d = dir("p7-jfif");

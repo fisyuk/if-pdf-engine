@@ -1,4 +1,4 @@
-//! P4a: readers by rows against the whole readers (checks P1–P4), without gs.
+//! Readers by rows against the whole readers (checks P1–P4), without gs.
 use std::collections::BTreeMap;
 use std::io::Cursor;
 

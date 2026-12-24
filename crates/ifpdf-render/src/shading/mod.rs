@@ -1192,8 +1192,8 @@ fn draw(
     // Indexed for types 1–3, and for types 4–7 with a `/Function` (ISO 32000-2 §8.7.4.4, last
     // paragraph; §8.7.4.5.2–§8.7.4.5.4 and the `/Function` entry of Tables 81–83: 'shall not be
     // used') — broken input: the shading is not drawn, the rest of the page is, with a
-    // `pdf.content` note (P3h H11). For meshes 4–7 without a function — the index in the data, the
-    // vertex colour — from the base table (§10.2); further the shading goes in the base.
+    // `pdf.content` note. For meshes 4–7 without a function — the index in the data, the vertex
+    // colour — from the base table (§10.2); further the shading goes in the base.
     //
     let mut palette = None;
     let mut short = false;

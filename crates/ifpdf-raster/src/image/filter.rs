@@ -9,7 +9,7 @@
 //! The value of an output depends only on its own window, so the filter computes only the visible
 //! columns and rows (item 9: clipping does not affect the values).
 
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 
 use crate::limits::{Error, Limits, check, reserve};
 
@@ -292,6 +292,44 @@ pub struct FilterSpec {
     pub reverse_row: bool,
 }
 
+/// The samples of one axis, after edge repetition, that the outputs `outputs` read: the windows of
+/// later outputs start and end no earlier, so the first and the last one tell.
+fn reach(axis: Axis, outputs: &Range<u32>, rules: &FilterRules) -> Range<u32> {
+    if axis.n == 0 || outputs.is_empty() {
+        return 0..0;
+    }
+    let last = f64::from(axis.n - 1);
+    let lo = window(axis, outputs.start, rules).lo.clamp(0.0, last) as u32;
+    let hi = window(axis, outputs.end - 1, rules).hi.clamp(0.0, last) as u32;
+    lo..hi + 1
+}
+
+impl FilterSpec {
+    /// The input rows and the samples of an input row (numbers in the stream) that a filter of the
+    /// output columns `cols` and rows `rows` reads, [`Filter::needs`] and [`Filter::columns`],
+    /// before it is made.
+    pub fn reads(
+        &self,
+        cols: &Range<u32>,
+        rows: &Range<u32>,
+        rules: &FilterRules,
+    ) -> (Range<u32>, Range<u32>) {
+        let cut = |r: &Range<u32>, m: u32| r.start.min(m)..r.end.min(m);
+        let (cols, rows) = (cut(cols, self.x.m), cut(rows, self.y.m));
+        if cols.is_empty() || rows.is_empty() || self.x.n == 0 || self.y.n == 0 {
+            return (0..0, 0..0);
+        }
+        let columns = reach(self.x, &cols, rules);
+        // The weight index — after the row flip (item 1): in the stream — n − 1 − k.
+        let n = self.x.n;
+        let columns = match self.reverse_row {
+            true => n - columns.end..n - columns.start,
+            false => columns,
+        };
+        (reach(self.y, &rows, rules), columns)
+    }
+}
+
 /// A filter of the visible part of the output: input rows are fed in stream order
 /// ([`Filter::push`]), ready output rows are handed out in ascending number.
 #[derive(Debug)]
@@ -316,6 +354,9 @@ pub struct Filter {
     limit_work: u64,
     memory: u64,
 }
+
+/// The columns whose sums over the rows are made at once.
+const SUMS: usize = 64;
 
 impl Filter {
     /// A filter of output columns `cols` and rows `rows` (numbers of axes x and y). The memory of
@@ -360,35 +401,16 @@ impl Filter {
             return Ok(filter);
         }
         filter.x = Taps::new(spec.x, rx, cols.clone(), rules, limits.memory)?;
-        let (mut a, mut b) = (u32::MAX, 0u32);
-        for col in cols.clone() {
-            if let Some((lo, hi)) = filter.x.span(col) {
-                a = a.min(lo);
-                b = b.max(hi);
-            }
-        }
-        if a <= b {
-            // The weight index — after the row flip (item 1): in the stream — n − 1 − k.
-            let n = spec.x.n;
-            filter.columns = if spec.reverse_row {
-                n - 1 - b..n - a
-            } else {
-                a..b + 1
-            };
-        }
+        let (needs, columns) = spec.reads(&cols, &rows, rules);
+        filter.columns = columns;
         let left = limits.memory.saturating_sub(filter.x.memory());
         filter.y = Taps::new(spec.y, ry, rows.clone(), rules, left)?;
         let left = left.saturating_sub(filter.y.memory());
-        let (mut lo, mut hi, mut cap) = (u32::MAX, 0u32, 0usize);
+        let mut cap = 0usize;
         for i in rows.clone() {
             if let Some((a, b)) = filter.y.span(i) {
-                lo = lo.min(a);
-                hi = hi.max(b);
                 cap = cap.max((b - a) as usize + 1);
             }
-        }
-        if lo > hi {
-            return Ok(filter);
         }
         let stride = cols.len() as u64 * spec.components as u64;
         let cell = if rules.byte_between { 1 } else { 4 };
@@ -407,7 +429,7 @@ impl Filter {
         }
         reserve(&mut filter.out, stride as usize)?;
         filter.out.resize(stride as usize, 0);
-        filter.needs = lo..hi + 1;
+        filter.needs = needs;
         filter.cap = cap;
         filter.next = rows.start;
         filter.memory = filter.x.memory() + filter.y.memory() + need;
@@ -453,19 +475,24 @@ impl Filter {
         &mut self,
         j: u32,
         row: &[u16],
-        emit: impl FnMut(u32, &[u16]),
+        mut emit: impl FnMut(u32, &[u16]),
     ) -> Result<(), Error> {
-        self.push_window(j, 0, row, emit)
+        self.push_window(j, 0, row, |i, out| {
+            emit(i, out);
+            ControlFlow::Continue(())
+        })
     }
 
     /// As [`Filter::push`], but `row` holds the samples from number `start` of the row (by
-    /// components); samples outside `row` are 0.
+    /// components); samples outside `row` are 0. A break of `emit` ends the push: the output rows
+    /// after that one are not made (one input row of a large enlargement gives many), and the
+    /// filter is of no further use.
     pub fn push_window(
         &mut self,
         j: u32,
         start: u32,
         row: &[u16],
-        mut emit: impl FnMut(u32, &[u16]),
+        mut emit: impl FnMut(u32, &[u16]) -> ControlFlow<()>,
     ) -> Result<(), Error> {
         if !self.needs.contains(&j) {
             return Ok(());
@@ -515,26 +542,39 @@ impl Filter {
             let count = self.y.of(i).len();
             self.charge((count * stride) as u64)?;
             let taps = self.y.of(i);
-            for (at, cell) in self.out.iter_mut().enumerate() {
-                let mut a = 0i64;
+            // The rows of the weights a chunk of columns at a time: the place of a row in the ring
+            // is found once for a chunk, and the sums of a chunk are a loop over plain slices.
+            for (n, cells) in self.out.chunks_mut(SUMS).enumerate() {
+                let mut sums = [0i64; SUMS];
                 for &(jj, q) in taps {
-                    let src = (jj - self.needs.start) as usize % self.cap * stride + at;
-                    let u = if self.rules.byte_between {
-                        i64::from(self.ring.get(src).copied().unwrap_or(0))
+                    let q = i64::from(q);
+                    let from = (jj - self.needs.start) as usize % self.cap * stride + n * SUMS;
+                    let row = from..from + cells.len();
+                    if self.rules.byte_between {
+                        let row = self.ring.get(row).unwrap_or_default();
+                        for (sum, &u) in sums.iter_mut().zip(row) {
+                            *sum += i64::from(u) * q;
+                        }
                     } else {
-                        i64::from(self.wide.get(src).copied().unwrap_or(0))
-                    };
-                    a += u * i64::from(q);
+                        let row = self.wide.get(row).unwrap_or_default();
+                        for (sum, &u) in sums.iter_mut().zip(row) {
+                            *sum += i64::from(u) * q;
+                        }
+                    }
                 }
-                let v = if self.rules.byte_between {
-                    (a + 2048) >> 12
-                } else {
-                    (a + (1 << 23)) >> 24
-                };
-                *cell = v.clamp(0, max) as u16;
+                for (cell, a) in cells.iter_mut().zip(sums) {
+                    let v = if self.rules.byte_between {
+                        (a + 2048) >> 12
+                    } else {
+                        (a + (1 << 23)) >> 24
+                    };
+                    *cell = v.clamp(0, max) as u16;
+                }
             }
-            emit(i, &self.out);
             self.next += 1;
+            if emit(i, &self.out).is_break() {
+                break;
+            }
         }
         Ok(())
     }

@@ -407,10 +407,10 @@ fn names(doc: &Document, num: u32) -> Vec<Vec<u8>> {
     .collect()
 }
 
-/// P1v, item 2: `Replace` writes `/CS` with the model's Device name for groups ≠ that name (also
-/// for a form without `/I`, and for ICC = P), removes `/ColorSpace` without `/CS`; a direct
-/// `/Group` — in the holder's dictionary, an indirect one — in place; a group with the model's
-/// Device name is not touched.
+/// `Replace` writes `/CS` with the model's Device name for groups ≠ that name (also for a form
+/// without `/I`, and for ICC = P), removes `/ColorSpace` without `/CS`; a direct `/Group` — in
+/// the holder's dictionary, an indirect one — in place; a group with the model's Device name is
+/// not touched.
 #[test]
 fn replace_writes_device_name() {
     let replace = plan(Model::Cmyk, Some(Blend::Replace));
@@ -487,8 +487,8 @@ fn replace_writes_device_name() {
     assert_eq!((object(&doc, 5), object(&doc, 6)), (f5, f6));
 }
 
-/// Copy on write (P1d, decision 3): `run` passes, and the objects `kept` (masks, the
-/// originals) stay untouched in the change layer, so they are written byte for byte.
+/// Copy on write: `run` passes, and the objects `kept` (masks, the originals) stay
+/// untouched in the change layer, so they are written byte for byte.
 fn copied(name: &str, mut doc: Document, plan: &Plan, kept: &[u32]) -> (Document, Report) {
     let report = run(&mut doc, plan, &Limits::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
     let changed: Vec<u32> = doc.store().changed().map(|id| id.num).collect();
@@ -521,9 +521,9 @@ fn reference(num: u32) -> Option<ifpdf_model::Object> {
     }))
 }
 
-/// P1v, item 2 and P1d, decision 3: a group dictionary or a form with a direct `/Group` that
-/// `Replace` edits and a soft mask reaches is copied for the page (three cases); the mask keeps the
-/// original.
+/// A group dictionary or a form with a direct `/Group` that `Replace` edits and a soft mask reaches
+/// is copied for the page (three cases); the mask keeps the original.
+///
 #[test]
 fn replace_copies_group_shared_with_soft_mask() {
     let replace = plan(Model::Cmyk, Some(Blend::Replace));
@@ -597,9 +597,9 @@ fn replace_copies_group_shared_with_soft_mask() {
     assert_eq!(report.copies, 1);
 }
 
-/// P1d, decision 3: a `cs /CS0` resource dictionary shared by a mask and the page is copied
-/// for the page; a chain under a shared form is copied up to the unshared holder (the
-/// page); a `/Contents` part a mask also draws is a shared region root: `transform.context`.
+/// A `cs /CS0` resource dictionary shared by a mask and the page is copied for the page; a
+/// chain under a shared form is copied up to the unshared holder (the page); a `/Contents`
+/// part a mask also draws is a shared region root: `transform.context`.
 #[test]
 fn copies_along_references() {
     let replace = plan(Model::Cmyk, Some(Blend::Replace));
@@ -690,11 +690,11 @@ fn copies_along_references() {
     );
 }
 
-/// P1v, item 1 (Table 145): the Device space of a group under a convertible `/Default*` of its
-/// family, and the `/CS` written by `Replace` under a `/Default*` of the model ≠ P, — a refusal;
-/// the same group under the model's entry = P (T2: the entry stays) — not. The group's `/CS` is
-/// itself a use of the entry: `ifpdf-content` reads it through `/Default*`, and T2 converts the
-/// entry.
+/// The Device space of a group under a convertible `/Default*` of its family, and the `/CS`
+/// written by `Replace` under a `/Default*` of the model ≠ P, — a refusal; the same group under
+/// the model's entry = P (T2: the entry stays) — not. The group's `/CS` is itself a use of the
+/// entry: `ifpdf-content` reads it through `/Default*`, and T2 converts the entry.
+///
 #[test]
 fn group_space_under_default() {
     let keep = plan(Model::Cmyk, Some(Blend::Keep));
@@ -779,9 +779,9 @@ fn group_space_under_default() {
     }
 }
 
-/// P1v, item 2 (T13): an untouched DeviceCMYK under `OP true` and `OPM 1` in a group that
-/// `Replace` makes DeviceCMYK — `grpopm`; under a CIE group of CMYK ≠ P — `grpdev`; a DeviceCMYK
-/// group — neither.
+/// An untouched DeviceCMYK under `OP true` and `OPM 1` in a group that `Replace` makes
+/// DeviceCMYK — `grpopm`; under a CIE group of CMYK ≠ P — `grpdev`; a DeviceCMYK group —
+/// neither.
 #[test]
 fn replace_reports_grpopm_and_grpdev() {
     let replace = plan(Model::Cmyk, Some(Blend::Replace));
@@ -804,9 +804,9 @@ fn replace_reports_grpopm_and_grpdev() {
     assert!(report.groups.opm_places.is_empty() && report.groups.dev_places.is_empty());
 }
 
-/// P1v, item 3: a form without a call (`lexical.rs`) with `/Group` — by the value of `blend`, as in
-/// the pass: `None` — a refusal, `Replace` — `/CS`, `Keep` — T6 (a) along the chain of walk
-/// groups.
+/// A form without a call (`lexical.rs`) with `/Group` — by the value of `blend`, as in the pass:
+/// `None` — a refusal, `Replace` — `/CS`, `Keep` — T6 (a) along the chain of walk groups.
+///
 #[test]
 fn uncalled_form_group_by_blend() {
     let unused = |group: &str| {
@@ -885,8 +885,8 @@ fn uncalled_form_group_behind_a_chain() {
     }
 }
 
-/// P1v, item 1 (Table 145): a DeviceRGB annotation appearance under an ICC CMYK page group ≠ P —
-/// `Keep` refuses (conversion under a CIE group ≠ the target), `Replace` converts.
+/// A DeviceRGB annotation appearance under an ICC CMYK page group ≠ P — `Keep` refuses
+/// (conversion under a CIE group ≠ the target), `Replace` converts.
 #[test]
 fn annotation_appearance_under_cie_page_group() {
     let annotated = || {

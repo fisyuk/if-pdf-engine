@@ -115,7 +115,7 @@ pub fn pages() -> Vec<Page> {
     ));
     // Objects 6 and 7: two appearances (blue and red).
     let aps = || vec![appearance("0 0 1 rg"), appearance("1 0 0 rg")];
-    // P3h H11: the keys of `noap17.Square`, so an own appearance is visible (`non.none`,
+    // The keys of `noap17.Square`, so an own appearance is visible (`non.none`,
     // `nstate.noas` against `noap17.Square`).
     let square = "/Subtype /Square /Rect [2 2 14 14] /C [0 0 1] /Border [0 0 2]";
     let rows = [

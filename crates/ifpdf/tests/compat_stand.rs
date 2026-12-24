@@ -467,7 +467,7 @@ fn error_detail() {
     assert!(d.starts_with('щ'), "{d}");
     assert_eq!(detail("Error: pdf.limit: <in>: глубина 65"), "глубина 65");
     assert_eq!(detail("Error: pdf.limit: глубина 65"), "глубина 65");
-    // Both forms of the place in `REC` 2 records give one cause (P6b, the column 'reader refusal').
+    // Both forms of the place in `REC` 2 records give one cause (the column 'reader refusal').
     assert_eq!(
         detail("Error: pdf.unsupported: <in>: page 1: внешний поток"),
         detail("Error: pdf.unsupported: <in>: стр. 1: внешний поток")

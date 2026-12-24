@@ -14,7 +14,7 @@ pub mod code {
     pub const DESTINATION: &str = "transform.destination";
     /// `output_intent: None` with an intent whose profile ≠ P (T10).
     pub const INTENT_MISMATCH: &str = "transform.intent_mismatch";
-    /// A group with `/CS` ≠ the target with `blend: None` (T6, P1v).
+    /// A group with `/CS` ≠ the target with `blend: None`.
     pub const GROUP_SPACE: &str = "transform.group_space";
     /// An image with `image_encode: None` (P2).
     pub const IMAGE_ENCODE: &str = "transform.image_encode";
@@ -34,7 +34,7 @@ pub mod code {
     /// `output_intent: Drop` with a PDF/X or PDF/A claim: without `claims_guarded`, a refusal;
     /// with it, a warning with the claims that the guard removes.
     pub const CLAIM: &str = "transform.claim";
-    /// Warning: the sampling grid is coarser than 8 (T4, P1b).
+    /// Warning: the sampling grid is coarser than 8.
     pub const SAMPLED: &str = "transform.sampled";
 }
 

@@ -95,7 +95,7 @@ fn pams(mut b: &[u8]) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// The ink record and the plate name by the gs rule (R4; measurement P1, step 0: the name table).
+/// The ink record and the plate name by the gs rule (R4; the name table).
 #[test]
 fn names_by_gs_rule() {
     assert_eq!(ink_record(b"Cyan"), "Cyan");

@@ -64,48 +64,48 @@ pub struct Report {
     pub initial_colors: usize,
     /// Paint operations under `OPM 1` with a zero with `overprint: Visible`, wrapped by setting the
     /// DeviceN of
-    /// process colourants and returning `k`/`K` (T5, P1v, item 4).
+    /// process colourants and returning `k`/`K`.
     pub devicen: usize,
-    /// Colour settings written as DeviceN in place, without wrappers (P1v, item 4).
+    /// Colour settings written as DeviceN in place, without wrappers.
     pub devicen_settings: usize,
-    /// Resource dictionaries that got a DeviceN name (P1v, item 4).
+    /// Resource dictionaries that got a DeviceN name.
     pub devicen_dicts: usize,
-    /// Copies for masks (T6, P1v).
+    /// Copies for masks.
     pub copies: usize,
     /// `/Default*` entries removed (T2).
     pub defaults_removed: usize,
-    /// Indexed space objects rewritten over DeviceCMYK (P1b, item 2): indirect
-    /// arrays in place and direct resource entries.
+    /// Indexed space objects rewritten over DeviceCMYK: indirect arrays in
+    /// place and direct resource entries.
     pub indexed_spaces: usize,
-    /// `[/Pattern base]` objects rewritten with a DeviceCMYK base (P1b, item 3).
+    /// `[/Pattern base]` objects rewritten with a DeviceCMYK base.
     pub pattern_spaces: usize,
-    /// Separation objects with the alternate rewritten to DeviceCMYK (P1b, item 4).
+    /// Separation objects with the alternate rewritten to DeviceCMYK.
     pub separation_spaces: usize,
-    /// DeviceN and NChannel objects with the alternate rewritten to DeviceCMYK (P1b, item 4).
+    /// DeviceN and NChannel objects with the alternate rewritten to DeviceCMYK.
     pub device_n_spaces: usize,
-    /// `/Colorants` entries of DeviceN attributes rewritten as Separation (P1b, item 4).
+    /// `/Colorants` entries of DeviceN attributes rewritten as Separation.
     pub colorants: usize,
-    /// Image XObjects with converted data (P2, decision 1).
+    /// Image XObjects with converted data.
     pub images: usize,
     /// Image XObjects whose space alone changed: Indexed, Separation, DeviceN, ICCBased = P.
     pub image_spaces: usize,
-    /// Shadings whose colour was converted: new type-0 pieces (P3, decision 2).
+    /// Shadings whose colour was converted: new type-0 pieces.
     pub shadings: usize,
     /// Shadings whose space alone changed: Indexed, Separation, DeviceN, ICCBased = P.
     pub shading_spaces: usize,
     /// Cells (triangles, patches) of meshes without `/Function` split into four (T8).
     pub mesh_splits: usize,
-    /// `copies` by kind (P1d, decision 3: copy on write for the translatable region):
-    /// `form`, `image`, `stream`, `shading`, `pattern`, `color space`, `dictionary`,
-    /// `resources`, `object`.
+    /// `copies` by kind (copy on write for the translatable region): `form`, `image`,
+    /// `stream`, `shading`, `pattern`, `color space`, `dictionary`, `resources`,
+    /// `object`.
     pub copy_kinds: std::collections::BTreeMap<String, usize>,
-    /// New alternate functions (sampled, type 0) by m: `/Size` at input (P1b, item 4).
+    /// New alternate functions (sampled, type 0) by m: `/Size` at input.
     pub functions: std::collections::BTreeMap<u32, usize>,
     /// Of these, those that failed the midpoint threshold and those at the cap.
     pub functions_ceiling: usize,
     pub uncalled: Uncalled,
     pub annotation_entries: AnnotationEntries,
-    /// Transparency groups (P1v).
+    /// Transparency groups.
     pub groups: Groups,
     /// References removed by the conversion (profiles of replaced ICCBased, the output intent with
     /// `Drop`,

@@ -117,7 +117,7 @@ pub const NAME_KEYS: [&str; 4] = [
 ///
 pub const SLASH_ERROR_KEYS: [&str; 2] = ["PDFSETTINGS", "Overprint"];
 
-/// Keys not of the form `-d`/`-s` have no effect, silently (R2; §2 E; measurement P1, step 0).
+/// Keys not of the form `-d`/`-s` have no effect, silently (R2; §2 E).
 const SILENT_PREFIXES: [&str; 9] = [
     "--permit-file-read=",
     "--permit-file-write=",

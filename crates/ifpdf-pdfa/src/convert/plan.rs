@@ -515,8 +515,8 @@ pub(crate) fn plan(
                 plan.catalog = true;
                 plan.reconcile = true;
             }
-            // Other `Fix` steps, removals and fields land later (P4b, P5): class `Cannot` until
-            // then.
+            // Other `Fix` steps, removals and fields land later: class `Cannot` until then.
+            //
             _ => plan.cannot.push(Item {
                 rule: finding.rule,
                 object,

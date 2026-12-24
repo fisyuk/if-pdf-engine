@@ -445,7 +445,7 @@ fn pages_order_and_render() {
     assert_eq!(r.code, 0, "{}", r.err);
     assert_eq!(open(&read(&d, "n.pdf")).page_count(), 2);
     assert!(!r.err.contains("pdfwrite.outline_dropped"), "{}", r.err);
-    // `%d`: a file per page, numbers run through the inputs (measurement P2, step 0).
+    // `%d`: a file per page, numbers run through the inputs.
     let r = pdfwrite(
         &d,
         &[
@@ -477,9 +477,9 @@ fn pages_order_and_render() {
     assert_eq!(r.out, read(&d, "f.pdf"));
 }
 
-/// `-dUse<Box>Box` (R8; measurement P2, step 0, P2-D): MediaBox is the box clamped to MediaBox,
-/// other boxes are removed; without a box — MediaBox and CropBox in place, Bleed, Trim, Art
-/// removed. The render of the output equals the render of the input with the same box.
+/// `-dUse<Box>Box` (R8): MediaBox is the box clamped to MediaBox, other boxes are removed;
+/// without a box — MediaBox and CropBox in place, Bleed, Trim, Art removed. The render of the
+/// output equals the render of the input with the same box.
 #[test]
 fn use_box() {
     let d = dir("pw-box");

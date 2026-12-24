@@ -374,7 +374,7 @@ fn a2b() -> Synth {
 
 /// T1. Without confirmation: the refusal `transform.claim` with the places of all claims, the
 /// document is the old one; a claim together with the cause `transform.not_ready` (a DeviceCMYK
-/// image, P1a) at `Gray` and `Rgb` — a refusal of that cause, as without a claim.
+/// image) at `Gray` and `Rgb` — a refusal of that cause, as without a claim.
 ///
 ///
 #[test]

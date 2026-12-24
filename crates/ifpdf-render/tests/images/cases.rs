@@ -1374,8 +1374,8 @@ pub fn table9() -> Vec<Case> {
         )
         .pre(K1),
         // Table 87: `/ColorSpace` is not permitted with `/ImageMask true`; gs draws it with an
-        // error, a mask of one bit (E8), else an ordinary image (E9); the engine draws the same
-        // (P3h H9): matched with gs.
+        // error, a mask of one bit (E8), else an ordinary image (E9); the engine draws the
+        // same: matched with gs.
         Expect::Match,
     );
     t.push(

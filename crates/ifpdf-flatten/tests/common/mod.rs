@@ -308,9 +308,9 @@ pub fn refused(objects: &[Vec<u8>], flatten: &Flatten) -> ifpdf_flatten::Error {
     error
 }
 
-/// Flattening render parameters (P1b): page space (T3), annotations — with `Render` (P2, check
-/// (a)), the flattening's `unavailable` sorted without repeats, profiles with `cmyk` = P (T8). Both
-/// sides of (a) are rendered with them.
+/// Flattening render parameters: page space (T3), annotations — with `Render` (P2, check (a)), the
+/// flattening's `unavailable` sorted without repeats, profiles with `cmyk` = P (T8). Both sides of
+/// (a) are rendered with them.
 pub fn sweep(flatten: &Flatten) -> ifpdf_render::Options {
     let mut options = ifpdf_render::Options::new(flatten.ppi);
     options.page_space = true;

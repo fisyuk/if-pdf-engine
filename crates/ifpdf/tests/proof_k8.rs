@@ -1,6 +1,6 @@
-//! P5a, K8: the PNG of `ifpdf -difPDFProof` by the command of the `preview` side of the `gsref`
-//! stand is byte-equal to the API preview with the same parameters. The comparison is with the API
-//! in the same run.
+//! The PNG of `ifpdf -difPDFProof` by the command of the `preview` side of the `gsref` stand is
+//! byte-equal to the API preview with the same parameters. The comparison is with the API in the
+//! same run.
 //!
 //! The same parameters include black point compensation: the CLI is the gs compatibility mode and
 //! its proof path keeps `render.bpc = true`, while the engine default and so `preview_file` have it

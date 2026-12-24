@@ -733,9 +733,9 @@ fn dropped_metadata_unfiltered() {
     }
 }
 
-/// P2v, step 1: removal of an `/Info` claim of X-1a:2003 with an unreadable `/Metadata`: the stream
-/// is not XML (input 8b) and a reference to a dictionary (input 8v): `Ok`, no `/Info GTS_*` keys,
-/// no claims, the `/Metadata` object as in the input.
+/// Removal of an `/Info` claim of X-1a:2003 with an unreadable `/Metadata`: the stream is not XML
+/// (input 8b) and a reference to a dictionary (input 8v): `Ok`, no `/Info GTS_*` keys, no claims,
+/// the `/Metadata` object as in the input.
 #[test]
 fn drop_claim_skips_unreadable_packet() {
     let bodies = [

@@ -11,14 +11,14 @@
 //!    `ifpdf_content::edit::each_operator` (operators, `q` depth, resource names, filters of inline
 //!    images) and the T27 lexer over the same bytes.
 //!
-//! 4. T53 (P3a-1b): the operand names of `gs`, `Do`, `Tf`, `scn`/`SCN` from the records of every
-//!    stream of the list are resolved in the owner's `/Resources` (without the key — the page's)
-//!    and go into the set and the list as found by the census; new streams are lexed in the same
-//!    pass, each once. A pattern fill: its `/ExtGState` — into the set, the `/G` of its soft mask —
-//!    into the list (T46, T50); the font `/Font` of a used `ExtGState` sets — into the set.
-//!    The names and the Device operators of a stream are judged once per resource dictionary it is
-//!    read with, also one met on a later page or through another font; a used resource met again
-//!    leads to the streams read with that page's.
+//! 4. The operand names of `gs`, `Do`, `Tf`, `scn`/`SCN` from the records of every stream of the
+//!    list are resolved in the owner's `/Resources` (without the key — the page's) and go into the
+//!    set and the list as found by the census; new streams are lexed in the same pass, each once. A
+//!    pattern fill: its `/ExtGState` — into the set, the `/G` of its soft mask — into the list
+//!    (T46, T50); the font `/Font` of a used `ExtGState` sets — into the set. The names and the
+//!    Device operators of a stream are judged once per resource dictionary it is read with, also
+//!    one met on a later page or through another font; a used resource met again leads to the
+//!    streams read with that page's.
 //!
 //! 5. The P3a-2 colour facts (`facts`): the Device colour of streams by lexing and drawing, uses of
 //!    colour objects with the stream masks, the `/CS` of groups, OPM, page transparency.
@@ -228,8 +228,8 @@ pub(crate) struct Lexis {
     pub mask_bits: Hit,
     /// Part 1: the `/F` of an inline image names JPXDecode (T52).
     pub jpx: Hit,
-    /// P3a-2, T60 (a): Device operators and `cs`/`CS`/`BI` with a Device name — by the families
-    /// Gray, RGB, CMYK.
+    /// Device operators and `cs`/`CS`/`BI` with a Device name — by the families Gray, RGB,
+    /// CMYK.
     pub device: Families<Hit>,
     /// T53: the resource names of a stream (category, name) — before resolution; empty after it.
     pub names: BTreeSet<(Category, Vec<u8>)>,

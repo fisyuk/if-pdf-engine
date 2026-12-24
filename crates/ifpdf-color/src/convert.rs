@@ -4496,9 +4496,9 @@ impl<'d> Converter<'d> {
     /// `/WhitePoint` and `/BlackPoint` of CalRGB and CalGray (`gray`), with `/Gamma` and `/Matrix`
     /// of a CalRGB as read, or the note of the broken dictionary whose object is not drawn: one
     /// check for [`Converter::cal`] and [`Converter::gray_replaced`], the arrays read here and
-    /// checked by [`ifpdf_content::cal_check`] (P3h step 1), each fault mapped onto its note. A
-    /// CalGray without `/WhitePoint` is read with D50, with a `pdf.gs_repair` note
-    /// ([`CALGRAY_NO_WHITE`]).
+    /// checked by [`ifpdf_content::cal_check`], each fault mapped onto its note. A CalGray without
+    /// `/WhitePoint` is read with D50, with a `pdf.gs_repair` note ([`CALGRAY_NO_WHITE`]).
+    ///
     fn cal_points(
         &mut self,
         node: &Node,

@@ -110,7 +110,7 @@ fn utf8() -> Rules {
     [Vec::new(), two.clone(), two]
 }
 
-/// Correctness of the packet (P2a): 6.6.2.1-4; part 1 — 6.7.9-1.
+/// Correctness of the packet: 6.6.2.1-4; part 1 — 6.7.9-1.
 fn shape_rule() -> Rules {
     let two = vec!["6.6.2.1-4".to_owned()];
     [vec!["6.7.9-1".to_owned()], two.clone(), two]

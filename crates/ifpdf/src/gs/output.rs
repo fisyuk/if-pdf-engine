@@ -1,4 +1,4 @@
-//! The output: `OutputFile` and the template with the page number (measurement P1, step 0).
+//! The output: `OutputFile` and the template with the page number.
 //!
 
 use crate::CliError;
@@ -73,7 +73,7 @@ pub fn stars(template: &Template, pdfwrite: bool) -> bool {
 }
 
 /// Parse `OutputFile`. A pipe — `output.pipe`; `%s`, two numbers and other `%` forms —
-/// `output.template` (gs writes nothing on them; measurement P1, step 0).
+/// `output.template` (gs writes nothing on them).
 pub fn parse(raw: &str) -> Result<Output, CliError> {
     if matches!(raw, "-" | "%stdout" | "%stdout%") {
         return Ok(Output::Stdout);

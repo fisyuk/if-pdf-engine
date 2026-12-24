@@ -1,6 +1,6 @@
-//! The P3a-1a rules (content pass and stream lexis): operators outside Table A.1 of ISO 32000-1,
-//! `q` nesting (T43), an explicit `/Resources` (T47), inline image filters (T45) and T27 in stream
-//! operands — on synthetics of parts 1–3.
+//! Operators outside Table A.1 of ISO 32000-1, `q` nesting (T43), an explicit `/Resources` (T47),
+//! inline image filters (T45) and T27 in stream operands — on synthetics of parts 1–3.
+//!
 //!
 //! Relation 1: the violated P3a-1a rules and T27 = the targets of the case. Relation 2: the same as
 //! for veraPDF 1.30.4 (`PDFE_VERAPDF`), except the pairs of T rows (`exceptions`); 'unchecked' is

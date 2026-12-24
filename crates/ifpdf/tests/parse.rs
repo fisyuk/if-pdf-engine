@@ -78,25 +78,25 @@ fn classes_by_row() {
         ("-dPrinted=true", Cmyk, NoAction),
         // P3: `/UserUnit` is removed by an in-memory edit of the document.
         ("-dNoUserUnit", Cmyk, Supported),
-        // P5a: the colour proof removes `/UserUnit` the same way.
+        // The colour proof removes `/UserUnit` the same way.
         ("-dNoUserUnit", Rgb, Supported),
         ("-dNoUserUnit", Null, NoAction),
         // P3: gs 10.08.0 changes the output with none of them, nor with `-dUsePDFX3Profile` (P3-A).
         ("-sUseOutputIntent=x", Cmyk, NoAction),
         ("-sDefaultCMYKProfile=a.icc", Cmyk, Supported),
-        // P5a, R5: on RGB — the sources of Device spaces; the print profile and DeviceRGB —
-        // a refusal (the proof target is its own sRGB).
+        // On RGB — the sources of Device spaces; the print profile and DeviceRGB — a
+        // refusal (the proof target is its own sRGB).
         ("-sOutputICCProfile=a.icc", Cmyk, Supported),
         ("-sOutputICCProfile=a.icc", Rgb, Refused),
         ("-sDefaultRGBProfile=a.icc", Cmyk, Supported),
         ("-sDefaultRGBProfile=a.icc", Rgb, Refused),
         ("-sDefaultGrayProfile=a.icc", Rgb, Supported),
         ("-sDefaultCMYKProfile=a.icc", Rgb, Supported),
-        // P5b, item 6: by file, as on CMYK (a class without a condition — no action).
+        // By file, as on CMYK (a class without a condition — no action).
         ("-dUsePDFX3Profile", Rgb, NoAction),
         ("-dUsePDFX3Profile", Gray, NoAction),
         ("-dMaxSpots=1", Rgb, NoAction),
-        // P5b, item 6: gray as RGB, except the `gray` and `rgb` slots of the profiles.
+        // Gray as RGB, except the `gray` and `rgb` slots of the profiles.
         ("-dMaxSpots=1", Gray, NoAction),
         ("-sDefaultGrayProfile=a.icc", Gray, Refused),
         ("-sDefaultRGBProfile=a.icc", Gray, Supported),
@@ -293,7 +293,7 @@ fn classes_by_row() {
         ("-difPDFDraft", Cmyk, Supported),
         ("-difPDFStrict", Cmyk, Supported),
         ("-difPDFProof", Rgb, Supported),
-        // Keys not of the form `-d`/`-s` (R2; §2 E; measurement P1, step 0).
+        // Keys not of the form `-d`/`-s` (R2; §2 E).
         ("-P-", Cmyk, NoAction),
         ("-Ifoo", Cmyk, NoAction),
         ("--permit-file-read=/tmp/", Cmyk, NoAction),
@@ -933,7 +933,7 @@ fn page_selection() {
     );
 }
 
-/// Output: templates (§1; measurement P1, step 0), `-o` = three keys, `-oFILE`, `-o-`.
+/// Output: templates (§1), `-o` = three keys, `-oFILE`, `-o-`.
 #[test]
 fn output_template() {
     let name = |raw: &str| match output::parse(raw).expect("template") {

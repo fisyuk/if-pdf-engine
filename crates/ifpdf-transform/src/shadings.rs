@@ -1,7 +1,7 @@
 //! Shadings in translatable spaces: they stay shadings.
 //!
-//! - Separation, DeviceN and Indexed shadings: only the space object changes (P1b rules);
-//!   a translatable space whose result is the model's Device space: only the name.
+//! - Separation, DeviceN and Indexed shadings: only the space object changes; a
+//!   translatable space whose result is the model's Device space: only the name.
 //! - Translated shadings with `/Function` (types 2, 3 and meshes with a parametric
 //!   `/Function`): the function becomes a type-0 piece per stitching interval (1 input,
 //!   1 024 samples, 16 bits, the model's outputs) over the former `/Domain` and `/Bounds`;
@@ -121,7 +121,7 @@ pub(crate) fn decide(
         }
     }
     for (at, shading_use) in &used {
-        // A kept shading (P6-2) is left as written, as a shading of a mask.
+        // A kept shading is left as written, as a shading of a mask.
         if out.unconverted.has(&crate::pass::shading_unit(at)) {
             out.mask_shadings.insert(at.clone());
             continue;

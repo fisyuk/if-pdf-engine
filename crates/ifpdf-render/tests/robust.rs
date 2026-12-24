@@ -131,7 +131,7 @@ fn random_spaces() {
         }
     }
     eprintln!("random spaces: Ok {ok}, refusals {refused}");
-    // No kind of these spaces refuses the page any more (P5-4, P5-5: the paint left out or the
-    // operator skipped).
+    // No kind of these spaces refuses the page any more (the paint left out or the operator
+    // skipped).
     assert!(ok > 300 && refused == 0, "Ok {ok}, refusals {refused}");
 }

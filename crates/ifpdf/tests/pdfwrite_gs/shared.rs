@@ -81,10 +81,10 @@ pub fn turn(boxes: &[[f64; 4]; 5], angle: u16) -> [[f64; 4]; 5] {
 }
 
 /// Pages are equal: visible size and boxes. gs stamps the page rotation into the content and
-/// removes `/Rotate` (measurement P2, step 0, P2-D `rot`, and with `-dAutoRotatePages=/None`), we
-/// keep `/Rotate` (principle 1) — our boxes are compared after the rotation by the difference of
-/// `/Rotate`. `turned` (corpus): a page that gs rotated beyond `/Rotate` (by text direction) — is
-/// equal after rotating our boxes by 90 or 270 more, counted; without `turned` — a divergence.
+/// removes `/Rotate` (and with `-dAutoRotatePages=/None`), we keep `/Rotate` (principle 1) — our
+/// boxes are compared after the rotation by the difference of `/Rotate`. `turned` (corpus): a
+/// page that gs rotated beyond `/Rotate` (by text direction) — is equal after rotating our boxes
+/// by 90 or 270 more, counted; without `turned` — a divergence.
 ///
 pub fn agree(gs: &[Sheet], ours: &[Sheet], mut turned: Option<&mut usize>) -> Result<(), String> {
     if gs.len() != ours.len() {

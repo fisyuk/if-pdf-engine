@@ -1,6 +1,8 @@
 //! No gs.
 //!
 
+use std::ops::ControlFlow;
+
 use super::place::{
     Dda, Edge, SkewRoute, SpanRoute, ceil_div, parallelogram, quad_cells, quad_holds,
 };
@@ -1654,12 +1656,49 @@ fn window_row_equals_whole_row() {
             let part = &row[columns.start as usize * comps..columns.end as usize * comps];
             window
                 .push_window(j as u32, columns.start, part, |i, out| {
-                    b.push((i, out.to_vec()))
+                    b.push((i, out.to_vec()));
+                    ControlFlow::Continue(())
                 })
                 .unwrap();
         }
         assert_eq!(a, b, "{spec:?} {c0}..{c1} {columns:?}");
     }
+}
+
+/// A break of `emit` ends the push at that output row, though the input row gives more, and the
+/// work counted is that of the rows made.
+#[test]
+fn a_break_ends_the_push() {
+    let axis = Axis { n: 1, m: 100 };
+    let spec = FilterSpec {
+        x: axis,
+        y: axis,
+        components: 1,
+        depth: Depth::Byte,
+        target: Target::Image,
+        reverse_row: false,
+    };
+    let given = |stop: u32| {
+        let limits = crate::Limits::default();
+        let mut filter =
+            Filter::new(&spec, 0..100, 0..100, &FilterRules::default(), &limits).unwrap();
+        let mut given = 0;
+        filter
+            .push_window(0, 0, &[7], |i, _| {
+                given += 1;
+                match i == stop {
+                    true => ControlFlow::Break(()),
+                    false => ControlFlow::Continue(()),
+                }
+            })
+            .unwrap();
+        (given, filter.work())
+    };
+    let (whole, work) = given(100);
+    let (cut, less) = given(2);
+    assert_eq!((whole, cut), (100, 3));
+    // One input row passes the axis x, 100 weights, and an output row takes 100.
+    assert_eq!((work, less), (100 + 100 * 100, 100 + 3 * 100));
 }
 
 /// The visible part: the output by the columns and rows of a subset equals the whole output (item

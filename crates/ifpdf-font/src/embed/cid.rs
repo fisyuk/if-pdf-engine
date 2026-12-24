@@ -33,9 +33,9 @@ fn refused(r: &crate::Refusal, id: ObjId) -> Result<Reason, Error> {
     }
 }
 
-/// The glyphs of a CID target by the render's choice (P2, step 1). The render holds the CID glyph
-/// by the first code of the string on the page (`Fonts::cid_code`): each such code is checked on a
-/// fresh `Fonts` (a round — one code per CID); the glyph is a function of the CID, otherwise
+/// The glyphs of a CID target by the render's choice. The render holds the CID glyph by the first
+/// code of the string on the page (`Fonts::cid_code`): each such code is checked on a fresh
+/// `Fonts` (a round — one code per CID); the glyph is a function of the CID, otherwise
 /// `Reason::Cmap`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn glyphs(

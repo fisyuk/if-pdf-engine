@@ -342,7 +342,7 @@ impl BufferConvert {
 /// not the output, DeviceCMYK only with `/DefaultCMYK` in the page resources (Table 145,
 /// §8.6.5.6). Spaces outside Table 145 or without a group model (Lab, Indexed, Separation,
 /// DeviceN, Pattern, an ICCBased Lab profile) and no space do not. Nor does CalCMYK, a group
-/// space read as DeviceCMYK (P3f): the `/DefaultCMYK` check of DeviceCMYK is not applied to it
+/// space read as DeviceCMYK: the `/DefaultCMYK` check of DeviceCMYK is not applied to it
 /// (unmeasured). A converter that cannot be built decides `false`, as the census check of
 /// ICCBased spaces does. The one decision of the render (`ifpdf-render`) and of the
 /// `Blend::Keep` keep-black correction of `ifpdf-transform`.

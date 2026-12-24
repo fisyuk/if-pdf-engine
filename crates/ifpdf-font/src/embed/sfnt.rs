@@ -355,9 +355,9 @@ pub(crate) fn build(
     build_with(source, &entries, keep_hmtx, library, true).map(|(built, _)| built)
 }
 
-/// The program of a CID font (P2, step 2): a subset by the CID `entries` (ascending), no `cmap` —
-/// CIDFontType2 picks a glyph through `CIDToGIDMap` (§9.7.4); `OS/2` and `gasp` from the source.
-/// The result: the program and the map CID → output glyph.
+/// The program of a CID font: a subset by the CID `entries` (ascending), no `cmap` — CIDFontType2
+/// picks a glyph through `CIDToGIDMap` (§9.7.4); `OS/2` and `gasp` from the source. The result:
+/// the program and the map CID → output glyph.
 pub(crate) fn build_cid(
     source: &[u8],
     entries: &[(u32, Slot)],

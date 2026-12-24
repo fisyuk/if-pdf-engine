@@ -56,7 +56,7 @@ fn bad_arguments_exit_two() {
         vec![
             "run", "--list", "x.tsv", "--side", "preview", "--dpi", "72,72",
         ],
-        // P5a: `--pdfe` removed, `--engine` without a file is an error with a build hint.
+        // `--pdfe` removed, `--engine` without a file is an error with a build hint.
         vec!["run", "--list", "x.tsv", "--side", "preview", "--pdfe", "x"],
         vec!["ref", "--list", "x.tsv", "--aa", "4"],
     ] {
@@ -457,8 +457,8 @@ fn crop_name_without_label() {
     assert_eq!(crops, [format!("{short}-p1-r72-3-0.png")]);
 }
 
-/// P5a: `--side preview` without the engine binary — code 2 and a build hint. `gsref run` computes
-/// the reference only on macOS: on other systems a `platform` refusal comes earlier.
+/// `--side preview` without the engine binary — code 2 and a build hint. `gsref run` computes the
+/// reference only on macOS: on other systems a `platform` refusal comes earlier.
 #[cfg(target_os = "macos")]
 #[test]
 fn preview_side_needs_engine_binary() {
@@ -485,7 +485,7 @@ fn preview_side_needs_engine_binary() {
     );
 }
 
-/// P5a, R8: the arguments of side `preview` by the recipe — box, annotations, anti-aliasing.
+/// The arguments of side `preview` by the recipe — box, annotations, anti-aliasing.
 #[test]
 fn preview_side_arguments() {
     use gsref::recipe::{Annots, PageBox};
@@ -528,9 +528,9 @@ fn preview_side_arguments() {
     }
 }
 
-/// P5a, R8: the command of the side — without `GS_OPTIONS`, `GS_DEVICE`; a relative input and
-/// engine become absolute; the working directory is the directory of the call; a refusal — by the
-/// last line of stderr.
+/// The command of the side — without `GS_OPTIONS`, `GS_DEVICE`; a relative input and engine
+/// become absolute; the working directory is the directory of the call; a refusal — by the last
+/// line of stderr.
 #[test]
 fn preview_side_command_and_refusal() {
     use gsref::side::{Preview, RefusalKind};

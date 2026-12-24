@@ -203,8 +203,8 @@ fn hidden_form_uses_caller_intent() {
 const OPM: &str = "/ExtGState << /GS0 << /OP true /op true /OPM 1 >> >>";
 
 /// Overprint `OP`/`op` + `OPM 1` with a zero after conversion: `Visible` — the DeviceN of the
-/// process colourants (P1v, item 4), with ICC = P — `transform.not_ready`, the document is the old
-/// one; `Gs` — conversion and `transform.opm_zero`.
+/// process colourants, with ICC = P — `transform.not_ready`, the document is the old one; `Gs` —
+/// conversion and `transform.opm_zero`.
 fn overprint(name: &str, make: &dyn Fn() -> Document) {
     if name == "ICC = P" {
         refused(name, make(), &plan(|_| {}), code::NOT_READY);

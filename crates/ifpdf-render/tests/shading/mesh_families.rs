@@ -639,7 +639,7 @@ fn o() -> Vec<Case> {
         true,
     ));
     // A mesh on `/ColorSpace /Pattern` (Zh22): Table 77 excludes it; gs paints nothing, the
-    // operator takes only its object (P3h H9): matched with gs, blank.
+    // operator takes only its object: matched with gs, blank.
     let pattern = Mesh {
         space: "/Pattern".into(),
         ..cmyk4.clone()

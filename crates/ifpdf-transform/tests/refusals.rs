@@ -177,7 +177,7 @@ fn images_shadings_groups_refused() {
         b"BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI",
         vec![],
     );
-    // P2 step 1.2: an inline image converts as an XObject does.
+    // An inline image converts as an XObject does.
     refused("inline", inline, &plan, code::IMAGE_ENCODE, "image", "");
     let shading = one(
         "",
@@ -188,7 +188,7 @@ fn images_shadings_groups_refused() {
         b"/Sh0 sh",
         vec![],
     );
-    // P3 step 2.1: a shading written in a `/Shading` entry converts through that entry.
+    // A shading written in a `/Shading` entry converts through that entry.
     let mut shading = shading;
     let report = run(&mut shading, &plan, &Limits::default()).expect("shading");
     assert_eq!(report.shadings, 1, "{report}");
@@ -712,8 +712,8 @@ fn identity_default_cmyk_and_page_intents() {
     );
 }
 
-// `Plan::keep_unconverted` leaves what colour conversion cannot convert as written
-// (P6-2), each refusal a warning with its own code (P6-4).
+// `Plan::keep_unconverted` leaves what colour conversion cannot convert as written,
+// each refusal a warning with its own code.
 
 fn keep(mut plan: Plan) -> Plan {
     plan.keep_unconverted = true;
@@ -978,8 +978,8 @@ fn need_appearances_refused_with_the_key() {
     );
 }
 
-/// K6: a kept unit with black paint in one run refuses after the last repeat (P6-3); the same
-/// plan with nothing kept writes the document.
+/// K6: a kept unit with black paint in one run refuses after the last repeat; the same plan
+/// with nothing kept writes the document.
 #[test]
 fn kept_unit_with_black_paint_refused() {
     let mut plan = keep(plan());

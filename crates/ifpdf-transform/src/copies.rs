@@ -1,4 +1,4 @@
-//! Copy on write along references (P1d, decision 3).
+//! Copy on write along references.
 //!
 //! An object the translatable region edits that a soft mask also reaches is copied, and the
 //! region's holders point at the copy. A shared holder is copied too, up to the first holder
@@ -230,7 +230,7 @@ pub(crate) fn plan(
     }
     // Region roots: page dictionaries and their `/Contents` parts → the pages they keep. A kept
     // page and its parts leave the region; under the key a page-tree node is a root too, never
-    // copied: what is shared through it keeps every page under it (P6-2).
+    // copied: what is shared through it keeps every page under it.
     let mut roots: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
     let mut pages: BTreeSet<ObjId> = BTreeSet::new();
     let mut nodes: BTreeSet<ObjId> = BTreeSet::new();

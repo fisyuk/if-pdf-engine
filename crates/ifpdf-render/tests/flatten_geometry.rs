@@ -139,8 +139,8 @@ fn user_unit_and_media_box_origin() {
 #[test]
 fn near_integral_side_is_integral() {
     // 110.8 − 10.5 = 100.3 pt and 70.95 − 20.25 = 50.7 pt at 720 ppi — exactly 1003 × 507; in `f32`
-    // the side 100.3 is slightly larger, and a plain 'round up' would give 1004 (the step 0
-    // measurement of P1b).
+    // the side 100.3 is slightly larger, and a plain 'round up' would give 1004.
+    //
     let doc = open("/MediaBox [10.5 20.25 110.8 70.95]", "");
     let space = plates(&doc, 720, true);
     assert_eq!((space.width, space.height), (1003, 507));

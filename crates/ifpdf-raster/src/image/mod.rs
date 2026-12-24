@@ -1,10 +1,10 @@
-//! Images: which device pixel takes which sample (§2), the `/Mask` mask (§5.2), the interpolation
-//! rectangle and the reduction flag (§4.1–4.3), the `/Interpolate` filter exactly by §4.4.
+//! Images: which device pixel takes which sample, the `/Mask` mask, the interpolation rectangle and
+//! the reduction flag, the `/Interpolate` filter exactly as gs has it.
 //!
 //!
 //!
 //!
-//! The input is the event matrix (`ctm.gs`), the sizes, the §2.8 branch and the image kind.
+//! The input is the event matrix (`ctm.gs`), the sizes, the gs branch and the image kind.
 //! The output is pixel spans with a sample number ([`Placement::row_spans`]) or the filter
 //! output by columns and rows of the rectangle ([`Interpolation`], [`Filter`]). Colour and
 //! plates belong to the caller.

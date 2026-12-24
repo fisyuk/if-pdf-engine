@@ -445,10 +445,10 @@ fn annotation_bomb_work_is_linear() {
     );
 }
 
-/// P3a-1b: the set, the appearances and the list. An `ExtGState` in a form's `/G` and in an
-/// annotation appearance; a shading pattern with an `/ExtGState` whose soft mask has a `/G`; a form
-/// with `/OC` OFF with `gs`, `Do` of an image and of a nested form; names in a hidden `BDC /OC`; a
-/// form of two kinds (`Do` and an annotation appearance).
+/// The set, the appearances and the list. An `ExtGState` in a form's `/G` and in an annotation
+/// appearance; a shading pattern with an `/ExtGState` whose soft mask has a `/G`; a form with `/OC`
+/// OFF with `gs`, `Do` of an image and of a nested form; names in a hidden `BDC /OC`; a form of two
+/// kinds (`Do` and an annotation appearance).
 #[test]
 fn graphics_set_kinds_and_list() {
     let bytes = pdf(&[
@@ -645,7 +645,7 @@ fn one_state_on_many_pages() {
         .collect();
     assert_eq!(states.len(), 1);
     assert_eq!(states[0].1.page, 1);
-    // `/Contents` is the stream of each page (P3a-1a).
+    // `/Contents` is the stream of each page.
     assert_eq!(pass.lexed, pages);
 }
 

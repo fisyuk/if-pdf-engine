@@ -1,6 +1,6 @@
 //! Detection per Annex Q of ISO 32000-2 (T1, T15) and the outcome of flattening: a transparent
-//! page — a raster (P1b) with checks (a) and (b), with a drawn transparent annotation and `Keep`
-//! — `flatten.annotation`; an opaque one — neutralization with checks (a′) and (b).
+//! page — a raster with checks (a) and (b), with a drawn transparent annotation and `Keep` —
+//! `flatten.annotation`; an opaque one — neutralization with checks (a′) and (b).
 //!
 mod common;
 
@@ -13,8 +13,8 @@ fn detected(objects: &[Vec<u8>]) -> Detection {
     detect(&open(objects), 0, &limits()).expect("detection")
 }
 
-/// A transparent page: detection and flattening of page 0 — a raster with (a) and (b) (P1b); with a
-/// drawn transparent annotation (`Keep`) — the refusal `flatten.annotation` with page 0.
+/// A transparent page: detection and flattening of page 0 — a raster with (a) and (b); with a drawn
+/// transparent annotation (`Keep`) — the refusal `flatten.annotation` with page 0.
 fn transparent(objects: &[Vec<u8>]) -> Detection {
     let detection = detected(objects);
     assert!(detection.transparent(), "{detection:?}");

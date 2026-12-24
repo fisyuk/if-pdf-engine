@@ -1,5 +1,5 @@
 //! The encoding of an XMP packet by the decompressed bytes, without parsing (T38): the recognition
-//! and the rule 6.6.2.1-5 'packet in UTF-8' (P2b-2; called from `xmp::read`).
+//! and the rule 6.6.2.1-5 'packet in UTF-8' (called from `xmp::read`).
 //!
 //! The XMP serialization is Unicode, the reader takes the U+FEFF mark into account (ISO 16684-1,
 //! 7.1). The mark `EF BB BF` — UTF-8; `00 00 FE FF`, `FF FE 00 00` — UTF-32; `FE FF`, `FF FE` —

@@ -247,7 +247,7 @@ impl Run<'_, '_> {
                 } else {
                     // gs reports nothing about the space and exits 0 under `-dPDFSTOPONERROR`. A
                     // `pdf.content` note: the space is outside 8.9.7, gs gives only the device's
-                    // plate warning (P3h H8).
+                    // plate warning.
                     //
                     self.content(
                         format!(

@@ -2,11 +2,11 @@
 //! T15).
 //!
 //! Preparation ([`prepare`]) — on `&Document`: detection on all pages; the raster of the pages to
-//! flatten (by Q or `force`; P1b, `raster`); decisions about annotations; a traversal of the
-//! objects reachable from the pages not to flatten, from the kept annotations and from `/AcroForm
-//! /DR`; warnings. Writing ([`Plan::commit`]) — in the caller's transaction (`edit_pages`; P3, R2):
-//! key edits in place, removal of annotations, then the raster of the flattened pages; on refusal
-//! the document stays as before.
+//! flatten (by Q or `force`); decisions about annotations; a traversal of the objects reachable
+//! from the pages not to flatten, from the kept annotations and from `/AcroForm /DR`; warnings.
+//! Writing ([`Plan::commit`]) — in the caller's transaction (`edit_pages`; P3, R2): key edits in
+//! place, removal of annotations, then the raster of the flattened pages; on refusal the document
+//! stays as before.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_content::edit::annots::{self as content_annots, Unlink};
@@ -33,7 +33,7 @@ pub(crate) struct Plan {
     /// numbers. The write is one rewrite of `/Annots` per page.
     dropped: BTreeMap<u32, BTreeSet<usize>>,
     /// Rasters of the flattened pages in page order and the names of page resources that the
-    /// appearances of kept annotations take (P1b, step 6).
+    /// appearances of kept annotations take.
     rasters: Vec<(Raster, BTreeSet<Vec<u8>>)>,
     /// Links of the annotations painted into the raster at `Render` (P4, D7): fields of widgets,
     /// `/Popup` of parents of popups.
@@ -134,7 +134,7 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
             object: None,
         });
     }
-    // The raster of the pages to flatten (P1b): everything before the write (T12).
+    // The raster of the pages to flatten: everything before the write (T12).
     let mut spent = 0u64;
     let mut flattened = BTreeSet::new();
     for (number, forced) in &flat {
@@ -275,7 +275,7 @@ fn page_roots(
                 .extend(annotation_warnings(doc, annotation, found)?);
         }
     }
-    // Neutralized hidden content (P1a). On a flattened page the hidden content went into the raster
+    // Neutralized hidden content. On a flattened page the hidden content went into the raster
     // (layers are covered by `flat_warnings`, R6); the appearances of kept drawn annotations remain
     // — with `Keep`; with `Render` the drawn ones are removed.
     let hidden: &[Reason] = match (flat, render) {
@@ -485,8 +485,8 @@ impl Plan {
         if let Some(unlink) = unlink {
             unlink.commit(edit)?;
         }
-        // The raster of flattened pages in page order (P1b, steps 5–6): the alternate's function,
-        // the image, the content, the page dictionary.
+        // The raster of flattened pages in page order: the alternate's function, the image, the
+        // content, the page dictionary.
         let mut images = Vec::with_capacity(rasters.len());
         for (mut raster, names) in rasters {
             images.push(put_raster(edit, &mut raster, &names)?);
@@ -563,8 +563,8 @@ fn category_dict(
 }
 
 /// The names that the appearance streams of kept annotations of a page to flatten, without their
-/// own `/Resources`, take from the page resources (P1b, step 6): the operand names of their
-/// operators (`ifpdf_content::edit::operators`); a stream that is not read — `flatten.not_ready`.
+/// own `/Resources`, take from the page resources: the operand names of their operators
+/// (`ifpdf_content::edit::operators`); a stream that is not read — `flatten.not_ready`.
 fn carried(
     doc: &Document,
     page: &Page<'_>,
@@ -761,9 +761,9 @@ fn dropped(annots: &[Annotation], detection: &Detection) -> BTreeMap<usize, Opti
 /// Why an annotation is removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cause {
-    /// P1a: not drawn with a transparent appearance (T10).
+    /// Not drawn with a transparent appearance (T10).
     Transparent,
-    /// P1a: the popup of a removed markup (the markup's number).
+    /// The popup of a removed markup (the markup's number).
     PopupOf(usize),
     /// `Render`: drawn, stamped into the raster (R1, R2).
     Rendered,

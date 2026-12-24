@@ -179,8 +179,8 @@ fn attached(n: u8, data: &[u8]) -> Vec<u8> {
 /// Violations of row 48 for a satisfying non-PDF/A attachment, by part.
 const ATTACHED: [&[&str]; 3] = [&["6.1.11-1", "6.1.11-2"], &["6.8-5"], &[]];
 
-/// T33 (P2b-1): a specification (5) with dictionary `spec` and `/EF << ef >>`, a stream (6)
-/// `text/plain`; a `FileAttachment` annotation (7) with `/FS 5 0 R` on the page, if `annotation`.
+/// A specification (5) with dictionary `spec` and `/EF << ef >>`, a stream (6) `text/plain`; a
+/// `FileAttachment` annotation (7) with `/FS 5 0 R` on the page, if `annotation`.
 fn spec_at(n: u8, catalog: &str, spec: &str, ef: &str, annotation: bool) -> Vec<u8> {
     let mut extra = vec![
         format!("<< {spec} /EF << {ef} >> >>").into_bytes(),
@@ -793,7 +793,7 @@ fn cases() -> Vec<Case> {
             },
             none,
         ),
-        // T33 (P2b-1): the place outranks the type; outside the places — by type.
+        // The place outranks the type; outside the places — by type.
         case(
             "spec_untyped_stream",
             |n| spec_at(n, "/X 5 0 R", SPEC, "/F 6 0 R", false),
@@ -1121,7 +1121,7 @@ const EXCEPTIONS: &[(&str, u8, &str, &str)] = &[
     ("attached_mime_on_spec", 3, "6.8-1", "Т33"),
     ("gotor_url_typed", 3, "6.8-3", "Т33"),
     ("gotor_url_typed", 3, "6.8-4", "Т33"),
-    // T33 (P2b-1): a specification without /Type with a stream in /EF outside the places and a
+    // A specification without /Type with a stream in /EF outside the places and a
     // specification with another /Type in the /FS of a FileAttachment annotation are attached
     // files; veraPDF does not see them — 'stricter, by the standard'.
     ("spec_untyped_stream", 1, "6.1.11-1", "Т33"),

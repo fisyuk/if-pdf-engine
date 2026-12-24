@@ -1798,7 +1798,7 @@ fn narrowings_refuse_only_under_stop() {
     ];
     let mut failed = Vec::new();
     for (name, pdf, kind) in cases {
-        // The `R7+` kind (P5-5: `brotli`, `unmodelled`): left out in every reading, the note
+        // The `R7+` kind (`brotli`, `unmodelled`): left out in every reading, the note
         // drawn; gs does not stop on it either (`gsrep`: exit 0 under `-dPDFSTOPONERROR`).
         let r7 = (name == "brotli").then_some("render.unmodelled");
         if let Some(code) = r7 {
@@ -1825,8 +1825,8 @@ fn narrowings_refuse_only_under_stop() {
             failed.push(e);
         }
         // The ruling on the step 4 stop (measure `gsrep`): an image decoded with a repair note is
-        // left out with its record (P5-5); the content after a bad inline image whose `EI` the
-        // syntax found stays drawn with a `pdf.by_standard` note naming 8.9.7.
+        // left out with its record; the content after a bad inline image whose `EI` the syntax
+        // found stays drawn with a `pdf.by_standard` note naming 8.9.7.
         let expected = match name {
             "flate_reserved_smask" => Some(("image_data", None)),
             "inline_after_png" => Some(("image_data", Some("(ISO 32000-2 8.9.7)"))),

@@ -201,7 +201,7 @@ pub fn keep_unconverted(switches: &[Switch]) -> bool {
 /// (`transform.*`), the text `<label>: <text> [places]` as [`super::transform_error`]
 /// gives it. Its warnings go to `steps`: one `transform.image_kept` line per distinct reason the
 /// step cannot convert (with `-difPDFKeepUnconverted`), the images as places, and the notes of
-/// the `/SMask` reading, a line the colour step printed not again (P6-7).
+/// the `/SMask` reading, a line the colour step printed not again.
 pub fn run(
     doc: &mut Document,
     switches: &[Switch],

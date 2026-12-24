@@ -78,7 +78,7 @@ pub const P2: [&str; 16] = [
     "hidden-clip7",
 ];
 
-/// P2, item 5: the 'source — gs output' proxy over all pages of a case, 72 and 300 ppi.
+/// The 'source — gs output' proxy over all pages of a case, 72 and 300 ppi.
 #[test]
 #[ignore]
 fn p2_source_against_gs() {
@@ -113,10 +113,10 @@ pub const P3: [&str; 7] = [
     "t3-space",
 ];
 
-/// P3, step 0.5: the 'source — gs output' proxy over the new cases, 72 and 300 ppi; plates of
-/// `ifpdf-render` of the source: the ink of the image of a non-mask `t3-d1image` outside `re f`
-/// (page x 26–42, y 108–124 pt) and the draws of `t3-d1out` beyond the `d1` box (x 54–90, y 60–140
-/// pt and y 104–140 pt): the sum of samples of all plates at 72 ppi.
+/// The 'source — gs output' proxy over the new cases, 72 and 300 ppi; plates of `ifpdf-render` of
+/// the source: the ink of the image of a non-mask `t3-d1image` outside `re f` (page x 26–42, y
+/// 108–124 pt) and the draws of `t3-d1out` beyond the `d1` box (x 54–90, y 60–140 pt and y 104–140
+/// pt): the sum of samples of all plates at 72 ppi.
 #[test]
 #[ignore]
 fn p3_source_against_gs() {

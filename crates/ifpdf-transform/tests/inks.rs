@@ -1338,8 +1338,8 @@ fn icc_p_alternate_under_default_cmyk() {
 
 #[test]
 fn inks_scope_filters_definitions() {
-    // Decision 6: a definition the scope rejects is left to colors (P1b): the spot stays,
-    // its alternate converted; an admitted one goes to process.
+    // Decision 6: a definition the scope rejects is left to colors: the spot stays, its
+    // alternate converted; an admitted one goes to process.
     let make = || {
         doc(
             &format!(

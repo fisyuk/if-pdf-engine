@@ -315,7 +315,7 @@ mod tests {
 
     /// A point contour is dropped from the segments (step 7 stand): a glyph of points only has no
     /// segments, and beside a real contour the points change no segments. The point of each such
-    /// contour goes to `points`, in order (P2, item 7).
+    /// contour goes to `points`, in order.
     #[test]
     fn point_contour_is_dropped() {
         let p = [64, 128];

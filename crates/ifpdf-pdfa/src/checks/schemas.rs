@@ -3,8 +3,8 @@
 //! `pdfaSchema:namespaceURI`. Calls `xmp::objects` on the packet already parsed for row 44.
 //!
 //!
-//! '`valueType` is defined' (6.6.2.3.3-8, -17; part 1 — 6.7.8-9, -18; P2b-2): the record is parsed
-//! by `value_type::parse` by the edition of the XMP text of the part and the own types of the same
+//! '`valueType` is defined' (6.6.2.3.3-8, -17; part 1 — 6.7.8-9, -18): the record is parsed by
+//! `value_type::parse` by the edition of the XMP text of the part and the own types of the same
 //! schema (T39). `pdfaSchema:valueType` and `pdfaType:field` are optional, the fields of the
 //! ValueType and Field instances are not empty — A029 (TN 0010; T39).
 use std::collections::BTreeMap;

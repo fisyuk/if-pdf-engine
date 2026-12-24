@@ -468,7 +468,7 @@ struct Stats {
 
 /// Constants of the composite spaces: the Separation or DeviceN alternate `space` is converted; the
 /// new function at the nodes (`p1b_<case>[_m<m>]_node`) — ±1 level of path C from the level nearest
-/// to the engine's direct conversion of the same colour (P1a: `alternate … sc`, the plates of the
+/// to the engine's direct conversion of the same colour (`alternate … sc`, the plates of the
 /// written numbers, as the render); at the cell midpoints (`_mid`) — ≤ 128 per plate from the
 /// direct conversion (the threshold of the series m), above it — only at the ceiling with
 /// `transform.sampled`; ΔE00 against lcms — in the summary (a support, not a gate). m — the one
@@ -535,7 +535,7 @@ fn tint_constants_at(
         })
         .collect();
     // The engine's direct conversion: the colour of the old function in the alternate — by the `sc`
-    // operator (P1a).
+    // operator.
     let lab_alternate = alternate.starts_with("[/Lab");
     let colors: Vec<Vec<f64>> = rows
         .iter()

@@ -111,7 +111,7 @@ struct Prepared {
     streams: edit::Prepared,
     /// `/ColorSpace` entries: `Some` — the new value, `None` — remove.
     resources: BTreeMap<ResEntry, Option<Object>>,
-    /// Direct `/Pattern` and `/Shading` entries of converted shadings (P3, step 2.1): new
+    /// Direct `/Pattern` and `/Shading` entries of converted shadings (step 2.1): new
     /// value.
     patterns: BTreeMap<ResEntry, Option<Object>>,
     shading_entries: BTreeMap<ResEntry, Option<Object>>,
@@ -126,7 +126,7 @@ struct Prepared {
     /// New alternate functions: the number (predicted by `next_id`), the dictionary and the
     /// compressed samples.
     functions: Vec<(ObjId, Dict, Bytes)>,
-    /// Image streams: new dictionary, new data (P2, decision 1).
+    /// Image streams: new dictionary, new data.
     images: Vec<crate::images::ImageEdit>,
     /// Remove `/OutputIntents` of the catalog and pages (numbers from 1).
     drop_intents: Option<Vec<usize>>,
@@ -143,7 +143,7 @@ struct Prepared {
     devicen: Option<DeviceN>,
     /// Spot colourants to process: objects and entries — after the colour entries.
     inks: Option<ifpdf_inks::Plan>,
-    /// Copies on write (P1d, decision 3): numbered after DeviceN, written before the rest.
+    /// Copies on write: numbered after DeviceN, written before the rest.
     copies: crate::copies::Copies,
     report: Report,
 }
@@ -690,8 +690,8 @@ fn prepare(
         },
     )?
     .value;
-    // The fixed point (P6-3): with the key the pass repeats with the kept units until it ends
-    // without a refusal the key lifts; the steps after it run once. Without the key: one pass.
+    // The fixed point: with the key the pass repeats with the kept units until it ends without
+    // a refusal the key lifts; the steps after it run once. Without the key: one pass.
     let mut unconverted = crate::pass::Unconverted {
         on: plan.keep_unconverted,
         ..crate::pass::Unconverted::default()
@@ -828,7 +828,7 @@ fn prepare(
         }
         black_spent = black.as_ref().map_or(0, |black| black.out.work);
     };
-    // P6-3: the inks, black and flattening steps do not know the kept set.
+    // The inks, black and flattening steps do not know the kept set.
     if !unconverted.units.is_empty()
         && (plan.inks.is_some() || plan.black.is_some() || plan.flatten.is_some())
     {
@@ -840,7 +840,7 @@ fn prepare(
             ),
         ));
     }
-    // P6-4: each lifted refusal is a warning with its own code.
+    // Each lifted refusal is a warning with its own code.
     for ((code, kind), (units, places)) in lifted {
         report.warnings.push(Warning {
             code: code.to_string(),
@@ -893,7 +893,7 @@ fn prepare(
         }
     }
     let mut rewrite = Rewrite::new();
-    // Content edits of copied streams go to the copies (P1d, decision 3).
+    // Content edits of copied streams go to the copies.
     let mut copies = std::mem::take(&mut prepared.copies);
     // Colour entries for the comparison with spot colourants. The entries of the objects
     // `write_groups` (`/Group /CS`, only where it is absent), `write_devicen` (the new DeviceN name
@@ -1018,7 +1018,7 @@ fn push_edit(
     }
 }
 
-/// Writes of copied objects go to the copies (P1d, decision 3).
+/// Writes of copied objects go to the copies.
 fn route_writes(prepared: &mut Prepared, copies: &crate::copies::Copies) {
     if copies.route.is_empty() {
         return;
@@ -1120,7 +1120,7 @@ fn decide(
     for (place, unit) in conflicts {
         out.refuse(code::CONTEXT, "different results across calls", place, unit);
     }
-    // Objects a mask shares with the region are copied (P1d, decision 3): streams, group holders, space objects, images, shadings, dictionaries.
+    // Objects a mask shares with the region are copied: streams, group holders, space objects, images, shadings, dictionaries.
     let mut seeds = crate::copies::Seeds {
         objects: BTreeSet::new(),
         dicts: BTreeSet::new(),
@@ -1218,10 +1218,10 @@ fn decide(
             ),
         }
     }
-    // Images (P2, decision 1): space objects of Indexed, Separation, DeviceN images go
-    // through the same rewrite, so the shared-object checks below cover them.
-    // Shadings (P3, decision 2): space objects through the rewrite before the image
-    // masks are numbered; new pieces numbered after them.
+    // Images: space objects of Indexed, Separation, DeviceN images go through the same
+    // rewrite, so the shared-object checks below cover them. Shadings: space objects
+    // through the rewrite before the image masks are numbered; new pieces numbered
+    // after them.
     let mut shadings = crate::shadings::decide(
         doc,
         colors,
@@ -1454,9 +1454,9 @@ fn decide(
     Ok(())
 }
 
-/// Inline images (P2, step 1.2): one written result per span across calls, else
-/// `transform.context`; a new text becomes a place edit of the whole span (a stream a mask shares
-/// is copied, P1d decision 3).
+/// Inline images (step 1.2): one written result per span across calls, else `transform.context`;
+/// a new text becomes a place edit of the whole span (a stream a mask shares is copied).
+///
 fn inline_places(out: &mut Collected, inline: Vec<(Span, Option<Vec<u8>>, String)>) {
     type Calls = (BTreeSet<Option<Vec<u8>>>, BTreeSet<String>);
     let mut spans: BTreeMap<Span, Calls> = BTreeMap::new();
@@ -1521,7 +1521,7 @@ const SENIORITY: [&str; 9] = [
     code::GROUP_SPACE,
 ];
 
-/// Refusals the key lifted (P6-4): (code, kind) → the units left as written and the places.
+/// Refusals the key lifted: (code, kind) → the units left as written and the places.
 type Lifted = BTreeMap<(&'static str, String), (BTreeSet<Unit>, BTreeSet<String>)>;
 
 /// Units in a message: `obj N G`, `page N`, joined by `, `.
@@ -1530,7 +1530,7 @@ fn units_text(units: &BTreeSet<Unit>) -> String {
     texts.join(", ")
 }
 
-/// One repeat under the key (P6-3): a class N refusal, or one whose units are all kept already,
+/// One repeat under the key: a class N refusal, or one whose units are all kept already,
 /// refuses the run by seniority as without the key; every other refusal is lifted, its units
 /// join the kept set, as do the streams that looked up a kept entry. `Ok(true)`: the set grew,
 /// the pass runs again.

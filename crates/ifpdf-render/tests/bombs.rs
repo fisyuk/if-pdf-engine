@@ -1285,10 +1285,10 @@ fn type3_chain_and_huge_d1() {
 }
 
 /// A CFF with a `CharStrings` INDEX of 65 535 elements and the last offset beyond the end —
-/// `Broken` before FreeType: under the stop variant of the gs reading the page 'we cannot' 'Ilya:
-/// broken font program', FreeType was not called (the RSS peak — outside, < 64 MB). Without it the
-/// font is read as not embedded, as gs does: the page is drawn with the D1 note in `repairs`,
-/// within the same peak bound.
+/// `Broken` before FreeType: under the stop variant of the gs reading the page 'we cannot' 'the
+/// maintainer: broken font program', FreeType was not called (the RSS peak — outside, < 64 MB).
+/// Without it the font is read as not embedded, as gs does: the page is drawn with the D1 note in
+/// `repairs`, within the same peak bound.
 #[test]
 #[ignore]
 fn cff_index_beyond_end_is_broken() {

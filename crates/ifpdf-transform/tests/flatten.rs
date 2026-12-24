@@ -114,7 +114,7 @@ fn page_doc(page: &str, resources: &str, content: &str, rest: Vec<Vec<u8>>) -> V
     objects
 }
 
-/// A spot colourant `/SA` under transparency (a DeviceN raster, P1b).
+/// A spot colourant `/SA` under transparency (a DeviceN raster).
 fn spot_doc() -> Vec<Vec<u8>> {
     page_doc(
         "",
@@ -143,7 +143,7 @@ fn markup_doc() -> Vec<Vec<u8>> {
     )
 }
 
-/// Neutralization only (P1a): `/G` in the resources does not paint.
+/// Neutralization only: `/G` in the resources does not paint.
 fn neutral_doc() -> Vec<Vec<u8>> {
     page_doc("", "", OPAQUE, Vec::new())
 }

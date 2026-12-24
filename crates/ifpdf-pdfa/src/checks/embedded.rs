@@ -2,9 +2,9 @@
 //!
 //!
 //! A file specification is a reachable dictionary with `/EF` (ISO 19005-3, 6.8; Annex E, E.2, Note
-//! 2), recognized by place, and outside the places — by type (T33, P2b-1); an embedded file is each
-//! stream of the `/EF` dictionary, once per object. The dictionaries, the `/AF` arrays and the
-//! places are gathered by the traversal of the reachable (`objects::reachable`).
+//! 2), recognized by place, and outside the places — by type; an embedded file is each stream of
+//! the `/EF` dictionary, once per object. The dictionaries, the `/AF` arrays and the places are
+//! gathered by the traversal of the reachable (`objects::reachable`).
 //!
 //! Nested PDF (part 2, 6.8-5): the stream is opened in memory and its claim is read: it does not
 //! open or claims neither part 1 nor part 2 — a violation; with a claim of part 1 or 2 it is

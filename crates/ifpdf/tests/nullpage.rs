@@ -1,7 +1,7 @@
 //! K10 — `nullpage` against gs on the step 0 synthetics (codes and the presence of an error) and
 //! the duplicate of the error in stdout. gs — by the `gsref` path and manifest, only on macOS;
-//! without gs — the check against the recorded expectation (P1 step 0, Table A; part P1, Tables
-//! E and G).
+//! without gs — the check against the recorded expectation (Table A; part P1, Tables E and G).
+//!
 
 mod common;
 

@@ -492,8 +492,8 @@ fn refusals() {
         code::CONTEXT,
         "image in different contexts",
     );
-    // An image the page and a soft mask both paint (P1d, decision 3): copy 7 converted for
-    // the page, the image 5 and the mask form 6 untouched.
+    // An image the page and a soft mask both paint: copy 7 converted for the page, the
+    // image 5 and the mask form 6 untouched.
     let make_shared = || {
         doc(
             "/XObject << /Im0 5 0 R >> /ExtGState << /G0 << /SMask << /S /Luminosity /G 6 0 R \

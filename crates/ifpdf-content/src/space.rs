@@ -512,9 +512,9 @@ fn parse_in(
             Some(base) => {
                 match parse_in(reads, base, depth + 1, at.member(depth, false), reading)? {
                     Ok(base) => {
-                        // P3h H4: the `scn` operands of an uncoloured pattern "shall include a
-                        // colour value in the underlying colour space" (8.7.3.3), which a Pattern
-                        // space has not: nothing is painted (gs and the engine alike).
+                        // The `scn` operands of an uncoloured pattern "shall include a colour
+                        // value in the underlying colour space" (8.7.3.3), which a Pattern space
+                        // has not: nothing is painted (gs and the engine alike).
                         if matches!(base, ColorSpace::Pattern { .. }) {
                             read_as(
                                 reading,
@@ -1234,9 +1234,9 @@ fn alternate_and_tint(
     } = &alternate
     {
         // An inner `/All` or `/None` is read as any inner Separation, over a device or a CIE-based
-        // space alike (the inner space parsed, its own alternate is one of these). P3h H2 (measure
-        // `p3h_review` `allbad_pre`, `nonebad_pre` and the other Cal faults): over a broken CalRGB
-        // or CalGray gs skips the operator: the space refuses, not kept.
+        // space alike (the inner space parsed, its own alternate is one of these). Over a broken
+        // CalRGB or CalGray gs skips the operator: the space refuses, not kept.
+        //
         //
         if inner && tint.is_some() {
             if matches!(name.as_bytes(), b"All" | b"None")
@@ -1487,9 +1487,9 @@ fn attributes(
                 Ok(None) => {}
                 Err(refusal) => return Ok(Err(refusal)),
             }
-            // P3h H2 (measure `p3h_review` `nchproc_cal`, `nchproc_bad`): a `/Process
-            // /ColorSpace` that is, or is an `/All` over, a broken CalRGB or CalGray: gs skips the
-            // operator; the space refuses, not kept.
+            // A `/Process /ColorSpace` that is, or is an `/All` over, a broken CalRGB or CalGray:
+            // gs skips the operator; the space refuses, not kept.
+            //
             if let Some(text) = process_cal_fault(reads, &space)? {
                 return Ok(Err(text));
             }
@@ -1575,8 +1575,8 @@ fn process_space_note(
                 | b"ICCBased"
         )
     });
-    // P3h H6: an ICCBased `/Process /ColorSpace` with a Lab profile whose `/Range` differs from
-    // the profile's Lab range: the R2 note (Table 65).
+    // An ICCBased `/Process /ColorSpace` with a Lab profile whose `/Range` differs from the
+    // profile's Lab range: the R2 note (Table 65).
     if family
         .as_ref()
         .is_some_and(|family| family.as_bytes() == b"ICCBased")

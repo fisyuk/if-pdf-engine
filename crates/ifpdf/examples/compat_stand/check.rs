@@ -719,8 +719,8 @@ pub const DETAIL_MAX: usize = 200;
 
 /// `detail` of an `error` line: the text after the code without the place `<in>: str. N: ` (the
 /// Russian 'str.', letter by letter) or `<in>: `, no longer than [`DETAIL_MAX`] bytes, cut at a
-/// character boundary. The place `<in>: page N: ` too: both forms are in our `REC` 2 records
-/// (`pdf.unsupported`, measurement P6b).
+/// character boundary. The place `<in>: page N: ` too: both forms are in our `REC` 2 records.
+///
 pub fn detail(error: &str) -> String {
     let rest = error.strip_prefix("Error: ").unwrap_or(error);
     let mut rest = rest.split_once(": ").map_or("", |(_, r)| r);

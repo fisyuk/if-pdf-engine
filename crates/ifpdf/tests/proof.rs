@@ -1,6 +1,6 @@
-//! P5a: the `-difPDFProof` colour proof on `png16m`, `pngalpha`, `png16malpha` (K5, antialiasing,
-//! R5 classes and their action). The output is checked against the `ifpdf_preview` API in the
-//! same run; K8 with the `gsref` side — `tests/proof_k8.rs`.
+//! The `-difPDFProof` colour proof on `png16m`, `pngalpha`, `png16malpha` (K5, antialiasing, R5
+//! classes and their action). The output is checked against the `ifpdf_preview` API in the same
+//! run; K8 with the `gsref` side — `tests/proof_k8.rs`.
 mod common;
 
 use std::path::Path;
@@ -356,7 +356,7 @@ fn rgb_classes_by_row() {
         ("-dBlackPtComp=1", "one.pdf", 0, 0),
         ("-dBlackPtComp=0", "one.pdf", 1, 0),
         ("-dMaxSpots=1", "spots.pdf", 0, 1),
-        // Without an output intent — no action (P5b, item 6: on the proof — as on CMYK).
+        // Without an output intent — no action (on the proof — as on CMYK).
         ("-dUsePDFX3Profile", "one.pdf", 0, 0),
         ("-dMaxSpots=10", "spots.pdf", 0, 0),
     ];

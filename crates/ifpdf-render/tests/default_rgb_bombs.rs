@@ -361,10 +361,10 @@ fn form_chain(depth: usize, own: bool) -> Vec<u8> {
 
 /// A6, row 4: a form that recursively calls itself, with its own `/DefaultRGB` at each level — the
 /// old rule, as for a form without `/DefaultRGB`: the self-call is caught not by the nesting limit
-/// but by cycle recognition — without 'draft' a census refusal ('Ilya: gs_repair' — gs repairs the
-/// recursion), in 'draft' the cycle is skipped, `Ok`. The nesting limit — a chain of 1,025
-/// different forms with its own `/DefaultRGB` (ICCBased) each: `Limit` at the default `depth`
-/// limit, and with a limit twice as high — `Ok`, as for a chain without `/DefaultRGB`.
+/// but by cycle recognition — without 'draft' a census refusal, in 'draft' the cycle is skipped,
+/// `Ok`. The nesting limit — a chain of 1,025 different forms with its own `/DefaultRGB`
+/// (ICCBased) each: `Limit` at the default `depth` limit, and with a limit twice as high — `Ok`,
+/// as for a chain without `/DefaultRGB`.
 #[test]
 #[ignore]
 fn recursive_form_with_own_default() {

@@ -295,8 +295,8 @@ fn annotation_in_hidden_layer_stays() {
     assert!(report.neutralized.is_empty());
     assert_eq!(codes(&report, error::LAYERS), 0);
     assert_eq!(annots(&output, 1), refs(&[6]));
-    // The appearance is transparent: it stayed, the appearance is neutralized, `flatten.layers`
-    // (P1a).
+    // The appearance is transparent: it stayed, the appearance is neutralized,
+    // `flatten.layers`.
     let objects = doc(
         catalog,
         "",
@@ -813,7 +813,7 @@ fn layers_on_flattened_page_are_reported() {
 #[test]
 fn hidden_transparency_in_kept_view_is_reported() {
     // `Keep`, a flattened page: in the appearance of a kept drawn `/F 4` a transparent piece is
-    // hidden by a layer — the appearance is neutralized, one `flatten.layers` (P1a). `Render`: the
+    // hidden by a layer — the appearance is neutralized, one `flatten.layers`. `Render`: the
     // annotation is removed, no neutralization, one `flatten.layers` (R6).
     //
     let hidden_view = stream_object(

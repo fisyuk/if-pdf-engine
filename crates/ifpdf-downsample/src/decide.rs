@@ -656,7 +656,7 @@ fn compress(
     }
 }
 
-/// The new dictionary (P2, step 4): dimensions, output bit depth, filter; `/DL` removed; JPX — T9.
+/// The new dictionary: dimensions, output bit depth, filter; `/DL` removed; JPX — T9.
 fn new_dict(dict: &Dict, f: &Facts, shape: &Shape, enc: &Encoded, report: &mut Report) -> Dict {
     let mut d = dict.clone();
     d.insert(Name::new("Width"), Object::Int(i64::from(shape.width)));

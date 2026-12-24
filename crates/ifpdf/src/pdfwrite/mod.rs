@@ -181,8 +181,8 @@ fn emit(
             put(&template.name(1), &bytes, written)?;
         }
         Output::File(template) => {
-            // `%d`: a file per page, numbers run through the inputs (measurement P2, step 0). The
-            // guard checks each input once.
+            // `%d`: a file per page, numbers run through the inputs. The guard checks each input
+            // once.
             let mut starts = Starts::default();
             let mut n = 0u32;
             for piece in pieces {
@@ -257,7 +257,7 @@ fn document(
     // Embedding lines: the same one — once per run (`%d`).
     once(report, lines);
     warn(report, label, &saved.warnings);
-    // `conform.dropped` lines last, also once per run (P2v, item 6).
+    // `conform.dropped` lines last, also once per run.
     once(report, dropped);
     Ok(saved.bytes.to_vec())
 }
@@ -767,8 +767,8 @@ fn base(doc: &mut Document, piece: &Piece<'_>) -> Result<(), CliError> {
             };
             match chosen {
                 // A box exists: MediaBox is the box clamped to MediaBox, as the render and gs
-                // (`ifpdf-render/src/geometry.rs`; measurement P2, step 0, P2-D); other boxes are
-                // removed.
+                // (`ifpdf-render/src/geometry.rs`); other boxes are removed.
+                //
                 Some((name, corners)) => {
                     let rect = clip(corners, media);
                     if rect.left == rect.right || rect.bottom == rect.top {

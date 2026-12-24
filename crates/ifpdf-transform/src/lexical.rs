@@ -79,7 +79,7 @@ pub(crate) fn walk(
     if out.work > limits.work {
         return;
     }
-    // A kept stream (P6-2) is left as written, as a stream of a mask.
+    // A kept stream is left as written, as a stream of a mask.
     if out.unconverted.stream(id) {
         out.mask_streams.insert(id);
         return;

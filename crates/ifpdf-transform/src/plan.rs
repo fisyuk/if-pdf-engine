@@ -9,7 +9,7 @@ pub use ifpdf_color::Intent;
 #[non_exhaustive]
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
-    /// Conversion of colour to the CMYK of the output condition (P1a).
+    /// Conversion of colour to the CMYK of the output condition.
     pub colors: Option<ColorTarget>,
     /// Black text and vector: a `run` step before the conversion (T12).
     pub black: Option<crate::black::BlackPaint>,
@@ -46,7 +46,7 @@ pub struct Plan {
     /// Objects colour conversion cannot convert are left as written, each named in a
     /// `Report` warning with its refusal's code, `<kind>; left as written: <units>`. Off (the
     /// default): such an object fails the run, as before. The unit kept is what keeps the
-    /// object's meaning (P6-2): a place in a content stream keeps the stream (a page: all its
+    /// object's meaning: a place in a content stream keeps the stream (a page: all its
     /// `/Contents` parts), an image, shading, function or table keeps that object, a resource
     /// entry every stream that looks it up; all a unit reaches keeps its bytes. Refusals that
     /// name no object (the plan, profiles, limits, encoders) stay refusals, and a unit kept
@@ -145,7 +145,7 @@ impl Sources {
     }
 }
 
-/// `/CS` of groups with a space ≠ the target (T6, P1v).
+/// `/CS` of groups with a space ≠ the target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blend {
     Keep,

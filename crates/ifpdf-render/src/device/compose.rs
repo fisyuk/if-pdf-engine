@@ -3698,7 +3698,7 @@ impl Compose {
     /// ([`Compose::set_glyph_bitmap`]); on an RGB or gray device a glyph is always a bitmap (gs on
     /// `png16m` and `pnggray`). The flag [`Compose::plain`] (the stroke fill variant) is not
     /// changed by this: a stroke with `/CA` on a page with transparency and on `png16m` —
-    /// 'transparent painting' (measurement P2a).
+    /// 'transparent painting'.
     ///
     pub(crate) fn glyph_outline(&self) -> bool {
         self.device.is_none() && !self.glyph_bitmap

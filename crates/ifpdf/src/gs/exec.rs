@@ -445,13 +445,13 @@ fn past_count(
 /// on any device, as in gs (255 for `-sOutputICCProfile`, 1 for `-sDefault*Profile`; for us — 1).
 ///
 ///
-/// On CMYK, RGB and gray devices (P5b, item 6) the profile space (header bytes 16–19,
-/// `cond::icc_space`) must match the key: `DefaultGray` — `GRAY`, `DefaultRGB` — `RGB `,
-/// `DefaultCMYK` and `OutputICC` — `CMYK`; otherwise `profile.space`, code 1 before the render,
-/// a deliberate difference: the render will not take such a profile. Gs 10.08.0 gives an
-/// `OutputICC` profile of another colour space code 255 on `png16m`, `pnggray`, `tiff32nc` and
-/// code 0 on `tiffsep`; the `Default*` keys: `TO MEASURE`. On RGB and gray devices without the
-/// print proof `OutputICC` is the device profile: `RGB ` and `GRAY`.
+/// On CMYK, RGB and gray devices the profile space (header bytes 16–19, `cond::icc_space`) must
+/// match the key: `DefaultGray` — `GRAY`, `DefaultRGB` — `RGB `, `DefaultCMYK` and `OutputICC` —
+/// `CMYK`; otherwise `profile.space`, code 1 before the render, a deliberate difference: the
+/// render will not take such a profile. Gs 10.08.0 gives an `OutputICC` profile of another
+/// colour space code 255 on `png16m`, `pnggray`, `tiff32nc` and code 0 on `tiffsep`; the
+/// `Default*` keys: `TO MEASURE`. On RGB and gray devices without the print proof `OutputICC` is
+/// the device profile: `RGB ` and `GRAY`.
 ///
 ///
 ///

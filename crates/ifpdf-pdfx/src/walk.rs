@@ -1885,7 +1885,7 @@ fn finish(
     }
     let (mut candidates, not_name) = (resolve.candidates, resolve.not_name);
     candidates.extend(std::mem::take(&mut pass.candidates));
-    // P3b: holders by place.
+    // Holders by place.
     let mut gs = Gs::new(&pass, all);
     for spot in &pass.spots {
         // An indirect value of `/Sort` is not an action.

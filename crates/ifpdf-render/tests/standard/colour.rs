@@ -523,8 +523,8 @@ fn place(place: &str, m: M) -> Page {
                 sp.cs,
                 sp.const_fn()
             );
-            // P3h H1: a visible colour before `cs`, no `scn` (Table 73: `cs` sets every tint to
-            // 1.0): a skipped `cs` keeps the 0.6 grey (gs, measure `p3h_skipcs`).
+            // A visible colour before `cs`, no `scn` (Table 73: `cs` sets every tint to 1.0): a
+            // skipped `cs` keeps the 0.6 grey (gs, measure `p3h_skipcs`).
             content = format!("0.6 g /M cs {SQUARE} f");
         }
         "devnalt" => {
@@ -539,7 +539,7 @@ fn place(place: &str, m: M) -> Page {
                 "/ColorSpace << /M [/DeviceN [/SpotA /SpotB] {} {f}] >>",
                 sp.cs
             );
-            // P3h H1: as `sepalt`.
+            // As `sepalt`.
             content = format!("0.6 g /M cs {SQUARE} f");
         }
         "nchproc" => {
@@ -917,7 +917,7 @@ fn inline() -> Vec<Page> {
             String::new(),
             Objs::default(),
         ),
-        // P3h H7: the twin of `cie`, the same CalRGB named in the resources (8.9.7).
+        // The twin of `cie`, the same CalRGB named in the resources (8.9.7).
         (
             "named_cie",
             "/M".into(),
@@ -1220,8 +1220,8 @@ fn review_rows() -> Vec<Page> {
             "",
         ));
     }
-    // P3h H10: the twin of `col.fill.icc_n`, the same Gray profile under `/N 1` with the top
-    // operand (measure `p3h_iccn`).
+    // The twin of `col.fill.icc_n`, the same Gray profile under `/N 1` with the top operand
+    // (measure `p3h_iccn`).
     let mut o = Objs::default();
     let icc = format!("[/ICCBased {}]", o.add(stream("/N 1", GREY)));
     out.push(fill("col.twin.icc_n1", icc, "0.8", o));

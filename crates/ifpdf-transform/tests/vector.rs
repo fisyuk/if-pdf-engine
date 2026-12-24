@@ -248,8 +248,8 @@ fn unselected_appearance_state_converted() {
 }
 
 /// T6: the content of a soft mask is not converted; a stream shared with the mask is copied for
-/// the page (P1d, decision 3); a `/CS0` of the page's own resources that a mask without
-/// `/Resources` inherits is a shared region root: `transform.context`.
+/// the page; a `/CS0` of the page's own resources that a mask without `/Resources` inherits is
+/// a shared region root: `transform.context`.
 #[test]
 fn soft_mask_content_untouched() {
     let mask = stream(
@@ -302,7 +302,7 @@ fn soft_mask_content_untouched() {
 }
 
 /// T5: `OP`/`op` + `OPM 1` and a zero tint after conversion: `Visible` — a DeviceN of the process
-/// colourants at the setting place (P1v, item 4), `Gs` — DeviceCMYK and `transform.opm_zero`.
+/// colourants at the setting place, `Gs` — DeviceCMYK and `transform.opm_zero`.
 #[test]
 fn overprint_mode_zero_tone() {
     let make = || {

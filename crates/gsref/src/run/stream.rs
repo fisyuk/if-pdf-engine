@@ -829,7 +829,7 @@ pub(super) fn job(
     result.times.gs_rss = peak;
     result.frame = Some(note);
     let compared = streamed.results;
-    // Windows from the final comparator (P4b D7).
+    // Windows from the final comparator.
     result.windows = streamed.windows;
     result.gs_mode = match gs_mode(
         &at,

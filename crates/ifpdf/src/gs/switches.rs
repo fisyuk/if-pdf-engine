@@ -619,11 +619,11 @@ const BOXES: &[&str] = &["UseCropBox", "UseTrimBox", "UseBleedBox", "UseArtBox"]
 const ALPHA: &[&str] = &["TextAlphaBits", "GraphicsAlphaBits"];
 const FILTERS: &[&str] = &["FILTERIMAGE", "FILTERTEXT", "FILTERVECTOR"];
 
-/// Input keys: allowed anywhere and act on the inputs after them (R2; measurement P1,
-/// step 0, Table B). `PreserveAnnots` is an input key of `pdfwrite`; `ShowAcroForm` is there for
-/// the position: the gs output does not depend on it (same place, §1 item 6), and after an input
-/// it is not `switch.ignored`. The list is shared with the raster: there `-dShowAcroForm=false`
-/// after an input is a refusal of its own row.
+/// Input keys: allowed anywhere and act on the inputs after them (R2; Table B). `PreserveAnnots`
+/// is an input key of `pdfwrite`; `ShowAcroForm` is there for the position: the gs output does not
+/// depend on it (same place, §1 item 6), and after an input it is not `switch.ignored`. The list
+/// is shared with the raster: there `-dShowAcroForm=false` after an input is a refusal of its own
+/// row.
 ///
 ///
 pub const INPUT_KEYS: [&str; 13] = [

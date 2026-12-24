@@ -429,10 +429,10 @@ pub fn verapdf_agrees(tag: &str, base: &Base, cases: &[VeraCase]) {
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
-/// A 1×1 CMYK image (P3a, P3b).
+/// A 1×1 CMYK image.
 pub const IMAGE: &str =
     "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceCMYK /BitsPerComponent 8";
-/// A type 1 halftone (P3b).
+/// A type 1 halftone.
 pub const TONE: &str = "/HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction /Round";
 
 /// The P3b base: in the page resources ExtGState 10 and image 12, content 11.

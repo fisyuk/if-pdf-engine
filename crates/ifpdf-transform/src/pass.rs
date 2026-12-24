@@ -52,7 +52,7 @@ pub(crate) enum EntryDict {
 /// Entry of a direct `/Pattern` or `/Shading` value: its dictionary and name.
 pub(crate) type ShadingEntry = (EntryDict, Name);
 
-/// Where a shading edit goes (P3, step 2.1).
+/// Where a shading edit goes (step 2.1).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ShadingAt {
     /// The shading object of this number.
@@ -144,7 +144,7 @@ const CLASS_N: [&str; 7] = [
     crate::code::BLACK_THRESHOLD,
 ];
 
-/// The units one repeat of the colour pass leaves as written (P6-2, P6-3); empty without
+/// The units one repeat of the colour pass leaves as written; empty without
 /// `Plan::keep_unconverted`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Unconverted {
@@ -241,8 +241,8 @@ pub(crate) enum Kind {
     Translate,
     /// ICCBased = P (T3): `/DeviceCMYK` with the same numbers.
     Identity,
-    /// A P1b kind: the space object is edited (Indexed, `[/Pattern base]` with a convertible
-    /// base), the tone and index operators are not.
+    /// The space object is edited (Indexed, `[/Pattern base]` with a convertible base), the
+    /// tone and index operators are not.
     Object,
     /// A kind of the next part — `transform.not_ready`.
     Later(&'static str),
@@ -284,7 +284,7 @@ enum Frame {
     Mask,
     /// A `d1` glyph or a `PaintType 2` cell: the caller sets the colour.
     Uncolored,
-    /// A unit left as written (P6-2): the mask's region bookkeeping, none of its rules.
+    /// A unit left as written: the mask's region bookkeeping, none of its rules.
     Unconverted,
 }
 
@@ -372,16 +372,16 @@ impl<T> Uses<T> {
     }
 }
 
-/// Image XObject painted in a translatable space (P2, decision 1): its contexts (intent,
-/// kind, the image with its space after `/Default*`; T7, T9) and places.
+/// Image XObject painted in a translatable space: its contexts (intent, kind, the image
+/// with its space after `/Default*`; T7, T9) and places.
 pub(crate) struct ImageUse {
     pub contexts: Vec<(Intent, Kind, ifpdf_content::Image)>,
     pub places: BTreeSet<String>,
 }
 
-/// Shading in a translatable space (P3, decision 2), painted by `sh` or as a type 2
-/// pattern: its contexts (intent, kind, space; T7, T9), places and type. `entry`: the
-/// value of a [`ShadingAt::Entry`].
+/// Shading in a translatable space, painted by `sh` or as a type 2 pattern: its
+/// contexts (intent, kind, space; T7, T9), places and type. `entry`: the value of a
+/// [`ShadingAt::Entry`].
 pub(crate) struct ShadingUse {
     pub contexts: Vec<(Intent, Kind, Arc<ColorSpace>)>,
     pub places: BTreeSet<String>,
@@ -389,8 +389,8 @@ pub(crate) struct ShadingUse {
     pub shading_type: i64,
 }
 
-/// Call of an inline image `BI … EI` in a translatable space or a space object (P2,
-/// decision 1, step 1.2): its span, context and place.
+/// Call of an inline image `BI … EI` in a translatable space or a space object
+/// (step 1.2): its span, context and place.
 pub(crate) struct InlineUse {
     pub span: Span,
     pub image: ifpdf_content::Image,
@@ -499,26 +499,26 @@ pub(crate) struct Collected {
     pub mask_dicts: BTreeSet<ResDict>,
     /// Streams executed in a mask.
     pub mask_streams: BTreeSet<ObjId>,
-    /// Image XObjects in translatable spaces by number (P2, step 1.1).
+    /// Image XObjects in translatable spaces by number (step 1.1).
     pub images: BTreeMap<ObjId, ImageUse>,
     /// Image XObjects painted in a soft mask.
     pub mask_images: BTreeSet<ObjId>,
-    /// Shadings in translatable spaces by the place edited (P3, step 2).
+    /// Shadings in translatable spaces by the place edited.
     pub shadings: BTreeMap<ShadingAt, ShadingUse>,
     /// Shadings (or patterns holding them directly) painted in a soft mask.
     pub mask_shadings: BTreeSet<ShadingAt>,
-    /// Inline images whose `BI … EI` span is rewritten (P2, step 1.2), one entry per call.
+    /// Inline images whose `BI … EI` span is rewritten (step 1.2), one entry per call.
     pub inline_images: Vec<InlineUse>,
     /// Soft masks with `/Matte` (T12) → parent images and whether each is converted.
     pub matte: BTreeMap<ObjId, BTreeSet<(ObjId, bool)>>,
     /// Refusals: code → kind → places.
     pub refusals: BTreeMap<&'static str, BTreeMap<String, BTreeSet<String>>>,
-    /// The units of the refusals (P6-2): code → kind → units; [`Unit::None`] is class N.
+    /// The units of the refusals: code → kind → units; [`Unit::None`] is class N.
     pub units: BTreeMap<&'static str, BTreeMap<String, BTreeSet<Unit>>>,
-    /// The units left as written in this repeat (P6-3).
+    /// The units left as written in this repeat.
     pub unconverted: Unconverted,
     /// Streams outside the kept frame that look up a kept `/ColorSpace` entry: kept in the next
-    /// repeat (P6-2: an entry keeps every stream that looks it up).
+    /// repeat (an entry keeps every stream that looks it up).
     pub pulled: BTreeSet<Unit>,
     pub opm_zero: usize,
     /// Forms entered in the pass, by pages.
@@ -552,9 +552,9 @@ pub(crate) struct Collected {
     pub dn_paths: BTreeMap<(Pos, bool), DnPath>,
     /// `/ColorSpace` names that the interpreter looked up (a DeviceN name does not occupy them).
     pub cs_names: BTreeSet<Vec<u8>>,
-    /// Copy on write (P1d, decision 3): streams with operators outside masks, and objects
-    /// found by name there (resource dictionaries of
-    /// the lookup, values other than XObjects, the references of colour space arrays).
+    /// Copy on write: streams with operators outside masks, and objects found by name
+    /// there (resource dictionaries of the lookup, values other than XObjects, the
+    /// references of colour space arrays).
     pub region_streams: BTreeSet<ObjId>,
     pub region_objs: BTreeSet<ObjId>,
     pub work: u64,
@@ -1721,9 +1721,9 @@ pub(crate) struct Pass<'c, 'd> {
     pub depth_limit: usize,
     /// Regions on the stack: whether it is a form (form nesting — their number).
     forms: Vec<bool>,
-    /// The unit of the current operator's stream (P6-2).
+    /// The unit of the current operator's stream.
     here: Unit,
-    /// The page is left as written (P6-2): its content runs in [`Frame::Unconverted`].
+    /// The page is left as written: its content runs in [`Frame::Unconverted`].
     page_kept: bool,
 }
 
@@ -1764,7 +1764,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
     }
 
-    /// A new page; `kept`: the page is left as written (P6-2).
+    /// A new page; `kept`: the page is left as written.
     pub(crate) fn start(&mut self, page: usize, kept: bool) {
         self.settle();
         self.page = page;
@@ -1846,8 +1846,8 @@ impl<'c, 'd> Pass<'c, 'd> {
         at.map_or_else(|| self.here.clone(), |span| Unit::at(span, self.page))
     }
 
-    /// A kept image (P6-2) reads its Device space through the caller's `/Default*` entry of its
-    /// family (8.6.5.6): the entry is kept as a mask keeps it (`incomplete`), not removed.
+    /// A kept image reads its Device space through the caller's `/Default*` entry of its family
+    /// (8.6.5.6): the entry is kept as a mask keeps it (`incomplete`), not removed.
     fn kept_defaults(&mut self, image: &Value) {
         let slot = match image
             .dict()
@@ -1879,7 +1879,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
     }
 
-    /// A kept image (P6-2) refuses nothing in the pass: the masks' bookkeeping keeps its bytes.
+    /// A kept image refuses nothing in the pass: the masks' bookkeeping keeps its bytes.
     fn kept_image(&mut self, id: Option<ObjId>) -> bool {
         match id {
             Some(id) if self.out.unconverted.object(id) => {
@@ -2152,10 +2152,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         found
     }
 
-    /// Shading in a translatable space (P3, decision 2), painted by `sh` or as a type 2
-    /// pattern: its context goes into [`Collected::shadings`], the space object of a
-    /// Separation, DeviceN or Indexed shading into the sets of composite spaces. A direct value found in no
-    /// resource entry (`targets` empty): `transform.not_ready`.
+    /// Shading in a translatable space, painted by `sh` or as a type 2 pattern: its context goes into
+    /// [`Collected::shadings`], the space object of a Separation, DeviceN or Indexed shading into the
+    /// sets of composite spaces. A direct value found in no resource entry (`targets` empty):
+    /// `transform.not_ready`.
     fn note_shading(
         &mut self,
         targets: Vec<(ShadingAt, Option<Value>)>,
@@ -2289,8 +2289,8 @@ impl<'c, 'd> Pass<'c, 'd> {
         self.note_image(&image, &space, state, at);
     }
 
-    /// Inline image (step 1.2): a resource-name `/CS` follows the resource (P1b): its entry joins
-    /// the resource or space-object sets as a `cs` operand would. Every call goes into
+    /// Inline image (step 1.2): a resource-name `/CS` follows the resource: its entry joins the
+    /// resource or space-object sets as a `cs` operand would. Every call goes into
     /// [`Collected::inline_images`], so calls with different results meet at the span. A colour key
     /// on converted data: `transform.color_key`.
     fn note_inline(
@@ -2379,7 +2379,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     /// The image and shadings of a paint in a mask or a kept frame keep their bytes: the region
-    /// gets copies (P1d decision 3; P6-2).
+    /// gets copies.
     fn masked_objects(&mut self, paint: &Paint<'_>) {
         if let PaintKind::Image(image) = &paint.kind
             && let Src::Value(value) = &image.dict
@@ -3435,7 +3435,7 @@ impl Sink for Pass<'_, '_> {
         let parent = self.frame();
         let takes = matches!(scope, Scope::Form { .. } | Scope::Glyph { .. });
         self.callers.push((self.here.clone(), takes));
-        // A kept page, form or pattern cell runs in the kept frame (P6-2); a glyph or an
+        // A kept page, form or pattern cell runs in the kept frame; a glyph or an
         // appearance enters it at its first operator (`operator`).
         let unconverted = match scope {
             Scope::Page { .. } => self.page_kept,
@@ -3608,7 +3608,7 @@ impl Sink for Pass<'_, '_> {
             self.inks_space(space, key, intent, place_of(&op.span));
         }
         let stream = op.span.from.stream.id();
-        // A kept glyph or appearance stream (P6-2): the kept frame from its first operator.
+        // A kept glyph or appearance stream: the kept frame from its first operator.
         if matches!(self.frame(), Frame::Plain | Frame::Uncolored)
             && self.out.unconverted.has(&self.here)
             && let Some(top) = self.frames.last_mut()
@@ -3812,8 +3812,8 @@ impl Sink for Pass<'_, '_> {
 
     fn lookup(&mut self, lookup: &Lookup<'_>) {
         let frame = self.frame();
-        // Holders of the translatable region (copy on write, P1d decision 3). Forms count by
-        // their operators.
+        // Holders of the translatable region (copy on write). Forms count by their
+        // operators.
         if matches!(frame, Frame::Plain | Frame::Uncolored)
             && let Some((value, resources)) = lookup.found
         {
@@ -3839,14 +3839,14 @@ impl Sink for Pass<'_, '_> {
                     return;
                 };
                 let entry = (dict, Name::new(lookup.name));
-                // A kept entry keeps every stream that looks it up (P6-2): the next repeat.
+                // A kept entry keeps every stream that looks it up: the next repeat.
                 if frame == Frame::Plain && self.out.unconverted.has(&Unit::Entry(entry.clone())) {
                     let unit = self.here.clone();
                     self.out.pulled.insert(unit);
                 }
                 if matches!(frame, Frame::Mask | Frame::Unconverted) {
                     self.out.mask_dicts.insert(dict);
-                    // The space object shared by a mask and a convertible one (P1v, item 2).
+                    // The space object shared by a mask and a convertible one.
                     //
                     let spaces = &mut self.out.mask_spaces;
                     spaces.extend(value.id());

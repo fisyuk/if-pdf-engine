@@ -438,10 +438,10 @@ fn indexed_base_under_default_rgb() {
     assert_eq!((report.indexed_spaces, report.defaults_removed), (1, 1));
 }
 
-/// An indirect Indexed or Separation object shared by a soft mask and the page (P1d,
-/// decision 3): the page's entry points at the copy 7, written in the model; the object 5
-/// and the mask form 6 stay untouched. The Separation copy is 8: new tint functions are
-/// numbered first.
+/// An indirect Indexed or Separation object shared by a soft mask and the page: the page's
+/// entry points at the copy 7, written in the model; the object 5 and the mask form 6 stay
+/// untouched. The Separation copy is 8: new tint functions are numbered first.
+///
 #[test]
 fn spaces_shared_with_soft_mask_copied() {
     for (name, space, tone, num) in [
@@ -933,7 +933,7 @@ fn p1b_kinds_refused_for_gray_and_rgb() {
                 let page = format!("/Resources << {resources} >>");
                 let make = || doc(&page, content.as_bytes(), rest.clone());
                 if kind == "shading" {
-                    // P3 step 2.1: the entry's shading converts into the model's space.
+                    // The entry's shading converts into the model's space.
                     let mut after = make();
                     let report = run(&mut after, &plan, &Limits::default())
                         .unwrap_or_else(|e| panic!("{model:?} {base} {kind}: {e}"));
@@ -1176,8 +1176,8 @@ fn tint_refusals() {
         let page = format!("/Resources << {resources} >>");
         let make = || doc(&page, content, rest.clone());
         if matches!(name, "шейдинг" | "узор типа 2") {
-            // P3 step 2.1: a Separation shading written in a resource entry changes
-            // only its space; plates ±1.
+            // A Separation shading written in a resource entry changes only its space;
+            // plates ±1.
             let report = converted(name, &make, &[ifpdf_render::Bits::Eight]);
             assert_eq!(
                 (report.shadings, report.shading_spaces),

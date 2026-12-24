@@ -8,14 +8,14 @@
 //!   (rows 6, 7, 9, 12, 15, 36–43, 49–51); its traversal `reachable()` also gathers the metadata
 //!   streams, the dictionaries with `/EF` and the `/AF` arrays for [`xmp`] and [`embedded`] (there
 //!   is no second traversal);
-//! - [`xmp`] — the metadata streams, the catalog packet, `/Info` ↔ XMP, `pdfaid` (rows 44, 46, 47;
-//!   P2a);
-//! - [`embedded`] — the embedded files (row 48; P2a);
-//! - [`schemas`] — the XMP extension descriptions and their indexes (row 45; P2b-1);
+//! - [`xmp`] — the metadata streams, the catalog packet, `/Info` ↔ XMP, `pdfaid` (rows 44, 46,
+//!   47);
+//! - [`embedded`] — the embedded files (row 48);
+//! - [`schemas`] — the XMP extension descriptions and their indexes (row 45);
 //! - [`encoding`] — the packet encoding by bytes (T38; the rule — P2b-2);
 //! - [`content`] — the content pass: the set of used, the list of streams and their lexis (T3, T27,
-//!   T43, T45–T47; P3a-1a);
-//! - [`graphics`] — the graphics dictionaries by the result of the pass (T44, T50–T53; P3a-1b).
+//!   T43, T45–T47);
+//! - [`graphics`] — the graphics dictionaries by the result of the pass (T44, T50–T53).
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

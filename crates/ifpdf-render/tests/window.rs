@@ -8256,3 +8256,559 @@ fn last_drawn_set_from_outside() {
         check_windows(name, &pdf, &options, &[window]);
     }
 }
+
+/// A page of 48 x 40 pt with the image /I (object 5), `more` its mask (object 6), and what paints
+/// it or a stencil: the tilings /TC (a colour) and /TI (its cell holds /I), the shading /SH, the
+/// transparency group /G with /I under the matrix `cm`.
+fn filter_page(cm: &str, content: &str, image: Vec<u8>, more: Option<Vec<u8>>) -> Pdf {
+    let mut pdf = Pdf::new("0 0 48 40", content);
+    let own = "/XObject << /I 5 0 R >>";
+    // Only a page that paints by them has the group and the alpha: a page of transparency composes,
+    // and draws a stencil without the filter.
+    let (group, alpha) = match content.contains("/A gs") {
+        true => ("/G 9 0 R", "/ExtGState << /A << /ca 0.5 >> >>"),
+        false => ("", ""),
+    };
+    pdf.resources = format!(
+        "/XObject << /I 5 0 R {group} >> /Pattern << /TC 7 0 R /TI 8 0 R \
+         /SH << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceCMYK \
+         /Coords [0 0 48 40] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] \
+         /C0 [1 0 0 0] /C1 [0 1 0.5 0] /N 1 >> >> >> >> {alpha}"
+    );
+    pdf.objects = vec![
+        image,
+        more.unwrap_or_else(|| b"null".to_vec()),
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 3 3] /XStep 3 \
+             /YStep 3 /Resources << >>",
+            b"0 1 1 0 k 0 0 2 2 re f",
+        ),
+        stream(
+            &format!(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 48 40] \
+                 /XStep 17 /YStep 13 /Resources << {own} >>"
+            ),
+            format!("0 1 0 0 k q {cm} cm /I Do Q").as_bytes(),
+        ),
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 48 40] /Resources << {own} >> \
+                 /Group << /S /Transparency /I true >>"
+            ),
+            format!("0 1 0 0 k q {cm} cm /I Do Q").as_bytes(),
+        ),
+    ];
+    pdf
+}
+
+/// The windows of 5 x 4 at 72 ppi (`ppi` / 72 times as many samples) that start at every column
+/// and row of the page's image, and one of half of the page: every phase of the filter.
+fn filter_windows(ppi: u32) -> Vec<Window> {
+    let k = ppi / 72;
+    let mut list: Vec<Window> = (0..36 * k)
+        .step_by(if k == 1 { 1 } else { 5 })
+        .map(|at| Window {
+            x: at as i32,
+            y: (at * 7 / 8) as i32,
+            width: 5 * k,
+            height: 4 * k,
+        })
+        .collect();
+    list.push(Window {
+        x: 9,
+        y: 0,
+        width: 30 * k,
+        height: 21 * k,
+    });
+    list
+}
+
+/// `w` x `h` and the matrices over it: enlarged 1.5, 2, 2.5 and 8 times, reduced, enlarged along
+/// one side and reduced along the other.
+const FILTER_SIZES: [(u32, u32, u32, u32); 6] = [
+    (8, 6, 12, 9),
+    (8, 6, 16, 12),
+    (12, 10, 30, 25),
+    (4, 3, 32, 24),
+    (40, 30, 17, 13),
+    (40, 4, 17, 30),
+];
+
+/// Random bytes for `w` x `h` samples of `bits` bits.
+fn filter_data(w: u32, h: u32, bits: u32) -> Vec<u8> {
+    let mut rng = Lcg(0x5323_0001);
+    let len = (w * bits).div_ceil(8) * h;
+    (0..len).map(|_| rng.below(256) as u8).collect()
+}
+
+/// An image kind of the filter: its space, bits, more keys and mask (object 6).
+struct FilterKind {
+    name: &'static str,
+    space: String,
+    comps: u32,
+    bits: u32,
+    extra: &'static str,
+    mask: Option<Vec<u8>>,
+}
+
+fn filter_kinds() -> Vec<FilterKind> {
+    let soft = image_object(
+        5,
+        4,
+        "/DeviceGray",
+        8,
+        "/Interpolate true",
+        &filter_data(5, 4, 8),
+    );
+    let stencil = stream(
+        "/Type /XObject /Subtype /Image /Width 9 /Height 7 /ImageMask true",
+        &filter_data(9, 7, 1),
+    );
+    let gold = "[/Separation /Gold /DeviceCMYK << /FunctionType 2 /Domain [0 1] \
+                /C0 [0 0 0 0] /C1 [0 0.2 0.9 0.1] /N 1 >>]";
+    let colours = "[/Indexed /DeviceRGB 15 <000000 FF0000 00FF00 0000FF 808080 10E070 F0F000 \
+                   FFFFFF 102030 405060 708090 A0B0C0 D0E0F0 0F0E0D 0C0B0A 090807>]";
+    let tints = format!("[/Indexed {gold} 15 <00102030405060708090A0B0C0D0E0FF>]");
+    let kind = |name, space: &str, comps, bits| FilterKind {
+        name,
+        space: space.into(),
+        comps,
+        bits,
+        extra: "",
+        mask: None,
+    };
+    vec![
+        kind("gray 1", "/DeviceGray", 1, 1),
+        kind("gray 8", "/DeviceGray", 1, 8),
+        kind("gray 16", "/DeviceGray", 1, 16),
+        kind("rgb 8", "/DeviceRGB", 3, 8),
+        kind("cmyk 8", "/DeviceCMYK", 4, 8),
+        kind("cmyk 16", "/DeviceCMYK", 4, 16),
+        kind("indexed 4", colours, 1, 4),
+        kind("indexed over a tint", &tints, 1, 4),
+        kind("tint", gold, 1, 8),
+        FilterKind {
+            extra: "/Decode [1 0 0.2 0.7 0 1]",
+            ..kind("decode", "/DeviceRGB", 3, 8)
+        },
+        FilterKind {
+            extra: "/SMask 6 0 R",
+            mask: Some(soft),
+            ..kind("soft mask", "/DeviceRGB", 3, 8)
+        },
+        FilterKind {
+            extra: "/Mask 6 0 R",
+            mask: Some(stencil),
+            ..kind("mask", "/DeviceCMYK", 4, 8)
+        },
+        FilterKind {
+            extra: "/Mask [80 160]",
+            ..kind("colour key", "/DeviceGray", 1, 8)
+        },
+    ]
+}
+
+/// The options of the filter's rows: the resolutions of k 1, 2 and 4, 16 bits, the gs mode.
+fn filter_options() -> Vec<(&'static str, Options)> {
+    let mut sixteen = Options::new(72);
+    sixteen.bits = Bits::Sixteen;
+    let mut gs = Options::new(72);
+    gs.gs_mode = true;
+    vec![
+        ("k 1", Options::new(72)),
+        ("k 2", Options::new(144)),
+        ("k 4", Options::new(288)),
+        ("16 bits", sixteen),
+        ("gs", gs),
+    ]
+}
+
+/// An image under the `/Interpolate` filter in a window is the crop of the page: every kind at
+/// every size, upright. An image with a stream `/Mask` or a colour key is drawn without the filter,
+/// by the nearest rows, `/Interpolate` or not: one size of each.
+#[test]
+fn filtered_images_in_windows() {
+    let options = Options::new(72);
+    for kind in filter_kinds() {
+        let sizes = match kind.name {
+            "mask" | "colour key" => 1,
+            _ => FILTER_SIZES.len(),
+        };
+        for (w, h, x, y) in FILTER_SIZES.into_iter().take(sizes) {
+            let cm = format!("{x} 0 0 {y} 3 4");
+            let image = image_object(
+                w,
+                h,
+                &kind.space,
+                kind.bits,
+                &format!("/Interpolate true {}", kind.extra),
+                &filter_data(w, h, kind.bits * kind.comps),
+            );
+            let content = format!("q {cm} cm /I Do Q");
+            let pdf = filter_page(&cm, &content, image, kind.mask.clone());
+            let name = format!("{}, {w} x {h} in {x} x {y}", kind.name);
+            check_windows(&name, &pdf, &options, &filter_windows(72));
+        }
+    }
+}
+
+/// Where the image is painted: the page, turned, mirrored and skewed, under a clip that is no
+/// rectangle, in a transparency group, under a constant alpha, in a pattern cell.
+fn filter_places(x: u32, y: u32) -> Vec<(&'static str, String, String)> {
+    let cm = format!("{x} 0 0 {y} 3 4");
+    let clip = "3 2 m 40 9 l 30 38 l 1 30 l h W n";
+    let paint = |cm: &str| format!("q {cm} cm /I Do Q");
+    let turned = [
+        ("upright", cm.clone()),
+        ("turned by 90", format!("0 {x} -{y} 0 {} 3", y + 4)),
+        ("turned by 270", format!("0 -{x} {y} 0 5 {}", x + 3)),
+        (
+            "turned by 180",
+            format!("-{x} 0 0 -{y} {} {}", x + 3, y + 4),
+        ),
+        ("mirrored", format!("-{x} 0 0 {y} {} 4", x + 3)),
+        ("flipped", format!("{x} 0 0 -{y} 3 {}", y + 4)),
+        ("turned and mirrored", format!("0 {x} {y} 0 4 3")),
+        ("skewed", format!("{x} 4 -5 {y} 9 3")),
+    ];
+    let mut list: Vec<_> = (turned.into_iter())
+        .map(|(name, cm)| (name, paint(&cm), cm))
+        .collect();
+    for (name, content) in [
+        ("clip", format!("{clip} {}", paint(&cm))),
+        ("group", "/A gs /G Do".into()),
+        ("alpha", format!("/A gs {}", paint(&cm))),
+        ("cell", "/Pattern cs /TI scn 2 1 44 38 re f".into()),
+    ] {
+        list.push((name, content, cm.clone()));
+    }
+    list
+}
+
+/// As [`filtered_images_in_windows`], one image in every place, under every option.
+#[test]
+fn filtered_images_in_every_place() {
+    for (w, h, x, y) in [(8, 6, 28, 21), (40, 30, 27, 20)] {
+        let image = image_object(
+            w,
+            h,
+            "/DeviceRGB",
+            8,
+            "/Interpolate true",
+            &filter_data(w, h, 24),
+        );
+        for (place, content, cm) in filter_places(x, y) {
+            let pdf = filter_page(&cm, &content, image.clone(), None);
+            for (option, options) in filter_options() {
+                let name = format!("{w} x {h}, {place}, {option}");
+                check_windows(&name, &pdf, &options, &filter_windows(options.ppi));
+            }
+        }
+    }
+}
+
+/// A stencil mask with `/Interpolate`, by the filter (`mask_coverage`) and enlarged into 4w x 4h
+/// (`draw_upscaled_mask`): every size, and in every place painted by a colour, a tiling pattern
+/// and a shading.
+#[test]
+fn filtered_stencils_in_windows() {
+    let mask = |w: u32, h: u32, extra: &str| {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ImageMask true \
+                 /Interpolate true {extra}"
+            ),
+            &filter_data(w, h, 1),
+        )
+    };
+    for (w, h, x, y) in FILTER_SIZES
+        .into_iter()
+        .chain([(9, 7, 36, 28), (35, 6, 44, 30)])
+    {
+        for extra in ["", "/Decode [1 0]"] {
+            let cm = format!("{x} 0 0 {y} 3 4");
+            let content = format!("1 0 0.3 0 k q {cm} cm /I Do Q");
+            let pdf = filter_page(&cm, &content, mask(w, h, extra), None);
+            let name = format!("{w} x {h} in {x} x {y} {extra}");
+            check_windows(&name, &pdf, &Options::new(72), &filter_windows(72));
+        }
+    }
+    for (w, h, x, y) in [(18, 14, 27, 21), (6, 5, 30, 24)] {
+        for (place, content, cm) in filter_places(x, y) {
+            for (paint, colour) in [
+                ("colour", "1 0 0.3 0 k"),
+                ("tiling", "/Pattern cs /TC scn"),
+                ("shading", "/Pattern cs /SH scn"),
+            ] {
+                let content = format!("{colour} {content}");
+                let pdf = filter_page(&cm, &content, mask(w, h, ""), None);
+                for (option, options) in filter_options() {
+                    let name = format!("{w} x {h}, {place}, {paint}, {option}");
+                    check_windows(&name, &pdf, &options, &filter_windows(options.ppi));
+                }
+            }
+        }
+    }
+}
+
+/// A stencil mask large enough to be enlarged by several blocks of rows, of 128 here
+/// (`MaskPart::blocks`). It is skewed, so its samples go by the nearest rows and each block has the
+/// mask's whole width; the page shows its left end over all its rows. A window reads so few rows
+/// that they are one block: it holds the page to the right place of each block.
+#[test]
+fn filtered_stencil_of_several_blocks() {
+    let (w, h) = (2100, 260);
+    let image = stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ImageMask true \
+             /Interpolate true"
+        ),
+        &filter_data(w, h, 1),
+    );
+    let cm = "4250 20 -20 550 10 10";
+    let mut pdf = filter_page(cm, &format!("0 1 0 0 k q {cm} cm /I Do Q"), image, None);
+    pdf.page = "/MediaBox [0 0 200 580]".into();
+    // The mask's rows 0, 128 and 256, where the blocks start, are at about 20, 290 and 560.
+    let windows = [10, 150, 275, 420, 545].map(|y| Window {
+        x: 60,
+        y,
+        width: 50,
+        height: 30,
+    });
+    check_windows("2100 x 260", &pdf, &Options::new(72), &windows);
+}
+
+/// What the page tells of broken or short data below the window, or of a tint function that faults
+/// there, the window tells and paints as the page does.
+#[test]
+fn filtered_faults_beside_a_window() {
+    let short = |bytes: usize, w: u32, h: u32, bits: u32| {
+        let mut data = filter_data(w, h, bits);
+        data.truncate(bytes);
+        data
+    };
+    // A zlib stream of one stored block, cut in its last sixth: a window at the top reads no row
+    // of the fault for its samples.
+    let broken = |plain: Vec<u8>| {
+        let len = plain.len() as u16;
+        let mut data = vec![0x78, 0x01, 0x01];
+        data.extend(len.to_le_bytes());
+        data.extend((!len).to_le_bytes());
+        data.extend(&plain[..plain.len() - plain.len() / 6]);
+        data
+    };
+    let stencil = "/Type /XObject /Subtype /Image /ImageMask true /Interpolate true";
+    for (name, image) in [
+        (
+            "short image",
+            image_object(
+                16,
+                12,
+                "/DeviceRGB",
+                8,
+                "/Interpolate true",
+                &short(300, 16, 12, 24),
+            ),
+        ),
+        (
+            "broken image",
+            image_object(
+                16,
+                12,
+                "/DeviceRGB",
+                8,
+                "/Interpolate true /Filter /FlateDecode",
+                &broken(filter_data(16, 12, 24)),
+            ),
+        ),
+        (
+            "short stencil",
+            stream(
+                &format!("{stencil} /Width 20 /Height 16"),
+                &short(20, 20, 16, 1),
+            ),
+        ),
+        (
+            // Its enlargement is no larger than its 30 x 24 pixels.
+            "short stencil, enlarged",
+            stream(&format!("{stencil} /Width 7 /Height 6"), &short(3, 7, 6, 1)),
+        ),
+        (
+            "broken stencil",
+            stream(
+                &format!("{stencil} /Width 20 /Height 16 /Filter /FlateDecode"),
+                &broken(filter_data(20, 16, 1)),
+            ),
+        ),
+        (
+            "broken stencil, enlarged",
+            stream(
+                &format!("{stencil} /Width 7 /Height 6 /Filter /FlateDecode"),
+                &broken(filter_data(7, 6, 1)),
+            ),
+        ),
+    ] {
+        let cm = "30 0 0 24 3 4";
+        let pdf = filter_page(cm, &format!("0 1 0 0 k q {cm} cm /I Do Q"), image, None);
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("page 1").expect("page");
+        let told = |window: Option<Window>| {
+            let mut options = Options::new(72);
+            options.window = window;
+            loose_notes(&ifpdf_render::render(&doc, &page, &options).expect("render"))
+        };
+        let whole = told(None);
+        assert!(!whole.is_empty(), "{name}: the page tells nothing");
+        // The image's rows on the page are 12 to 35.
+        for y in [12, 20, 30] {
+            let window = Window {
+                x: 6,
+                y,
+                width: 8,
+                height: 4,
+            };
+            assert_eq!(told(Some(window)), whole, "{name} {window:?}");
+        }
+        check_windows(name, &pdf, &Options::new(72), &filter_windows(72));
+    }
+    // On an RGB device the tint function is evaluated: it divides by zero at 0, the image's top
+    // half, and the image is left out from there on, in a window below it too.
+    let mut samples = vec![200u8; 16 * 12];
+    samples[..16 * 6].fill(0);
+    let image = image_object(
+        16,
+        12,
+        "[/Separation /Spot /DeviceGray 6 0 R]",
+        8,
+        "/Interpolate true",
+        &samples,
+    );
+    let fault = stream(
+        "/FunctionType 4 /Domain [0 1] /Range [0 1]",
+        b"{ dup 0 eq { 0 div } if }",
+    );
+    let pdf = filter_page("", "q 30 0 0 24 3 4 cm /I Do Q", image, Some(fault));
+    let mut options = Options::new(72);
+    options.process = Process::Rgb;
+    options.profiles = Profiles::new(
+        Arc::from(GREY),
+        Arc::from(SRGB),
+        Arc::from(ISOCOATED),
+        Arc::from(SRGB),
+    );
+    check_windows("tint fault", &pdf, &options, &filter_windows(72));
+}
+
+/// What a window costs of a filtered image or stencil follows the window, counted by
+/// [`ifpdf_render::Spent`], not timed: the window is the 64th part of the image at each resolution
+/// (k 1 and 4), and its filter work, with the 4 rows and columns around it that the filter reads,
+/// is under a 16th of the page's. The enlargement of a mask keeps a few rows and bytes more.
+#[test]
+fn filtered_window_costs_its_part() {
+    let stencil = |w: u32, h: u32| {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ImageMask true \
+                 /Interpolate true"
+            ),
+            &filter_data(w, h, 1),
+        )
+    };
+    let rgb = |w: u32, h: u32| {
+        image_object(
+            w,
+            h,
+            "/DeviceRGB",
+            8,
+            "/Interpolate true",
+            &filter_data(w, h, 24),
+        )
+    };
+    let upright = "320 0 0 320 0 0";
+    for (name, cm, image) in [
+        ("image", upright, rgb(200, 200)),
+        ("stencil", upright, stencil(200, 200)),
+        ("enlarged stencil", upright, stencil(64, 64)),
+        (
+            "enlarged stencil, skewed",
+            "300 9 -9 300 9 0",
+            stencil(64, 64),
+        ),
+    ] {
+        let mut pdf = filter_page(cm, &format!("0 1 0 0 k q {cm} cm /I Do Q"), image, None);
+        pdf.page = "/MediaBox [0 0 320 320]".into();
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("page 1").expect("page");
+        for k in [1u32, 4] {
+            let spent = |window: Option<Window>| {
+                let mut options = Options::new(72 * k);
+                options.window = window;
+                ifpdf_render::render(&doc, &page, &options)
+                    .expect("render")
+                    .spent
+            };
+            let whole = spent(None);
+            let part = spent(Some(Window {
+                x: 140 * k as i32,
+                y: 150 * k as i32,
+                width: 40 * k,
+                height: 40 * k,
+            }));
+            let costs = [(part.work, whole.work), (part.pixels, whole.pixels)];
+            eprintln!(
+                "{name}, k {k}: work, pixels {costs:?}, memory {} of {}",
+                part.memory, whole.memory
+            );
+            // The nearest rows of a skewed mask are sampled over their whole width.
+            let share = if name.ends_with("skewed") { 3 } else { 16 };
+            for (part, whole) in costs {
+                assert!(part * share < whole, "{name}, k {k}: {costs:?}");
+            }
+            assert!(part.memory < whole.memory, "{name}, k {k}: memory");
+            assert_eq!(
+                part.image_work, whole.image_work,
+                "{name}: every row is read"
+            );
+        }
+    }
+}
+
+/// A window in the middle of a sheet at 4608 ppi does not meet a work limit far above what it
+/// paints and far under what the sheet costs. Filtering the whole sheet needs more than this limit
+/// and is refused with `render.limit` (`work`).
+#[test]
+fn filtered_window_at_4608_ppi() {
+    let rgb = image_object(
+        200,
+        200,
+        "/DeviceRGB",
+        8,
+        "/Interpolate true",
+        &filter_data(200, 200, 24),
+    );
+    let stencil = stream(
+        "/Type /XObject /Subtype /Image /Width 200 /Height 200 /ImageMask true /Interpolate true",
+        &filter_data(200, 200, 1),
+    );
+    let cm = "2160 0 0 2160 0 0";
+    for (name, image) in [("image", rgb), ("stencil, enlarged", stencil)] {
+        let mut pdf = filter_page(cm, &format!("0 1 0 0 k q {cm} cm /I Do Q"), image, None);
+        pdf.page = "/MediaBox [0 0 2160 2160]".into();
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("page 1").expect("page");
+        let mut options = Options::new(4608);
+        options.limits.work = 1 << 24;
+        options.window = Some(Window {
+            x: 69_000,
+            y: 69_000,
+            width: 512,
+            height: 512,
+        });
+        let done = ifpdf_render::render(&doc, &page, &options)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        eprintln!(
+            "{name}: work {}, pixels {}",
+            done.spent.work, done.spent.pixels
+        );
+    }
+}

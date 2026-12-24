@@ -2,8 +2,8 @@
 //!
 //!
 //! Indexed, Separation, DeviceN and NChannel images, and ICCBased = P ones, change only
-//! their space (P1b rules), data byte for byte. Other images are decoded by `ifpdf-image`
-//! (all filters, `/Decode` folded, 1–16 bits) and converted value by value through the
+//! their space, data byte for byte. Other images are decoded by `ifpdf-image` (all
+//! filters, `/Decode` folded, 1–16 bits) and converted value by value through the
 //! renderer's own conversion (`Colors::plates`, cached per value), then written with the
 //! model's `/ColorSpace`, no `/Decode`, the new `/Filter`, `/DecodeParms` and
 //! `/BitsPerComponent`; other keys byte for byte.
@@ -67,7 +67,7 @@ pub(crate) struct Converted {
     matte: Option<Vec<f64>>,
 }
 
-/// Image conversions kept between the repeats of `Plan::keep_unconverted` (P6-3): number →
+/// Image conversions kept between the repeats of `Plan::keep_unconverted`: number →
 /// (places, intent, result).
 pub(crate) type Reused = BTreeMap<ObjId, (BTreeSet<String>, Intent, Result<Converted, Refusal>)>;
 
@@ -102,7 +102,7 @@ pub(crate) fn decide(
     // Soft masks with `/Matte` written (T12): m′.
     let mut mattes: BTreeMap<ObjId, Vec<f64>> = BTreeMap::new();
     for (id, image_use) in &used {
-        // A kept image (P6-2) is left as written, as an image of a mask: the region gets a copy.
+        // A kept image is left as written, as an image of a mask: the region gets a copy.
         if out.unconverted.object(*id) {
             out.mask_images.insert(*id);
             continue;
@@ -195,7 +195,7 @@ pub(crate) fn decide(
                     }
                 };
                 let left = left.saturating_sub(matte.as_ref().map_or(0, |m| m.alpha.len() * 4));
-                // A conversion of the last repeat whose callers are the same (P6-3): an image
+                // A conversion of the last repeat whose callers are the same: an image
                 // without `/Matte`, within what is left of the memory.
                 let reused = match (matte.is_none(), colors.converted.get(id)) {
                     (true, Some((places, at, result)))
@@ -619,7 +619,7 @@ fn inline_text(
             Ok(Ok(Some(text)))
         }
         Kind::Object | Kind::Identity | Kind::GrayDevice => {
-            // The space follows its resource (P1b), the text stays.
+            // The space follows its resource, the text stays.
             images.spaces += 1;
             Ok(Ok(None))
         }
