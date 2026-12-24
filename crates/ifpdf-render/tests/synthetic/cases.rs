@@ -277,7 +277,7 @@ fn research22() -> Vec<Case> {
             pdf.resources = format!("/ExtGState << /G0 << {gstate} >> >>");
         }
         // A gs complaint (`J`, `j` outside the gs codes or fractional, `d` with a negative element
-        // or of zeros: 'error executing PDF token', G): 'Ilya' without the 'draft' (decision of
+        // or of zeros: 'error executing PDF token', G): 'gs-repair' without the 'draft' (decision of
         // 2026-11-27); in the 'draft' they are compared by `tests/stroke.rs`.
         let standard = STANDARD22.iter().find(|(n, _)| *n == name);
         let ppi: u32 = ppi.parse().unwrap();

@@ -806,7 +806,7 @@ fn with_gs() {
     let tables: Vec<String> = results.iter().filter_map(|r| r.table.clone()).collect();
     if !tables.is_empty() {
         eprintln!(
-            "result of gs against the table §19: {} differences (measurements.md):\n{}",
+            "result of gs against the table of cases: {} differences:\n{}",
             tables.len(),
             tables.join("\n")
         );
@@ -831,9 +831,9 @@ fn with_gs() {
             .collect();
         let all = cases::all();
         let mut text = String::from(
-            "# Синтетика текста S1-18 (бриф A5): имя\tустройство\tppi\tsha256 входа\t\
-             размер\tхеш пластин gs или ожидание; std: — хеш gs на равносильном файле \
-             (расхождение gs со стандартом). Пересчёт — только из эталонов gs.\n",
+            "# Synthetics of text: name\tdevice\tppi\tsha256 of the input\tsize\thash of the \
+             gs plates or the expectation; std: — the hash of gs on an equivalent file (where \
+             gs differs from the standard). Recomputed only from the gs references.\n",
         );
         for job in self::jobs(&all) {
             let (name, device, ppi) = job.key();

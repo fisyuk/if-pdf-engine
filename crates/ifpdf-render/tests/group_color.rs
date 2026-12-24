@@ -919,8 +919,8 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
 /// output and K = 1 − b on it match; the Ts1 event of the buffer conversion is one per `Do` by the
 /// rule (phase A of the buffer does not see it), the entry of the exact sub-count exists.
 ///
-const WHITE_GRAY: &str = "буфер группы DeviceGray белый (в форме только плашки): связь sGrey и \
-     K = 1 − b совпадают, событие Ц1 на Do — по правилу (бриф S1-50, посадка 1)";
+const WHITE_GRAY: &str = "the buffer of a DeviceGray group is white (the form holds spots alone): the \
+     sGrey link and K = 1 − b are equal, the event Ts1 at Do is by the rule";
 
 /// The 'matched' cases that do have a `pdf.by_standard` entry after all, and why (where the
 /// alternate gives the same tones as the direct gs write).
@@ -928,11 +928,11 @@ const BY_STANDARD_SAME: &[(&str, &str)] = &[
     ("П-SpA-fGray", WHITE_GRAY),
     (
         "П-cmyk-SepKg-fCMYK-pso",
-        "gray 1 − t in a CMYK group — only K by the gray curve: at tints 1.0 and 0.5 the same values as the T path of gs (repeated review, item 1)",
+        "gray 1 − t in a CMYK group — only K by the gray curve: at tints 1.0 and 0.5 the same values as the T path of gs",
     ),
     (
         "П-cmyk-SepKk-fCMYK-pso",
-        "alternate DeviceCMYK (0, 0, 0, t) in a DeviceCMYK group — the identity; the C path at 8 bits matches the T path of gs (repeated review, item 1)",
+        "alternate DeviceCMYK (0, 0, 0, t) in a DeviceCMYK group — the identity; the C path at 8 bits matches the T path of gs",
     ),
 ];
 
@@ -1023,11 +1023,11 @@ fn hashes() {
     let total = jobs.len();
     assert!(
         errors.is_empty(),
-        "synthetics S1-29: {} of {total} wrong:\n{}",
+        "synthetics of group colour: {} of {total} wrong:\n{}",
         errors.len(),
         errors.join("\n")
     );
-    eprintln!("synthetics S1-29: {total} of {total} by the file");
+    eprintln!("synthetics of group colour: {total} of {total} by the file");
 }
 
 #[test]
@@ -1221,8 +1221,8 @@ fn with_gs() {
     });
     if regen {
         let mut text = String::from(
-            "# Синтетика S1-29 (бриф A3): имя\tустройство\tppi\tsha256 входа\tразмер\tхеш \
-             пластин или ожидание. Пересчёт — только из эталонов gs.\n",
+            "# Synthetics of group colour: name\tdevice\tppi\tsha256 of the input\tsize\thash \
+             of the plates or the expectation. Recomputed only from the gs references.\n",
         );
         for (line, ..) in &results {
             text.push_str(line);
@@ -1256,11 +1256,11 @@ fn with_gs() {
     };
     assert!(
         errors.is_empty(),
-        "synthetics S1-29 with gs{kept}: {} of {total} wrong:\n{}",
+        "synthetics of group colour with gs{kept}: {} of {total} wrong:\n{}",
         errors.len(),
         errors.join("\n")
     );
-    eprintln!("synthetics S1-29 with gs: {total} of {total}");
+    eprintln!("synthetics of group colour with gs: {total} of {total}");
 }
 
 /// Plates with a difference: name, largest difference, number of points.

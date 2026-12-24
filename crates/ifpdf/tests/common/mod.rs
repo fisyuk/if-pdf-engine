@@ -190,7 +190,7 @@ pub fn synth(d: &Path) {
 /// `pdfwrite`, path (A): three pages 72 × 36 pt with marks `%<prefix>page-N` in the
 /// uncompressed content; outline o1→1, o2→2 (`/GoTo`), o3→3; the `/Names /Dests` tree
 /// n1–n3; `/Dests` d1 (an array), d3 (a dictionary with `/D`); on page 2 links: `/Dest [1]`,
-/// `/GoTo [3]`, `/Dest (n3)`, `/Dest /d1`, `/Dest [2]` (`nav.pdf` of measurement P2, step 0).
+/// `/GoTo [3]`, `/Dest (n3)`, `/Dest /d1`, `/Dest [2]` (as measured with gs).
 /// Numbers: pages 3–5, content 6–8, outline 9–12, trees 13–14, links 15–19.
 pub fn nav_pdf(prefix: &str) -> Vec<u8> {
     raw_pdf(&nav_objs(prefix))
@@ -237,7 +237,7 @@ pub fn nav_objs(prefix: &str) -> Vec<String> {
 }
 
 /// One page with boxes: `media` and the rest of the page dictionary `more`; the content strip
-/// −20…220 in width goes beyond MediaBox (`boxes.pdf` of measurement P2, step 0).
+/// −20…220 in width goes beyond MediaBox (as measured with gs).
 pub fn boxes_pdf(media: &str, more: &str) -> Vec<u8> {
     raw_pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
@@ -541,105 +541,6 @@ pub mod slots {
 
     pub const MAX: u64 = 1 << 24;
     pub const WIDTH: usize = 240;
-    //
-    pub const METHOD: &str = "docs/tasks/S1-78-P3/method";
-
-    //
-    //
-    pub struct Request(serde_json::Value);
-
-    impl Request {
-        pub fn load(name: &str) -> Request {
-            let path = repo(&format!("{METHOD}/{name}.json"));
-            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-            Request(serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}")))
-        }
-
-        /// A case by its name; its strings live to the end of the test program.
-        pub fn case(&self, name: &str) -> Case {
-            let keep =
-                |text: &str| -> &'static str { Box::leak(text.to_string().into_boxed_str()) };
-            let case = self.0["cases"]
-                .as_array()
-                .and_then(|cases| cases.iter().find(|case| case["name"] == name))
-                .unwrap_or_else(|| panic!("no case {name}"));
-            assert_eq!(case["media"], serde_json::json!([0, 0, 240, 100]), "{name}");
-            let text = |field: &str| keep(case[field].as_str().unwrap_or(""));
-            let extra: Vec<&'static str> = case["extra"]
-                .as_array()
-                .map(|bodies| {
-                    bodies
-                        .iter()
-                        .map(|body| keep(body.as_str().expect("object body")))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Case {
-                name: text("name"),
-                resources: text("resources"),
-                content: text("content"),
-                extra: Box::leak(extra.into_boxed_slice()),
-            }
-        }
-
-        /// The keys the variant adds to the variant `base` of the request; the path of a
-        /// profile is made absolute, the read permits of gs are left to `run`.
-        pub fn keys(&self, variant: &str, base: &str) -> Vec<String> {
-            let of = |name: &str| -> Vec<String> {
-                self.0["variants"][name]["keys"]
-                    .as_array()
-                    .unwrap_or_else(|| panic!("no variant {name}"))
-                    .iter()
-                    .map(|key| key.as_str().expect("key").to_string())
-                    .collect()
-            };
-            let base = of(base);
-            of(variant)
-                .into_iter()
-                .filter(|key| !base.contains(key) && !key.starts_with("--permit-file-read"))
-                .map(|key| match key.split_once('=') {
-                    Some((name, path)) if name.starts_with("-s") && path.contains('/') => {
-                        format!("{name}={}", repo(&Self::moved(path)))
-                    }
-                    _ => key,
-                })
-                .collect()
-        }
-
-        //
-        //
-        fn moved(path: &str) -> String {
-            match path.strip_prefix("crates/pdfe-") {
-                Some(rest) => format!("crates/ifpdf-{rest}"),
-                None => path.to_string(),
-            }
-        }
-
-        /// `keys` of several variants, one key set each.
-        pub fn sets(&self, variants: &[&str], base: &str) -> Vec<Vec<String>> {
-            variants
-                .iter()
-                .map(|variant| self.keys(variant, base))
-                .collect()
-        }
-    }
-
-    /// `equals_gs` on key sets built at run time.
-    pub fn equals_gs_on(
-        test: &str,
-        case: &Case,
-        device: &str,
-        sets: &[Vec<String>],
-        kept: usize,
-        skip: &[(usize, usize)],
-    ) {
-        let sets: Vec<Vec<&str>> = sets
-            .iter()
-            .map(|keys| keys.iter().map(String::as_str).collect())
-            .collect();
-        let sets: Vec<&[&str]> = sets.iter().map(Vec::as_slice).collect();
-        equals_gs(test, case, device, &sets, kept, skip);
-    }
 
     pub fn case_pdf(case: &Case) -> Vec<u8> {
         let mut objs = vec![
@@ -655,20 +556,6 @@ pub mod slots {
         ];
         objs.extend(case.extra.iter().map(|body| body.as_bytes().to_vec()));
         raw(&objs)
-    }
-
-    /// Whether the closed directory `path` starts with is absent, as in the public tree; if
-    /// so, prints the skip line.
-    pub fn closed_absent(path: &str) -> bool {
-        let dir: String = path.split_inclusive('/').take(2).collect();
-        let absent = !Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(dir)
-            .is_dir();
-        if absent {
-            eprintln!("skipped: {path} is not in this tree");
-        }
-        absent
     }
 
     pub fn repo(path: &str) -> String {
@@ -725,12 +612,16 @@ pub mod slots {
                 "--permit-file-read={}/",
                 d.join("gsfonts").display()
             ));
-            // The profiles the colour keys of the requests name.
-            for folder in ["crates/ifpdf-icc/tests/fixtures/icc", METHOD] {
-                if closed_absent(folder) {
-                    continue;
+            // The profiles the colour keys name.
+            args.push(format!(
+                "--permit-file-read={}/",
+                repo("crates/ifpdf-icc/tests/fixtures/icc")
+            ));
+            for path in keys.iter().filter_map(|key| key.split_once('=')) {
+                let path = Path::new(path.1);
+                if let (true, Some(folder)) = (path.is_absolute(), path.parent()) {
+                    args.push(format!("--permit-file-read={}/", folder.display()));
                 }
-                args.push(format!("--permit-file-read={}/", repo(folder)));
             }
         }
         args.extend(keys.iter().map(|s| s.to_string()));
@@ -1128,7 +1019,7 @@ fn gs_word(text: &str) -> bool {
 /// The label shapes of the `Prog` rule: `(` with one or two capitals and digits closed by a later
 /// `)` (`(K20)`, `(E8, E9)`, `(SG8)`, `(M8, class 2)`, `(T6 a)`, `(M8, see (x))`), `S1-<digits>`,
 /// `R5:` or `R5+:`, `task R<digits>`, `tasks R<digits>`, `queue line <digits>`,
-/// `research/<digits>`, `Ilya`.
+/// `research/<digits>`, `gs-repair` (a label of the render's census).
 fn label(text: &str) -> bool {
     let b = text.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
@@ -1165,9 +1056,9 @@ fn label(text: &str) -> bool {
                 b.get(i) == Some(&b':')
             })
     });
-    let ilya = text
-        .match_indices("Ilya")
-        .any(|(at, _)| bound(at) && !b.get(at + 4).copied().is_some_and(word));
+    let repair = text
+        .match_indices("gs-repair")
+        .any(|(at, _)| bound(at) && !b.get(at + 9).copied().is_some_and(word));
     paren
         || numbered("S1-")
         || task
@@ -1177,5 +1068,5 @@ fn label(text: &str) -> bool {
         || text
             .match_indices("research/")
             .any(|(at, _)| digits(at + 9).is_some())
-        || ilya
+        || repair
 }

@@ -50,7 +50,7 @@ fn holds_key(text: &str) -> bool {
             !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
         })
     };
-    text.contains("Ilya")
+    text.contains("gs-repair")
         || text.contains("gs_")
         || text.contains("S1-")
         || text

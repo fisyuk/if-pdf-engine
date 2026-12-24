@@ -120,7 +120,7 @@ fn refusals_and_cubic_branch() {
         "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>",
         "",
     );
-    // The shading 'Ilya' kind leaves its `sh` out with a `shading` record (ISO 32000-2
+    // The shading 'gs-repair' kind leaves its `sh` out with a `shading` record (ISO 32000-2
     // 8.7.4.3), the note drawn, the page drawn.
     match draw(&sh_page(MB, "", &broken, Vec::new(), ""), false) {
         Ok(rendered) => {

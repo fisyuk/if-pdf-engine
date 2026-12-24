@@ -4627,7 +4627,7 @@ impl Device<'_> {
                 (_, None) => (
                     "draft",
                     crate::image::DRAFT,
-                    crate::census::kind_text("Ilya", ifpdf_content::Feature::GsRepair, None),
+                    crate::census::kind_text("gs-repair", ifpdf_content::Feature::GsRepair, None),
                 ),
             });
         }

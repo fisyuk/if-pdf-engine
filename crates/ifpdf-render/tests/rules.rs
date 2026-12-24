@@ -202,7 +202,7 @@ fn not_ready_before_planes() {
         (missing.iter().flat_map(|m| &m.kinds)).any(|k| k.contains(ifpdf_model::GS_STOP)),
         "{missing:?}"
     );
-    assert_eq!(tasks, ["Ilya"]);
+    assert_eq!(tasks, ["gs-repair"]);
     assert_eq!(spent.memory, 0);
     assert_eq!(spent.pixels, 0);
     assert!(content.operators > 0);

@@ -54,7 +54,7 @@ pub fn limits() -> Limits {
 }
 
 /// An ICC header with the CMYK data space (ICC.1 §7.2.6, bytes 16…20): for checking the call's
-/// target — there is no raster in P1a.
+/// target, without a raster.
 pub fn cmyk_profile() -> Arc<[u8]> {
     let mut header = vec![0u8; 128];
     header[16..20].copy_from_slice(b"CMYK");

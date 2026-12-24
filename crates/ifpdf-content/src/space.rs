@@ -1377,11 +1377,11 @@ pub(crate) fn special_alternate(refusal: &str) -> bool {
     refusal.starts_with(ALTERNATE_PATTERN) || refusal.starts_with(ALTERNATE_INDEXED_OR_DEVICEN)
 }
 
-/// Whether a parse refusal is a CIE fault of P3h H2: an inner Separation `/All` or `/None` over a
-/// broken CalRGB or CalGray (ISO 32000-2 §8.6.6.4, §8.6.6.5), or a DeviceN `/Process /ColorSpace`
-/// that is, or is an `/All` over, one (Table 71). Such a space drew at `sh` and a shading
-/// pattern's `scn` before H2; there it takes only its object. A nested refusal is passed up
-/// unchanged, so the text is found at any depth.
+/// Whether a parse refusal is a CIE fault: an inner Separation `/All` or `/None` over a broken
+/// CalRGB or CalGray (ISO 32000-2 §8.6.6.4, §8.6.6.5), or a DeviceN `/Process /ColorSpace` that is,
+/// or is an `/All` over, one (Table 71). Such a space drew at `sh` and a shading pattern's `scn`
+/// before that rule; there it takes only its object. A nested refusal is passed up unchanged, so
+/// the text is found at any depth.
 pub(crate) fn cal_alternate(refusal: &str) -> bool {
     let (start, words) = PROCESS_CAL_FAULT;
     refusal.contains(INNER_CAL_FAULT) || (refusal.starts_with(start) && refusal.contains(words))

@@ -280,7 +280,7 @@ fn annotation_without_view_keys_warn() {
 
 #[test]
 fn direct_annotation_is_neutralized_in_its_holder() {
-    // A direct dictionary in `/Annots` is edited in the holder — the page dictionary (P1a API).
+    // A direct dictionary in `/Annots` is edited in the holder — the page dictionary.
     let objects = single(
         "",
         "/Annots [<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] /F 4 /CA 0.5 \

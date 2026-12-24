@@ -341,8 +341,8 @@ fn classes_by_row() {
             None,
             "{arg} on nullpage"
         );
-        // P5a, R5: on RGB and gray there is no `-dMaxSpots` condition; P5b, item 6:
-        // `-dUsePDFX3Profile` — by file, as on CMYK.
+        // On RGB and gray there is no `-dMaxSpots` condition; `-dUsePDFX3Profile` — by file, as on
+        // CMYK.
         let rgb = (c != Cond::MaxSpots).then_some(c);
         assert_eq!(
             classify(&switch(arg), Kind::Rgb, "").cond,

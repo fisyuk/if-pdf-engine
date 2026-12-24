@@ -213,7 +213,10 @@ fn refusal_names_the_refusing_kind_only() {
     // loop refuses there with the stop mark, as before P5.
     match run_stop(&pdf) {
         Err(Error::NotReady(missing)) => {
-            let ilya = missing.iter().find(|m| m.task == "Ilya").expect("Ilya");
+            let ilya = missing
+                .iter()
+                .find(|m| m.task == "gs-repair")
+                .expect("gs-repair");
             let form_loop = format!("{FORM_LOOP}{}", ifpdf_model::GS_STOP);
             assert_eq!(ilya.kinds, [RE_TYPE, &form_loop], "{missing:?}");
         }

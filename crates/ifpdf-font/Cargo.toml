@@ -51,12 +51,13 @@ ifpdf-info = { path = "../ifpdf-info" }
 ifpdf-render = { path = "../ifpdf-render" }
 
 [features]
-# Builds the probe-only test files below.
+# Builds the probe-only tests.
 probes = []
 
-# Probe-only test files: every test in them is `#[ignore]`. Built only with `--features
-# probes`, so a plain `cargo test` neither compiles nor links them; run one with `cargo test
-# -p ifpdf-font --features probes --test <name> -- --ignored`.
+# Every test of a probe-only file is `#[ignore]`. The files below are built only with `--features
+# probes`; one that carries `#![cfg(feature = "probes")]` has no entry here and builds as an
+# empty test without the feature. Run one with `cargo test -p ifpdf-font --features probes --test
+# <name> -- --ignored`.
 
 [[test]]
 name = "bombs"

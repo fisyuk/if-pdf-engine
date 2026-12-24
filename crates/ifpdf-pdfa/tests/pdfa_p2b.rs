@@ -1485,7 +1485,7 @@ fn ucs4_orders_violate_encoding_and_shape() {
 fn every_p2b_rule_has_a_violating_case() {
     let cases = cases();
     for (index, part) in PARTS.into_iter().enumerate() {
-        // 51 P2b-1 rules — 17 per part; P2b-2 — as `DONE` grows.
+        // 51 rules of P2b-1, 17 per part; P2b-2 — as `DONE` grows.
         //
         let p2b1 = RULES
             .iter()

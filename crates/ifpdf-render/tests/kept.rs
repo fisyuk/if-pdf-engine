@@ -113,7 +113,7 @@ fn misses_by_kind() {
     let kept = KeptDocument::new(doc.clone(), u64::MAX);
     let page = doc.page(1).unwrap().unwrap();
     render(&doc, &page, &with(&Options::new(72), &kept)).expect("renders");
-    kept.entry(("S1-289 T1", 1u8), || Ok::<_, ()>(((), 0)))
+    kept.entry(("one entry", 1u8), || Ok::<_, ()>(((), 0)))
         .expect("built");
     let s = kept.stats();
     assert_eq!(

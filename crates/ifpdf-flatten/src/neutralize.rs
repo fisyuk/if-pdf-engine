@@ -337,7 +337,7 @@ fn flat_warnings(
 }
 
 /// The report list of a flattened page for an annotation removed at `Render` (R8); those removed by
-/// P1a — `None` (they are in `Report::dropped_annotations`).
+/// the neutralization — `None` (they are in `Report::dropped_annotations`).
 fn rendered_list(report: &mut Report, number: u32, cause: Cause) -> Option<&mut Vec<AnnotRef>> {
     let page = report.pages.iter_mut().find(|page| page.page == number)?;
     match cause {
@@ -771,8 +771,8 @@ enum Cause {
     RenderedPopup(usize),
 }
 
-/// Annotations of a page to remove. Without `render`: the P1a removals ([`dropped`]). With `render`
-/// (a flattened page, `Annotations::Render`): also the painted ones not removed by P1a, widgets and
+/// Annotations of a page to remove. Without `render`: the removals of the neutralization ([`dropped`]). With `render`
+/// (a flattened page, `Annotations::Render`): also the painted ones not removed by it, widgets and
 /// popups included (P4, D7: their links leave by `unlink`); and the popups of markups removed,
 /// found by `/Popup` (§12.5.6.14: "It shall not appear alone").
 fn removal(annots: &[Annotation], detection: &Detection, render: bool) -> BTreeMap<usize, Cause> {

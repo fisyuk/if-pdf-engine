@@ -1,4 +1,4 @@
-# имя	режим	устройство	ppi	sha256 входа	размер	хеш пластин или ожидание. Пересчёт — только из эталонов gs.
+# annotations: name	mode	device	ppi	sha256 of the input	size	hash of the plates or the expectation. Recomputed only from the gs references.
 модель-annots_ok	normal	tiffsep	72	2fac59920cbf59b086540fb6a7408489c1b1f8656705be8a161726e920e97f6d	200x100	adeee9ef2eb90301d79f9c188c2cbb377f79db7e6960f20afa192c72fbc91b0f
 модель-annots_ok	normal	psdcmyk16	72	2fac59920cbf59b086540fb6a7408489c1b1f8656705be8a161726e920e97f6d	200x100	ab2898e81b86eaf7ab19deba44fa5f1a73aeea3a594a980b33287dca5340e439
 модель-annots_missing_ref	normal	tiffsep	72	38114b7d7d67d8fe44b5cfe4cdec2f450bfeacd7d13b36727cb6725043272fa1	-	error:pdf.malformed

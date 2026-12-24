@@ -1,7 +1,7 @@
-//! Each piece and thin segment is painted at once: the colourant is opaque, the result is the
-//! union (§12).
-//!
-//!
+//! A stroke in the device: `S`, `s`, `B`, `B*`, `b`, `b*` with the `ifpdf-raster` stroker, with
+//! the colour `state.stroke` through the colour conversion (`Op::Stroke`, the flag `OP`), the
+//! clip of the moment of painting. Each piece and thin segment is painted at once: the colourant
+//! is opaque, the result is the union.
 //!
 //!
 //!

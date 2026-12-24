@@ -47,7 +47,7 @@ fn tiles() -> Vec<Tile> {
 }
 
 /// The 16-bit value of ramp step `i`: the ramps were written with 6 decimals, `t1_*` K = i/255
-/// and `pbm_*` gray = 1 − i/255 (`gen_ramp.py`, P5r `gen_screen.py`); `w = floor(v·65535)`.
+/// and `pbm_*` gray = 1 − i/255 (their generators); `w = floor(v·65535)`.
 fn ramp_w(gray: bool, i: u32) -> u32 {
     let v = if gray {
         1.0 - f64::from(i) / 255.0

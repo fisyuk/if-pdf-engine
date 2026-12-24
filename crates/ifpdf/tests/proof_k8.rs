@@ -7,76 +7,26 @@
 //! off. `k8_synthetic` compares with `preview_file` where black point compensation does not show;
 //! on page 3 with print annotations (a DeviceRGB appearance through an ICC link at Relative) it
 //! compares with `ifpdf_preview::preview` at `render.bpc = true` ([`api_bpc`], the `preview_file`
-//! parameters copied in this test) and asserts that `preview_file` differs. `corpus_k8` compares
-//! every page with [`api_bpc`], so it relies on those copied parameters: telling a page with an ICC
-//! link apart takes a render.
+//! parameters copied there) and asserts that `preview_file` differs.
 //!
 //!
 //! - `k8_synthetic` (CI): a grid of pages × ppi × box × annotations × antialiasing, all pairs of
 //!   values (`PAIRS`), the full product — `k8_synthetic_full` (`#[ignore]`); `pngalpha`,
-//!   `png16malpha` — the same command with their device and a transparent background;
-//! - `corpus_k8` (`#[ignore]`, release): page 1 of every PDF of the corpus
-//!   `PDFE_S147_CORPUS`, 72 ppi, `media`, `print`, `aa` 1 and 4; the gate — 0 byte
-//!   divergences among the pages that both sides gave, outside the pages opened with repair
-//!   (`Warning: pdf.repair_*`).
+//!   `png16malpha` — the same command with their device and a transparent background.
 //!
 //! Catches: a CLI option mapped to the wrong `preview_file` parameter, alone or with another;
 //! axes: page, ppi, box, annotations, antialiasing — the option mapping, device — the
 //! transparent background of the alpha devices.
 mod common;
+#[path = "proof_k8/shared.rs"]
+mod shared;
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use common::{bin, dir, raw_pdf, stream};
+use common::{dir, raw_pdf, stream};
+use gsref::Recipe;
 use gsref::recipe::{Annots, PageBox};
-use gsref::side::Preview;
-use gsref::{Device, Recipe};
-use ifpdf_host::Resources;
-use ifpdf_model::{BoxKind, Bytes, Document, ErrorKind, Limits};
-use ifpdf_preview::{FileOptions, Format, PreviewOptions, check_input, preview, preview_file};
-
-/// The CLI PNG without its profile chunks: `sRGB` with intent 1 and `gAMA` 45455 (PNG 3rd ed.
-/// §11.3.2.5), each once, cut out whole; `None` — not exactly these. The rest is the
-/// `preview_file` PNG byte for byte.
-fn without_srgb(png: &[u8]) -> Option<Vec<u8>> {
-    let mut out = png.get(..8)?.to_vec();
-    let mut found = Vec::new();
-    let mut at = 8;
-    while at < png.len() {
-        let len = u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?) as usize;
-        let end = at + 12 + len;
-        let kind = png.get(at + 4..at + 8)?;
-        let data = png.get(at + 8..at + 8 + len)?;
-        match kind {
-            b"sRGB" | b"gAMA" => found.push((kind.to_vec(), data.to_vec())),
-            _ => out.extend_from_slice(png.get(at..end)?),
-        }
-        at = end;
-    }
-    let want = vec![
-        (b"sRGB".to_vec(), vec![1]),
-        (b"gAMA".to_vec(), 45_455u32.to_be_bytes().to_vec()),
-    ];
-    (found == want).then_some(out)
-}
-
-/// The resources that the CLI takes without `-dNumRenderingThreads`.
-fn resources() -> Resources {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    Resources::for_machine(cores, ifpdf_host::physical_memory()).0
-}
-
-fn recipe(ppi: u32, page_box: PageBox, annots: Annots, aa: u8) -> Recipe {
-    let mut r = Recipe::new(Device::Png16m, ppi);
-    r.page_box = page_box;
-    r.annots = annots;
-    r.aa = aa;
-    r
-}
+use ifpdf_model::BoxKind;
+use ifpdf_preview::{FileOptions, Format, preview_file};
+use shared::*;
 
 fn file_options(page: u32, r: &Recipe, transparent: bool) -> FileOptions {
     FileOptions {
@@ -95,92 +45,6 @@ fn file_options(page: u32, r: &Recipe, transparent: bool) -> FileOptions {
         format: Format::Png,
         ..FileOptions::default()
     }
-}
-
-/// PNG of the API with the CLI proof's parameters: the `preview_file` parameters of
-/// [`file_options`] plus `render.bpc = true`, which the CLI proof path always sets, rendered by
-/// [`preview`] and encoded as `preview_file` encodes PNG. `Err` is the code `preview_file`
-/// gives for the same refusal.
-fn api_bpc(
-    input: &[u8],
-    page: u32,
-    r: &Recipe,
-    transparent: bool,
-    resources: Resources,
-) -> Result<Vec<u8>, String> {
-    check_input(input).map_err(|e| e.code.into_owned())?;
-    let doc = Document::open(Bytes::from(input.to_vec()), &Limits::default()).map_err(|e| {
-        match e.kind {
-            ErrorKind::Encrypted => "preview.encrypted",
-            _ => "preview.open",
-        }
-        .to_owned()
-    })?;
-    let at = doc
-        .page(page as usize)
-        .ok_or_else(|| "preview.page".to_owned())?
-        .map_err(|e| e.kind.code().to_owned())?;
-    let file = file_options(page, r, transparent);
-    let mut render = ifpdf_render::Options::new(file.ppi);
-    render.page_box = file.page_box;
-    render.annotations = file.annotations;
-    render.draft = file.draft;
-    render.limits.memory = resources.memory;
-    render.threads = resources.threads;
-    render.bpc = true;
-    let options = PreviewOptions {
-        render,
-        antialias: file.antialias,
-        transparent: file.transparent,
-    };
-    let proof = preview(&doc, &at, &options).map_err(|e| e.code().to_owned())?;
-    proof.png(file.ppi).map_err(|e| e.0)
-}
-
-/// The result of an engine call: a PNG or an error code (the last stderr line), and stderr.
-struct Called {
-    png: Result<Vec<u8>, String>,
-    stderr: String,
-}
-
-/// A call by the side command; `device` replaces `-sDEVICE=png16m` (the same command otherwise).
-fn call(input: &Path, page: u32, r: &Recipe, at: &Path, device: Option<&str>) -> Called {
-    let _ = std::fs::remove_dir_all(at);
-    std::fs::create_dir_all(at).unwrap();
-    let mut command = Preview::command(&bin(), input, page, r, at).unwrap();
-    if let Some(device) = device {
-        let args: Vec<_> = command
-            .get_args()
-            .map(|a| match a.to_str() {
-                Some("-sDEVICE=png16m") => format!("-sDEVICE={device}").into(),
-                _ => a.to_owned(),
-            })
-            .collect();
-        let mut again = Command::new(command.get_program());
-        again
-            .args(args)
-            .current_dir(at)
-            .env_remove("GS_OPTIONS")
-            .env_remove("GS_DEVICE")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::fs::File::create(at.join("stdout")).unwrap())
-            .stderr(std::fs::File::create(at.join("stderr")).unwrap());
-        command = again;
-    }
-    let status = command.status().unwrap();
-    let stderr = std::fs::read_to_string(at.join("stderr")).unwrap_or_default();
-    let png = if status.success() {
-        Ok(std::fs::read(at.join("p.png")).unwrap())
-    } else {
-        let code = stderr
-            .lines()
-            .rev()
-            .find_map(|l| l.strip_prefix("Error: "))
-            .and_then(|l| l.split_once(": "))
-            .map_or("exit", |(code, _)| code);
-        Err(code.to_owned())
-    };
-    Called { png, stderr }
 }
 
 /// Five pages: a CMYK fill; a spot ink with overprint; an annotation with an appearance; different
@@ -281,7 +145,12 @@ fn k8_on(grid: &[(u32, u32, PageBox, Annots, u8)]) {
     std::fs::write(&input, &bytes).unwrap();
     let resources = resources();
     let api = |page: u32, r: &Recipe, transparent: bool| {
-        api_bpc(&bytes, page, r, transparent, resources.clone()).unwrap()
+        api_bpc(
+            &bytes,
+            &file_options(page, r, transparent),
+            resources.clone(),
+        )
+        .unwrap()
     };
     let default = |page: u32, r: &Recipe, transparent: bool| {
         let file = file_options(page, r, transparent);
@@ -354,125 +223,4 @@ fn k8_synthetic() {
 #[ignore]
 fn k8_synthetic_full() {
     k8_on(&full_grid());
-}
-
-//
-//
-fn corpus_root() -> PathBuf {
-    if let Some(root) = std::env::var_os("PDFE_S147_CORPUS") {
-        return PathBuf::from(root);
-    }
-    let out = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .unwrap();
-    let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    common.parent().unwrap().join("corpus-private/web")
-}
-
-fn pdfs(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            pdfs(&path, out);
-        } else if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-        {
-            out.push(path);
-        }
-    }
-}
-
-#[derive(Default)]
-struct Tally {
-    pages: usize,
-    equal: usize,
-    /// Divergences on pages opened with repair (outside the gate).
-    repaired_diff: Vec<String>,
-    repaired: usize,
-    /// Divergences — the gate.
-    diff: Vec<String>,
-    /// (API code, CLI code) → count.
-    refused: BTreeMap<(String, String), usize>,
-}
-
-/// K8 on the corpus (report, gate): `cargo test --release -p ifpdf --test proof_k8
-/// -- --ignored corpus_k8 --nocapture`.
-#[test]
-#[ignore]
-fn corpus_k8() {
-    let root = corpus_root();
-    let mut files = Vec::new();
-    pdfs(&root, &mut files);
-    assert!(!files.is_empty(), "no PDF in {}", root.display());
-    let resources = resources();
-    let tmp = dir("p5a_k8_corpus");
-    let next = AtomicUsize::new(0);
-    let tally = Mutex::new(Tally::default());
-    let jobs = std::thread::available_parallelism()
-        .map_or(4, usize::from)
-        .min(8);
-    std::thread::scope(|s| {
-        for job in 0..jobs {
-            let (files, next, tally, tmp, root, resources) =
-                (&files, &next, &tally, &tmp, &root, &resources);
-            s.spawn(move || {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(path) = files.get(i) else { break };
-                    let bytes = std::fs::read(path).unwrap();
-                    for aa in [1, 4] {
-                        let r = recipe(72, PageBox::Media, Annots::Print, aa);
-                        let got = call(path, 1, &r, &tmp.join(format!("j{job}")), None);
-                        let api = api_bpc(&bytes, 1, &r, false, resources.clone());
-                        let repaired = got.stderr.contains("Warning: pdf.repair_");
-                        let name = format!(
-                            "{} aa {aa}",
-                            path.strip_prefix(root).unwrap_or(path).display()
-                        );
-                        let mut t = tally.lock().unwrap();
-                        t.pages += 1;
-                        t.repaired += usize::from(repaired);
-                        match (api, got.png) {
-                            (Ok(a), Ok(c)) if without_srgb(&c).as_ref() == Some(&a) => t.equal += 1,
-                            (Ok(_), Ok(_)) if repaired => t.repaired_diff.push(name),
-                            (Ok(_), Ok(_)) => t.diff.push(name),
-                            (a, c) => {
-                                let a = a.map_or_else(|e| e, |_| "ok".into());
-                                let c = c.map_or_else(|e| e, |_| "ok".into());
-                                *t.refused.entry((a, c)).or_default() += 1;
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-    let t = tally.into_inner().unwrap();
-    println!("K8, corpus {}: files {}", root.display(), files.len());
-    println!(
-        "pages (file × aa) {}, equal {}, with repair {}, divergences outside the gate (repair) {}, divergences {}",
-        t.pages,
-        t.equal,
-        t.repaired,
-        t.repaired_diff.len(),
-        t.diff.len()
-    );
-    println!("| API code | CLI code | count |\n|---|---|---|");
-    for ((a, c), n) in &t.refused {
-        println!("| {a} | {c} | {n} |");
-    }
-    for name in &t.repaired_diff {
-        println!("repair, divergence: {name}");
-    }
-    for name in &t.diff {
-        println!("DIVERGENCE: {name}");
-    }
-    assert!(t.diff.is_empty(), "divergences: {}", t.diff.len());
 }

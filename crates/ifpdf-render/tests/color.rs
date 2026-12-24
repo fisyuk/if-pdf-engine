@@ -266,7 +266,7 @@ const KIND_ROWS: &[KindRow] = &[
         ppi: 0,
         kind: ColorKind::Gray,
         also: &[],
-        why: "inverted tint /Range (Table 38): the cs skipped, the cells in the previous DeviceGray as gs (S1-263 P5); K = 1 − g (ISO 32000-2 §10.3.2 → §10.4.2.3); gs — the K curve (differs at 16 bits)",
+        why: "inverted tint /Range (Table 38): the cs skipped, the cells in the previous DeviceGray as gs; K = 1 − g (ISO 32000-2 §10.3.2 → §10.4.2.3); gs — the K curve (differs at 16 bits)",
     },
     KindRow {
         case: "Ф-t3-reversed",
@@ -274,7 +274,7 @@ const KIND_ROWS: &[KindRow] = &[
         ppi: 0,
         kind: ColorKind::Gray,
         also: &[],
-        why: "inverted tint /Range (Table 38): the cs skipped, the cells in the previous DeviceGray as gs (S1-263 P5); K = 1 − g (ISO 32000-2 §10.3.2 → §10.4.2.3); gs — the K curve (differs at 16 bits)",
+        why: "inverted tint /Range (Table 38): the cs skipped, the cells in the previous DeviceGray as gs; K = 1 − g (ISO 32000-2 §10.3.2 → §10.4.2.3); gs — the K curve (differs at 16 bits)",
     },
     KindRow {
         case: "КП-CG-Perceptual",
@@ -1071,8 +1071,9 @@ fn with_gs() {
     });
     if regen {
         let mut text = String::from(
-            "# Синтетика цвета S1-15 (бриф A3): имя\tрежим\tустройство\tppi\tнабор\tsha256 \
-             входа\tразмер\tхеш пластин или ожидание. Пересчёт — только из эталонов gs.\n",
+            "# Synthetics of colour: name\tmode\tdevice\tppi\tset\tsha256 of the \
+             input\tsize\thash of the plates or the expectation. Recomputed only from the gs \
+             references.\n",
         );
         for (line, _) in &results {
             text.push_str(line);

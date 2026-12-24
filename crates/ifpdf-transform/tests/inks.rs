@@ -1,6 +1,6 @@
 //! Spot colourants to process by the `run` step (`Plan::inks`) — without colour as `ifpdf_inks`
 //! with `touch_contents`, with colour — one transaction, the rule 'ICC in the file = P', refusals
-//! of the P1e kinds, combinations, atomicity, determinism.
+//! by kind, combinations, atomicity, determinism.
 use std::sync::Arc;
 
 use ifpdf_content::edit::resolve;
@@ -732,8 +732,8 @@ fn default_gray_by_area() {
 }
 
 /// The plates of page 1 (72 ppi, 8 bits) on the repository's P: the name and the samples;
-/// `unavailable` — colourants without their own plates (the composite through the alternate, as the
-/// P1b stand).
+/// `unavailable` — colourants without their own plates (the composite through the alternate, as
+/// the stand).
 fn plates(doc: &Document, unavailable: &[&str]) -> Vec<(String, Vec<u8>)> {
     plates_bpc(doc, unavailable, true)
 }
@@ -1750,8 +1750,8 @@ fn composed_ink_in_kept_frame_of_another_space_refused() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
-    // An alternate on the target is not composed: rewritten inside the frame as since
-    // P1g, the numbers of the tint function, no refusal.
+    // An alternate on the target is not composed: rewritten inside the frame with
+    // the numbers of the tint function, no refusal.
     let on_target = sep("/DeviceCMYK", "[0.1 0.8 0 0.05]");
     let d = framed(
         MASK_PAGE,

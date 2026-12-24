@@ -1,5 +1,5 @@
 //! The stand by bands: the reference is read by rows while the side streams its passes
-//! into P4b comparators; a re-comparison renders the page again (E5).
+//! into its comparators; a re-comparison renders the page again (E5).
 //!
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -20,7 +20,7 @@ use crate::{
     check_bound, check_rows, fetch_rows,
 };
 
-/// Rows of one reference read of a comparator: `n` of E6 (P4b C10 found no better one).
+/// Rows of one reference read of a comparator: `n` of E6 (the measurement found no better one).
 pub const BAND: u32 = 64;
 
 /// `--spool-max` by default, bytes (E7).
@@ -29,7 +29,7 @@ pub const SPOOL_MAX: u64 = 32_000_000_000;
 /// Settings of the stand by bands from the stand keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stream {
-    /// `--whole`: whole pages as before P4c.
+    /// `--whole`: whole pages, not bands.
     pub whole: bool,
     /// `--side-memory`, bytes: `held` of E6 and the reference readers' share.
     pub side_memory: u64,

@@ -186,7 +186,7 @@ fn closed_popup_goes_with_its_markup() {
 
 #[test]
 fn drawn_popup_of_dropped_markup_is_only_dropped() {
-    // The parent is removed by P1a (not printed, the appearance is transparent), its drawn popup —
+    // The parent is removed by the neutralization (not printed, the appearance is transparent), its drawn popup —
     // with it, only in `dropped_annotations` (R8).
     let objects = doc(
         "",

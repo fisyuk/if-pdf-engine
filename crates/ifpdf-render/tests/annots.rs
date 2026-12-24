@@ -26,7 +26,7 @@ use harness::{Case, Expect, case};
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/annots.tsv");
 const HINT: &str =
     "recompute: PDFE_RENDER_REGEN=1 cargo test --release -p ifpdf-render --test annots";
-const TITLE: &str = "аннотации S1-21";
+const TITLE: &str = "annotations";
 
 const R11_PLUS: &str = "R11+";
 /// The own `Stamp` `/Draft` on `psdcmyk16` against gs: |Δ| ≤ 2 per plate, the file holds its own

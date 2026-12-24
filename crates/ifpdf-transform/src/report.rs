@@ -109,7 +109,7 @@ pub struct Report {
     pub groups: Groups,
     /// References removed by the conversion (profiles of replaced ICCBased, the output intent with
     /// `Drop`,
-    /// the Indexed table streams and the bases of the P1b spaces):
+    /// the Indexed table streams and the bases of the composite spaces):
     /// not 0 means the caller writes with `strip_unreachable: true`.
     pub removed_refs: usize,
     /// Warnings by code, then by text.

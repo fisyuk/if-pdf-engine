@@ -393,7 +393,7 @@ fn jpx_header_bombs() {
             Err(Error::NotReady(_)) => {
                 let kinds = not_ready(name, &r);
                 assert!(
-                    kinds.iter().any(|(task, _)| task == "Ilya"),
+                    kinds.iter().any(|(task, _)| task == "gs-repair"),
                     "{name}: {kinds:?}"
                 );
             }

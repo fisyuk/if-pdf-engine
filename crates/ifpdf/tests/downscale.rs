@@ -370,7 +370,7 @@ fn k2_gray_rgb_refusals() {
     );
 }
 
-/// K3 (CLI): TIFF `-r72` N = 2 is 36/1, as gs; `-r100.5x50` N = 2 is the P2a fraction of
+/// K3 (CLI): TIFF `-r72` N = 2 is 36/1, as gs; `-r100.5x50` N = 2 is the fraction of
 /// r/N: 50.25 = 201/4 and 25/1. PSD 1005 equals gs: `-r100.5` N = 2, 73 × 37 at `-r72`
 /// N = 2, Letter at `-r2` N = 2, `-r10.00019455` N = 1.
 #[test]

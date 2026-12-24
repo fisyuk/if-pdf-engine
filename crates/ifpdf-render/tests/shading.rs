@@ -261,7 +261,7 @@ fn all_cases() -> Vec<Case> {
 //
 fn drawn_since_p5(mut case: Case) -> Case {
     const LEFT_OUT: &[&str] = &["r26-167", "r26-168", "r26-169", "ос-024"];
-    if matches!(case.expect, Expect::NotReady("Ilya")) {
+    if matches!(case.expect, Expect::NotReady("gs-repair")) {
         case.expect = if LEFT_OUT.contains(&case.name.as_str()) {
             Expect::LeftOut
         } else {
@@ -1614,7 +1614,7 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         Expect::NotReady(label) => not_ready_result(result, label),
         Expect::LeftOut => match result {
             Ok(r) if r.left_out > 0 => Ok((r.hash, r.size)),
-            Ok(_) => Err("left out ('Ilya', a gap), but no record".into()),
+            Ok(_) => Err("left out ('gs-repair', a gap), but no record".into()),
             Err(e) => Err(format!("рендер: {e}")),
         },
     }
@@ -1969,8 +1969,8 @@ fn with_gs() {
     let (errors, forgiven) = settle(&verdicts, known.as_ref(), whole);
     if regen {
         let mut text = String::from(
-            "# Шейдинги S1-19 (бриф A3): имя\tустройство\tppi\tsha256 входа\tразмер\t\
-             хеш пластин gs или ожидание. Пересчёт — только из эталонов gs.\n",
+            "# Shadings: name\tdevice\tppi\tsha256 of the input\tsize\thash of the gs plates \
+             or the expectation. Recomputed only from the gs references.\n",
         );
         for line in lines.iter().flatten() {
             text.push_str(line);

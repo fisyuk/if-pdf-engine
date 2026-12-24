@@ -432,13 +432,13 @@ fn not_ready_causes_parse() {
 #[test]
 fn not_ready_pairs() {
     let pairs = |s: &str| not_ready_causes(s).expect("parse");
-    let line = "Error: render.not_ready: <in>: page 3: R5+: transfer; Ilya: gs_repair (…); \
-        R10 (S1-20, шаг 5): x; not supported yet: tiling pattern: shading_2 (LW: 1); \
+    let line = "Error: render.not_ready: <in>: page 3: R5+: transfer; gs-repair: gs_repair (…); \
+        R10 (step 5): x; not supported yet: tiling pattern: shading_2 (LW: 1); \
         not repaired: (a (b); c)";
     let want = [
         ("R5+", "transfer"),
-        ("Ilya", "gs_repair"),
-        ("R10 (S1-20, шаг 5)", "x"),
+        ("gs-repair", "gs_repair"),
+        ("R10 (step 5)", "x"),
         ("not supported yet: tiling pattern", "shading_2"),
         ("not repaired", "(a (b); c)"),
     ];

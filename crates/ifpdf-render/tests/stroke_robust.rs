@@ -5,8 +5,8 @@
 //!   (below), the behaviour at defaults is in `stroke_bombs.rs`;
 //! - `byte_replacements`: byte replacements in the content of five pages of the stroke synthetics,
 //!   10 000 positions per file;
-//!
-//!
+//! - the 'draft' `prod-1…3` at 72 and 300 ppi: a test of its own over private samples
+//!   (the stroke is drawn there now).
 //!
 //! Catches: a panic or an unexpected error code of the stroke code on hostile strokes; axes:
 //! resolution — the stroke-adjust branch below 150 ppi and the one without it, 'huge' pages — the
@@ -32,8 +32,8 @@ fn exercise(bytes: &[u8], options: &Options) -> Option<Result<String, String>> {
 thread_local! {
     /// A 'wild' page, every fourth: numbers beyond 2³² in modulus (gs reads them with a message),
     /// wrong and fractional codes of `J`, `j`, a dash with a negative element or of zeros, path
-    /// operators without a current point. On it gs skips the operator with a message, and the page
-    /// is refused with 'Ilya' (G); the others have none of this, otherwise almost none would reach
+    /// operators without a current point. On it gs skips the operator with a message, and the page is
+    /// refused with 'gs-repair' (G); the others have none of this, otherwise almost none would reach
     /// drawing.
     static HUGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -79,7 +79,7 @@ fn ctm(rng: &mut Lcg) -> String {
             number(rng),
         ],
         // 10⁹ five times is 10⁴⁵: ∞ in `f32`, then NaN too (gs would read a number beyond 2³² with
-        // a message, and the page would be refused with 'Ilya').
+        // a message, and the page would be refused with 'gs-repair').
         2 => return "1000000000 0 0 1000000000 0 0 cm ".repeat(5),
         _ => (0..6).map(|_| number(rng)).collect(),
     };

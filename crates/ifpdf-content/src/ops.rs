@@ -8256,8 +8256,8 @@ pub(crate) fn annotation(
         note(run, "render.unmodelled", &text);
     };
     // A `pdf.gs_repair` kind of the annotation sets the census flag and refuses only under the
-    // stop variant, as `Run::note` after P5-3; elsewhere it is drawn. The run of one annotation
-    // keeps today's flag. `true`: the kind refuses here.
+    // stop variant, as `Run::note` does; elsewhere it is drawn. The run of one annotation keeps
+    // today's flag. `true`: the kind refuses here.
     let gs_repair = |run: &mut Run<'_, '_>, text: &str| -> bool {
         if run.pick.is_some() {
             run.memo.feature(Feature::GsRepair);

@@ -69,7 +69,7 @@ fn stacked<R: Read + Seek>(
         let (y, n) = bands[k];
         reader.read(plane, y, n, &mut band)?;
         assert!(reader.held_bytes() <= reader.bound(), "held over the bound");
-        // The band takes n × row bytes, as P4b budgets it, not more.
+        // The band takes n × row bytes, as budgeted, not more.
         widest = widest.max(n);
         let capacity = match &band {
             Samples::U8(v) => v.capacity() as u64,

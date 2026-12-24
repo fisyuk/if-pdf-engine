@@ -347,8 +347,8 @@ const DEFAULT_NAMES: [&[u8]; 3] = [b"DefaultGray", b"DefaultRGB", b"DefaultCMYK"
 /// A form under `Do` with a disabled `/OC`: the form, the intent, the page, the caller's state.
 pub(crate) type Hidden = (ObjId, Vec<u8>, usize, crate::lexical::Caller);
 
-/// The written bytes of a P1b space object: the object — by the `Src` of an Indexed table or an
-/// alternate's function; the results (`None` — as before, T3) of paintings and of selections
+/// The written bytes of a composite space object: the object — by the `Src` of an Indexed table or
+/// an alternate's function; the results (`None` — as before, T3) of paintings and of selections
 /// without a painting, their places.
 pub(crate) struct Uses<T> {
     pub src: Src,
@@ -454,7 +454,7 @@ fn note_result<T: Ord>(
     use_.places.insert(place);
 }
 
-/// A resource entry with a P1b space object: the number (the entry is a reference), the file value,
+/// A resource entry with a composite space object: the number (the entry is a reference), the file value,
 /// the state space.
 pub(crate) type SpaceEntry = (Option<ObjId>, Object, Arc<ColorSpace>);
 
@@ -472,7 +472,7 @@ pub(crate) struct Collected {
     /// `gray: KOnly`: groups kept by `Blend::Keep` whose replaced `/CS` is written
     /// `/DeviceGray` (decision 4).
     pub gray_groups: BTreeSet<GroupAt>,
-    /// Resource entries with a P1b space object (the object is edited).
+    /// Resource entries with a composite space object (the object is edited).
     pub spaces: BTreeMap<ResEntry, SpaceEntry>,
     /// Indexed tables; the index is by number and the table value holder.
     pub tables: Vec<TableUse>,
@@ -1925,7 +1925,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     ///
     /// Image in a translatable space `space` (decision 1, step 1.1): its context goes into
     /// [`Collected::images`], the space object of an Indexed, Separation or DeviceN image into the
-    /// P1b sets. Inline images wait for step 1.2, `/Matte` and colour keys of converted images for
+    /// sets of composite spaces. Inline images wait for step 1.2, `/Matte` and colour keys of converted images for
     /// step 1.3.
     fn note_image(
         &mut self,
@@ -2154,7 +2154,7 @@ impl<'c, 'd> Pass<'c, 'd> {
 
     /// Shading in a translatable space (P3, decision 2), painted by `sh` or as a type 2
     /// pattern: its context goes into [`Collected::shadings`], the space object of a
-    /// Separation, DeviceN or Indexed shading into the P1b sets. A direct value found in no
+    /// Separation, DeviceN or Indexed shading into the sets of composite spaces. A direct value found in no
     /// resource entry (`targets` empty): `transform.not_ready`.
     fn note_shading(
         &mut self,
@@ -2825,7 +2825,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 }
                 // Not reached: a replaced grey returns before the T5 rule.
                 Kind::GrayDevice => None,
-                // Indexed and the base of a pattern — as in P1b (test
+                // Indexed and the base of a pattern — as for a composite space (test
                 // `overprint_mode_with_zero_tone`: the render's plates are equal; §8.6.7 — `OPM`
                 // only for the current DeviceCMYK).
                 _ => None,
@@ -2867,9 +2867,9 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
     }
 
-    /// The P1b space object `space` (itself or the base of a pattern) at the intent `intent` — into
-    /// the set of the object: an Indexed table (the base is converted itself) or the function of
-    /// the alternate (Separation, DeviceN, including as the base of Indexed).
+    /// The composite space object `space` (itself or the base of a pattern) at the intent `intent` — into
+    /// the set of the object: an Indexed table (the base is converted itself) or the function of the
+    /// alternate (Separation, DeviceN, including as the base of Indexed).
     fn note_object(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -3218,7 +3218,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     /// `/ColorSpace`. `Replace` edits the space of every group outside masks that is not equal to
     /// the Device name of the model (also of a form without `/I`). The page group acts at any `/I`
     /// and the form group with `/I true` (§11.7.2, Table 145); the others inherit the space and are
-    /// not subject to the other P1v rules. The target is the Device space of the model or ICCBased
+    /// not subject to the other group rules. The target is the Device space of the model or ICCBased
     /// with N of the model equal to P (T3). A group ≠ the target: `None` — `transform.group_space`;
     /// `Keep` — the dictionary is not touched, T6 (a) — on conversion inside (`used`). `res` —
     /// `/Default*` of the resources of the group's content. Returns the effective group.

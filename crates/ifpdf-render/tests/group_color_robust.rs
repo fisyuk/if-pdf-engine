@@ -501,7 +501,7 @@ fn scenes(n: usize, seed: u64) {
         }
     }
     eprintln!(
-        "random scenes S1-29: {n}, Ok {}, Err {}, did not open {}; census ready, render refused after the pass — {}",
+        "random scenes of group colour: {n}, Ok {}, Err {}, did not open {}; census ready, render refused after the pass — {}",
         results[0], results[1], results[2], results[3]
     );
     assert!(

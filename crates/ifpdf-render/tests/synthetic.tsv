@@ -1,4 +1,4 @@
-# имя	устройство	ppi	sha256 входа	размер	хеш пластин gs или ожидание. Пересчёт — только из эталонов gs.
+# Synthetics: name	device	ppi	sha256 of the input	size	hash of the gs plates or the expectation. Recomputed only from the gs references.
 A01	tiffsep	72	64a0c4d58d69635a8b3bc91a18b3f6e25676d9dc07b111a04f0f6f057d916072	100x100	c7d8a56358209253708d3b824caefddc351c914053f26420847de82e13646626
 A01	psdcmyk16	72	64a0c4d58d69635a8b3bc91a18b3f6e25676d9dc07b111a04f0f6f057d916072	100x100	dbc0094032d46da6bf708d0cb806025f3bdad7512f0c64bcb33f5a49083df5d6
 A02	tiffsep	72	60d9a1571d4e3268dd7559ca07fed1467ccbd1e9728f5b0be519ee80bd49221a	100x101	f884ae981e35bea02481e89b41ee0aade04d2069494be9d497270e15deff5835

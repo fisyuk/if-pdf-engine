@@ -53,9 +53,9 @@ pub fn n(v: f64) -> String {
     if s == "-0" { "0".into() } else { s }
 }
 
-/// A case of a family; for a gs complaint (R8, 'Ilya') the 'draft' is compared with gs.
+/// A case of a family; for a gs complaint (R8, 'gs-repair') the 'draft' is compared with gs.
 fn case(name: String, pdf: Vec<u8>, expect: Expect) -> Case {
-    let draft = matches!(expect, Expect::NotReady(label) if label == "Ilya");
+    let draft = matches!(expect, Expect::NotReady(label) if label == "gs-repair");
     Case {
         name,
         pdf,
@@ -478,7 +478,7 @@ const F_INDEX: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [3] /N 1 >>"
 /// O: parse errors of §2 and the R8 kinds (20): the expectations are by step 0.
 ///
 fn o() -> Vec<Case> {
-    let refuse = Expect::NotReady("Ilya");
+    let refuse = Expect::NotReady("gs-repair");
     let ff = "false false";
     let list: Vec<(&str, String, Expect)> = vec![
         (

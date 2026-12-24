@@ -46,7 +46,7 @@ pub enum Equivalent {
 /// The synthetic cases where the engine follows the standard and gs does otherwise: the name, the
 /// equivalent gs input ([`Change`]), the resolutions (`None` is all), the reason. The other cases
 /// have `stroke_gs_differs` = 0 on the input with an explicit `/SA false` (`stroke.rs`).
-const SAME: &str = "ISO 32000-1 §8.4.3.6: a dash pattern finer than the gs threshold (research/22 §10.2) gives dashes; the pixels are the same as for the solid gs";
+const SAME: &str = "ISO 32000-1 §8.4.3.6: a dash pattern finer than the gs threshold gives dashes; the pixels are the same as for the solid gs";
 
 /// The equivalent gs input in [`STANDARD`].
 #[derive(Clone, Copy)]
@@ -61,7 +61,7 @@ enum Change {
 }
 
 /// A thin non-zero stroke.
-const THIN: &str = "ISO 32000-1 §10.6.4: non-zero width — every touched pixel; gs has a thin path (research/22 §4.1, §4.2, §3 item 6); gs input — a contour of pieces by fill";
+const THIN: &str = "ISO 32000-1 §10.6.4: non-zero width — every touched pixel; gs has a thin path; gs input — a contour of pieces by fill";
 
 /// A thin non-zero stroke with adjustment is the thin path, as in gs (ISO 32000-1 §10.6.5), the
 /// √2 band is as in gs: S-B53, S-B54 (`/SA true`), L-os-72-S1, L-styki-0, S-G9, S-G10 are
@@ -74,13 +74,13 @@ const STANDARD: [(&str, Change, Option<&[u32]>, &str); 42] = [
         "S-Ж32",
         Change::None,
         None,
-        "ISO 32000-1 §8.4.3.6: a dash of 0.121 px at 72 ppi gives dashes, gs gives a solid line (research/22 §10.2); the subpaths of the dashes do not fall exactly on the fixed grid",
+        "ISO 32000-1 §8.4.3.6: a dash of 0.121 px at 72 ppi gives dashes, gs gives a solid line; the subpaths of the dashes do not fall exactly on the fixed grid",
     ),
     (
         "П-вершина-0",
         Change::Replace("[2 1 3] 0 d", "[2 1 3 2 1 3] 0 d"),
         None,
-        "ISO 32000-1 §8.4.3.6: the array in order; gs after a gap at a vertex has a[0] instead of a[1] (research/22 §10.3 item 4); the input is the same array twice",
+        "ISO 32000-1 §8.4.3.6: the array in order; gs after a gap at a vertex has a[0] instead of a[1]; the input is the same array twice",
     ),
     ("S-А21", Change::Contour, Some(&[72]), THIN),
     ("S-А22", Change::Contour, Some(&[72]), THIN),
@@ -326,7 +326,7 @@ pub fn standard_cases() -> Vec<Case> {
                 ppis: vec![72],
                 draft: false,
                 standard: Some(Standard {
-                    reason: "ISO 32000-1 §8.4.3.6: a dash pattern finer than the gs threshold (research/22 §10.2) gives dashes; the gs input is dashes as subpaths",
+                    reason: "ISO 32000-1 §8.4.3.6: a dash pattern finer than the gs threshold gives dashes; the gs input is dashes as subpaths",
                     gs_input: Equivalent::Bytes(other.bytes()),
                     ppis: None,
                 }),

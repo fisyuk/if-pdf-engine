@@ -797,9 +797,9 @@ fn tints_converted() {
 }
 
 /// A type 2 pattern holding a DeviceRGB shading directly, in a direct `/Pattern` entry:
-/// refused before P3; since P3 step 2.1 the entry's shading is converted in place
-/// (`/ColorSpace /DeviceCMYK`, new `/Function`), its other keys and the pattern's keys
-/// byte for byte.
+/// refused before; now the entry's shading is converted in place (`/ColorSpace
+/// /DeviceCMYK`, new `/Function`), its other keys and the pattern's keys byte for byte.
+///
 #[test]
 fn pattern_shading_rgb_converted() {
     let page = "/Resources << /Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 \
@@ -857,12 +857,12 @@ fn plan_for(model: Model) -> Plan {
     plan
 }
 
-/// Rd1: gray and RGB targets with each P1b kind — Indexed, a pattern base, Separation, DeviceN,
-/// DeviceN with only convertible `/Colorants` — give `transform.not_ready` of their kind with a
-/// place; the saved bytes are the old ones. The base and the alternate — a space convertible at the
-/// target: DeviceRGB and DeviceCMYK for gray, DeviceCMYK for RGB. A type 2 pattern with a
-/// translatable shading (rd10), refused before P3, converts into the model's space since P3 step
-/// 2.1.
+/// Rd1: gray and RGB targets with each composite kind — Indexed, a pattern base, Separation,
+/// DeviceN, DeviceN with only convertible `/Colorants` — give `transform.not_ready` of their kind
+/// with a place; the saved bytes are the old ones. The base and the alternate — a space convertible
+/// at the target: DeviceRGB and DeviceCMYK for gray, DeviceCMYK for RGB. A type 2 pattern with a
+/// translatable shading (rd10) converts into the model's space.
+///
 #[test]
 fn p1b_kinds_refused_for_gray_and_rgb() {
     let tint = |n: usize| {
@@ -1085,7 +1085,7 @@ fn tint_overprint_mode() {
     converted("Separation OPM", &make, &[ifpdf_render::Bits::Eight]);
 }
 
-/// P1b refusals, item 7 and item 4: an image, `BI`, a shading with a P1b space (since P2 and P3
+/// Refusals: an image, `BI`, a shading with a composite space (now
 /// they convert: only the space changes, plates ±1); an object shared with a mask; a stream without
 /// calls; n > 20 — `transform.not_ready` with a place, the document is the old one. `Model::Gray`
 /// is not in the basis.
@@ -1402,7 +1402,7 @@ fn tint_bombs() {
     assert_eq!(planes.len(), 6);
 }
 
-/// A P1b document for determinism: Separation, DeviceN n = 2, Indexed over Separation.
+/// A document for determinism: Separation, DeviceN n = 2, Indexed over Separation.
 fn p1b_outcome() -> String {
     let mut d = doc(
         &format!(

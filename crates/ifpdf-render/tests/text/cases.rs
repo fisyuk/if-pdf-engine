@@ -9,9 +9,6 @@ use std::sync::Arc;
 use crate::build::{FontDef, Page, Program, fixture, fmt, ls, pdf_string, stream};
 use crate::common::Lcg;
 
-//
-pub const STROKE_T3: &str = "R4 обводка (S1-24)";
-
 /// The expectation of a case.
 #[derive(Clone, Debug)]
 pub enum Expect {
@@ -743,7 +740,7 @@ fn e6() -> Vec<Case> {
             .k(72, 269)
             .standard(&equivalent, TR3_ADVANCE),
     );
-    // 101: a change 7 → 0 after a glyph is a gs complaint (class G): 'Ilya'; in the 'draft' gs.
+    // 101: a change 7 → 0 after a glyph is a gs complaint (class G): 'gs-repair'; in the 'draft' gs.
     let page = Page::new(
         300.0,
         100.0,

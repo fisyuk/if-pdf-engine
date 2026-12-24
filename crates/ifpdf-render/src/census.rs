@@ -1,6 +1,6 @@
 //! The not-ready by task: the census flags whose task is not ready (R4 with stroke, R5, R7 and R8
 //! are ready), the not-ready kinds of colour conversion (`R5+`), the gs colour conversion
-//! complaints ('Ilya') and the refusals of font drawing — with kinds.
+//! complaints ('gs-repair') and the refusals of font drawing — with kinds.
 //!
 
 use std::collections::BTreeSet;
@@ -10,12 +10,12 @@ use ifpdf_content::Feature;
 /// The unfinished work of one task: the internal grouping key, the page features and the kinds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Missing {
-    /// 'R5+', 'R6', …, 'Ilya', 'font not drawn': an internal key, never printed ([`words`]).
+    /// 'R5+', 'R6', …, 'gs-repair', 'font not drawn': an internal key, never printed ([`words`]).
     pub task: &'static str,
     pub features: Vec<Feature>,
-    /// The kinds after the pass: the unfinished colour conversion kinds of `R5+`, gs colour
-    /// conversion complaints of 'Ilya'; the text has no file lines. For census features it is
-    /// empty. At most 16 kinds, then 'N more'.
+    /// The kinds after the pass: the unfinished colour conversion kinds of `R5+`, gs colour conversion
+    /// complaints of 'gs-repair'; the text has no file lines. For census features it is empty. At most
+    /// 16 kinds, then 'N more'.
     ///
     ///
     pub kinds: Vec<String>,
@@ -25,7 +25,7 @@ pub struct Missing {
 pub(crate) const FONT: &str = "font not drawn";
 /// The words of every work key.
 const NOT_SUPPORTED: &str = "not supported yet";
-/// The words of the 'Ilya' group: the repairs that fail the page.
+/// The words of the 'gs-repair' group: the repairs that fail the page.
 const NOT_REPAIRED: &str = "not repaired";
 /// The words of the work keys that name a subject: what is not drawn stays named. In
 /// this order after [`NOT_SUPPORTED`].
@@ -33,12 +33,12 @@ const SUBJECTS: [(&str, &str); 1] = [(
     crate::device::TILING_LATER,
     "not supported yet: tiling pattern",
 )];
-/// The end of every `render.not_ready` text: in draft mode the not-ready features are
-/// skipped and the 'Ilya' group is drawn repaired. Never in `render.draft`.
+/// The end of every `render.not_ready` text: in draft mode the not-ready features are skipped
+/// and the 'gs-repair' group is drawn repaired. Never in `render.draft`.
 pub const DRAFT_HINT: &str = "; draft mode draws the page (-difPDFDraft on the command line)";
 
-/// The place of a task key in the list: `R5+`, R6…R11 and `R11+`, then 'Ilya', then the keys that
-/// are not here, by the key. `None` — the flag is ready.
+/// The place of a task key in the list: `R5+`, R6…R11 and `R11+`, then 'gs-repair', then the keys
+/// that are not here, by the key. `None` — the flag is ready.
 ///
 ///
 fn rank(task: &str) -> Option<u8> {
@@ -53,17 +53,17 @@ fn rank(task: &str) -> Option<u8> {
         "R10" => return None,
         "R10+" => 10,
         "R11+" => 12,
-        "Ilya" => 20,
+        "gs-repair" => 20,
         _ => 25,
     })
 }
 
-/// The user words of a task key: "not repaired" for the 'Ilya' group, "font not drawn" for the
-/// font refusals, "not supported yet" for every other key, with its subject where the key names
-/// one (the tiling pattern's). The only source of the printed group names.
+/// The user words of a task key: "not repaired" for the 'gs-repair' group, "font not drawn" for the
+/// font refusals, "not supported yet" for every other key, with its subject where the key names one
+/// (the tiling pattern's). The only source of the printed group names.
 pub fn words(task: &str) -> &'static str {
     match task {
-        "Ilya" => NOT_REPAIRED,
+        "gs-repair" => NOT_REPAIRED,
         FONT => FONT,
         _ => SUBJECTS
             .iter()
@@ -179,10 +179,10 @@ fn left_out(feature: Feature) -> bool {
     )
 }
 
-/// The unfinished work of a page by its run `outcome`: [`missing`] of its features, the 'Ilya'
-/// group with the kinds of its gs repairs that fail the page, at most the `KINDS` limit (16),
-/// then 'N more'. The group exists only by the flag `gs_repair`; a drawn kind (a measured gs
-/// repair kind is drawn as gs) neither sets it nor is named.
+/// The unfinished work of a page by its run `outcome`: [`missing`] of its features, the
+/// 'gs-repair' group with the kinds of its gs repairs that fail the page, at most the `KINDS`
+/// limit (16), then 'N more'. The group exists only by the flag `gs_repair`; a drawn kind (a
+/// measured gs repair kind is drawn as gs) neither sets it nor is named.
 ///
 pub fn missing_of(outcome: &ifpdf_content::Outcome) -> Vec<Missing> {
     let page: BTreeSet<Feature> = (outcome.features.iter().copied())
@@ -190,7 +190,7 @@ pub fn missing_of(outcome: &ifpdf_content::Outcome) -> Vec<Missing> {
         .collect();
     let mut missing = missing(&page);
     let kinds = refusing_kinds(outcome);
-    for m in missing.iter_mut().filter(|m| m.task == "Ilya") {
+    for m in missing.iter_mut().filter(|m| m.task == "gs-repair") {
         let mut more = 0usize;
         for kind in &kinds {
             if m.kinds.contains(kind) {
@@ -238,9 +238,9 @@ fn group(items: impl IntoIterator<Item = (&'static str, Feature)>) -> Vec<Missin
         if task == "R9" && READY_R9.contains(&feature) {
             continue;
         }
-        //
-        //
-        if task == "S1-19" && feature == Feature::StrokePattern {
+        // A stroke with a pattern is ready: the stroke region is painted with the shading; a
+        // tiling pattern stays 'R9 tiles' through its own flag.
+        if task == "stroke-pattern" && feature == Feature::StrokePattern {
             continue;
         }
         // A transfer function in an ExtGState is ignored by the standard (ISO 32000-2 3.15,
@@ -275,8 +275,8 @@ fn group(items: impl IntoIterator<Item = (&'static str, Feature)>) -> Vec<Missin
     groups.into_iter().map(|(_, group)| group).collect()
 }
 
-/// A drawing refusal: the task key ('Ilya', 'R8+', [`FONT`]), the flag and the kind without file
-/// lines. The drawing is skipped, the pass runs to the end.
+/// A drawing refusal: the task key ('gs-repair', 'R8+', [`FONT`]), the flag and the kind without
+/// file lines. The drawing is skipped, the pass runs to the end.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct Refused {
     pub(crate) task: &'static str,
@@ -290,10 +290,10 @@ pub(crate) const KINDS: usize = 16;
 
 /// The not-ready after the pass: the flags met by the device; the not-ready kinds of colour
 /// conversion — `R5+` with the colour space flag and the kinds `unready`; the gs colour conversion
-/// complaints `repairs` — 'Ilya', `gs_repair`, with the kinds; the not-ready kinds of images
+/// complaints `repairs` — 'gs-repair', `gs_repair`, with the kinds; the not-ready kinds of images
 /// `images` — 'R7+' with the flag `image`; the drawing refusals `refused` — by their own label with
 /// the kind. The refusing gs repair kinds of the content `content` ([`refusing_kinds`]) fill the
-/// 'Ilya' group, never create it.
+/// 'gs-repair' group, never create it.
 pub(crate) fn after_pass(
     features: &BTreeSet<Feature>,
     unready: &BTreeSet<Feature>,
@@ -309,7 +309,7 @@ pub(crate) fn after_pass(
         .collect();
     items.extend(unready.iter().map(|&feature| ("R5+", feature)));
     if !repairs.is_empty() {
-        items.push(("Ilya", Feature::GsRepair));
+        items.push(("gs-repair", Feature::GsRepair));
     }
     if !images.is_empty() {
         items.push(("R7+", Feature::Image));
@@ -320,7 +320,7 @@ pub(crate) fn after_pass(
     for m in &mut missing {
         let (kinds, content): (&[String], &[String]) = match m.task {
             "R5+" => (unready_kinds, &[]),
-            "Ilya" => (repairs, content),
+            "gs-repair" => (repairs, content),
             "R7+" => (images, &[]),
             _ => (&[], &[]),
         };
@@ -388,7 +388,7 @@ pub fn list(missing: &[Missing]) -> String {
 mod tests {
     use super::*;
 
-    /// The order of the known tasks — `R5+`, R6…R11, 'Ilya'; the flags R4 and R5 are not
+    /// The order of the known tasks — `R5+`, R6…R11, 'gs-repair'; the flags R4 and R5 are not
     /// included, the stroke too.
     ///
     #[test]
@@ -509,7 +509,7 @@ mod tests {
     }
 
     /// After the pass: the not-ready kinds of colour conversion — `R5+` with the colour space flag
-    /// and the kinds, the gs complaints — 'Ilya' with the kinds; the census flag `gs_repair` is not
+    /// and the kinds, the gs complaints — 'gs-repair' with the kinds; the census flag `gs_repair` is not
     /// doubled.
     #[test]
     fn after_pass_keeps_kinds() {
@@ -532,7 +532,7 @@ mod tests {
         assert!(after_pass(&BTreeSet::new(), &BTreeSet::new(), &[], &[], &[], &[], &[]).is_empty());
     }
 
-    /// The font drawing refusals: the own label, the flag and the kind; 'Ilya' shares a group
+    /// The font drawing refusals: the own label, the flag and the kind; 'gs-repair' shares a group
     /// with the gs complaints, the kinds are not doubled.
     #[test]
     fn refused_fonts_keep_kinds() {
@@ -594,7 +594,7 @@ mod tests {
         };
         let missing = missing_of(&outcome);
         assert_eq!(missing.len(), 1);
-        assert_eq!(missing[0].task, "Ilya");
+        assert_eq!(missing[0].task, "gs-repair");
         // The `default_space` text and the 17 refusing ones: 18 distinct kinds.
         let mut expected = vec![space.to_owned()];
         expected.extend(refusing[..KINDS - 1].iter().cloned());
@@ -610,7 +610,7 @@ mod tests {
         let n = 100_000;
         let mut all: Vec<Refused> = (0..n)
             .map(|k| Refused {
-                task: "Ilya",
+                task: "gs-repair",
                 feature: Feature::TextUnembedded,
                 kind: format!("шрифт вне карты /F{k:06}"),
             })
@@ -647,7 +647,7 @@ mod tests {
     }
 
     /// A task that is not in the label list (a neighbour's flag, for example `"R9+"`): the label is
-    /// the task line, the place — after 'Ilya'; two such tasks — two groups.
+    /// the task line, the place — after 'gs-repair'; two such tasks — two groups.
     ///
     ///
     #[test]
@@ -658,7 +658,7 @@ mod tests {
         let missing = group([
             ("R8+", Feature::TextTrueType),
             ("R9+", Feature::Overprint),
-            ("Ilya", Feature::GsRepair),
+            ("gs-repair", Feature::GsRepair),
             ("R6", Feature::DeviceRgb),
             ("R9+", Feature::DeviceN),
         ]);
@@ -705,7 +705,8 @@ mod tests {
         let label = |w: &str| {
             w.starts_with('R') && w[1..].starts_with(|c: char| c.is_ascii_digit())
                 || w.starts_with("S1-")
-                || w == "Ilya"
+                || w == "gs-repair"
+                || w == "stroke-pattern"
         };
         let words: Vec<&str> = text
             .split(|c: char| c.is_whitespace() || ",;:()".contains(c))

@@ -478,8 +478,7 @@ impl KeptDocument {
         }))
     }
 
-    /// For tests only.
-    ///
+    /// While `on`, a prepared page replays every call: no unit is skipped. For tests only.
     #[doc(hidden)]
     pub fn replay_whole(&self, on: bool) {
         self.0.whole.store(on, std::sync::atomic::Ordering::Relaxed);

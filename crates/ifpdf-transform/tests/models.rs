@@ -1,5 +1,5 @@
 //! Conversion to gray and RGB — equality in the target group, writing of the stream,
-//! non-interference, identity ICC = P, initial colour, `/Default*`, overprint, P, refusals of P1a.
+//! non-interference, identity ICC = P, initial colour, `/Default*`, overprint, P, refusals.
 //!
 use std::sync::Arc;
 
@@ -275,7 +275,7 @@ fn only_model(name: &str, doc: &Document, model: Model, form: Option<u32>) {
 }
 
 /// `/Default*` of all three models in the full region — in the form's resources (on a page they
-/// would rewrite the `/CS` of its group: a group ≠ the target — a P1a refusal): everything is
+/// would rewrite the `/CS` of its group: a group ≠ the target — a refusal): everything is
 /// converted, the entries are removed.
 fn defaults(model: Model) -> Document {
     let wp = "/WhitePoint [0.9642 1 0.8249]";
@@ -580,7 +580,7 @@ fn refused(
     assert_eq!(saved(&doc), before, "{name}: the document is changed");
 }
 
-/// P1a refusals at `Gray` and `Rgb`: a group with `/CS` ≠ the target, an image, `Drop` with
+/// Refusals at `Gray` and `Rgb`: a group with `/CS` ≠ the target, an image, `Drop` with
 /// `/GTS_PDFXVersion` — the same code, the same kind and the same place; the saved bytes after a
 /// failed `run` are the old ones.
 #[test]

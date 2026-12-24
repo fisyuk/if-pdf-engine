@@ -463,8 +463,8 @@ fn with_gs() {
     let errors: Vec<String> = results.iter().filter_map(|r| r.1.clone()).collect();
     if regen {
         let mut text = String::from(
-            "# Синтетика обводки S1-24 (бриф A3): имя\tустройство\tppi\tsha256 входа\tразмер\t\
-             хеш пластин gs. Пересчёт — только из эталонов gs.\n",
+            "# Synthetics of strokes: name\tdevice\tppi\tsha256 of the input\tsize\thash of \
+             the gs plates. Recomputed only from the gs references.\n",
         );
         for line in results.iter().filter_map(|r| r.0.clone()) {
             text.push_str(&line);

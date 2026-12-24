@@ -270,9 +270,9 @@ fn pdfwrite_against_api() {
 }
 
 /// The matcher of [`common::foreign_lines`] takes the label shapes of the `Prog` rule, on the label
-/// rows of its T1 table; a work name without a colon is no label.
-///
-///
+/// rows of its T1 table; a work name without a colon is no label. The rows of its other labels
+/// alone are not taken: `Prog` passes them as whitespace-free keys, a run-time text line is never
+/// one.
 #[test]
 fn foreign_label_shapes() {
     let hits = [
@@ -280,7 +280,7 @@ fn foreign_label_shapes() {
         "kept (E8, E9)",
         "brief S1-252 says",
         "R5+: kind",
-        "page 1: Ilya: gs_repair (x)",
+        "page 1: gs-repair: gs_repair (x)",
         "the integer part is taken (M8, class 2)",
         "a (M8, see (x)) b",
         "nothing is drawn (SG8)",

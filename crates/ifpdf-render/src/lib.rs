@@ -151,8 +151,8 @@ pub struct Limits {
     /// The page work: the sum of the edges and records of all fills and clip areas. 2^34:
     /// a margin of 114× over the heavy synthetic page A8 (10 000 fills with curves on A4
     /// at 600 ppi: 1.5·10⁸), 437 804× over the largest on the ready pages of the corpus at
-    /// 600 ppi (`tests/corpus.rs`). Images add the sampling work here (spans, slope
-    /// samples) and the `/Interpolate` filter.
+    /// 600 ppi. Images add the sampling work here (spans, slope samples) and the
+    /// `/Interpolate` filter.
     ///
     pub work: u64,
     /// The data or codec output of one image, bytes: 1 GiB.
@@ -378,13 +378,12 @@ pub struct FontLimits {
     pub programs: u64,
     /// The font information bytes outside the caches per page. 128 MiB.
     pub held: usize,
-    //
-    //
+    /// The rollback 'width fitting removed' of the font substitution by flags: for tests only;
+    /// off.
     #[doc(hidden)]
     pub no_fit: bool,
-    //
-    //
-    //
+    /// The rollback 'the CID → Unicode table removed' (CID substitution: GID = CID): for tests
+    /// and the test stand only; off.
     #[doc(hidden)]
     pub no_cid_table: bool,
 }
@@ -539,8 +538,8 @@ impl fmt::Debug for Profiles {
 ///
 ///
 /// The grid rule: window pixel (i, j) is page raster pixel (x + i, y + j), and every sample of
-/// every plane equals the sample of the whole-page render with the same options at that pixel (at 16
-/// bits it may differ by one unit in one case, `docs/guide/embedding.md`, "Windows of a page").
+/// every plane equals the sample of the whole-page render with the same options at that pixel, but
+/// for the two cases of `docs/guide/embedding.md`, "Windows of a page".
 /// A window pixel outside the page raster is unpainted: plates 0; on RGB and gray devices the
 /// value an unpainted pixel has in a whole-page render; alpha 0. So windows that partition a
 /// raster give that raster, with no seam and no overlap. The window never changes the geometry
@@ -1063,9 +1062,8 @@ pub struct Rollback {
     /// Without acceleration by the cell sample raster — tiles one by one.
     ///
     pub tiling_raster_off: bool,
-    //
-    //
-    //
+    /// The colour kinds that take the gs rule, by the rollback name of the stand: they are put into
+    /// the set of every render ([`Options::color_gs`]).
     pub color_gs: ifpdf_color::ColorGs,
 }
 
@@ -1146,7 +1144,7 @@ impl Rollback {
 }
 
 /// The label of the not-ready item of a proof profile ([`PROOF_WITH_TRANSPARENCY`]).
-pub const PROOF_TASK: &str = "S1-78";
+pub const PROOF_TASK: &str = "Soft proof";
 
 /// The not-ready item of a page that goes to the compositor in a run with a proof profile
 /// ([`ifpdf_color::Overrides::proof`]): refused, not rendered.
@@ -1772,9 +1770,9 @@ pub struct Spent {
     /// applies it at once. `ifpdf_content::Outcome::tk_in_text`; gate kind `tk_in_text`
     /// ([`gs_mode_gate`]). In gs mode ([`Options::gs_mode`]) 0.
     pub tk_in_text: u64,
-    /// A kind in [`Options::color_gs`] is the gs rule, 0.
-    ///
-    ///
+    /// The paintings where the standard rule of a colour kind differs from the gs rule, counted by
+    /// the colour event; the place is the kind Ts1…Ts11
+    /// ([`ifpdf_color::ColorKind::index`]). A kind in [`Options::color_gs`] is the gs rule, 0.
     pub color_gs_differs: [u64; ifpdf_color::COLOR_KINDS],
     /// The decompressed bytes of shading mesh streams ([`Limits::shade_bytes`]).
     pub shade_bytes: u64,
@@ -4600,13 +4598,13 @@ fn run_attempt(
     for text in &mut images.repairs {
         text.insert_str(0, "image: ");
     }
-    // An image 'Ilya' kind leaves its image out with the note drawn; only the stop variant keeps
+    // An image 'gs-repair' kind leaves its image out with the note drawn; only the stop variant keeps
     // the page refusal (gs stops on its errors there).
     if doc.gs_stop() {
         repair_kinds.extend(images.repairs.iter().cloned());
     }
-    // The compositor: gs complaints — 'Ilya'; a kind without a model leaves its object out with a
-    // record, the page's note naming it. Its 'Ilya' kind (the soft mask group without `/Group`)
+    // The compositor: gs complaints — 'gs-repair'; a kind without a model leaves its object out with a
+    // record, the page's note naming it. Its 'gs-repair' kind (the soft mask group without `/Group`)
     // is drawn as the draft draws, a drawn kind; only the stop variant keeps the page refusal.
     //
     if let Some(compose) = &device.compose {
@@ -4621,7 +4619,7 @@ fn run_attempt(
     }
     // The gs complaints of shadings — to the gs complaints.
     let shade_repairs = std::mem::take(&mut device.shading.repairs);
-    // A shading 'Ilya' kind leaves its paint out with the note drawn; only the stop variant keeps
+    // A shading 'gs-repair' kind leaves its paint out with the note drawn; only the stop variant keeps
     // the page refusal.
     if doc.gs_stop() {
         repair_kinds.extend(shade_repairs.iter().cloned());

@@ -3062,9 +3062,9 @@ impl<'d> Converter<'d> {
     }
 
     /// A gs complaint (R11). Under the stop variant (`-dPDFSTOPONERROR`, gs stops on its errors)
-    /// a refusal with the kind in `repairs`; else the object is left out by the P4-6 path, its
-    /// record `colour` (the painter's) taking the kind's note, which is drawn (no test or
-    /// measurement shows the draft's drawing equal to gs).
+    /// a refusal with the kind in `repairs`; else the object is left out, its record `colour`
+    /// (the painter's) taking the kind's note, which is drawn (no test or measurement shows the
+    /// draft's drawing equal to gs).
     fn refuse(&mut self, kind: &str) -> Painted {
         if self.gs_stop {
             self.notes

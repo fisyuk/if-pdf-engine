@@ -361,10 +361,12 @@ page. Window pixel (i, j) is page raster pixel (x + i, y + j), rows counted from
 as in the output files, and every sample of every plane equals the sample of the
 whole-page render at that pixel. Windows that partition the page raster give that
 raster, with no seam and no overlap. The window never moves the page or changes a
-rounding; it only limits what is painted and the size of the buffers. One case at 16 bits
-per sample is outside this rule: where an object outside the window that paints nothing
-(its clip hides it, say) comes before every object that the page does paint, a sample may
-differ by one unit.
+rounding; it only limits what is painted and the size of the buffers. Two cases are
+outside this rule. At 16 bits per sample a sample may differ by one unit where an object
+outside the window that paints nothing (its clip hides it, say) comes before every object
+that the page does paint. In the gs mode (`Options::gs_mode`), at 8 bits too, samples may
+differ by more than one unit where a tiling pattern is filled outside the window before any
+object with overprint.
 
 The paper rule: a window may reach past the page raster, on any side. Its pixels there
 are unpainted, as paper: plates 0, on RGB and gray outputs the value an unpainted pixel
@@ -395,8 +397,9 @@ tell is read a block at a time. Outside this rule:
 - the cell of a tiling pattern drawn once as a sample: up to 8 MiB
   (`Limits::tile_raster`) and its bookkeeping for each thread;
 - the region that a tiling pattern paints, built whole whatever the cell: under a soft mask in
-  the gs mode (`Options::gs_mode`), inside a Type 3 glyph with `d1`, and inside a text object that
-  is composed as one group with CompatibleOverprint;
+  the gs mode (`Options::gs_mode`), in that mode also once an object with overprint was painted,
+  inside a Type 3 glyph with `d1`, and inside a text object that is composed as one group with
+  CompatibleOverprint;
 - the same region where the cell may turn overprint on and no object before it did;
 - the same region where the cell is taller than a block and the window: with more than 64 tiles
   in the window, or where the rows of overlapping glyphs in the window fill the columns of the

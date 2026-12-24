@@ -1,4 +1,4 @@
-# имя	устройство	dpi	sha256 входа	размер	хеш пластин gs. Пересчёт — только из эталонов gs.
+# Synthetics of strokes: name	device	ppi	sha256 of the input	size	hash of the gs plates. Recomputed only from the gs references.
 S-А1	tiffsep	300	9a578fd45d56aced119d8ac4682317640d8ddc6da77ddb493a76d36ea5440139	167x83	d84b28eb5173e100346446045ec96286784530273547c8084b8d285b531fc523
 S-А1	psdcmyk16	300	9a578fd45d56aced119d8ac4682317640d8ddc6da77ddb493a76d36ea5440139	167x83	ba9ab228aeff1412dd3471007c8e060b21f5705128e9c4c583fbdb394b51eabd
 S-А2	tiffsep	300	5f17eafe56651f08efce766aba18746632e90dbf88451f2d1ea6636c9a493599	167x83	4754fe13487c7706fe0fab63c8b1ac0d6f9e8f618155bc5ad4895e271525c847

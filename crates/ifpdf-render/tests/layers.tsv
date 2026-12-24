@@ -1,4 +1,4 @@
-# имя	режим	устройство	ppi	sha256 входа	размер	хеш пластин или ожидание. Пересчёт — только из эталонов gs.
+# layers: name	mode	device	ppi	sha256 of the input	size	hash of the plates or the expectation. Recomputed only from the gs references.
 модель-oc_l2_off	normal	tiffsep	72	07b2be10f400a6e5e2344f70463ab6497dd0941584ba9676006017758215afa9	200x100	bb11e52240bfa76340f8425907d12d2679432e28ddaffd224713f576a1869ff2
 модель-oc_l2_off	normal	psdcmyk16	72	07b2be10f400a6e5e2344f70463ab6497dd0941584ba9676006017758215afa9	200x100	e633af26d50a53945e675264f6abdd5b4fe3d74e1f6c6542c8e42f25066a5d05
 модель-oc_on_and_off	normal	tiffsep	72	48dbbe187fc2ddb6fc65cc71a147b619ebdfba2cca3198bff119445a38005a33	200x100	bb11e52240bfa76340f8425907d12d2679432e28ddaffd224713f576a1869ff2

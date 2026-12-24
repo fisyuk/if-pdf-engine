@@ -5,7 +5,6 @@
 
 mod boxes;
 mod golden;
-mod homebrew;
 mod robust;
 mod threads;
 

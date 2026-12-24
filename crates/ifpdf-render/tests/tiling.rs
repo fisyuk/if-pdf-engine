@@ -18,7 +18,7 @@ use harness::{Case, Expect, case};
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiling.tsv");
 const HINT: &str =
     "recompute: PDFE_RENDER_REGEN=1 cargo test --release -p ifpdf-render --test tiling";
-const TITLE: &str = "узоры-плитки S1-49";
+const TITLE: &str = "tiling patterns";
 
 const C: &str = "1 0 0 0 k ";
 const M: &str = "0 1 0 0 k ";
@@ -1989,7 +1989,7 @@ fn pair_check(
             {
                 // A record without a gs-mode rule: the gs mode is an open item.
                 //
-                format!("by the standard, the gs mode is a queue line {records:?}")
+                format!("by the standard, the gs mode has no rule yet {records:?}")
             } else if let Some(&(_, _, real, maxd)) = UNMODELED_SEAMS
                 .iter()
                 .find(|(n, s, _, _)| *n == name && *s == sixteen)

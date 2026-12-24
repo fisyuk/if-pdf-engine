@@ -2942,9 +2942,9 @@ pub(crate) enum ScreenValue {
     /// Separation and DeviceN on `pngmono`, `pbmraw`): `quant::screen_w` of its cv, the level of
     /// the 16-bit colour.
     Solid,
-    //
-    //
-    //
+    /// The other 8-bit images (Gray and `Indexed` everywhere, RGB and CMYK on `pngmono`,
+    /// `pbmraw`), and the images that rule B turns into bytes: 257 · `eight`(cv), its 8-bit
+    /// sample.
     Eight,
     /// An [`ScreenValue::Eight`] image on the `tiffsep1` plates that gs screens by its 8-bit
     /// plate byte (`image::screen_value` holds the gate): the code of `eight`(cv)

@@ -192,7 +192,7 @@ fn none_refuses_acting_groups_only() {
         ),
         &none,
     );
-    // A soft mask group is outside the P1v rules (T6).
+    // A soft mask group is outside the group rules (T6).
     passed(
         "soft mask group",
         one(

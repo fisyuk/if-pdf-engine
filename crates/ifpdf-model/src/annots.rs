@@ -386,8 +386,8 @@ impl Annotation {
         }
     }
 
-    /// A Ghostscript repair with a message for an annotation visible in the reading mode: the
-    /// kind is in the text. A page with it is not ready.
+    /// A Ghostscript repair with a message for an annotation visible in the reading mode: the kind is
+    /// in the text. A page with it is not ready ('gs-repair').
     ///
     pub fn repair(&self) -> Option<&'static str> {
         self.repair

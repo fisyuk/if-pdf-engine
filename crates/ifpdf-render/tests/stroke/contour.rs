@@ -1,5 +1,5 @@
 //! The contour of the stroke pieces: the equivalent gs input for a thin non-zero stroke: shared by
-//! `tests/stroke.rs` and `tests/stroke_corpus.rs`.
+//! `tests/stroke.rs` and a test over the corpus.
 
 use ifpdf_raster::stroke::record::{Element, Mark, recorded};
 use ifpdf_render::{Error, Options, Rendered};

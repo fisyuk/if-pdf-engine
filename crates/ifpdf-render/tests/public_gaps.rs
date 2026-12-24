@@ -20,7 +20,7 @@ use harness::{Case, Expect, case};
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/public_gaps.tsv");
 const HINT: &str =
     "recompute: PDFE_RENDER_REGEN=1 cargo test --release -p ifpdf-render --test public_gaps";
-const TITLE: &str = "пробелы публичных наборов S1-34";
+const TITLE: &str = "gaps of the public suites";
 
 /// At 72 ppi gs adjusts the stroke itself (`/SA` is `false` by default, ISO 32000-2 table 51 and
 /// 10.7.5), the pixels of these cases match.

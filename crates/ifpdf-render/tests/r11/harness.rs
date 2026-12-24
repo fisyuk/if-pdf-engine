@@ -392,7 +392,7 @@ const KIND_ROWS: &[KindRow] = &[
 /// §11.4.7, Table 145): K of the view is composed in RGB and converted back; gs uses the
 /// page group only with transparency in the resources.
 const PAGE_CS_WHY: &str = "page group /CS /DeviceRGB without transparency in the resources: \
-     by the standard the page is composed in RGB (S1-50 C9)";
+     by the standard the page is composed in RGB";
 
 /// `/DefaultGray /DeviceGray` of the page: DeviceGray (ISO 32000-2 §8.6.5.6 — replacement by the
 /// same space) — K = 1 − g (§10.3.2 → §10.4.2.3). Only Black at 16 bits differs, for the fill and
@@ -1207,8 +1207,8 @@ pub fn with_gs(cases: &[Case], path: &str, title: &str, hint: &str) {
     });
     if regen {
         let mut text = format!(
-            "# {title} (бриф S1-21): имя\tрежим\tустройство\tppi\tsha256 входа\tразмер\tхеш \
-             пластин или ожидание. Пересчёт — только из эталонов gs.\n"
+            "# {title}: name\tmode\tdevice\tppi\tsha256 of the input\tsize\thash of the \
+             plates or the expectation. Recomputed only from the gs references.\n"
         );
         for (line, ..) in &results {
             text.push_str(line);

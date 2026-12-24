@@ -400,7 +400,7 @@ fn cases() -> Vec<(&'static str, String)> {
 
 /// The exceptions E4 to E8 of the rule (`docs/guide/embedding.md`). For a tiling: E4, its sample,
 /// kept whole within `Limits::tile_raster`; E5, the area under a cell that may turn overprint on,
-/// before any object with overprint, and in the gs mode under a soft mask; E6, the area under a cell
+/// before any object with overprint, and in the gs mode after one or under a soft mask; E6, the area under a cell
 /// taller than a block, in the rows of a tile for a turned lattice or a clip in the cell, or with more
 /// than 64 tiles in the window. E7: under a tall cell a stroke that a soft mask covers and a stencil
 /// that is turned; glyphs that overlap, whose rows in the window fill the box of them all. E8, a `d1`
@@ -415,6 +415,10 @@ fn exceptions() -> Vec<(&'static str, String)> {
         ("E4 sample", format!("{OPAQUE} {}", tiled("TS"))),
         ("E5 overprint", format!("/A gs {}", tiled("TO"))),
         ("gs mode, masked", format!("/S gs {}", tiled("T"))),
+        (
+            "gs mode, overprint first",
+            format!("/O gs 1 0 0 0 k 280 280 9 9 re f {}", tiled("T")),
+        ),
         ("E6 turned", format!("/A gs {}", tiled("TR"))),
         ("E6 narrow", format!("/A gs {}", tiled("TN"))),
         ("E6 cell clip", format!("/A gs {}", tiled("TP"))),

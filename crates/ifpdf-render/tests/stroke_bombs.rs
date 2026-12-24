@@ -437,7 +437,7 @@ fn review_six_single_stroke() {
         Ok(_) | Err(Error::Limit { .. }) => {}
         Err(e) => panic!("{e}"),
     }
-    check_peak("item 6 of the review: one S", &r);
+    check_peak("one S", &r);
 }
 
 /// A finding of A6 (`stroke_robust.rs`, page 89 of the first edition of the generator): one `B*` on

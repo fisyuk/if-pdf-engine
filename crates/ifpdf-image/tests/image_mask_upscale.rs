@@ -1,28 +1,6 @@
-//! Smoothing mask upscaling: the code table = the appendix, the kernel symmetry, simple shapes,
-//! the frame and the x ≡ 6, 7 (mod 8) special case.
+//! Smoothing mask upscaling: the kernel symmetry, simple shapes, the frame and the x ≡ 6, 7 (mod 8) special case.
 
-use ifpdf_image::{kernel, table_text, upscale_mask};
-
-//
-fn appendix() -> String {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/research/24_gs_image_rules.md"
-    );
-    let text = std::fs::read_to_string(path).unwrap();
-    let appendix = &text[text.find("## Appendix A.").unwrap()..];
-    let start = appendix.find("```text\n").unwrap() + "```text\n".len();
-    let end = start + appendix[start..].find("```").unwrap();
-    appendix[start..end].to_string()
-}
-
-#[test]
-fn table_is_appendix_a() {
-    if closed_absent("docs/research/24_gs_image_rules.md") {
-        return;
-    }
-    assert_eq!(table_text(), appendix());
-}
+use ifpdf_image::{kernel, upscale_mask};
 
 /// The bit (dx, dy) of the neighbourhood.
 fn at(dx: i32, dy: i32) -> u32 {
@@ -173,18 +151,4 @@ fn upper_right_bits_unread_at_six_and_seven() {
         };
         assert_eq!(block, expected, "column {x}");
     }
-}
-
-/// Whether the closed directory `path` starts with is absent, as in the public tree; if
-/// so, prints the skip line.
-fn closed_absent(path: &str) -> bool {
-    let dir: String = path.split_inclusive('/').take(2).collect();
-    let absent = !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(dir)
-        .is_dir();
-    if absent {
-        eprintln!("skipped: {path} is not in this tree");
-    }
-    absent
 }

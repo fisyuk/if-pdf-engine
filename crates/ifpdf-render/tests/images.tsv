@@ -1,4 +1,4 @@
-# имя	режим	устройство	ppi	sha256 входа	размер	хеш пластин gs, smooth:<свой хеш> или ожидание. Пересчёт — только из эталонов gs.
+# Synthetics of images: name	mode	device	ppi	sha256 of the input	size	hash of the gs plates, smooth:<own hash> or the expectation. Recomputed only from the gs references.
 §9-A1	normal	tiffsep	72	73b7a3efba21c02b1956c1a00ea57bc2d15e6c4ad234d7f8d3bb533b3bfa1515	3x1	57c4e39ec23d521b83fc2f3a43d6b85887dbc6d029002fa8ccfc726485dfc365
 §9-A1	normal	tiffsep	150	73b7a3efba21c02b1956c1a00ea57bc2d15e6c4ad234d7f8d3bb533b3bfa1515	6x2	7f68eeec835e6410689175a7da75a7ecfc9554084630fe2af59946720e3c771a
 §9-A1	normal	tiffsep	300	73b7a3efba21c02b1956c1a00ea57bc2d15e6c4ad234d7f8d3bb533b3bfa1515	13x4	a333780d995a48ca285e807890e2db9e36aeed3ed9635abcfd855200ddbd555b

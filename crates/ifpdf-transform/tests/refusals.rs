@@ -115,7 +115,7 @@ fn with_space(space: &str, set: &str) -> Document {
 #[test]
 fn based_spaces_refused() {
     let plan = plan();
-    // Indexed, `[/Pattern base]`, Separation and DeviceN are converted by P1b (`tests/spaces.rs`);
+    // Indexed, `[/Pattern base]`, Separation and DeviceN are converted (`tests/spaces.rs`);
     // a short table, a function not by the alternate and DeviceN with more than 20 components — a
     // refusal.
     let names: Vec<String> = (0..21).map(|i| format!("/S{i}")).collect();
@@ -525,8 +525,8 @@ fn form(resources: &str, content: &[u8]) -> Vec<u8> {
 type UncalledCase<'a> = (&'a str, &'a [u8], String, Vec<u8>, &'a str);
 
 /// An unused form (object 5) with an image, `sh`, a pattern, a Type 3 font or `BI` with a named
-/// ICC-RGB — `transform.not_ready` with a place in the form, the document is the old one; P1c: a
-/// form in the resources of a called form, itself not called, is converted as unused.
+/// ICC-RGB — `transform.not_ready` with a place in the form, the document is the old one; a form
+/// in the resources of a called form, itself not called, is converted as unused.
 ///
 #[test]
 fn uncalled_streams_refuse_what_they_cannot_translate() {

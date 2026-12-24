@@ -26,7 +26,7 @@ use ifpdf_render::{LayerChoice, Options, Rendered};
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/layers.tsv");
 const HINT: &str =
     "recompute: PDFE_RENDER_REGEN=1 cargo test --release -p ifpdf-render --test layers";
-const TITLE: &str = "слои S1-21";
+const TITLE: &str = "layers";
 
 const L1: &str = "10 0 R";
 const L2: &str = "11 0 R";

@@ -1307,7 +1307,7 @@ fn cff_index_beyond_end_is_broken() {
             assert!(
                 missing
                     .iter()
-                    .any(|m| m.task == "Ilya" && m.kinds.iter().any(|k| k.contains("broken"))),
+                    .any(|m| m.task == "gs-repair" && m.kinds.iter().any(|k| k.contains("broken"))),
                 "{missing:?}"
             );
         }

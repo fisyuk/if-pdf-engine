@@ -10,7 +10,7 @@ mod common;
 
 use std::path::Path;
 
-use common::slots::{Case, KINDS, case_pdf, closed_absent, equals_gs, profile_keys, repo, run};
+use common::slots::{Case, KINDS, case_pdf, equals_gs, profile_keys, repo, run};
 use common::{bin, call, dir, raw, stream_bytes};
 
 const FONT: &str = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
@@ -252,13 +252,10 @@ fn k10e_refusal_of_the_step_refuses_the_run() {
 /// K10 (f): the keys the step is refused with — `switch.unsupported`, no file.
 #[test]
 fn k10f_refused_together_with_the_step() {
-    if closed_absent("docs/tasks/S1-78-P3/method/link_swap.icc") {
-        return;
-    }
     let d = dir("k10f");
     std::fs::write(d.join("in.pdf"), case_pdf(&BLACKT)).unwrap();
     let iso = repo("crates/ifpdf-color/profiles/ISOcoated_v2_bas.ICC");
-    let link = repo("docs/tasks/S1-78-P3/method/link_swap.icc");
+    let link = repo("crates/ifpdf-separate/tests/data/link_swap.icc");
     let with: &[String] = &[
         format!("-sTextICCProfile={iso}"),
         "-dVectorIntent=1".into(),

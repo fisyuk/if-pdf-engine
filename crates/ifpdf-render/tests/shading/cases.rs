@@ -204,10 +204,10 @@ fn case(n: u32, ppi: u32, pdf: Vec<u8>, plate: &'static str, sha: &'static str) 
     }
 }
 
-/// A refusal; for a gs complaint (R8, 'Ilya') the 'draft' is compared with gs.
+/// A refusal; for a gs complaint (R8, 'gs-repair') the 'draft' is compared with gs.
 fn not_ready(mut c: Case, label: &'static str) -> Case {
     c.expect = Expect::NotReady(label);
-    c.draft = label == "Ilya";
+    c.draft = label == "gs-repair";
     c
 }
 
@@ -261,7 +261,7 @@ pub fn research26() -> Vec<Case> {
             vec![sampled_one()],
             "",
         );
-        out.push(not_ready(case(n, ppi, pdf, "Cyan", sha), "Ilya"));
+        out.push(not_ready(case(n, ppi, pdf, "Cyan", sha), "gs-repair"));
     }
     for (n, ppi, sha, coords, e) in [
         (23, 72, "d5ce99f108ca", "50 0 150 0", "true true"),
@@ -518,7 +518,7 @@ pub fn research26() -> Vec<Case> {
     ] {
         out.push(not_ready(
             case(n, 72, page(s3x(coords, ff, FL)), "Cyan", "e7e2dcff542d"),
-            "Ilya",
+            "gs-repair",
         ));
     }
     out.push(case(
@@ -1003,7 +1003,7 @@ pub fn research26() -> Vec<Case> {
             "Cyan",
             "e7e2dcff542d",
         ),
-        "Ilya",
+        "gs-repair",
     ));
     out.push(case(
         163,
@@ -1020,7 +1020,7 @@ pub fn research26() -> Vec<Case> {
             "Cyan",
             "e7e2dcff542d",
         ),
-        "Ilya",
+        "gs-repair",
     ));
     let bad = format!(
         "<< /FunctionType 3 /Domain [0 1] /Functions [{F01} {F01}] /Bounds [0.5] /Encode [0 2 0 1] >>"
@@ -1033,7 +1033,7 @@ pub fn research26() -> Vec<Case> {
             "Cyan",
             "e7e2dcff542d",
         ),
-        "Ilya",
+        "gs-repair",
     ));
     // R7 and the decision of 2026-11-29 'The standard is stronger than gs'.
     for c in &mut out {

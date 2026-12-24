@@ -11,126 +11,15 @@
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
+#[path = "bombs/memory.rs"]
+mod memory;
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
 use common::*;
-use ifpdf_content::{Interpreter, NoSink, Options, Outcome, Spent};
-use ifpdf_model::{Bytes, Category, Document, Error, ErrorKind, Limits, Page as DocPage};
-
-/// An allocator that counts what is allocated now and the largest.
-struct Counting;
-
-static CURRENT: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-
-fn grow(bytes: usize) {
-    let now = CURRENT.fetch_add(bytes, Ordering::Relaxed) + bytes;
-    PEAK.fetch_max(now, Ordering::Relaxed);
-}
-
-fn shrink(bytes: usize) {
-    CURRENT.fetch_sub(bytes, Ordering::Relaxed);
-}
-
-// SAFETY: all calls are passed to `System` unchanged; the counters only count.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the contract of `GlobalAlloc::alloc` is passed to `System` as it is.
-        let pointer = unsafe { System.alloc(layout) };
-        if !pointer.is_null() {
-            grow(layout.size());
-        }
-        pointer
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: as for `alloc`.
-        let pointer = unsafe { System.alloc_zeroed(layout) };
-        if !pointer.is_null() {
-            grow(layout.size());
-        }
-        pointer
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        // SAFETY: the block was allocated by this same allocator with the same `layout`.
-        unsafe { System.dealloc(pointer, layout) };
-        shrink(layout.size());
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        // SAFETY: as for `dealloc` and `alloc`.
-        let moved = unsafe { System.realloc(pointer, layout, size) };
-        if !moved.is_null() {
-            if size >= layout.size() {
-                grow(size - layout.size());
-            } else {
-                shrink(layout.size() - size);
-            }
-        }
-        moved
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-static SERIAL: Mutex<()> = Mutex::new(());
-
-/// The tests of this binary go one at a time: the allocator counter is shared.
-fn serial() -> MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// The factor and the reserve of the memory check: chosen by the measurement of the bombs and the
-/// corpus.
-const K: usize = 3;
-const C: usize = 16 * 1024 * 1024;
-
-/// A page run (`run` without a sink or `inks`) with the memory check.
-fn measured(
-    page: &DocPage<'_>,
-    interpreter: &Interpreter<'_>,
-    file: usize,
-    inks: bool,
-) -> Result<Outcome, Error> {
-    let base = CURRENT.load(Ordering::Relaxed);
-    PEAK.store(base, Ordering::Relaxed);
-    let (result, spent) = if inks {
-        interpreter.inks_measured(page)
-    } else {
-        interpreter.run_measured(page, &mut NoSink)
-    };
-    let peak = PEAK.load(Ordering::Relaxed).saturating_sub(base);
-    check_memory(peak, &spent, file);
-    result
-}
-
-/// The peak of the allocated is not more than `K × (the memory estimate + the decompression + the
-/// file) + C`.
-fn check_memory(peak: usize, spent: &Spent, file: usize) {
-    let basis = spent.memory + spent.decoded + file;
-    let budget = K * basis + C;
-    eprintln!(
-        "memory: peak {peak}, estimate {}, decompression {}, file {file}, peak / base {:.2}",
-        spent.memory,
-        spent.decoded,
-        peak as f64 / basis.max(1) as f64
-    );
-    assert!(
-        peak <= budget,
-        "the allocation peak {peak} is more than {K} × ({} + {} + {file}) + {C} = {budget}: memory beyond \
-         the estimate",
-        spent.memory,
-        spent.decoded
-    );
-}
+use ifpdf_content::{Interpreter, NoSink, Options, Outcome};
+use ifpdf_model::{Bytes, Category, Document, Error, ErrorKind, Limits};
+use memory::*;
 
 fn document(bytes: Vec<u8>, limits: Limits) -> Document {
     Document::open(Bytes::from(bytes), &limits).expect("the file opens")
@@ -1708,43 +1597,6 @@ fn final_nested_clip_text_objects() {
     assert_eq!(outcome.spent.glyphs, u64::from(count));
 }
 
-/// The memory check on the stand corpus (outside git): all pages of the list files, `run` and
-/// `inks`. The file names and the outcomes go only to stderr.
-#[test]
-#[ignore]
-fn corpus_memory() {
-    let _serial = serial();
-    let list = main_checkout().join("corpus-private/s112/stand_list.txt");
-    let Ok(text) = std::fs::read_to_string(&list) else {
-        eprintln!("corpus_memory: no {} — skipped", list.display());
-        return;
-    };
-    let mut pages = 0usize;
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let path = line.split_once('\t').map_or(line, |(path, _)| path);
-        let Ok(bytes) = std::fs::read(path) else {
-            continue;
-        };
-        let size = bytes.len();
-        let Ok(doc) = Document::open(Bytes::from(bytes), &Limits::default()) else {
-            continue;
-        };
-        let Ok(read) = Interpreter::new(&doc, Options::default()) else {
-            continue;
-        };
-        let interpreter = read.value;
-        for number in 1..=doc.page_count() {
-            let Some(Ok(page)) = doc.page(number) else {
-                continue;
-            };
-            let _ = measured(&page, &interpreter, size, false);
-            let _ = measured(&page, &interpreter, size, true);
-            pages += 1;
-        }
-    }
-    eprintln!("corpus_memory: pages {pages}");
-}
-
 // ---- images ----
 
 /// `/Alternates` by reference of 10^5 entries without `/DefaultForPrinting true` and `Do` × 10^4:
@@ -1943,21 +1795,6 @@ fn chains_of_inherited_pattern_colors() {
             assert!(run.repairs.iter().any(|w| w.text.contains("pattern loop")));
         }
     }
-}
-
-/// Main checkout: the parent of `git rev-parse --path-format=absolute --git-common-dir`
-/// (the corpus is read from `<main checkout>/corpus-private`).
-fn main_checkout() -> std::path::PathBuf {
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("git rev-parse");
-    let common = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    common
-        .parent()
-        .expect("git common dir has a parent")
-        .to_path_buf()
 }
 
 /// 10,000 `Tr` 2 glyphs with a tiling pattern stroke: by the standard, a stroke cell per glyph

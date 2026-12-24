@@ -1,8 +1,8 @@
-//! The table is valid only with the recipe output profile (`ISOcoated_v2_bas.ICC`): the choice — by
-//! equality of the bytes of the output profile [`Options::profiles`](crate::Options).
-//!
-//!
-//!
+//! JPX `colr` 17 (gray) without `/ColorSpace`: gs converts the gray with its own profile, not the
+//! recipe's, so the conversion is the table of the black box 'gray → 4 plates'
+//! `data/jpx-sgray.tsv`, taken from gs 10.08.0 under the colour recipe (measurement M4). The table
+//! is valid only with the recipe output profile (`ISOcoated_v2_bas.ICC`): the choice — by equality
+//! of the bytes of the output profile [`Options::profiles`](crate::Options).
 //!
 //!
 //! Measurement M4: the table input is the number after `/Decode` (for `[1 0]` the output is

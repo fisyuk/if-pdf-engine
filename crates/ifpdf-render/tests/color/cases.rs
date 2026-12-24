@@ -151,7 +151,7 @@ pub fn section10() -> Vec<(String, Vec<&'static str>, Set)> {
 /// C5c: Cyan…Black in a Separation or a DeviceN without `/Process` are device colorants, no link
 /// `cmyk` → `output`; gs links them (measurement O5).
 pub const DEVICE_COLORANTS: &str =
-    "ISO 32000-2 §8.6.6.4, process names are device colorants (S1-50 C5c); gs links cmyk → output";
+    "ISO 32000-2 §8.6.6.4, process names are device colorants; gs links cmyk → output";
 
 /// C5c on the base O only: its process planes are painted over (Indexed CMYK, OPM 1, R9).
 pub const COVERED_BASE: &str = "C5c counts the base O (device colorants), Indexed CMYK under OPM 1 paints its process planes over";
@@ -1764,7 +1764,7 @@ pub fn device_params() -> Vec<Case> {
         (
             "Р-tr-function",
             format!("/TR {f}"),
-            Expect::StandardAs("ISO 32000-2 3.15, 10.5; S1-166"),
+            Expect::StandardAs("ISO 32000-2 3.15, 10.5"),
             Draft::No,
             false,
         ),

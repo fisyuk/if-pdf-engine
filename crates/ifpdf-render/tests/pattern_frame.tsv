@@ -1,4 +1,4 @@
-# имя	dpi	sha256 входа страницы	хеш пластин gs двойника	gs режет (pdf.by_standard). Пересчёт — только из эталонов gs.
+# Pattern frames: name	ppi	sha256 of the input of the page	hash of the gs plates of the twin	gs cuts (pdf.by_standard). Recomputed only from the gs references.
 Р1-лев-0.25-72	72	6bf8884aa13e35bcb799b7951af7a619605a6662c5c297113d7e409d3bed7ffd	f5c3aa4ac0e7693074d88b884f4a74cc8b490b3058604e13d48398ae93508346	нет
 Р1-лев-0.5-72	72	856c1a6303a285a695f59b90b08d04ae091d4969004842ef52d781fa8c00908c	f5c3aa4ac0e7693074d88b884f4a74cc8b490b3058604e13d48398ae93508346	нет
 Р1-лев-0.50390625-72	72	ccb933f1cfc1ffe2d909edd82b03648e81f165c4ecd9c34e06e66a8ac14434d5	f5c3aa4ac0e7693074d88b884f4a74cc8b490b3058604e13d48398ae93508346	да

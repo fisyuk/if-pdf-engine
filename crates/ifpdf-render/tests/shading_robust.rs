@@ -637,7 +637,7 @@ fn random_r11_n(count: u32) {
             }
         }
     }
-    eprintln!("S1-28 A6: rendered {ok}, refusals {err}");
+    eprintln!("random shadings: rendered {ok}, refusals {err}");
     assert!(
         ok > count / 10 && err > count / 100,
         "rendered {ok}, refusals {err}"

@@ -1142,9 +1142,9 @@ const WHY8: &str = "DeviceGray (a sheet, an image, a shading): K = 1 − g witho
 /// The reason of the `psdcmyk16` rows (kind Ts1).
 const WHY16: &str = "DeviceGray (a sheet, an image, a shading): K = 1 − g without a curve and without an intent (ISO 32000-2 §10.3.2 → §10.4.2.3; the intent is only for CIE, §8.6.5.8); gs has the curve K by the intent: at 16 bits it differs from the light edge and for an intent other than Relative";
 /// The reason of the rows with a group `/CS /DeviceGray` (kind Ts1).
-const WHY_GROUP: &str = "группа /CS /DeviceGray (страницы или формы): буфер в CMYK — K = 1 − b, \
-     C = M = Y = 0 (ISO 32000-2 §11.7.2, §10.3.2 → §10.4.2.3), DeviceCMYK в группе — серое по \
-     §10.4.2.3 (толкование 10 брифа S1-50); gs — связь sGrey → выход и выход → sGrey";
+const WHY_GROUP: &str = "a group with /CS /DeviceGray (of the page or a form): the buffer in CMYK is \
+     K = 1 − b, C = M = Y = 0 (ISO 32000-2 §11.7.2, §10.3.2 → §10.4.2.3), DeviceCMYK in the group \
+     is a gray by §10.4.2.3; gs links sGrey → output and output → sGrey";
 /// The reason of the rows with an ICCBased byte for byte equal to the gray profile of the set (kind
 /// Ts1).
 const WHY_ICC: &str = "ICCBased with the bytes of the gray profile of the set: by its own profile (ISO 32000-2 §8.6.5.5, §10.3.1), without the Device kind by the bytes; gs treats it as DeviceGray (the curve K)";
@@ -1243,8 +1243,7 @@ const fn c8(case: &'static str, device: &'static str) -> KindRow {
         kind: ColorKind::Luminosity,
         also: &[],
         why: "non-separable modes by ISO 32000-2 §11.3.5.3 (Table 135) in real numbers, rounded \
-              once; gs — integer arithmetic with weights 77/151/28 of 256 (`research/27` §5.3, \
-              §16.4)",
+              once; gs — integer arithmetic with weights 77/151/28 of 256",
     }
 }
 
@@ -1285,7 +1284,7 @@ const C9_ROW: KindRow = KindRow {
     kind: ColorKind::PageCs,
     also: &[],
     why: "page group colour space without transparency in the resources: by the standard \
-          the page is composed in it (S1-50 C9); gs uses it only with transparency",
+          the page is composed in it; gs uses it only with transparency",
 };
 
 /// 'Matched' rows with an exact Ts1 sub-count: the event values by the standard and by the gs curve
@@ -1317,7 +1316,7 @@ const GRAY_SAME: &[SameRow] = &[
         case: "Из-р-20",
         device: "psdcmyk16",
         ppi: 72,
-        why: "DeviceGray image at 8 bits: the count Ts1 is by the table of 2^bpc tones (brief S1-50, 'Count Ts1'), and the 16 visible samples are equal by the gs curve and by K = 1 − g",
+        why: "DeviceGray image at 8 bits: the count Ts1 is by the table of 2^bpc tones, and the 16 visible samples are equal by the gs curve and by K = 1 − g",
     },
     SameRow {
         case: "ОП-15",
@@ -1328,7 +1327,7 @@ const GRAY_SAME: &[SameRow] = &[
 ];
 
 /// The reason of the two glyph-image rows of [`GRAY_SAME`].
-const GLYPH_IMAGE_GRAY: &str = "S1-252-P3c: a DeviceGray image of 8 bits in a Type 3 d0 glyph: the \
+const GLYPH_IMAGE_GRAY: &str = "a DeviceGray image of 8 bits in a Type 3 d0 glyph: the \
     count Ts1 is by the table of 2^bpc tones, and the plates are equal by the gs curve and by \
     K = 1 − g";
 
@@ -1553,7 +1552,7 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         (Expect::Reading(clause), Ok((r, codes))) => {
             if codes.contains(&ifpdf_color::BY_STANDARD) && !job.mask_fit() {
                 return Err(format!(
-                    "a reading of S1-252 with pdf.by_standard (R5): {codes:?}"
+                    "a reading of the standard's table with pdf.by_standard: {codes:?}"
                 ));
             }
             if clause.is_none() && job.mask_fit() && !codes.contains(&ifpdf_color::BY_STANDARD) {
@@ -1563,10 +1562,10 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
                 content_notes(&job.case.pdf, &job.options()).map_err(|e| format!("рендер: {e}"))?;
             match clause {
                 Some(clause) if !notes.iter().any(|n| n.contains(clause)) => Err(format!(
-                    "a reading of S1-252 without pdf.content naming {clause}: {notes:?}"
+                    "a reading of the standard's table without pdf.content naming {clause}: {notes:?}"
                 )),
                 None if !notes.is_empty() => Err(format!(
-                    "an allowed reading of S1-252 with pdf.content: {notes:?}"
+                    "an allowed reading of the standard's table with pdf.content: {notes:?}"
                 )),
                 _ => Ok((r.hash.clone(), format!("{}x{}", r.width, r.height))),
             }
@@ -1591,28 +1590,28 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
 }
 
 /// The reason of the first two rows of [`BY_STANDARD_SAME`]: one at 150 and 600 ppi, the other at 150.
-const MASK_FIT_SAME: &str = "S1-247: an image in a group under a mask: the record image_mask_fit is by the placement, the fit of gs takes other samples, but on this input they are of the same value or under the mask, so the output by the standard matched gs";
+const MASK_FIT_SAME: &str = "an image in a group under a mask: the record image_mask_fit is by the placement, the fit of gs takes other samples, but on this input they are of the same value or under the mask, so the output by the standard matched gs";
 
 /// The 'matched' cases whose gs mode is not compared with gs on `psdcmyk16` ([`Job::gs_mode`]),
 /// and why.
 const GS_MODE_NOT16: &[(&str, &str)] = &[];
 
 /// The reason of a row of [`BY_STANDARD_SAME`] and [`BY_STANDARD_SAME16`].
-const MASK_AFTER_Q_SAME: &str = "S1-295 item 12: the last object under the mask gs lost at a Q is a ColorBurn of yellow over magenta in a knockout group: it gives the backdrop with the mask and without it";
+const MASK_AFTER_Q_SAME: &str = "the last object under the mask gs lost at a Q is a ColorBurn of yellow over magenta in a knockout group: it gives the backdrop with the mask and without it";
 
 /// The reason of the `d0` glyph row of [`BY_STANDARD_SAME16`].
-const GLYPH_GROUP_O6: &str = "S1-263 P5-2: the overlapping fills of a Type 3 d0 glyph shown under \
+const GLYPH_GROUP_O6: &str = "the overlapping fills of a Type 3 d0 glyph shown under \
     a soft mask at /TK false compose once in the glyph's knockout group; at 16 bits the compositor \
     counts the gs error O6 (the knockout group alpha from the top object) in that group, while gs, \
-    which does not compose the glyph as a knockout group, matches the own output (S1-280 P3 M2: \
-    each paint under its own mask in the group; within one 8-bit step before)";
+    which does not compose the glyph as a knockout group, matches the own output \
+    (each paint under its own mask in the group; within one 8-bit step before)";
 
 /// The 'matched' cases that still have a `pdf.by_standard` record, and why (the other 'matched'
 /// cases must have no record).
 const BY_STANDARD_SAME: &[(&str, &str)] = &[
     (
         "ВК-form-foo",
-        "S1-263 P3-5, ruling (B): a form whose /Group has /S /Foo defines no group (Table 94), the \
+        "a form whose /Group has /S /Foo defines no group (Table 94), the \
          note says so; gs composites it as a group, but one object at the caller's state gives \
          the same output on tiffsep (on psdcmyk16 it does not: Expect::StandardAs)",
     ),
@@ -1625,23 +1624,24 @@ const BY_STANDARD_SAME: &[(&str, &str)] = &[
     ("О-глиф-текст-d0-1-ca", GLYPH_D0_GROUP_SAME),
     (
         "Из-р-22",
-        "R3 S1-40: an image with op under a state mask with spot colourants: the record image_state_mask_op (gs loses op; the record is per object), but on this input the output by the standard matched gs",
+        "an image with op under a state mask with spot colourants: the record image_state_mask_op (gs loses op; the record is per object), but on this input the output by the standard matched gs",
     ),
     (
         "С1-nospot-own-K-op-lum",
-        "Р2 S1-40: изображение K с op, своей /SMask и Luminosity без плашек — запись \
-         image_smask_op_mode (режим gs не применяет режим), а выход по стандарту совпал с gs",
+        "a K image with op, an /SMask of its own and Luminosity, without spots: the record \
+         image_smask_op_mode (the gs mode does not apply the blend mode), but the output by the \
+         standard matched gs",
     ),
     (
         "С1-main-own-K-op-lum",
-        "Р2 S1-40: изображение K с op, своей /SMask и Luminosity над плашками — запись \
-         image_smask_op_mode (режим gs не применяет режим), а на 8 битах выход по стандарту \
-         совпал с gs (на 16 битах — нет)",
+        "a K image with op, an /SMask of its own and Luminosity over spots: the record \
+         image_smask_op_mode (the gs mode does not apply the blend mode), but at 8 bits the \
+         output by the standard matched gs (at 16 bits it did not)",
     ),
     (
         "З7-highlight-hidden",
-        "запись S1-21: выключенный слой /OC прячет аннотацию по стандарту (§8.11.3.3), а она \
-         скрыта и флагом — выход как у gs (строка очереди S1-21)",
+        "the record of layers: a layer that is off hides the annotation by the standard \
+         (/OC, §8.11.3.3), and its flag hides it too: the output is that of gs",
     ),
     (
         "Из-оп-режим-плашка-icc-Luminosity",
@@ -1669,7 +1669,7 @@ const BY_STANDARD_SAME: &[(&str, &str)] = &[
     ),
     (
         "Ш-узор-B-ca",
-        "S1-85 R2: the shading fill part of the implicit group keeps the record of its single \
+        "the shading fill part of the implicit group keeps the record of its single \
          pattern object (SHADING_PATTERN_GROUP: at 150 ppi and above the shading paints outside \
          the gs §18.5 frame); on this input those pixels leave the plates equal to gs",
     ),
@@ -1693,16 +1693,16 @@ const BY_STANDARD_SAME16: &[(&str, &str)] = &[
     ),
     (
         "М-02",
-        "запись S1-20 (вход на границе /Bounds функции типа 3): на 16 битах отсчёт маски \
-         попал на границу, а пластины совпали с gs — подфункции слева и справа дают там \
-         одно значение",
+        "the record of an input on a /Bounds border of a type 3 function: at 16 bits a \
+         sample of the mask fell on the border, and the plates matched gs: the subfunctions on \
+         its left and right give one value there",
     ),
     ("М-17", "the same as for M-02"),
     ("М-36", "the same as for M-02"),
     ("16-после-маска", MASK_AFTER_Q_SAME),
     (
         "SL-О13-равен-gs",
-        "the count O13 is an upper estimate (by β, decision 4 on the stop of landing 1 of S1-49): β by ISO and by §16.4 differ in every pixel, but at ca 0.01 the result is the same: the output matched gs",
+        "the count O13 is an upper estimate (by β): β by ISO and by §16.4 differ in every pixel, but at ca 0.01 the result is the same: the output matched gs",
     ),
 ];
 
@@ -1952,7 +1952,7 @@ fn with_gs() {
             (job.expect(), &gs, &own)
             && own_hash == hash
         {
-            errors.push("a reading of S1-252, but own = gs: the row is stale".into());
+            errors.push("a reading of the standard's table, but own = gs: the row is stale".into());
         }
         //
         //
@@ -2109,8 +2109,8 @@ fn with_gs() {
     });
     if regen {
         let mut text = String::from(
-            "# Синтетика прозрачности S1-20 (бриф A3): имя\tустройство\tppi\tsha256 входа\t\
-             размер\tхеш пластин или ожидание. Пересчёт — только из эталонов gs.\n",
+            "# Synthetics of transparency: name\tdevice\tppi\tsha256 of the input\tsize\thash \
+             of the plates or the expectation. Recomputed only from the gs references.\n",
         );
         for (line, _) in &results {
             text.push_str(line);
@@ -2615,7 +2615,7 @@ const GLYPH_D0_GROUP_CASES: &[(&str, bool)] = &[
 ];
 
 /// The reason of the `tiffsep` rows of [`GLYPH_D0_GROUP_CASES`] in [`BY_STANDARD_SAME`].
-const GLYPH_D0_GROUP_SAME: &str = "S1-263 P5 ruling: the d0 glyph's knockout group at /TK false \
+const GLYPH_D0_GROUP_SAME: &str = "the d0 glyph's knockout group at /TK false \
     with no soft mask records glyph_d0_group at every such glyph (an upper estimate); one part, or \
     parts that do not overlap, give at 8 bits the same as gs's paints one by one";
 
@@ -2669,7 +2669,7 @@ fn section21() -> Vec<Case> {
         Twin,
         By,
     }
-    const BY8: &str = "the twin (an explicit knockout group with op over a background with alpha < 1) at 8 bits also differs from gs within the tolerance (a queue line)";
+    const BY8: &str = "the twin (an explicit knockout group with op over a background with alpha < 1) at 8 bits also differs from gs within the tolerance";
     let o8 = [
         (
             "m-opm1-05",
@@ -2941,12 +2941,12 @@ const PSD_WITHIN: &[(&str, u32, &str)] = &[
 /// The nodes of the CMYK profile of the mask without corrections: the node's Y is the PostScript
 /// formula, the difference from gs is the measured largest row shift.
 ///
-const MASK_CMYK: &str = "S1-70: the Δ of the mask are removed: Y of the node of the mask CMYK profile by the PostScript formula without corrections (brief R8); the tolerance is a measurement, `docs/tasks/S1-70/measurements.md`";
+const MASK_CMYK: &str = "the Δ of the mask are removed: Y of the node of the mask CMYK profile by the PostScript formula without corrections; the tolerance is a measurement";
 
 /// The twin of a `/Matte` case holds its de-matted data at 8 bits; the engine de-mattes the case
 /// unrounded. Half an 8-bit level in 16-bit units: 65535 / 255 / 2 = 128.5.
 const DEMATTED_16: u32 = 129;
-const DEMATTED_8BIT: &str = "S1-280 P3 M4: the twin's de-matted data are rounded to 8 bits, the engine's are not; at most half an 8-bit level apart";
+const DEMATTED_8BIT: &str = "the twin's de-matted data are rounded to 8 bits, the engine's are not; at most half an 8-bit level apart";
 
 /// `tiffsep` cases with a tolerance at one resolution ([`Expect::Within`]): name, ppi, the largest
 /// sample difference, reason. At the other ppi, the expectation of the case.
@@ -2960,7 +2960,7 @@ const TIFFSEP_WITHIN: &[(&str, u32, u32, &str)] = &[
 /// An RGB group nested in a CMYK group of a soft mask on `psdcmyk16`: the 16-bit compositor
 /// converts nested buffers by the same links on 16-bit values; research 38 measured 8 bits only
 /// (§9: 16 bits not established); the measured largest difference, 16 of 65535.
-const NESTED_16: &str = "S1-280 P2: a nested RGB buffer into a nested CMYK mask group at 16 bits by the links of the internal mask profiles; gs at 16 bits is not established (research 38 §9), the measured difference: a queue line";
+const NESTED_16: &str = "a nested RGB buffer into a nested CMYK mask group at 16 bits by the links of the internal mask profiles; gs at 16 bits is not established: the measured difference";
 
 /// The rows of images under a soft mask that gs fits to whole pixels and the engine lays by the
 /// pixel centres (ISO 32000-2, 10.7.4): names, device, ppi. They are [`Expect::StandardRec`]; the
@@ -3104,7 +3104,7 @@ const PSD_BY: &[(&str, usize, &str)] = &[
     ("ТО-1-OP-CA", 7, TEXT_CO),
 ];
 
-const TEXT_CO: &str = "O8: the TK group of a text with op: gs composes it in CompatibleOverprint (`research/27` §21.2); at 8 bits on this input the branches matched, the twins are the cases 21-O8-*";
+const TEXT_CO: &str = "O8: the TK group of a text with op: gs composes it in CompatibleOverprint; at 8 bits on this input the branches matched, the twins are the cases 21-O8-*";
 
 const MASK_OUTSIDE: &str = "О2: маска с /BC вне рамки группы маски; двойник с фоном маски \
      внутри рамки меняет рамку и содержимое сцены";
@@ -3113,7 +3113,7 @@ const GRAY_BUFFER: &str = "О1: группа /CS /DeviceGray без плашек
 const MATTE: &str = "О3: краска изображения меньше /Matte в части каналов; двойник без /Matte \
      меняет и остальные каналы";
 const MASK_SKIP: &str = "О7: изображение со своей /SMask и сдвигом в изолированной выбивающей \
-     группе — gs пишет π на всём охвате (`research/27` §21.4); двойник без маски или сдвига \
+     группе — gs пишет π на всём охвате; двойник без маски или сдвига \
      меняет охват";
 
 /// A mask group with `/S /Foo`, without `/S`, with `/ColorSpace`; a page group without `/S`; Z7:
@@ -3225,7 +3225,7 @@ fn review() -> Vec<Case> {
 }
 
 /// Fixed cases outside the families: Indexed and ICCBased under overprint in the compositor, masks
-/// that gs does not build (the gs complaint is 'Ilya').
+/// that gs does not build (the gs complaint is 'gs-repair').
 fn fixed() -> Vec<Case> {
     let mut cases = Vec::new();
     // ICCBased with `op` in the compositor: the process colourants from the source, the spot
@@ -9949,9 +9949,9 @@ fn pattern_frame_against_gs() {
     }
     if regen {
         let mut text = String::from(
-            "# Р1–Р5 S1-20 (ревью диффа шага 6, Ж1): имя\tppi\tsha256 входа страницы\t\
-             хеш пластин gs двойника\tgs режет (pdf.by_standard). Пересчёт — только из \
-             эталонов gs.\n",
+            "# Pattern frames: name\tppi\tsha256 of the input of the page\thash of the gs \
+             plates of the twin\tgs cuts (pdf.by_standard). Recomputed only from the gs \
+             references.\n",
         );
         for line in &lines {
             text.push_str(line);

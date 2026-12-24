@@ -2,13 +2,13 @@
 //! `-dHaveTransparency=false` and `-dCompatibilityLevel` < 1.4, by the standard where gs departs
 //! from it (decisions 2026-11-29, 2026-12-03 'the standard outranks gs').
 //!
-//! Part P1a: detection by Annex Q of ISO 32000-2 ([`detect`]; T1, T10, T15) and
+//! Detection by Annex Q of ISO 32000-2 ([`detect`]; T1, T10, T15) and
 //! neutralization of the residual transparency keys of ISO 15930-4 §6.16 on unflattenable pages and
-//! on kept annotations (T2). Part P1b: a flattenable page (transparent by Q or
+//! on kept annotations (T2). A flattenable page (transparent by Q or
 //! named in [`Flatten::force`]) is replaced by a raster of the whole page in the page space
 //! (T3): a DeviceCMYK or DeviceN image with spot colourants (T5), the samples are the renderer
 //! plates
-//! by channels at `ppi`, Flate with the PNG Up predictor (T6). Part P2: `Annotations::Render`
+//! by channels at `ppi`, Flate with the PNG Up predictor (T6). `Annotations::Render`
 //! (the drawn annotations of a flattened page go into the raster and out of `/Annots`),
 //! `unavailable`
 //! (spot colourants through the alternate, T14), warnings about layers and structure (T15).
@@ -99,7 +99,7 @@ pub struct Limits {
     /// 'by presence' of the appearance streams (all together) with the items of the `/BM` arrays of
     /// shading pattern states, the neutralization walk, the search for places of direct
     /// dictionaries. Bound: the work of the walks per document is at most 3 × `walk` elements
-    /// (deviation 4 of P1a). In [`Limits::for_ppi`] it is 2²⁴.
+    /// (deviation 4). In [`Limits::for_ppi`] it is 2²⁴.
     pub walk: usize,
     /// Bytes of the compressed raster per document (T16). In [`Limits::for_ppi`] it is 1 GiB.
     pub bytes: u64,
@@ -113,8 +113,8 @@ impl Limits {
     /// Limits at raster resolution `ppi` (T16):
     ///
     /// - `content`: `ifpdf_content::Limits::default()`;
-    /// - `walk`: 2²⁴: the census of the P1a corpus ran with this limit, no limit refusals;
-    /// - `bytes`: 1 GiB: the threshold of step 0 of P1b; the largest compressed page raster of the
+    /// - `walk`: 2²⁴: the census of the corpus ran with this limit, no limit refusals;
+    /// - `bytes`: 1 GiB: the threshold of the measurement; the largest compressed page raster of the
     ///   corpus is
     ///   18.8 MB (720 ppi);
     /// - `pixels`: the renderer limit at this resolution: the flattening refusal `flatten.limit`
@@ -174,7 +174,7 @@ pub struct Report {
     /// holder
     /// (the page dictionary, the `/Annots` array, the form stream).
     pub neutralized: Vec<(ObjId, Name)>,
-    /// Annotations removed from `/Annots` by the P1a neutralization (T10); those removed at
+    /// Annotations removed from `/Annots` by the neutralization (T10); those removed at
     /// `Render` are in
     /// [`PageReport`].
     pub dropped_annotations: Vec<AnnotRef>,

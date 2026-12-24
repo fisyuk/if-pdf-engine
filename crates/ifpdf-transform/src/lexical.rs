@@ -4,7 +4,7 @@
 //! §8.4.1 (RelativeColorimetric), for a hidden form and a nested form — the caller's intent, spaces
 //! and overprint ([`Caller`]).
 //!
-//! P1a converts here DeviceRGB without `/DefaultRGB` in the scope (the Device spaces that the
+//! Converted here is DeviceRGB without `/DefaultRGB` in the scope (the Device spaces that the
 //! target's model converts — DeviceRGB at CMYK and gray, DeviceCMYK at gray and RGB); the scope's
 //! `/Default*`, other convertible spaces by resource name, images and `sh` in a convertible space,
 //! patterns, Type 3 fonts and `sc` in the caller's convertible space — `transform.not_ready` with a
@@ -303,7 +303,7 @@ pub(crate) fn walk(
             b"sc" | b"scn" | b"SC" | b"SCN" => {
                 let current = if fill { state.g.fill } else { state.g.stroke };
                 if record.operands.last().and_then(Object::as_name).is_some() {
-                    // A pattern: the cells and shadings of patterns are P1b/P3.
+                    // A pattern: the cells and shadings of patterns are other steps.
                     refuse(out, "uncalled stream: pattern");
                 } else {
                     match current {

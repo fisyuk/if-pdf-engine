@@ -101,8 +101,8 @@ fn set(rgb: Option<&str>, cmyk_and_output: Option<&str>) -> Profiles {
     )
 }
 
-/// The API chain: `preview_max_k` with the P5a options → gray proof (gray) → a flat image
-/// file with the same ppi, quality, compression and profile.
+/// The API chain: `preview_max_k` with the options of the colour proof → gray proof (gray) → a flat
+/// image file with the same ppi, quality, compression and profile.
 fn chain(
     pdf: &[u8],
     device: &str,

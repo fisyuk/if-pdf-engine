@@ -899,8 +899,8 @@ fn with_gs() {
     errors.extend(groups_equal(&jobs, &gs_hashes, "gs"));
     if regen {
         let mut text = String::from(
-            "# Синтетика S1-14 (бриф A3): имя\tустройство\tppi\tsha256 входа\tразмер\t\
-             хеш пластин gs или ожидание. Пересчёт — только из эталонов gs.\n",
+            "# Synthetics: name\tdevice\tppi\tsha256 of the input\tsize\thash of the gs plates \
+             or the expectation. Recomputed only from the gs references.\n",
         );
         for line in results.iter().filter_map(|r| r.line.clone()) {
             text.push_str(&line);

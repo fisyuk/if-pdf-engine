@@ -178,8 +178,8 @@ features! {
     // measured.
     //
     Transfer = "transfer", "R5+";
-    GsRepair = "gs_repair", "Ilya";
-    InkDrop = "ink_drop", "Ilya";
+    GsRepair = "gs_repair", "gs-repair";
+    InkDrop = "ink_drop", "gs-repair";
     // A stroke with a pattern, under a text clip, in a group or in a colour is not R4: it stays
     // not ready through its own features.
     //
@@ -190,5 +190,5 @@ features! {
     Intent = "intent", "R4";
     //
     //
-    StrokePattern = "stroke_pattern", "S1-19";
+    StrokePattern = "stroke_pattern", "stroke-pattern";
 }

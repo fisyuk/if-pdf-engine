@@ -327,7 +327,7 @@ fn stroke_pattern_feature() {
             "{text}"
         );
     }
-    assert_eq!(Feature::StrokePattern.task(), "S1-19");
+    assert_eq!(Feature::StrokePattern.task(), "stroke-pattern");
     assert_eq!(Feature::StrokePattern.name(), "stroke_pattern");
     // R10 item 7: since step 4 'R4'.
     assert_eq!(Feature::Stroke.task(), "R4");

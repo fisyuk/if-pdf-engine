@@ -17,8 +17,8 @@ pub struct Geometry {
     /// The raster size in pixels (§1.2).
     pub width: u32,
     pub height: u32,
-    //
-    //
+    /// The default device matrix [r 0 0 f32(−ppi/72) 0 H], `f32` values. The
+    /// stroke takes its mirroring flag from it.
     pub default: [f64; 6],
     /// The initial CTM of the page, after the rotation, the shift to the box origin and `/UserUnit`
     /// (§1.3), `f32` values: the interpreter gets it in `Options::device`.

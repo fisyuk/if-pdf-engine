@@ -1,7 +1,8 @@
-//! Objects of P1b spaces: the rules as separate functions. The colour goes by the same path as the
-//! render: an Indexed entry is converted by `Converter` through the Indexed space itself (the base
-//! leaf in Indexed base mode: the entry byte into the range of the base, path C), not through the
-//! base as a colour of a space — otherwise a Lab base would read the byte/255 as L in [0, 1].
+//! Objects of composite spaces — Indexed, `[/Pattern base]`, Separation, DeviceN: the rules as
+//! separate functions. The colour goes by the same path as the render: an Indexed entry is
+//! converted by `Converter` through the Indexed space itself (the base leaf in Indexed base mode:
+//! the entry byte into the range of the base, path C), not through the base as a colour of a space
+//! — otherwise a Lab base would read the byte/255 as L in [0, 1].
 //!
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -522,13 +523,13 @@ fn overridden(
     })))
 }
 
-/// New values of the objects of P1b spaces: Indexed — base `/DeviceCMYK` and the written table as a
-/// string (an ICC base = P — the table is the old one, T3; a base Separation or DeviceN — by item
-/// 4, the table is the same); `[/Pattern base]` — the base by the same rule; Separation and DeviceN
-/// — alternate `/DeviceCMYK`, the function — a reference to the new sample (an ICC alternate = P —
-/// the function is the old one). An indirect array is edited in place under the same number
-/// (`objects`), a direct one — by a new value of the entry. New functions — numbers from `next` in
-/// the order of the walk, an identical sample — one function (principle 3).
+/// New values of the objects of composite spaces: Indexed — base `/DeviceCMYK` and the written
+/// table as a string (an ICC base = P — the table is the old one, T3; a base Separation or DeviceN
+/// — by item 4, the table is the same); `[/Pattern base]` — the base by the same rule; Separation
+/// and DeviceN — alternate `/DeviceCMYK`, the function — a reference to the new sample (an ICC
+/// alternate = P — the function is the old one). An indirect array is edited in place under the
+/// same number (`objects`), a direct one — by a new value of the entry. New functions — numbers
+/// from `next` in the order of the walk, an identical sample — one function (principle 3).
 pub(crate) struct Rewrite<'a> {
     pub doc: &'a Document,
     pub tables: &'a [TableUse],

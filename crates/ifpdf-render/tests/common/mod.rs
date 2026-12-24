@@ -132,7 +132,7 @@ pub fn kinds_on_match(spent: &ifpdf_render::Spent) -> Option<String> {
         .any(|(k, &n)| k != gray && n > 0);
     (spent.color.gray_exact > 0 || others).then(|| {
         format!(
-            "a match with gs, but the count of kind S1-50 (exact Ts1 {}, kinds {:?})",
+            "a match with gs, but the count of a colour kind (exact Ts1 {}, kinds {:?})",
             spent.color.gray_exact, spent.color_gs_differs
         )
     })
@@ -175,7 +175,7 @@ pub fn kinds_on_same(spent: &ifpdf_render::Spent) -> Option<String> {
         .any(|(k, &n)| k != gray && n > 0);
     if others {
         return Some(format!(
-            "the row 'matched with the Ts1 count', but the count of the other kinds S1-50: {:?}",
+            "the row 'matched with the Ts1 count', but the count of the other colour kinds: {:?}",
             spent.color_gs_differs
         ));
     }

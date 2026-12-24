@@ -1,4 +1,4 @@
-//! veraPDF wrapper (P1a, 'Checks'). Without `PDFE_VERAPDF` the comparison is skipped, with
+//! veraPDF wrapper. Without `PDFE_VERAPDF` the comparison is skipped, with
 //! `PDFE_VERAPDF_REQUIRED=1` — a panic.
 use std::fs;
 use std::path::{Path, PathBuf};

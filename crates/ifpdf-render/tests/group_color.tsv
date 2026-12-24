@@ -1,4 +1,4 @@
-# имя	устройство	dpi	sha256 входа	размер	хеш пластин или ожидание. Пересчёт — только из эталонов gs.
+# Synthetics of group colour: name	device	ppi	sha256 of the input	size	hash of the plates or the expectation. Recomputed only from the gs references.
 П-SepCm-page	tiffsep	72	b4fc10784326839db535dd847670f7d545d608c18fdfe48f5240aaa0e07a3641	70x30	851c4cffb8bef81d1325ac9bbfd5fc25376de12637c31f3557e901fce06a68da
 П-SepCm-page	tiffsep	300	b4fc10784326839db535dd847670f7d545d608c18fdfe48f5240aaa0e07a3641	292x125	9e8ce9b5e95d448b1f9bb200142ff4a937b849952384cb441bdec65c81ddeb4c
 П-SepCm-pgRGB	tiffsep	72	16c43ddc319f22993fb3372ac52e35d3138830a637d3be2589a91bc7fff734dd	70x30	46f9decb9d8235bed2976d413e7c827f5d18570fb4d2dd27ce97e0deb8bb7dc7

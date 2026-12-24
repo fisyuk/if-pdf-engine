@@ -72,7 +72,7 @@ fn composed<'d>(
 pub struct Limits {
     /// Work: operators and events of the walk over all streams.
     pub work: u64,
-    /// New bytes (streams and objects) that `commit` writes. P1a does not count against this limit.
+    /// New bytes (streams and objects) that `commit` writes. The streams edited in place do not count against it.
     pub memory: usize,
     /// Nesting depth of forms (forms in forms): for the lexical walk and for the called forms
     /// of the walk (`pdf.limit` 'form nesting'). `ifpdf-content` itself allows deeper: this limit
@@ -121,7 +121,7 @@ struct Prepared {
     /// New bytes counted against `Limits::memory` so far (`decide`, the output intent
     /// `Replace`); the copies of streams take what is left.
     bytes: usize,
-    /// Indirect objects of P1b spaces — a new value in place under the same number.
+    /// Indirect objects of composite spaces — a new value in place under the same number.
     objects: BTreeMap<ObjId, Object>,
     /// New alternate functions: the number (predicted by `next_id`), the dictionary and the
     /// compressed samples.
@@ -149,8 +149,8 @@ struct Prepared {
 }
 
 /// The DeviceN space of the process colourants: a type 4 function `{}` and the array with new
-/// numbers (after the P1b functions), the name in the dictionaries, setting edits and insertions.
-///
+/// numbers (after the new alternate functions), the name in the dictionaries, setting edits and
+/// insertions.
 struct DeviceN {
     function: ObjId,
     array: ObjId,
@@ -1157,7 +1157,7 @@ fn decide(
             report.removed_refs += 1;
         }
     }
-    // Objects of P1b spaces: an Indexed table — one per object. T14: the object is kept
+    // Objects of composite spaces: an Indexed table — one per object. T14: the object is kept
     // in all its calls: every stream that paints with it.
     type Differ = Vec<(BTreeSet<String>, BTreeSet<Unit>)>;
     let differ = |uses: &[crate::pass::TableUse]| -> Differ {
@@ -1284,7 +1284,7 @@ fn decide(
         .map(Vec::len)
         .sum();
     let function_bytes: usize = rewrite.added.iter().map(|(_, s)| s.data.len()).sum();
-    // DeviceN under `OPM 1`: numbers — after the new P1b functions; the bytes of insertions,
+    // DeviceN under `OPM 1`: numbers — after the new alternate functions; the bytes of insertions,
     // setting edits and two objects — counted against `Limits::memory`.
     prepared.devicen = devicen(doc, out, report, rewrite.next);
     let copies_next = rewrite.next + if prepared.devicen.is_some() { 2 } else { 0 };

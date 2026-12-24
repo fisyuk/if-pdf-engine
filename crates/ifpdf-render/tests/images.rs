@@ -2300,8 +2300,8 @@ const GRAY_SAME: &[SameRow] = &[
 ];
 
 /// Reason for the rows of [`GRAY_SAME`].
-const TABLE_SAME: &str = "изображение DeviceGray 8 бит под /Mask: счёт Ц1 — по таблице 2^bpc \
-     тонов (бриф S1-50, «Счёт Ц1»), а видимые отсчёты по кривой gs и по K = 1 − g равны";
+const TABLE_SAME: &str = "a DeviceGray image of 8 bits under /Mask: the count Ts1 is by the table of \
+     2^bpc tones, and the visible samples are equal by the gs curve and by K = 1 − g";
 
 /// The work row in [`GRAY_SAME`].
 fn same_of(job: &Job<'_>) -> Option<&'static SameRow> {
@@ -2805,9 +2805,9 @@ fn with_gs() {
     });
     if regen && std::env::var_os("PDFE_RENDER_ONLY").is_none() {
         let mut text = String::from(
-            "# Синтетика изображений S1-17 (бриф A3): имя\tрежим\tустройство\tppi\tsha256 \
-             входа\tразмер\tхеш пластин gs, smooth:<свой хеш> или ожидание. Пересчёт — \
-             только из эталонов gs.\n",
+            "# Synthetics of images: name\tmode\tdevice\tppi\tsha256 of the input\tsize\thash \
+             of the gs plates, smooth:<own hash> or the expectation. Recomputed only from the \
+             gs references.\n",
         );
         for line in results.iter().filter_map(|(line, _)| line.as_ref()) {
             text.push_str(line);

@@ -538,7 +538,7 @@ fn tri_t(c: [f64; 3]) -> Vec<Record> {
 //
 //
 fn o() -> Vec<Case> {
-    let refuse = || Expect::NotReady("Ilya");
+    let refuse = || Expect::NotReady("gs-repair");
     let cmyk4 = Mesh {
         xy: XY,
         ..Mesh::cmyk(4)

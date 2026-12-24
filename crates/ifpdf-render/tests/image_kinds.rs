@@ -114,7 +114,7 @@ fn invisible_image_has_the_same_kind() {
         assert!(
             visible
                 .iter()
-                .any(|(task, kind)| task == "Ilya" || kind.contains("data is less than W·H")),
+                .any(|(task, kind)| task == "gs-repair" || kind.contains("data is less than W·H")),
             "{name}: {visible:?}"
         );
         assert_eq!(hidden, visible, "{name}");
@@ -303,7 +303,7 @@ fn jpx_unsupported_colr_is_passed_over() {
 }
 
 /// The kind G of an image is marked with the prefix 'image: ' in both modes (census of the corpus
-/// kinds, step 8): the 'Ilya' refusal carries the same text as the `pdf.gs_repair` complaint of the
+/// kinds, step 8): the 'gs-repair' refusal carries the same text as the `pdf.gs_repair` complaint of the
 /// 'draft'; a content complaint (too few operands of `re`) gets no prefix.
 #[test]
 fn image_repair_is_marked_in_both_modes() {
@@ -312,7 +312,7 @@ fn image_repair_is_marked_in_both_modes() {
     let refused = marks(&go(&bytes, false));
     let image: Vec<&String> = refused
         .iter()
-        .filter(|(task, _)| task == "Ilya" || task == "drawn")
+        .filter(|(task, _)| task == "gs-repair" || task == "drawn")
         .map(|(_, k)| k)
         .collect();
     assert!(
