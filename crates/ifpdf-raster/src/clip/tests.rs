@@ -313,3 +313,42 @@ fn cache_drops_unowned_and_old() {
     assert_eq!(small.len(), 1);
     assert!(small.get(&c).is_some());
 }
+
+/// A path that [`Shape::covers`] the box of an old clip leaves the clip as it is; one with a side
+/// less than a pixel outside, or that is no rectangle, is not taken for such a path.
+#[test]
+fn covering_rectangle_changes_nothing() {
+    let p = page(72, 100.0);
+    let (frame, limits) = (p.frame(), Limits::default());
+    let (circle, rule) = parse(&p, "20 50 m 50 85 l 80 50 l 50 15 l h W n");
+    let (old, _) = (clip(&p.clip(), &circle, rule, 1.0, &frame, &limits).unwrap()).unwrap();
+    let outer = old.outer();
+    assert!(matches!(old, Area::Runs(_)));
+    for (content, covers) in [
+        ("10 10 80 80 re W n", true),
+        ("10 10 80 80 re W* n", true),
+        ("90 90 -80 -80 re W n", true),
+        ("20 10 70 80 re W n", false),
+        ("10 10 70 80 re W n", false),
+        ("10 15 80 80 re W n", false),
+        ("10 10 80 75 re W n", false),
+        ("30 10 60 80 re W n", false),
+        ("10 10 80 80 re 40 40 5 5 re W* n", false),
+        ("10 10 m 90 10 l 90 90 l 11 90 l h W n", false),
+    ] {
+        let (path, rule) = parse(&p, content);
+        let any = Coverage::AnyPart;
+        let start = start(&old, &path, rule, any, 1.0, &frame, &limits).unwrap();
+        let Start::Shape(shape) = start else {
+            panic!("{content}: no shape");
+        };
+        assert_eq!(shape.covers(&outer).is_some(), covers, "{content}");
+        if covers {
+            assert_eq!(
+                shape.whole(&old, &frame, &limits).unwrap().0,
+                old,
+                "{content}"
+            );
+        }
+    }
+}

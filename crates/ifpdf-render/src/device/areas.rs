@@ -866,6 +866,21 @@ impl Device<'_> {
             let nest = chain.tall.len();
             let over = Arc::clone(chain.over(nest));
             let (start, far) = self.clip_start(&node, &over, chain.held())?;
+            // A rectangle around a parent known by rows changes nothing, and is not walked.
+            let around = match &start {
+                Start::Shape(shape) if nest > 0 && !far => shape.covers(&over.outer()),
+                _ => None,
+            };
+            let start = match around {
+                Some(work) => {
+                    self.account(&Work {
+                        memory: work.memory.saturating_add(chain.held()),
+                        ..work
+                    })?;
+                    Start::Same
+                }
+                None => start,
+            };
             let shape: Rc<Shape> = match start {
                 Start::Same if chain.tall.is_empty() => {
                     self.whole_link(chain, node, over);

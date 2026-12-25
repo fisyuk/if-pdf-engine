@@ -3558,6 +3558,14 @@ fn cut_facts() {
             )),
             true,
         ),
+        // The second one changes nothing; the third is cut by the first.
+        (
+            "a rectangle around a clip",
+            plain(format!(
+                "q 5 26 m 65 26 l 60 540 l 10 540 l h W n 1 1 70 574 re W n {parts} W n {lean} Q"
+            )),
+            true,
+        ),
         (
             "two parts of one rectangle",
             plain(format!("q 10 276 50 250 re 10 176 50 100 re W n {lean} Q")),
@@ -3731,6 +3739,19 @@ fn cut_clip_counted() {
         };
         assert_eq!(more(spaces), more(""), "spaces over {tall:?}");
     }
+    // A rectangle around a tall clip is that clip, and is not walked: five of them, each inside
+    // the one before, cost less than one that cuts a corner off it.
+    let under = |clips: &str| {
+        let tall = "5 256 m 65 256 l 60 540 l 10 540 l h W n";
+        spent(&Pdf::new(
+            PAGE,
+            &format!("q {tall} {clips} 1 0 0 0 k 20 450 20 20 re f Q"),
+        ))
+        .work
+    };
+    let around = under(&"1 200 70 370 re W n ".repeat(5)) - under("");
+    let corner = under("6 200 65 370 re W n") - under("");
+    assert!(5 * around < corner, "{around} beside {corner}");
     let resources = "/ExtGState << /O << /OP true /op true /OPM 1 >> \
                      /C << /BM /CompatibleOverprint >> \
                      /M << /SMask << /S /Luminosity /G 6 0 R >> >> >>";
@@ -6377,6 +6398,7 @@ const ROUGH: &[(&str, u64)] = &[
     ("a clip in a coloured glyph", 20),
     ("a clip in an uncoloured glyph", 20),
     ("a clip in a clip", 15),
+    ("a rectangle around a clip", 20),
     ("two parts of one rectangle", 20),
     ("a shading's fill ends past the window", 14),
     ("a shading's fill ends in one row", 412),

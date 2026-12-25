@@ -129,6 +129,25 @@ impl Shape {
         self.outline.memory()
     }
 
+    /// The work of finding that the set holds every pixel of `outer` by the path alone; `None`
+    /// where it is not so. The path is a rectangle with its sides at least a pixel outside, so that
+    /// neither the rule nor the fill at the edges counts. The clip inside an old one of that outer
+    /// box is then the old one.
+    pub fn covers(&self, outer: &PixelRect) -> Option<Work> {
+        let rect = rectangle(&self.outline)?;
+        let around = self.coverage == Coverage::AnyPart
+            && rect.x0 < outer.x0
+            && rect.y0 < outer.y0
+            && rect.x1 > outer.x1
+            && rect.y1 > outer.y1;
+        around.then(|| Work {
+            edges: self.outline.edges(),
+            memory: self.outline.memory(),
+            need: self.need,
+            ..Work::default()
+        })
+    }
+
     /// The whole set inside `old`.
     pub fn whole(&self, old: &Area, frame: &Frame, limits: &Limits) -> Result<(Area, Work), Error> {
         let chains = &mut Chains::default();
