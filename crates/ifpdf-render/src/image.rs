@@ -2992,6 +2992,12 @@ fn draw_opened(
         let mut inner: Option<Error> = None;
         // A row's walk from its record where it is ready.
         let rec = ahead.as_mut().and_then(|ahead| ahead.take(j, left));
+        // The converter holds the space's record over the row, as over [`Palette::build`]'s: the
+        // painting of a span takes its values and does not use the converter.
+        let holds = colors.sgray.is_none();
+        if holds && let Some(converter) = dev.converter.as_mut() {
+            converter.image_row_begin();
+        }
         let spans = crate::ahead::spans(&placement, rec, j, &vis, left, |y, x0, x1, i| {
             if inner.is_some() {
                 return;
@@ -3010,6 +3016,9 @@ fn draw_opened(
                 }
             }
         });
+        if holds && let Some(converter) = dev.converter.as_mut() {
+            converter.image_row_end();
+        }
         let result = match (spans, inner) {
             (_, Some(error)) => Err(error),
             (Ok(done), None) => charge(dev, done),
@@ -3415,10 +3424,9 @@ impl Palette {
     /// The palette of `row`, the row `j` of the image, over the samples of `order` (the order of first paint), `len` the
     /// largest of them + 1.
     ///
-    /// The converter holds the space's record over the row ([`Converter::image_row_begin`]): this
-    /// loop is the only one in which nothing but the sampler uses it between two colours. JPX
-    /// `colr` 17 asks with a space made anew per call, so there is nothing to hold.
-    ///
+    /// The converter holds the space's record over the row ([`Converter::image_row_begin`]):
+    /// nothing but the sampler uses it between two colours. JPX `colr` 17 asks with a space made
+    /// anew per call, so there is nothing to hold.
     #[allow(clippy::too_many_arguments)]
     fn build(
         dev: &mut Device<'_>,
