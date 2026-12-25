@@ -4118,6 +4118,11 @@ impl SkewComposed {
         let mut entries = 0u32;
         let mut memo_entry: Option<u32> = None;
         let mut failed: Option<(usize, Error)> = None;
+        // The converter holds the space's record over the loop, as over [`Palette::build`]'s.
+        let held = colors.sgray.is_none();
+        if held && let Some(converter) = dev.converter.as_mut() {
+            converter.image_row_begin();
+        }
         for (at, p) in self.paints.iter_mut().enumerate() {
             match sampler.outcome(dev, colors, row, p.k, j) {
                 Ok((Outcome::Slot(slot), hit)) => {
@@ -4157,6 +4162,9 @@ impl SkewComposed {
                     break;
                 }
             }
+        }
+        if held && let Some(converter) = dev.converter.as_mut() {
+            converter.image_row_end();
         }
         if let Some((at, error)) = failed {
             self.paint(dev, at)?;
