@@ -2,13 +2,14 @@
 //! Memory by an estimate; beyond `Limits::cache` — LRU eviction by the order of access
 //! (deterministic: an access counter, no time); a record larger than the limit — `Limit`.
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use ifpdf_model::ObjId;
 
 use crate::Error;
+use crate::profiles::ProfileId;
 
-/// The key of a record.
+/// The key of a record. Compared for every sample of an image whose row does not hold its records,
+/// so its size does not depend on the profiles: they are named by [`ProfileId`].
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum Key {
     /// Space: the address of `Arc<ColorSpace>`; the record holds the `Arc` itself, the address is
@@ -20,15 +21,35 @@ pub(crate) enum Key {
     Device(u8),
     Function(ObjId),
     Profile(ObjId),
-    /// A profile the engine holds, not a file object ([`crate::held_profile`]): by its bytes.
-    Held(Arc<[u8]>),
-    /// File link: profile bytes, intent, input model.
-    Link(Arc<[u8]>, u8, u8),
+    /// A profile the engine holds, not a file object ([`crate::held_profile`]): by its contents.
+    Held(ProfileId),
+    /// File link: profile, intent, input model.
+    Link(ProfileId, u8, u8),
     /// A record for a target other than 'plates': the key of the target and the key of the
     /// record.
-    Targeted(Arc<[u8]>, Box<Key>),
-    /// Group target link: source bytes, destination bytes, intent, input model.
-    TargetLink(Arc<[u8]>, Arc<[u8]>, u8, u8),
+    Targeted(Box<(TargetKey, Key)>),
+    /// Group target link: source, destination (`None` — built-in Lab), intent, input model.
+    TargetLink(Option<ProfileId>, Option<ProfileId>, u8, u8),
+}
+
+/// The target of a [`Key::Targeted`] record.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum TargetKey {
+    /// The gray of a soft mask.
+    MaskGray,
+    /// A group space: its kind, whether it is CIE-based, the kinds of its nearest CIE-based spaces.
+    Space(KindKey, bool, [Option<KindKey>; 3]),
+}
+
+/// A space kind: the kind with its model, or the profile of the file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum KindKey {
+    Gray,
+    Rgb,
+    Cmyk,
+    Output(u8),
+    File(ProfileId),
+    Mask(u8),
 }
 
 struct Entry<V> {

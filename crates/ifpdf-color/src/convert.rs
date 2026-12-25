@@ -9,14 +9,14 @@ use ifpdf_icc::{Model, Profile, Transform};
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Document, Name, ObjId, Object, Value};
 
-use crate::cache::{Cache, Key};
+use crate::cache::{Cache, Key, KindKey, TargetKey};
 use crate::function::{self, Broken, Fault, Function, Node, Quirks, Reader};
 use crate::icc::{Cal, LabWhite, cal_profile, cal_profile_gs, is_d50, lab_alternate, lab_input};
 use crate::keep::{KeepBlack, KeepCmyk};
 use crate::notes::{BY_STANDARD, Bucket, Collector, Notes};
 use crate::overrides::{Kind, Overrides};
 use crate::planes::{Ink, Planes};
-use crate::profiles::{LinkKind, Own, Profiles, icc_options};
+use crate::profiles::{LinkKind, Own, ProfileId, Profiles, icc_options};
 use crate::quant::{self, path_c, path_k, path_t, unit};
 use crate::targets::{BufferConvert, GroupSpace, SpaceKind, Target};
 use crate::{Error, Intent, Limits, Reading};
@@ -280,16 +280,23 @@ fn gs_indexed_index(v: f32, hival: u8) -> u8 {
     index.min(f64::from(hival)) as u8
 }
 
-/// The profile of the file: the bytes (the link key) and the parsed header.
+/// The profile of the file: the bytes, their name (the link key) and the parsed header.
 #[derive(Debug)]
 pub(crate) struct Loaded {
     bytes: Arc<[u8]>,
+    id: ProfileId,
     profile: Profile,
 }
 
 impl Loaded {
-    pub(crate) fn bytes(&self) -> &[u8] {
-        &self.bytes
+    fn new(bytes: Arc<[u8]>, profile: Profile) -> Loaded {
+        let id = ProfileId::of(&bytes);
+        Loaded { bytes, id, profile }
+    }
+
+    /// The name of the bytes: equal for equal bytes alone.
+    pub(crate) fn id(&self) -> ProfileId {
+        self.id
     }
 
     /// The data model of a profile (Gray, RGB, CMYK, Lab); the others — CMYK (they do not go into a
@@ -548,7 +555,7 @@ enum Cached {
     Space(Box<Slot>),
     Function(Result<Arc<Function>, Broken>),
     Profile(Result<Arc<Loaded>, &'static str>),
-    /// The file link by the profile bytes: weak — shared by the leaves with the same bytes while at
+    /// The file link by the profile's digest: weak — shared by the leaves with the same bytes while at
     /// least one holds it. The record points at the render-local wrapper, never at a link of a
     /// [`LinkTable`]: the table does not keep it alive.
     Link(Weak<Held>),
@@ -585,11 +592,11 @@ impl std::fmt::Debug for SharedLink {
     }
 }
 
-/// The key of a link in a [`LinkTable`]: the index of the converter's active output set (the
-/// object kinds that [`Options::overrides`] gives another output profile, black point
-/// compensation or black mode) and the converter's own link key (the profile bytes, the link code
-/// of intent, black mode and black point mode, the model code). The configuration (the
-/// [`Options`] the converter is built with) is not in it: a table serves one configuration.
+/// The key of a link in a [`LinkTable`]: the index of the converter's active output set (the object
+/// kinds that [`Options::overrides`] gives another output profile, black point compensation or
+/// black mode) and the converter's own link key (the profile's digest, the link code of intent,
+/// black mode and black point mode, the model code). The configuration (the [`Options`] the
+/// converter is built with) is not in it: a table serves one configuration.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LinkKey {
     set: usize,
@@ -886,42 +893,32 @@ fn icc_model(model: crate::link::Model) -> Model {
     }
 }
 
-/// Cache key of a target: the space kind or the profile bytes; for a CIE-based group and under
-/// a CIE-based ancestor (ISO 32000-2 §11.7.2) also a mark and the nearest such spaces by
-/// component count.
-fn space_key(group: &GroupSpace) -> Arc<[u8]> {
-    let own = kind_key(&group.kind);
-    if !group.cie && group.near.iter().all(Option::is_none) {
-        return own;
-    }
-    let mut key = own.to_vec();
-    key.extend_from_slice(if group.cie { b"\0cie" } else { b"\0dev" });
-    for (slot, near) in group.near.iter().enumerate() {
-        if let Some(near) = near {
-            key.extend_from_slice(&[0, b'0' + slot as u8]);
-            key.extend_from_slice(&kind_key(near));
-        }
-    }
-    Arc::from(key)
+/// Key of the space of a group.
+fn space_key(group: &GroupSpace) -> TargetKey {
+    TargetKey::Space(
+        kind_key(&group.kind),
+        group.cie,
+        group
+            .near
+            .each_ref()
+            .map(|near| near.as_ref().map(kind_key)),
+    )
 }
 
-/// Key of a space kind: the kind or the profile bytes.
-fn kind_key(kind: &SpaceKind) -> Arc<[u8]> {
+/// Key of a space kind: the kind or the profile.
+fn kind_key(kind: &SpaceKind) -> KindKey {
+    let code = |model: &crate::link::Model| match model {
+        crate::link::Model::Gray | crate::link::Model::Lab => 0,
+        crate::link::Model::Rgb => 1,
+        crate::link::Model::Cmyk => 2,
+    };
     match kind {
-        SpaceKind::Gray => Arc::from(&b"gray"[..]),
-        SpaceKind::Rgb => Arc::from(&b"rgb"[..]),
-        SpaceKind::Cmyk => Arc::from(&b"cmyk"[..]),
-        SpaceKind::Output(model) => Arc::from(match model {
-            crate::link::Model::Rgb => &b"output-rgb"[..],
-            crate::link::Model::Gray | crate::link::Model::Lab => &b"output-gray"[..],
-            crate::link::Model::Cmyk => &b"output"[..],
-        }),
-        SpaceKind::File(loaded) => loaded.bytes.clone(),
-        SpaceKind::Mask(model) => Arc::from(match model {
-            crate::link::Model::Gray | crate::link::Model::Lab => &b"mask-gray"[..],
-            crate::link::Model::Rgb => &b"mask-rgb"[..],
-            crate::link::Model::Cmyk => &b"mask-cmyk"[..],
-        }),
+        SpaceKind::Gray => KindKey::Gray,
+        SpaceKind::Rgb => KindKey::Rgb,
+        SpaceKind::Cmyk => KindKey::Cmyk,
+        SpaceKind::Output(model) => KindKey::Output(code(model)),
+        SpaceKind::File(loaded) => KindKey::File(loaded.id),
+        SpaceKind::Mask(model) => KindKey::Mask(code(model)),
     }
 }
 
@@ -1097,7 +1094,7 @@ fn same_space(from: &From, group: &GroupSpace) -> bool {
         | (From::Own(Own::Rgb), SpaceKind::Rgb)
         | (From::Own(Own::Cmyk), SpaceKind::Cmyk)
         | (From::Own(Own::Output), SpaceKind::Output(_)) => true,
-        (From::File(a), SpaceKind::File(b)) => a.bytes == b.bytes,
+        (From::File(a), SpaceKind::File(b)) => a.id == b.id,
         _ => false,
     }
 }
@@ -1115,7 +1112,8 @@ fn device_direct(leaf: &Leaf, group: &GroupSpace, profiles: &Profiles) -> bool {
     match &leaf.way {
         Way::Gray => model == crate::link::Model::Gray,
         Way::GrayProfile => {
-            model == crate::link::Model::Gray && profiles.gray() == profiles.output()
+            model == crate::link::Model::Gray
+                && profiles.own_id(Own::Gray) == profiles.own_id(Own::Output)
         }
         Way::Link {
             source: Source::Default(LinkKind::Rgb),
@@ -1124,7 +1122,7 @@ fn device_direct(leaf: &Leaf, group: &GroupSpace, profiles: &Profiles) -> bool {
         Way::Link {
             source: Source::File(loaded),
             ..
-        } => loaded.bytes() == profiles.output(),
+        } => Some(loaded.id) == profiles.own_id(Own::Output),
         _ => false,
     }
 }
@@ -1541,7 +1539,7 @@ impl<'d> Converter<'d> {
         else {
             return;
         };
-        if loaded.bytes[..] != *self.profiles.gray() {
+        if Some(loaded.id) != self.profiles.own_id(Own::Gray) {
             return;
         }
         let gs = [0, 0, 0, path.apply(quant::gray_v(u, intent))];
@@ -2036,17 +2034,17 @@ impl<'d> Converter<'d> {
         intent: Intent,
         keep: KeepCmyk,
     ) -> Key {
-        let src_bytes = match src {
-            From::Own(own) => self.profiles.own_bytes(*own).map(Arc::<[u8]>::from),
-            From::File(loaded) => Some(loaded.bytes.clone()),
+        let src_id = match src {
+            From::Own(own) => self.profiles.own_id(*own),
+            From::File(loaded) => Some(loaded.id),
         };
-        let dst_bytes = match &dst.kind {
-            SpaceKind::File(loaded) => loaded.bytes.clone(),
-            kind => Arc::from(self.profiles.own_bytes(own_of(kind)).unwrap_or_default()),
+        let dst_id = match &dst.kind {
+            SpaceKind::File(loaded) => Some(loaded.id),
+            kind => self.profiles.own_id(own_of(kind)),
         };
         Key::TargetLink(
-            src_bytes.unwrap_or_else(|| Arc::from(&b"Lab"[..])),
-            dst_bytes,
+            src_id,
+            dst_id,
             link_code(intent, keep, self.link_mode(intent)),
             model_code(src_model),
         )
@@ -2895,11 +2893,11 @@ impl<'d> Converter<'d> {
         // separate.
         match &self.target {
             Target::Planes => match &self.planes_near {
-                Some(space) => Key::Targeted(space_key(space), Box::new(key)),
+                Some(space) => Key::Targeted(Box::new((space_key(space), key))),
                 None => key,
             },
-            Target::MaskGray => Key::Targeted(Arc::from(&b"mask"[..]), Box::new(key)),
-            Target::Process(group) => Key::Targeted(space_key(group), Box::new(key)),
+            Target::MaskGray => Key::Targeted(Box::new((TargetKey::MaskGray, key))),
+            Target::Process(group) => Key::Targeted(Box::new((space_key(group), key))),
         }
     }
 
@@ -4168,13 +4166,13 @@ impl<'d> Converter<'d> {
         }
         let proof = match source {
             Source::Default(kind) => self.profiles.proofs_kind(*kind),
-            Source::File(loaded) => self.profiles.proofs(Some(&loaded.bytes)),
+            Source::File(loaded) => self.profiles.proofs(Some(loaded.id)),
         };
         self.count_bpc_key(intent, proof);
         Ok(Ok(out))
     }
 
-    /// The file link: the cache by the profile bytes, the intent, the black mode `keep` and the
+    /// The file link: the cache by the profile, the intent, the black mode `keep` and the
     /// model; the build goes into the `links` count.
     fn file_link(
         &mut self,
@@ -4185,7 +4183,7 @@ impl<'d> Converter<'d> {
     ) -> Result<Result<Arc<Held>, &'static str>, Error> {
         let keep = keep.effective(model, self.profiles.own_model(Own::Output));
         let key = Key::Link(
-            loaded.bytes.clone(),
+            loaded.id,
             link_code(intent, keep, self.link_mode(intent)),
             model_code(model),
         );
@@ -4204,7 +4202,7 @@ impl<'d> Converter<'d> {
         let mode = self.link_mode(intent);
         let options = icc_options(intent, mode != ifpdf_icc::BpcMode::None);
         let device = self.profiles.own_model(Own::Output);
-        let proof = match self.profiles.proofs(Some(&loaded.bytes)) {
+        let proof = match self.profiles.proofs(Some(loaded.id)) {
             true => self.profiles.proof_profile().map_err(Error::Profile)?,
             false => None,
         };
@@ -4728,7 +4726,7 @@ impl<'d> Converter<'d> {
     /// A profile from bytes (CalRGB, CalGray): the lcms header parse.
     fn load_bytes(&mut self, bytes: Arc<[u8]>) -> Result<Result<Arc<Loaded>, &'static str>, Error> {
         match Profile::from_bytes(&bytes, &self.icc_limits()) {
-            Ok(profile) => Ok(Ok(Arc::new(Loaded { bytes, profile }))),
+            Ok(profile) => Ok(Ok(Arc::new(Loaded::new(bytes, profile)))),
             Err(error) if error.kind == ifpdf_icc::ErrorKind::Limit => Err(Error::Limit {
                 what: "icc_memory",
                 need: self.limits.icc_memory as u64 + 1,
@@ -4749,18 +4747,15 @@ impl<'d> Converter<'d> {
     }
 
     /// A profile the engine holds ([`held_profile`]): the `profile_bytes` limit and the lcms
-    /// header as for a file stream; the cache is by the bytes, which its key holds, so the record
-    /// is charged with them whether the profile loads or not. The key and [`Loaded::bytes`] share
-    /// one buffer; the second charge of a loaded profile is the copy of lcms.
-    ///
+    /// header as for a file stream; the cache is by the contents, and a record is charged as one of a
+    /// file stream: the key holds no bytes, a refused profile leaves none.
     fn load_held(&mut self, bytes: &[u8]) -> Result<Result<Arc<Loaded>, &'static str>, Error> {
-        let bytes: Arc<[u8]> = Arc::from(bytes);
-        let key = Key::Held(bytes.clone());
+        let key = Key::Held(ProfileId::of(bytes));
         if let Some(Cached::Profile(found)) = self.cache.get(&key) {
             return Ok(found.clone());
         }
-        let loaded = self.loaded_of(bytes.clone())?;
-        let memory = bytes.len() + loaded.as_ref().map_or(64, |_| bytes.len() + 256);
+        let loaded = self.loaded_of(Arc::from(bytes))?;
+        let memory = loaded.as_ref().map_or(64, |_| 2 * bytes.len() + 256);
         self.cache
             .put(key, Cached::Profile(loaded.clone()), memory)?;
         Ok(loaded)
@@ -4855,7 +4850,7 @@ impl<'d> Converter<'d> {
             });
         }
         match Profile::from_bytes(&bytes, &self.icc_limits()) {
-            Ok(profile) => Ok(Ok(Arc::new(Loaded { bytes, profile }))),
+            Ok(profile) => Ok(Ok(Arc::new(Loaded::new(bytes, profile)))),
             Err(error) if error.kind == ifpdf_icc::ErrorKind::Limit => Err(Error::Limit {
                 what: "icc_memory",
                 need: self.limits.icc_memory as u64 + 1,
@@ -5465,16 +5460,14 @@ impl<'d> Converter<'d> {
     /// Two sources are one profile by bytes (an event of the kind only where the source
     /// profile changes).
     fn same_from(&self, a: &From, b: &From) -> bool {
-        fn bytes<'a>(profiles: &'a Profiles, from: &'a From) -> Option<&'a [u8]> {
-            match from {
-                From::Own(own) => profiles.own_bytes(*own),
-                From::File(loaded) => Some(&loaded.bytes[..]),
-            }
-        }
+        let id = |from: &From| match from {
+            From::Own(own) => self.profiles.own_id(*own),
+            From::File(loaded) => Some(loaded.id),
+        };
         match (a, b) {
             (From::Own(a), From::Own(b)) if a == b => true,
             _ => matches!(
-                (bytes(&self.profiles, a), bytes(&self.profiles, b)),
+                (id(a), id(b)),
                 (Some(x), Some(y)) if x == y
             ),
         }

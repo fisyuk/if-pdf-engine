@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use ifpdf_icc::BpcMode;
 
 use ifpdf_icc::{Model, Options as IccOptions, Precalc, Profile, Transform};
+use sha2::{Digest, Sha256};
 
 use crate::Intent;
 use crate::iccw::{self, D50, Tag};
@@ -115,6 +116,18 @@ impl std::ops::Deref for Bytes {
     }
 }
 
+/// The name of a profile by its contents: the SHA-256 digest of its bytes, taken once per loaded
+/// profile. Two profiles are byte-equal where their names are, so a comparison on the way of an
+/// image sample costs the same at any profile size.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct ProfileId([u8; 32]);
+
+impl ProfileId {
+    pub(crate) fn of(bytes: &[u8]) -> ProfileId {
+        ProfileId(Sha256::digest(bytes).into())
+    }
+}
+
 /// The engine profiles: bytes and default links. Opaque; shared between threads.
 pub struct Profiles {
     gray: Bytes,
@@ -124,6 +137,8 @@ pub struct Profiles {
     /// Proof profile of the set ([`Profiles::with_proof`]): the links of an object's colour
     /// to the output go through it.
     proof: Option<Bytes>,
+    /// The names of gray, rgb, cmyk, output and of the proof profile, each taken when first asked.
+    ids: [OnceLock<ProfileId>; 5],
     /// The proof profile parsed once.
     proof_profile: OnceLock<Result<Profile, &'static str>>,
     /// `cmyk` is byte-equal to `output`: DeviceCMYK is the identity (§4.2).
@@ -256,6 +271,7 @@ impl Profiles {
             cmyk,
             output,
             proof,
+            ids: std::array::from_fn(|_| OnceLock::new()),
             proof_profile: OnceLock::new(),
             cmyk_identity,
             output_profile: OnceLock::new(),
@@ -375,29 +391,29 @@ impl Profiles {
         } else {
             *bytes == self.output[..]
         };
-        same && !self.proofs(Some(bytes))
+        same && !(self.proof.is_some() && self.proofs(Some(ProfileId::of(bytes))))
     }
 
     /// [`Profiles::proofs`] for the default space `kind` (the bytes its link in
     /// [`Profiles::link`] is built from).
     pub(crate) fn proofs_kind(&self, kind: LinkKind) -> bool {
-        self.proofs(match kind {
-            LinkKind::Rgb => Some(&self.rgb[..]),
-            LinkKind::Cmyk => Some(&self.cmyk[..]),
-            LinkKind::Lab => None,
-            LinkKind::Gray => Some(&self.gray[..]),
-        })
+        self.proof.is_some()
+            && self.proofs(self.own_id(match kind {
+                LinkKind::Rgb => Own::Rgb,
+                LinkKind::Cmyk => Own::Cmyk,
+                LinkKind::Lab => Own::Lab,
+                LinkKind::Gray => Own::Gray,
+            }))
     }
 
-    /// The link of a source with the bytes `bytes` (`None` — built-in Lab) to the output
+    /// The link of a source with the name `id` (`None` — built-in Lab) to the output
     /// goes through the proof profile: there is one, and the source is neither it nor the
     /// gray profile of the set.
-    pub(crate) fn proofs(&self, bytes: Option<&[u8]>) -> bool {
-        match (&self.proof, bytes) {
-            (None, _) => false,
-            (Some(_), None) => true,
-            (Some(proof), Some(bytes)) => *bytes != proof[..] && *bytes != self.gray[..],
-        }
+    pub(crate) fn proofs(&self, id: Option<ProfileId>) -> bool {
+        let Some(proof) = &self.proof else {
+            return false;
+        };
+        id.is_none_or(|id| id != self.id_at(4, proof) && Some(id) != self.own_id(Own::Gray))
     }
 
     /// The proof profile parsed once, with the model of its data: RGB, CMYK or Gray.
@@ -486,28 +502,25 @@ impl Profiles {
         slot.get_or_init(|| {
             let output = self.output_profile()?;
             let limits = ifpdf_icc::Limits::default();
-            let (source, model, bytes) = match kind {
+            let (source, model) = match kind {
                 LinkKind::Rgb => (
                     Profile::from_bytes(&self.rgb, &limits)
                         .map_err(|_| "rgb profile is unreadable")?,
                     Model::Rgb,
-                    Some(&self.rgb[..]),
                 ),
                 LinkKind::Cmyk => (
                     Profile::from_bytes(&self.cmyk, &limits)
                         .map_err(|_| "cmyk profile is unreadable")?,
                     Model::Cmyk,
-                    Some(&self.cmyk[..]),
                 ),
-                LinkKind::Lab => (Profile::lab_d50(), Model::Lab, None),
+                LinkKind::Lab => (Profile::lab_d50(), Model::Lab),
                 LinkKind::Gray => (
                     Profile::from_bytes(&self.gray, &limits)
                         .map_err(|_| "gray profile is unreadable")?,
                     Model::Gray,
-                    Some(&self.gray[..]),
                 ),
             };
-            if self.proofs(bytes)
+            if self.proofs_kind(kind)
                 && let Some((proof, proof_model)) = self.proof_profile()?
             {
                 return crate::keep::proofed(
@@ -583,6 +596,20 @@ impl Profiles {
             Own::Cmyk => Some(&self.cmyk),
             Own::Output => Some(&self.output),
             Own::Lab => None,
+        }
+    }
+
+    /// The name of a profile of the set; for Lab — `None`.
+    pub(crate) fn own_id(&self, own: Own) -> Option<ProfileId> {
+        let bytes = self.own_bytes(own)?;
+        Some(self.id_at(own.code(), bytes))
+    }
+
+    /// The name at place `at` of [`Profiles::ids`], `bytes` being the profile of the place.
+    fn id_at(&self, at: usize, bytes: &[u8]) -> ProfileId {
+        match self.ids.get(at) {
+            Some(id) => *id.get_or_init(|| ProfileId::of(bytes)),
+            None => ProfileId::of(bytes),
         }
     }
 

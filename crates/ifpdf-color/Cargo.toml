@@ -27,8 +27,6 @@ ifpdf-model = { workspace = true }
 ifpdf-content = { workspace = true }
 ifpdf-icc = { workspace = true }
 libm = "0.2"
-
-[dev-dependencies]
 sha2 = "0.11"
 
 # Thread CPU clock of the timing tests (`ifpdf-cos/tests/cpu_time`).

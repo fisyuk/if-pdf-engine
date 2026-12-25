@@ -189,11 +189,12 @@ fn lab_file() -> Vec<u8> {
     out
 }
 
-/// A held profile ([`held_profile`]) is cached by its bytes, so the cache charge covers them
-/// also when the profile does not load (bytes that are no ICC profile). Catches the 64-byte
-/// charge of the unloaded record that held 64 KiB.
+/// The cache charge of a held profile ([`held_profile`]) is what its record holds. The key names
+/// the bytes and holds none of them, so the record of a profile that does not load (bytes that are
+/// no ICC profile) is small, and one that loads is charged with its bytes.
+///
 #[test]
-fn held_profile_charge_covers_its_key_bytes() {
+fn held_profile_charge_is_what_its_record_holds() {
     let doc = Document::open(Bytes::from(lab_file()), &ifpdf_model::Limits::default()).unwrap();
     let interpreter = Interpreter::new(&doc, ifpdf_content::Options::default())
         .unwrap()
@@ -208,11 +209,13 @@ fn held_profile_charge_covers_its_key_bytes() {
         c.load_held(&bytes).unwrap().is_err(),
         "zeros are no profile"
     );
-    assert!(
-        c.cache.total() - before >= bytes.len(),
-        "{}",
-        c.cache.total()
-    );
+    let refused = c.cache.total() - before;
+    assert!((1..1024).contains(&refused), "{refused}");
+    let profile = crate::builtin_gray_profile();
+    let before = c.cache.total();
+    assert!(c.load_held(profile).unwrap().is_ok());
+    let loaded = c.cache.total() - before;
+    assert!(loaded >= profile.len(), "{loaded}");
 }
 
 /// A space over a held profile owns its bytes, and the record of the space keeps it alive, so each

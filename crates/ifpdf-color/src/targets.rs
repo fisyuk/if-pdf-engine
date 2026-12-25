@@ -204,7 +204,7 @@ impl GroupSpace {
             | (SpaceKind::Rgb, SpaceKind::Rgb)
             | (SpaceKind::Cmyk, SpaceKind::Cmyk) => true,
             (SpaceKind::Output(a), SpaceKind::Output(b)) => a == b,
-            (SpaceKind::File(a), SpaceKind::File(b)) => a.bytes() == b.bytes(),
+            (SpaceKind::File(a), SpaceKind::File(b)) => a.id() == b.id(),
             (SpaceKind::Mask(a), SpaceKind::Mask(b)) => a == b,
             _ => false,
         }

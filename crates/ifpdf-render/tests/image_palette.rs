@@ -3,6 +3,9 @@
 //! padded with zeros, with one and the same drawn note; a long table — as a table of exactly the
 //! needed length.
 
+#[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
+mod cpu_time;
+
 mod common;
 
 use common::*;
@@ -140,4 +143,49 @@ fn interpolate_on_lab_base_drawn_without_it() {
     assert!(noted(&interpolated), "{:?}", interpolated.warnings);
     assert!(!noted(&plain), "{:?}", plain.warnings);
     assert!(go(&page("<00ff>", true, None), false).is_ok());
+}
+
+/// The samples of a turned image in a group with an ICCBased space cost the same at any size of the
+/// profile. The two pages differ in the profile alone: a CMYK profile that is none of the set's,
+/// and the same with a tail of zeros its tags do not reach; the plates are equal. Before, the
+/// records of a sample were looked up by keys that held the whole profile, and the larger one made
+/// the page many times slower.
+#[test]
+fn turned_image_does_not_pay_for_the_profile_size() {
+    // The creation date (ICC.1 7.2.8) makes it another profile than the set's.
+    let mut profile = ISOCOATED.to_vec();
+    profile[24..36].copy_from_slice(&[7, 234, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0]);
+    let turned = |profile: &[u8]| {
+        const W: usize = 120;
+        const H: usize = 90;
+        let mut pdf = Pdf::new("0 0 140 120", "q 119.1 14.6 -11 89.3 15 5 cm /Im0 Do Q");
+        pdf.resources = "/XObject << /Im0 5 0 R >>".into();
+        pdf.page
+            .push_str(" /Group << /S /Transparency /CS [/ICCBased 7 0 R] >>");
+        let image = |space: &str, extra: &str| {
+            format!(
+                "/Type /XObject /Subtype /Image /Width {W} /Height {H} /BitsPerComponent 8 \
+                 /ColorSpace /{space} {extra}"
+            )
+        };
+        let mut rng = Lcg(0x0325);
+        let samples: Vec<u8> = (0..W * H * 4).map(|_| rng.below(256) as u8).collect();
+        let mask: Vec<u8> = (0..W * H).map(|i| (i % W * 2) as u8).collect();
+        pdf.objects
+            .push(stream(&image("DeviceCMYK", "/SMask 6 0 R"), &samples));
+        pdf.objects.push(stream(&image("DeviceGray", ""), &mask));
+        pdf.objects
+            .push(stream("/N 4 /Alternate /DeviceCMYK", profile));
+        pdf.bytes()
+    };
+    let small = turned(&profile);
+    profile.resize(profile.len() * 4, 0);
+    let large = turned(&profile);
+    let (one, other) = (go(&small, false).unwrap(), go(&large, false).unwrap());
+    assert_eq!(one.plates, other.plates);
+    let sizes = [ISOCOATED.len(), profile.len()];
+    cpu_time::assert_ratio_below(sizes, 2.0, |larger| {
+        let page = [&small, &large][larger];
+        cpu_time::per_run(|| (), |()| go(page, false).unwrap()).0
+    });
 }
