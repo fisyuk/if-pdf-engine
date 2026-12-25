@@ -17,6 +17,7 @@ use ifpdf_raster::clip::{Chains, Facts, Shape, Start, start};
 use ifpdf_raster::{Area, Coverage, FIRST_BLOCK, PixelRect, Rule, Work, block_rows};
 
 use super::text::TextClip;
+use super::walks::Place;
 use super::{Device, Outside, compose, raster_path, raster_rule};
 use crate::Error;
 use crate::image::KeptReading;
@@ -24,8 +25,8 @@ use crate::shading::Kept as KeptShade;
 
 /// One kept build of a clip node over the page's base: the area itself (its memory counts at its
 /// capacity, so no copy stands for it), the build's work with its need, the node's `far`.
-#[derive(Clone)]
-struct KeptArea {
+#[derive(Clone, Debug)]
+pub(super) struct KeptArea {
     area: Arc<Area>,
     work: Work,
     far: bool,
@@ -36,8 +37,15 @@ struct KeptArea {
     aside: bool,
 }
 
+impl KeptArea {
+    /// The bytes of the area.
+    pub(super) fn memory(&self) -> u64 {
+        self.area.memory()
+    }
+}
+
 /// The walk that found a node's facts, beside its largest block ([`KeptArea::work`]).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Walked {
     /// The work of all its blocks.
     total: u64,
@@ -207,6 +215,20 @@ impl Device<'_> {
     /// The area of the record `kept`, where the room covers its need beside `held` bytes, charged as
     /// its build.
     fn take_kept(&mut self, kept: KeptArea, held: u64) -> Result<Option<Arc<Area>>, Error> {
+        let served = self.charge_kept(kept, held)?;
+        if served.is_some()
+            && let Some(Areas {
+                book: Book::Served { count, .. },
+                ..
+            }) = &mut self.areas
+        {
+            *count += 1;
+        }
+        Ok(served)
+    }
+
+    /// The area of `kept`, a build or a walk made before, as [`Device::take_kept`] gives it.
+    fn charge_kept(&mut self, kept: KeptArea, held: u64) -> Result<Option<Arc<Area>>, Error> {
         let KeptArea {
             area,
             mut work,
@@ -223,13 +245,6 @@ impl Device<'_> {
         self.spent.work = self.spent.work.saturating_add(rest);
         work.memory = work.memory.saturating_add(held);
         self.account(&work)?;
-        if let Some(Areas {
-            book: Book::Served { count, .. },
-            ..
-        }) = &mut self.areas
-        {
-            *count += 1;
-        }
         Ok(Some(area))
     }
 
@@ -930,6 +945,32 @@ impl Device<'_> {
                 Some(kept) => self.take_kept(kept, 0)?,
                 None => None,
             };
+            // A node of the same paths walked before in this render.
+            let place = match *self.base {
+                Area::Rect(page) => Some(Place {
+                    page,
+                    offset: self.offset,
+                    frame: self.frame,
+                    held: rows,
+                    rows: (top, end),
+                    nest,
+                }),
+                _ => None,
+            };
+            let served = match (served, &place) {
+                (None, Some(place)) => match self.walks.find(&node, place) {
+                    Some(found) => {
+                        let (area, work, walk) = (Arc::clone(&found.area), found.work, found.walk);
+                        let served = self.charge_kept(found, 0)?;
+                        if served.is_some() {
+                            self.keep(&node, &area, &work, far, walk);
+                        }
+                        served
+                    }
+                    None => None,
+                },
+                (served, _) => served,
+            };
             let mut rows = None;
             let area = match served {
                 Some(area) => area,
@@ -946,6 +987,16 @@ impl Device<'_> {
                     });
                     if walk.is_some() {
                         self.keep(&node, &area, &tally.peak, far, walk);
+                        if let Some(place) = place {
+                            let kept = KeptArea {
+                                area: Arc::clone(&area),
+                                work: tally.peak,
+                                far,
+                                walk,
+                                aside: false,
+                            };
+                            self.walks.add(&node, place, kept);
+                        }
                     }
                     area
                 }

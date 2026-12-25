@@ -2490,6 +2490,8 @@ pub(crate) struct Pass {
     bands: BandWork,
     /// The image decompression cache between the passes of a page.
     pub(crate) cache: image::Cache,
+    /// The facts of tall clips found by the passes before.
+    walks: device::walks::Walks,
     /// A served plan of a streaming render: set by its first pass.
     pub(crate) budget: Option<Budget>,
     /// The served plans are off for this render: it starts again after an overflow (D3).
@@ -4303,6 +4305,7 @@ fn run_attempt(
     device.media = page.media_box();
     device.resources = Some(page.resources().clone());
     device.images.cache = Some(&mut pass.cache);
+    device.walks = std::mem::take(&mut pass.walks).pass(!one_pass);
     if let Some(cut) = &cut {
         device
             .image_cut
@@ -4426,6 +4429,7 @@ fn run_attempt(
             device.collect(&pipe)
         }
     };
+    pass.walks = std::mem::take(&mut device.walks);
     // A served call that refused and answered a shading draw or an image reading from its record
     // is rendered again: it refuses in another order. A cancel is not a refusal.
     if (device.shades_taken() > 0 || device.images_taken() > 0)
@@ -5455,6 +5459,52 @@ mod pass_plans {
             spent.image_work,
             one.image_work
         );
+    }
+
+    /// The passes after the first take the facts of the tall clips from it, and give the rows
+    /// and the work of passes that walk them again. A page of 1152 rows, a window of 64 in four
+    /// passes; the clips lean, so each is known by rows: two of the same rows but other columns,
+    /// one inside each, and one more under a `Q` that a pass sees twice.
+    #[test]
+    fn passes_hand_the_walks_on() {
+        let content = b"q 10 20 m 14 560 l 30 560 l 26 20 l h W n 1 0 0 0 k 0 0 72 576 re f \
+                        q 12 30 m 16 550 l 24 550 l 20 30 l h W n 0 1 0 0 k 0 0 72 576 re f Q Q \
+                        q 40 20 m 44 560 l 60 560 l 56 20 l h W n 0 0 1 0 k 0 0 72 576 re f \
+                        q 42 30 m 46 550 l 54 550 l 50 30 l h W* n 0 0 0 1 k 0 0 72 576 re f Q Q \
+                        q 10 20 m 14 560 l 30 560 l 26 20 l h W n 0 1 1 0 k 0 300 72 9 re f Q";
+        let dict = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                    /BitsPerComponent 8";
+        let bytes = image_pdf("0 0 72 576", content, (dict, &[0]));
+        let doc = Document::open(
+            ifpdf_model::Bytes::from(bytes),
+            &ifpdf_model::Limits::default(),
+        )
+        .expect("open");
+        let page = doc.page(1).expect("page 1").expect("page");
+        let mut options = Options::new(144);
+        options.threads = 2;
+        options.window = Some(Window {
+            x: 0,
+            y: 500,
+            width: 144,
+            height: 64,
+        });
+        options.pass_rows = 16;
+        let render = |off: bool| {
+            device::walks::OFF.with(|flag| flag.set(off));
+            device::walks::FOUND.with(|found| found.set(0));
+            let out = rows_of(&doc, &page, &options);
+            device::walks::OFF.with(|flag| flag.set(false));
+            (out, device::walks::FOUND.with(std::cell::Cell::get))
+        };
+        let ((rows, spent, work), found) = render(false);
+        let ((other_rows, other_spent, other_work), none) = render(true);
+        assert_eq!(rows.len(), 4, "passes");
+        // The fifth clip is the first one again: the first pass finds it too.
+        assert_eq!((found, none), (3 * 5 + 1, 0), "walks found");
+        assert!(rows == other_rows, "the rows differ");
+        assert_eq!(spent, other_spent);
+        assert_eq!(work, other_work);
     }
 }
 

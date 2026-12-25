@@ -15,6 +15,7 @@ pub(crate) mod compose;
 mod shows;
 mod text;
 pub(crate) mod tiles;
+pub(crate) mod walks;
 
 pub(crate) use tiles::{
     Gather, Masks, TILING_INHERIT_ALPHA, TILING_OVERLAP_ALPHA, TILING_TT1_SPACING,
@@ -296,6 +297,8 @@ pub(crate) struct Device<'d> {
     /// most [`CACHE_ENTRIES`], each with that clip, which it equals. The keys and the bytes as those
     /// of [`Device::bounds`].
     same: Vec<(Weak<Clip>, Weak<Clip>)>,
+    /// The facts of the tall clips that the passes walked so far.
+    pub(crate) walks: walks::Walks,
     /// Where the pixels are written: a band for the whole page — at once, or a fill list for the
     /// bands.
     pub(crate) target: Target,
@@ -1352,6 +1355,7 @@ impl<'d> Device<'d> {
             cut_cache: ClipCache::new(CACHE_ENTRIES, options.limits.clip_cache),
             bounds: Vec::new(),
             same: Vec::new(),
+            walks: walks::Walks::default(),
             target,
             list: ListEnd {
                 threads: options.threads.max(1),
