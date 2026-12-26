@@ -16,6 +16,7 @@ use std::collections::{BinaryHeap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use ifpdf_raster::image::Placement;
 use ifpdf_raster::{Area, PixelRect, Runs};
@@ -35,6 +36,10 @@ const WINDOW_BYTES: usize = 4 << 20;
 /// a pass budget ([`Capture::stopping`]): each window cuts the open runs, and the record has to
 /// stay within that budget.
 const FIRST_WINDOW_BYTES: usize = 256 << 10;
+
+/// The time a fill thread's share of tasks is to take: long enough to save lock grabs on small
+/// tasks, short enough that no thread stands idle while another holds bands it has not begun.
+const SHARE_TIME: Duration = Duration::from_micros(200);
 
 /// Bytes of the band buffers (R4): the band height — from the width, the number of planes and the
 /// bit depth, not from the number of threads; no less than one row.
@@ -2166,6 +2171,16 @@ impl Pipeline {
         }
     }
 
+    /// A task taken and not begun — into the queue again.
+    fn give_back(&self, state: &mut State, (slot, job, _): Task) {
+        state.busy = state.busy.saturating_sub(1);
+        if let Some(s) = state.slots.get_mut(slot) {
+            s.job = Some(job);
+            state.queue.push(Reverse((s.next, slot)));
+            self.ready.notify_one();
+        }
+    }
+
     /// The windows at the start that no band needs are freed; A — room for a window.
     fn release(&self, state: &mut State) {
         let mut freed = false;
@@ -2188,18 +2203,29 @@ impl Pipeline {
         #[cfg(test)]
         crate::worker_class::seen("fill");
         let mut state = self.lock();
+        let mut last = None;
         loop {
-            // More tasks than threads — a batch (its share of the queue): fewer lock grabs on small
-            // tasks (many bands, few commands in each).
-            let share = state.queue.len().div_ceil(self.threads).max(1);
+            let share = share(state.queue.len(), self.threads, last);
             let tasks: Vec<Task> = std::iter::from_fn(|| take(&mut state))
                 .take(share)
                 .collect();
             if !tasks.is_empty() {
                 drop(state);
-                let done: Vec<(usize, Job)> =
-                    tasks.into_iter().map(|task| self.run(task)).collect();
+                let started = Instant::now();
+                let mut tasks = tasks.into_iter();
+                let mut done = Vec::with_capacity(share);
+                for task in tasks.by_ref() {
+                    done.push(self.run(task));
+                    if started.elapsed() >= SHARE_TIME {
+                        break;
+                    }
+                }
+                last = Some(started.elapsed() / u32::try_from(done.len()).unwrap_or(u32::MAX));
                 state = self.lock();
+                // The rest of a share that took long: other threads have it.
+                for task in tasks {
+                    self.give_back(&mut state, task);
+                }
                 for done in done {
                     self.put_back(&mut state, done);
                 }
@@ -2277,6 +2303,15 @@ fn add(total: &AtomicU64, delta: u64) -> u64 {
         .saturating_add(delta)
 }
 
+/// How many of the `queued` tasks a fill thread takes at once: its share of the queue, while tasks
+/// are as quick as its `last` ones and the share ends within [`SHARE_TIME`] (fewer lock grabs with
+/// many bands and few commands in each); one before it has run any.
+fn share(queued: usize, threads: usize, last: Option<Duration>) -> usize {
+    let quick = last.map_or(1, |last| SHARE_TIME.as_nanos() / last.as_nanos().max(1));
+    let quick = usize::try_from(quick).unwrap_or(usize::MAX);
+    queued.div_ceil(threads.max(1)).min(quick).max(1)
+}
+
 /// The task with the smallest window number (the oldest window is freed first).
 fn take(state: &mut State) -> Option<Task> {
     let Reverse((index, slot)) = state.queue.pop()?;
@@ -2326,7 +2361,6 @@ pub(crate) fn band_rows(width: u32, planes: usize, bits: Bits, compose: bool) ->
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use ifpdf_model::Name;
     use ifpdf_raster::PixelRect;
@@ -2731,6 +2765,58 @@ mod tests {
             }
             assert!(within(120, move || pass(threads, usize::MAX).is_none()));
         }
+    }
+
+    /// A thread takes a share of the queue only of quick tasks.
+    #[test]
+    fn a_share_is_of_quick_tasks() {
+        let us = Duration::from_micros;
+        assert_eq!(share(60, 17, None), 1);
+        assert_eq!(share(60, 17, Some(us(80_000))), 1);
+        assert_eq!(share(60, 17, Some(us(201))), 1);
+        assert_eq!(share(60, 17, Some(us(100))), 2);
+        assert_eq!(share(60, 17, Some(us(1))), 4);
+        assert_eq!(share(60, 17, Some(us(0))), 4);
+        assert_eq!(share(3, 17, Some(us(1))), 1);
+        assert_eq!(share(0, 0, None), 1);
+    }
+
+    /// Bands taken and given back are painted as if they had not been taken.
+    #[test]
+    fn a_task_given_back_is_painted() {
+        let paint = |give_back: bool| {
+            within(120, move || {
+                let jobs = (0..8)
+                    .map(|i| Job::new(strip(i * 75..i * 75 + 75), None))
+                    .collect();
+                let pipe = Arc::new(Pipeline::new(jobs, 4, (u64::MAX, 0), u64::MAX));
+                let mut sink = Sink::new(Arc::clone(&pipe), 1, Bits::Eight);
+                for (cmd, _) in commands() {
+                    sink.push(cmd, 0);
+                }
+                sink.flush();
+                if give_back {
+                    let mut state = pipe.lock();
+                    let queued = state.queue.len();
+                    let tasks: Vec<Task> =
+                        std::iter::from_fn(|| take(&mut state)).take(5).collect();
+                    assert_eq!((tasks.len(), state.busy), (5, 5));
+                    for task in tasks {
+                        pipe.give_back(&mut state, task);
+                    }
+                    assert_eq!((state.queue.len(), state.busy), (queued, 0));
+                }
+                pipe.close();
+                pipe.work();
+                let (jobs, error) = pipe.finish();
+                assert!(error.is_none());
+                assert_eq!(jobs.len(), 8);
+                pipe.applied()
+            })
+        };
+        let applied = paint(false);
+        assert!(applied > 0);
+        assert_eq!(paint(true), applied);
     }
 
     /// The bands poll the flag per command, so windows already handed over are not replayed after
