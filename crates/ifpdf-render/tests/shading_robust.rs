@@ -1,7 +1,7 @@
 //! Robustness: no panic, the result is `Ok` or `Err`. Determinism: two renders and a render in
 //! four threads give the same plate hashes. Part 3: types 1, 4–7: random dictionaries and meshes,
-//! byte replacements in the mesh stream, determinism with the 'smooth colour' mask; the 'draft'
-//! `prod-1…3` is in `corpus.rs`.
+//! byte replacements in the mesh stream, determinism with the 'smooth colour' mask; the 'draft' of
+//! private files is in `robust_corpus.rs`.
 
 #[allow(dead_code)]
 #[path = "shading/cases.rs"]

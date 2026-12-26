@@ -5,7 +5,7 @@
 //!   (below), the behaviour at defaults is in `stroke_bombs.rs`;
 //! - `byte_replacements`: byte replacements in the content of five pages of the stroke synthetics,
 //!   10 000 positions per file;
-//! - the 'draft' `prod-1…3` at 72 and 300 ppi: a test of its own over private samples
+//! - the 'draft' of private files at 72 and 300 ppi: a test of its own over private samples
 //!   (the stroke is drawn there now).
 //!
 //! Catches: a panic or an unexpected error code of the stroke code on hostile strokes; axes:
