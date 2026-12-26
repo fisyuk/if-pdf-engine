@@ -1189,6 +1189,8 @@ fn draw(
     if dev.converter.is_none() {
         return Ok(());
     }
+    // Read as DeviceCMYK where [`crate::Options::icc_cmyk`] says so.
+    let space = dev.read_space(space)?;
     // Indexed for types 1–3, and for types 4–7 with a `/Function` (ISO 32000-2 §8.7.4.4, last
     // paragraph; §8.7.4.5.2–§8.7.4.5.4 and the `/Function` entry of Tables 81–83: 'shall not be
     // used') — broken input: the shading is not drawn, the rest of the page is, with a

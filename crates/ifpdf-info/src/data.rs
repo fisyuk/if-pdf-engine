@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 /// The data schema number: it grows with any change to the schema (R13).
-pub const SCHEMA: u32 = 16;
+pub const SCHEMA: u32 = 17;
 
 /// A page group: pairs `[first, last]` in ascending order, numbers from 1.
 pub type Pages = Vec<[u32; 2]>;
@@ -793,6 +793,9 @@ pub struct ColorSpaceData {
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileUseData {
+    /// The profile's stream, the object `"N G"`. Several streams of equal bytes are one entry: the
+    /// lowest object number of the first page that draws with the profile.
+    pub object: Option<String>,
     /// The profile, as `output_intents[].profile` reads it.
     pub profile: ProfileData,
     /// The component count the drawing reads the space with: `components` of its `ICCBased` entry

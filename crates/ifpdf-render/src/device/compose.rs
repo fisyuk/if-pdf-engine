@@ -5445,6 +5445,11 @@ impl Device<'_> {
             return Ok(());
         };
         let mut own = group.space.as_deref().or(group.color_space.as_deref());
+        if let (Some(own), Some(converter), Some(resources)) =
+            (own, self.converter.as_mut(), &self.resources)
+        {
+            converter.mark_page_space(resources, own)?;
+        }
         // A broken CalGray or CalRGB `/CS`: gs 10.08 composes the page as without `/CS`
         // (measure `p5_gspace`: `pg_calgray_broken`, `pg_calrgb_broken` = `pg_nocs` on
         // tiffsep and png16m), so does the engine, with a `pdf.gs_repair` note.
@@ -5461,7 +5466,7 @@ impl Device<'_> {
         }
         let spaces = match own {
             None => vec![None],
-            Some(own) => self.group_candidates(own).into_iter().map(Some).collect(),
+            Some(own) => self.group_candidates(own)?.into_iter().map(Some).collect(),
         };
         let mut first = None;
         let mut found = None;
@@ -5555,13 +5560,19 @@ impl Device<'_> {
     /// `Alternate`: [`ifpdf_color::Converter::icc_group_fallbacks`]). In a soft mask an ICCBased
     /// group space is the internal mask profile by `/N`, whatever the profile.
     ///
-    fn group_candidates(&self, own: &ColorSpace) -> Vec<ColorSpace> {
+    ///
+    /// A space [`crate::Options::icc_cmyk`] reads as DeviceCMYK has no fallback: its profile
+    /// is not asked for.
+    fn group_candidates(&mut self, own: &ColorSpace) -> Result<Vec<ColorSpace>, Error> {
         let mut spaces = vec![own.clone()];
+        if self.cmyk_replaced(own)? {
+            return Ok(spaces);
+        }
         let in_mask = self.compose.as_ref().is_some_and(Compose::in_mask);
         if !in_mask && let Some(converter) = self.converter.as_ref() {
             spaces.extend(converter.icc_group_fallbacks(own));
         }
-        spaces
+        Ok(spaces)
     }
 
     /// The `pdf.by_standard` note of a `which` (page or form) group whose ICCBased `/CS` the engine
@@ -5627,6 +5638,23 @@ impl Device<'_> {
         match self.converter.as_mut() {
             Some(converter) => Ok(converter.gray_replaced(space)?),
             None => Ok(false),
+        }
+    }
+
+    /// The space is read as DeviceCMYK ([`ifpdf_color::Converter::cmyk_replaced`]); no
+    /// converter: `false`.
+    pub(crate) fn cmyk_replaced(&mut self, space: &ColorSpace) -> Result<bool, Error> {
+        match self.converter.as_mut() {
+            Some(converter) => Ok(converter.cmyk_replaced(space)?),
+            None => Ok(false),
+        }
+    }
+
+    /// The `/CS` of a group is looked up ([`ifpdf_color::Converter::mark_group_space`]).
+    fn mark_group_space(&mut self, space: &ColorSpace) -> Result<(), Error> {
+        match self.converter.as_mut() {
+            Some(converter) => Ok(converter.mark_group_space(space)?),
+            None => Ok(()),
         }
     }
 
@@ -5824,7 +5852,8 @@ impl Device<'_> {
             // The space of the group only when the link of the buffer is built: else an ICCBased
             // `/CS` takes its fallback ([`Device::group_candidates`]); a space none of which
             // builds is a kind without a model, the form left out.
-            let spaces = self.group_candidates(own);
+            self.mark_group_space(own)?;
+            let spaces = self.group_candidates(own)?;
             let mut first = None;
             let mut found = None;
             for (at, own) in spaces.iter().enumerate() {
@@ -6882,6 +6911,7 @@ impl Device<'_> {
         let Some(parent) = self.compose.as_ref().and_then(|c| c.top_space().cloned()) else {
             return Ok(Some(MatteGroup::Unneeded));
         };
+        self.mark_group_space(space)?;
         let found = match self.group_space(space)? {
             Ok(found) => self.group_within(found, Some(&parent)),
             Err(_) => return Ok(None),

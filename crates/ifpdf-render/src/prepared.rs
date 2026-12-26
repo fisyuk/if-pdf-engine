@@ -1651,6 +1651,7 @@ mod tests {
             reading: ifpdf_color::Reading::Gs,
             bpc: options.bpc,
             keep_black: ifpdf_color::KeepBlack::OFF,
+            icc_cmyk: ifpdf_color::IccCmyk::Convert,
             color_gs: ifpdf_color::ColorGs::NONE,
         };
         let mut device = crate::device::Device::new(

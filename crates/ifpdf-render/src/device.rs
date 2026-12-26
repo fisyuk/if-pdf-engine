@@ -307,6 +307,12 @@ pub(crate) struct Device<'d> {
     list: ListEnd,
     /// The colour conversion of the page; taken by [`Device::take_notes`].
     pub(crate) converter: Option<Converter<'d>>,
+    /// [`Options::icc_cmyk`] replaces some spaces.
+    replaces: bool,
+    /// DeviceCMYK in the place of every space it replaces.
+    cmyk: Arc<ColorSpace>,
+    /// Its answer for the last fill and the last stroke space ([`Device::paint_replaced`]).
+    replaced: [Option<Replaced>; 2],
     /// The rendering intent of the state at `Do`: set by the event `operator` of the operator
     /// `Do` — it arrives right before entering the form; cleared by `operator` of any other
     /// operator and by `enter` of any region (an annotation region too), the other events of the
@@ -553,6 +559,9 @@ pub(crate) struct ImageCut {
     cut: Arc<AtomicBool>,
     /// The open page, form and soft mask groups with their own colour space (D3 (ii)).
     pub(crate) spaced: u32,
+    /// Whether each of the open page, form and soft mask scopes counts in [`ImageCut::spaced`]: its
+    /// exit takes the answer of its entry.
+    scopes: Vec<bool>,
     /// A window is held ([`ImageCut::hold`]): without one no path is cut.
     window: bool,
     /// The page raster's rows ([`half`]).
@@ -866,6 +875,7 @@ impl ImageCut {
             extent: None,
             cut: Arc::new(AtomicBool::new(false)),
             spaced: 0,
+            scopes: Vec::new(),
             window: false,
             height: i32::try_from(height).unwrap_or(i32::MAX),
             width: i32::try_from(width).unwrap_or(i32::MAX),
@@ -1028,19 +1038,41 @@ pub(crate) fn inside(a: &ifpdf_raster::PixelRect, b: &ifpdf_raster::PixelRect) -
 /// a Device `/CS` remapped through `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` arrives as
 /// the default's space and still counts.
 ///
-fn spaced(scope: &Scope<'_>) -> bool {
-    let group = match scope {
-        Scope::Page { group } | Scope::Form { group, .. } | Scope::SoftMask { group, .. } => group,
-        _ => return false,
+///
+/// `replaced` answers whether a space is read as DeviceCMYK ([`Options::icc_cmyk`]): it does not
+/// count. A soft mask group is not asked for: its sources are never replaced. `None`: not such a
+/// scope.
+fn spaced(
+    scope: &Scope<'_>,
+    mut replaced: impl FnMut(&ColorSpace) -> Result<bool, Error>,
+) -> Result<Option<bool>, Error> {
+    let (group, asked) = match scope {
+        Scope::Page { group } | Scope::Form { group, .. } => (group, true),
+        Scope::SoftMask { group, .. } => (group, false),
+        _ => return Ok(None),
     };
-    group.is_some_and(|g| {
-        [&g.space, &g.color_space].into_iter().flatten().any(|s| {
-            !matches!(
-                **s,
-                ColorSpace::DeviceGray | ColorSpace::DeviceRGB | ColorSpace::DeviceCMYK
-            )
-        })
-    })
+    for space in group
+        .iter()
+        .flat_map(|g| [&g.space, &g.color_space])
+        .flatten()
+    {
+        let device = matches!(
+            **space,
+            ColorSpace::DeviceGray | ColorSpace::DeviceRGB | ColorSpace::DeviceCMYK
+        );
+        if !(device || asked && replaced(space)?) {
+            return Ok(Some(true));
+        }
+    }
+    Ok(Some(false))
+}
+
+/// A colour space and whether [`Options::icc_cmyk`] reads it as DeviceCMYK, in a soft mask or
+/// outside one: held, so that its address is not reused.
+struct Replaced {
+    space: Arc<ColorSpace>,
+    in_mask: bool,
+    answer: bool,
 }
 
 /// What [`Device::new`] derives from the geometry, the options, the pass and the planes before it
@@ -1362,6 +1394,9 @@ impl<'d> Device<'d> {
                 ..ListEnd::default()
             },
             converter: Some(converter),
+            replaces: options.icc_cmyk != crate::IccCmyk::Convert,
+            cmyk: Arc::new(ColorSpace::DeviceCMYK),
+            replaced: [None, None],
             ink: Ink::new(planes),
             mask: vec![false; planes.count()],
             capacity: planes.capacity(),
@@ -2709,6 +2744,12 @@ impl<'d> Device<'d> {
             || self.fs_pending()
         {
             return None;
+        }
+        // The answer [`Device::stroke_cull_memory`] reads.
+        if let PaintKind::Path { stroke: true, .. } = &paint.kind
+            && let Err(error) = self.paint_replaced(1, &paint.state.stroke.space)
+        {
+            return Some(self.fail(error));
         }
         if let PaintKind::Text { font, glyphs } = &paint.kind {
             self.text.as_ref()?;
@@ -4118,9 +4159,107 @@ impl Device<'_> {
         }
     }
 
+    /// `space` as the page reads it: the DeviceCMYK in its place where [`Options::icc_cmyk`]
+    /// replaces it. For a space that enters the device as a value of its own, an image's or a
+    /// shading's; a colour's is [`Device::paint_replaced`].
+    pub(crate) fn read_space(&mut self, space: Arc<ColorSpace>) -> Result<Arc<ColorSpace>, Error> {
+        let replaced = match self.converter.as_mut() {
+            Some(converter) if self.replaces => converter.read_as_device_cmyk(&space)?,
+            _ => false,
+        };
+        Ok(if replaced {
+            Arc::clone(&self.cmyk)
+        } else {
+            space
+        })
+    }
+
+    /// Whether the fill (`side` 0) or stroke (1) colour space `space` is replaced, by the answer
+    /// kept for the last one.
+    fn paint_replaced(&mut self, side: usize, space: &Arc<ColorSpace>) -> Result<bool, Error> {
+        if !self.replaces || !matches!(**space, ColorSpace::IccBased { .. }) {
+            return Ok(false);
+        }
+        let in_mask = self.compose_in_mask();
+        if let Some(Some(last)) = self.replaced.get(side)
+            && last.in_mask == in_mask
+            && Arc::ptr_eq(&last.space, space)
+        {
+            return Ok(last.answer);
+        }
+        let answer = self.cmyk_replaced(space)?;
+        if let Some(last) = self.replaced.get_mut(side) {
+            *last = Some(Replaced {
+                space: Arc::clone(space),
+                in_mask,
+                answer,
+            });
+        }
+        Ok(answer)
+    }
+
+    /// [`Device::paint_replaced`] of a stroke colour, where the last answer is of `space`.
+    pub(super) fn stroke_replaced(&self, space: &Arc<ColorSpace>) -> bool {
+        self.replaced[1].as_ref().is_some_and(|last| {
+            last.answer && last.in_mask == self.compose_in_mask() && Arc::ptr_eq(&last.space, space)
+        })
+    }
+
+    /// The state of a paint under overprint with DeviceCMYK in the place of the spaces
+    /// [`Options::icc_cmyk`] replaces: overprint alone reads the name of a colour's space
+    /// (`compose::overprint_space`), the converter answers for the rest by itself. It never sees a
+    /// swapped space, so the profile of a painted one is met here. `None`: the paint keeps its
+    /// state.
+    fn overprint_state<'s>(&mut self, paint: &Paint<'s>) -> Result<Option<GState<'s>>, Error> {
+        let state = paint.state;
+        if !self.replaces || !(state.overprint.fill || state.overprint.stroke) {
+            return Ok(None);
+        }
+        let fill = self.paint_replaced(0, &state.fill.space)?;
+        let stroke = self.paint_replaced(1, &state.stroke.space)?;
+        if !fill && !stroke {
+            return Ok(None);
+        }
+        let (fills, strokes) = match &paint.kind {
+            _ if !paint.visible => (false, false),
+            PaintKind::Path { fill, stroke, .. } => (fill.is_some(), *stroke),
+            PaintKind::Text { .. } => (
+                matches!(state.text.render & 3, 0 | 2),
+                matches!(state.text.render & 3, 1 | 2),
+            ),
+            PaintKind::Image(image) => (image.masks.stencil, false),
+            PaintKind::Shading { .. } => (false, false),
+        };
+        if let Some(converter) = self.converter.as_mut() {
+            if fill && fills {
+                converter.read_as_device_cmyk(&state.fill.space)?;
+            }
+            if stroke && strokes {
+                converter.read_as_device_cmyk(&state.stroke.space)?;
+            }
+        }
+        let mut state = state.clone();
+        if fill {
+            state.fill.space = Arc::clone(&self.cmyk);
+        }
+        if stroke {
+            state.stroke.space = Arc::clone(&self.cmyk);
+        }
+        Ok(Some(state))
+    }
+
     fn enter_event(&mut self, scope: &Scope<'_>) -> Flow {
-        if spaced(scope) {
-            self.image_cut.spaced += 1;
+        let own = spaced(scope, |space| match self.converter.as_mut() {
+            Some(converter) => Ok(converter.cmyk_replaced(space)?),
+            None => Ok(false),
+        });
+        match own {
+            Ok(Some(own)) => {
+                self.image_cut.spaced += u32::from(own);
+                self.image_cut.scopes.push(own);
+            }
+            Ok(None) => {}
+            Err(error) => return self.fail(error),
         }
         // A pattern tile: the base and the tile offset.
         if let Scope::Pattern { tile: Some(_), .. } = scope {
@@ -4206,7 +4345,9 @@ impl Device<'_> {
     }
 
     fn leave_event(&mut self, scope: &Scope<'_>) {
-        if spaced(scope) {
+        if let Scope::Page { .. } | Scope::Form { .. } | Scope::SoftMask { .. } = scope
+            && self.image_cut.scopes.pop() == Some(true)
+        {
             self.image_cut.spaced = self.image_cut.spaced.saturating_sub(1);
         }
         if let Scope::Glyph { .. } = scope {
@@ -4843,6 +4984,41 @@ impl Sink for Device<'_> {
         if let Some(flow) = self.cull(paint) {
             return flow;
         }
+        let state;
+        let swapped;
+        let paint = match self.overprint_state(paint) {
+            Ok(None) => paint,
+            Ok(Some(own)) => {
+                state = own;
+                swapped = Paint {
+                    kind: match paint.kind {
+                        PaintKind::Path {
+                            path,
+                            fill,
+                            stroke,
+                            clip,
+                        } => PaintKind::Path {
+                            path,
+                            fill,
+                            stroke,
+                            clip,
+                        },
+                        PaintKind::Text { font, glyphs } => PaintKind::Text { font, glyphs },
+                        PaintKind::Image(image) => PaintKind::Image(image),
+                        PaintKind::Shading { shading, space } => {
+                            PaintKind::Shading { shading, space }
+                        }
+                    },
+                    state: &state,
+                    visible: paint.visible,
+                    spans: paint.spans,
+                    resources: paint.resources,
+                    layers: paint.layers,
+                };
+                &swapped
+            }
+            Err(error) => return self.fail(error),
+        };
         // The paint's records: a stroke whose device matrix is not finite;
         // a shading's sites take the paint's context.
         if paint.visible {
@@ -5182,6 +5358,7 @@ mod tests {
             reading: ifpdf_color::Reading::Gs,
             bpc: options.bpc,
             keep_black: ifpdf_color::KeepBlack::OFF,
+            icc_cmyk: ifpdf_color::IccCmyk::Convert,
             color_gs: ifpdf_color::ColorGs::NONE,
         };
         let mut device = Device::new(
@@ -5241,6 +5418,7 @@ mod tests {
             reading: ifpdf_color::Reading::Gs,
             bpc: options.bpc,
             keep_black: ifpdf_color::KeepBlack::OFF,
+            icc_cmyk: ifpdf_color::IccCmyk::Convert,
             color_gs: ifpdf_color::ColorGs::NONE,
         };
         let guards = [
@@ -5309,6 +5487,7 @@ mod tests {
             reading: ifpdf_color::Reading::Gs,
             bpc: options.bpc,
             keep_black: ifpdf_color::KeepBlack::OFF,
+            icc_cmyk: ifpdf_color::IccCmyk::Convert,
             color_gs: ifpdf_color::ColorGs::NONE,
         };
         let device = Device::new(
@@ -5635,6 +5814,7 @@ mod tests {
             reading: ifpdf_color::Reading::Gs,
             bpc: options.bpc,
             keep_black: ifpdf_color::KeepBlack::OFF,
+            icc_cmyk: ifpdf_color::IccCmyk::Convert,
             color_gs: ifpdf_color::ColorGs::NONE,
         };
         let library = ifpdf_font::Library::new(&options.fonts.limits().freetype).unwrap();

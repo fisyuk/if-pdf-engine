@@ -1719,6 +1719,13 @@
             },
             "type": "array"
           },
+          "object": {
+            "description": "The profile's stream, the object `\"N G\"`. Several streams of equal bytes are one entry: the\nlowest object number of the first page that draws with the profile.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "pages": {
             "description": "The pages that draw with the profile.",
             "items": {
@@ -1804,6 +1811,7 @@
           }
         },
         "required": [
+          "object",
           "profile",
           "components",
           "contexts",

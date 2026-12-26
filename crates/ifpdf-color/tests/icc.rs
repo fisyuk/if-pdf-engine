@@ -607,3 +607,65 @@ fn icc_alternate_registers_plates_by_reading() {
     assert_eq!(spots(garbage, Reading::Standard), q, "garbage, standard");
     assert!(spots(garbage, Reading::Gs).is_empty(), "garbage, gs");
 }
+
+/// Which ICCBased spaces of four components [`ifpdf_color::Options::icc_cmyk`] reads as
+/// DeviceCMYK. A render does not tell "not read so" from "refused alike".
+#[test]
+fn cmyk_replaced_takes_processed_cmyk_profiles() {
+    use ifpdf_color::IccCmyk;
+    use sha2::{Digest, Sha256};
+    let profiles = ifpdf_color::transform_api::cmyk(&Profiles::builtin()).to_vec();
+    let plain = profiles.as_slice();
+    let digest = |bytes: &[u8]| -> [u8; 32] { Sha256::digest(bytes).into() };
+    let mut v5 = plain.to_vec();
+    v5[8] = 5;
+    let rgb = ifpdf_color::transform_api::rgb(&Profiles::builtin()).to_vec();
+    let listed = || IccCmyk::listed([[7; 32], digest(plain)]);
+    let unit = "/N 4 /Range [0 1 0 1 0 1 0 1]";
+    let cases: [(&str, &str, &[u8], IccCmyk, bool); 9] = [
+        ("plain", "/N 4", plain, IccCmyk::Device, true),
+        ("unit range", unit, plain, IccCmyk::Device, true),
+        ("listed", "/N 4", plain, listed(), true),
+        (
+            "not listed",
+            "/N 4",
+            plain,
+            IccCmyk::listed([[7; 32]]),
+            false,
+        ),
+        ("default", "/N 4", plain, IccCmyk::Convert, false),
+        (
+            "another range",
+            "/N 4 /Range [0 1 0 1 0 1 0 0.5]",
+            plain,
+            IccCmyk::Device,
+            false,
+        ),
+        ("truncated", "/N 4", &plain[..200], IccCmyk::Device, false),
+        ("version 5", "/N 4", &v5, IccCmyk::Device, false),
+        ("RGB profile", "/N 4", &rgb, IccCmyk::Device, false),
+    ];
+    let space = |profile| ifpdf_content::ColorSpace::IccBased {
+        n: 4,
+        p: None,
+        alternate: None,
+        alternate_dropped: false,
+        profile,
+    };
+    for (case, dict, profile, icc_cmyk, expected) in cases {
+        let mut objects = std::collections::BTreeMap::new();
+        objects.insert(10, common::stream(dict, profile));
+        let doc = common::open(common::file(b"", "<< >>", &objects));
+        let options = ifpdf_color::Options {
+            icc_cmyk,
+            ..Default::default()
+        };
+        let planes = ifpdf_color::Planes::default();
+        let mut converter = ifpdf_color::Converter::new(&doc, &planes, &options).unwrap();
+        let stream = doc.value(ifpdf_model::ObjId::new(10, 0));
+        let given = space(ifpdf_content::Src::Value(stream.unwrap().unwrap()));
+        assert_eq!(converter.cmyk_replaced(&given).unwrap(), expected, "{case}");
+        let none = space(ifpdf_content::Src::Inline(ifpdf_model::Object::Null));
+        assert!(!converter.cmyk_replaced(&none).unwrap(), "no stream");
+    }
+}

@@ -824,6 +824,7 @@ dependencies = [
  "ifpdf-font",
  "ifpdf-host",
  "ifpdf-image",
+ "ifpdf-info",
  "ifpdf-jpeg",
  "ifpdf-model",
  "ifpdf-plates",

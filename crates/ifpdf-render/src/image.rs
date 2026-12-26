@@ -1776,6 +1776,8 @@ fn composed(
         .space
         .clone()
         .unwrap_or_else(|| Arc::new(ColorSpace::DeviceGray));
+    // Read as DeviceCMYK where [`crate::Options::icc_cmyk`] says so.
+    let space = dev.read_space(space)?;
     // The `/Mask` of the image, read before a de-matte replaces the image by one without it.
     let image_mask = image.masks.explicit || image.masks.color_key;
     // An image de-matted before the compositor ([`dematted`]) and its space.
@@ -1865,6 +1867,7 @@ fn composed(
                             .space
                             .clone()
                             .unwrap_or_else(|| Arc::new(ColorSpace::DeviceGray));
+                        space = dev.read_space(space)?;
                         matte = None;
                     }
                 }
@@ -2478,6 +2481,8 @@ fn draw_opened(
     let Some((space, sgray)) = image_space(dev, image, &layout, intent) else {
         return Ok(());
     };
+    // After the lookup of the image's record, whose key keeps the file's space.
+    let space = dev.read_space(space)?;
     // The `/Mask` stream mask (§5.2).
     let mask_src = if masks && image.masks.explicit {
         match mask_source(doc, image)? {
@@ -2519,14 +2524,14 @@ fn draw_opened(
     // has no model for are drawn without it, by the standard: JPX `colr` 17, a 16-bit `Indexed`
     // image, and an `Indexed` image over a Lab or ICCBased base (a record byte is scaled to the
     // range of the base component, ISO 32000-1 §8.6.6.3, and the filter output is in [0, 1]);
-    // `gray: KOnly` replaces such a base by DeviceGray, which the filter draws.
-    //
+    // `gray: KOnly` replaces such a base by DeviceGray, which the filter draws, and
+    // `Options::icc_cmyk` one by DeviceCMYK.
     let indexed16 = matches!(*space, ColorSpace::Indexed { .. }) && layout.bits > 8;
     let ranged_base = match (&interp, &*space) {
         (Some(_), ColorSpace::Indexed { base, .. })
             if matches!(**base, ColorSpace::Lab(_) | ColorSpace::IccBased { .. }) =>
         {
-            !dev.gray_replaced(base)?
+            !dev.gray_replaced(base)? && !dev.cmyk_replaced(base)?
         }
         _ => false,
     };
@@ -4786,11 +4791,20 @@ fn image_space(
         }
         (None, Some(JpxColor::SRgb | JpxColor::SYcc)) => return image_space_srgb(dev),
         (None, Some(JpxColor::SGray)) if dev.recipe.output && layout.bits == 8 => {
+            // The choice is the output's, for a soft mask too.
+            if let Some(converter) = dev.converter.as_mut() {
+                converter.mark_plates();
+            }
             return Some((Arc::new(ColorSpace::DeviceGray), Some(sgray::table(intent))));
         }
         // Outside the table gs departs from the 7.4.9 space (`m4_jpx` `c17w`, `m4_jpx2` `c17`).
         (None, Some(JpxColor::SGray)) => {
             push(&mut dev.images.notes.standard, JPX_GRAY_SPACE.into());
+            if layout.bits == 8
+                && let Some(converter) = dev.converter.as_mut()
+            {
+                converter.mark_plates();
+            }
             return Some((
                 held_space(dev, ifpdf_color::builtin_gray_profile(), 1),
                 None,

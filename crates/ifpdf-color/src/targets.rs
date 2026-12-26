@@ -333,19 +333,21 @@ impl BufferConvert {
     }
 }
 
-/// Whether the page group colour space turns the compositor on by itself (ISO 32000-2 §11.4.7:
-/// the page is a transparency group; Table 145, `CS`: the page group is in effect isolated and
-/// its colour space "shall therefore be honoured"). `space` is the page group colour space
-/// ([`ifpdf_content::Outcome::page_cs`]), `options` the colour options of the output it is
-/// compared with. It composes when it is not the output: DeviceGray, DeviceRGB, CalGray, CalRGB,
-/// an ICCBased Gray, RGB or CMYK space whose group space ([`crate::Converter::group_space`]) is
-/// not the output, DeviceCMYK only with `/DefaultCMYK` in the page resources (Table 145,
-/// §8.6.5.6). Spaces outside Table 145 or without a group model (Lab, Indexed, Separation,
-/// DeviceN, Pattern, an ICCBased Lab profile) and no space do not. Nor does CalCMYK, a group
-/// space read as DeviceCMYK: the `/DefaultCMYK` check of DeviceCMYK is not applied to it
-/// (unmeasured). A converter that cannot be built decides `false`, as the census check of
-/// ICCBased spaces does. The one decision of the render (`ifpdf-render`) and of the
-/// `Blend::Keep` keep-black correction of `ifpdf-transform`.
+/// Whether the page group colour space turns the compositor on by itself (ISO 32000-2 §11.4.7: the
+/// page is a transparency group; Table 145, `CS`: the page group is in effect isolated and its
+/// colour space "shall therefore be honoured"). `space` is the page group colour space
+/// ([`ifpdf_content::Outcome::page_cs`]), `options` the colour options of the output it is compared
+/// with. It composes when it is not the output: DeviceGray, DeviceRGB, CalGray, CalRGB, an ICCBased
+/// Gray, RGB or CMYK space whose group space ([`crate::Converter::group_space`]) is not the output,
+/// DeviceCMYK only with `/DefaultCMYK` in the page resources (Table 145, §8.6.5.6). Spaces outside
+/// Table 145 or without a group model (Lab, Indexed, Separation, DeviceN, Pattern, an ICCBased Lab
+/// profile) and no space do not. Nor does CalCMYK, a group space read as DeviceCMYK: the
+/// `/DefaultCMYK` check of DeviceCMYK is not applied to it (unmeasured). Neither does an ICCBased
+/// that [`crate::Options::icc_cmyk`] reads as DeviceCMYK, nor a DeviceCMYK whose `/DefaultCMYK` it
+/// reads so. A converter that cannot be built decides `false`, as the census check of ICCBased
+/// spaces does. The one decision of the render (`ifpdf-render`) and of the `Blend::Keep` keep-black
+/// correction of `ifpdf-transform`.
+///
 ///
 pub fn page_group_composes(
     doc: &ifpdf_model::Document,
@@ -353,17 +355,47 @@ pub fn page_group_composes(
     space: Option<&ifpdf_content::ColorSpace>,
     options: &crate::Options,
 ) -> Result<bool, crate::Error> {
+    Ok(page_group_dependence(doc, page, space, options)?.0)
+}
+
+/// [`page_group_composes`] with what of the page depends on the output profile by its `/CS`
+/// ([`crate::Converter::mark_page_space`]): marked for a space that may turn the compositor on,
+/// whatever the answer.
+pub fn page_group_dependence(
+    doc: &ifpdf_model::Document,
+    page: &ifpdf_model::Page<'_>,
+    space: Option<&ifpdf_content::ColorSpace>,
+    options: &crate::Options,
+) -> Result<(bool, crate::OutputDependence), crate::Error> {
     use ifpdf_content::ColorSpace;
+    let mut dependence = crate::OutputDependence::default();
     let Some(space) = space else {
-        return Ok(false);
+        return Ok((false, dependence));
     };
-    match space {
+    let composes = match space {
         ColorSpace::DeviceCMYK => {
+            dependence.plates = !options.profiles.cmyk_identity();
             let found = page
                 .resources()
                 .lookup(ifpdf_model::Category::ColorSpace, b"DefaultCMYK")
                 .map_err(crate::Error::Pdf)?;
-            Ok(found.value.is_some())
+            let composes = match found.value {
+                None => false,
+                Some(_) if options.icc_cmyk == crate::IccCmyk::Convert => true,
+                Some(value) => {
+                    let no_planes = crate::Planes::default();
+                    match crate::Converter::new(doc, &no_planes, options) {
+                        Ok(mut converter) => !converter.cmyk_value_replaced(&value)?,
+                        Err(_) => true,
+                    }
+                }
+            };
+            dependence.plates |= composes;
+            composes
+        }
+        ColorSpace::CalCMYK(_) => {
+            dependence.plates = !options.profiles.cmyk_identity();
+            false
         }
         ColorSpace::DeviceGray
         | ColorSpace::DeviceRGB
@@ -372,14 +404,19 @@ pub fn page_group_composes(
         | ColorSpace::CalRGB(_) => {
             let no_planes = crate::Planes::default();
             let Ok(mut converter) = crate::Converter::new(doc, &no_planes, options) else {
-                return Ok(false);
+                return Ok((false, dependence));
             };
-            Ok(converter
-                .group_space(space)?
-                .is_ok_and(|group| !group.is_output()))
+            converter.mark_group_space(space)?;
+            dependence.join(converter.output_dependence());
+            // The device's own space, whatever `/DefaultCMYK` holds (ISO 32000-2 8.6.5.7).
+            !converter.cmyk_replaced(space)?
+                && converter
+                    .group_space(space)?
+                    .is_ok_and(|group| !group.is_output())
         }
-        _ => Ok(false),
-    }
+        _ => false,
+    };
+    Ok((composes, dependence))
 }
 
 #[cfg(test)]

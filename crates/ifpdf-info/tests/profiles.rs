@@ -73,6 +73,30 @@ fn same_bytes_are_one_profile() {
     assert_eq!(second.components, 3);
 }
 
+/// Two streams of equal bytes on two pages are one entry, with the stream of the first page.
+///
+#[test]
+fn the_object_is_of_the_first_page() {
+    let page = |object: u32| {
+        Page::new(
+            b"/P cs 0 0 0 1 sc 0 0 10 10 re f",
+            &format!("<</ColorSpace <</P [/ICCBased {object} 0 R]>>>>"),
+        )
+    };
+    let profile = icc(4, &Icc::v4().bytes(&[]));
+    let data = data(
+        &Doc::new(vec![page(101), page(100)])
+            .obj(100, &profile)
+            .obj(101, &profile)
+            .bytes(),
+    );
+    let [entry] = &data.profiles[..] else {
+        panic!("{:?}", data.profiles);
+    };
+    assert_eq!(entry.pages, [[1, 2]]);
+    assert_eq!(entry.object.as_deref(), Some("101 0"));
+}
+
 /// T2 (b): one profile drawn on a page, in a printed annotation, in a soft mask group, and on page
 /// 4 only invisibly (text in `Tr 3`, a fill under an OCG that is off).
 #[test]

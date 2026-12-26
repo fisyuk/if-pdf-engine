@@ -10,6 +10,7 @@ use ifpdf_model::filter::Work;
 use ifpdf_model::{Document, Name, ObjId, Object, Value};
 
 use crate::cache::{Cache, Key, KindKey, TargetKey};
+use crate::dependence::OutputDependence;
 use crate::function::{self, Broken, Fault, Function, Node, Quirks, Reader};
 use crate::icc::{Cal, LabWhite, cal_profile, cal_profile_gs, is_d50, lab_alternate, lab_input};
 use crate::keep::{KeepBlack, KeepCmyk};
@@ -81,6 +82,8 @@ pub struct Options {
     /// kind ([`Converter::set_kind`]). Printer's options; `None` — the conversion of the
     /// standard.
     pub overrides: Option<Arc<Overrides>>,
+    /// How ICCBased spaces of four components are read; [`IccCmyk::Convert`] by default.
+    pub icc_cmyk: crate::IccCmyk,
     /// The kinds of colour rule for which the gs rule is in effect (the stand and the tests that
     /// compare with gs); empty means the rules of the standard.
     #[doc(hidden)]
@@ -97,6 +100,7 @@ impl Default for Options {
             bpc: false,
             keep_black: KeepBlack::OFF,
             overrides: None,
+            icc_cmyk: crate::IccCmyk::Convert,
             color_gs: crate::ColorGs::NONE,
         }
     }
@@ -299,6 +303,26 @@ impl Loaded {
         self.id
     }
 
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Why the engine does not process an ICCBased of the profile, by its version and class.
+    fn unsupported(&self) -> Option<&'static str> {
+        // ICC.1:2022 §7.2.4: the major version is byte 8 of the header.
+        if self.bytes.get(8).is_some_and(|&major| major >= 5) {
+            return Some("major profile version 5 or later");
+        }
+        let known = matches!(
+            self.profile.class(),
+            ifpdf_icc::Class::Input
+                | ifpdf_icc::Class::Display
+                | ifpdf_icc::Class::Output
+                | ifpdf_icc::Class::ColorSpace
+        );
+        (!known).then_some("profile class outside Table 67")
+    }
+
     /// The data model of a profile (Gray, RGB, CMYK, Lab); the others — CMYK (they do not go into a
     /// target).
     pub(crate) fn model(&self) -> crate::link::Model {
@@ -347,8 +371,10 @@ enum Way {
     /// The gray curve §4.4 without the page link: the equivalent of a spot colourant whose
     /// registration found the curve ([`GrayWay`]).
     Curve,
-    /// The profile is byte-for-byte equal to `output` (§4.1).
-    Identity,
+    /// The profile is byte-for-byte equal to `output` (§4.1). `by_bytes`: that of an ICCBased of the
+    /// file, which another output profile gives a link; else DeviceCMYK's, which stays the output's
+    /// own.
+    Identity { by_bytes: bool },
     Link {
         source: Source,
         model: Model,
@@ -667,6 +693,8 @@ pub struct Converter<'d> {
     limits: Limits,
     draft: bool,
     reading: Reading,
+    /// [`Options::icc_cmyk`].
+    icc_cmyk: crate::IccCmyk,
     /// Black point compensation of the option ([`Options::bpc`]).
     bpc: bool,
     /// Kind C12 in [`Options::color_gs`]: the lcms flag replaces the ISO 18619 mode.
@@ -776,6 +804,8 @@ pub struct Converter<'d> {
     object_set: usize,
     /// The shared link table: asked at a link build only.
     table: Option<LinkTable>,
+    /// [`Converter::output_dependence`]: only added to, for the whole life of the converter.
+    dependence: OutputDependence,
 }
 
 /// The state of the converter that the output profile, black point compensation and black mode of
@@ -991,7 +1021,7 @@ fn leaf_memory(leaf: &Leaf) -> usize {
 fn leaf_from(leaf: &Leaf) -> From {
     match &leaf.way {
         Way::Gray | Way::GrayProfile | Way::Curve => From::Own(Own::Gray),
-        Way::Identity => From::Own(Own::Output),
+        Way::Identity { .. } => From::Own(Own::Output),
         Way::Link {
             source: Source::Default(kind),
             ..
@@ -1005,6 +1035,43 @@ fn leaf_from(leaf: &Leaf) -> From {
             source: Source::File(loaded),
             ..
         } => From::File(loaded.clone()),
+    }
+}
+
+/// Whether the values of a leaf in the output's space go by the output profile: all but
+/// DeviceGray by the standard and DeviceCMYK equal to the output.
+fn leaf_depends(leaf: &Leaf, gray_curve: bool) -> bool {
+    match &leaf.way {
+        Way::Gray => gray_curve,
+        Way::Identity { by_bytes } => *by_bytes,
+        Way::GrayProfile | Way::Curve | Way::Link { .. } => true,
+    }
+}
+
+/// [`leaf_depends`] of a prepared space: a colourant on its own plate depends only by its process
+/// link or by the leaf its inks off the device are mixed into.
+fn prepared_depends(prepared: &Prepared, gray_curve: bool) -> bool {
+    match prepared {
+        Prepared::Leaf(leaf) => leaf_depends(leaf, gray_curve),
+        Prepared::Indexed(indexed) => prepared_depends(&indexed.base, gray_curve),
+        Prepared::Direct(direct) => {
+            direct.process.is_some()
+                || (direct.mix.as_ref()).is_some_and(|mix| leaf_depends(&mix.leaf, gray_curve))
+        }
+        Prepared::Alternate(alternate) => leaf_depends(&alternate.leaf, gray_curve),
+        Prepared::Refused {
+            fallback: Fallback::Space(space),
+            ..
+        } => prepared_depends(space, gray_curve),
+        Prepared::Refused {
+            fallback: Fallback::Skip,
+            ..
+        }
+        | Prepared::Nothing
+        | Prepared::All
+        | Prepared::Dropped
+        | Prepared::Unready(_)
+        | Prepared::Broken(_) => false,
     }
 }
 
@@ -1184,6 +1251,7 @@ impl<'d> Converter<'d> {
             limits: options.limits,
             draft: options.draft,
             reading: options.reading,
+            icc_cmyk: options.icc_cmyk.clone(),
             bpc: options.bpc,
             bpc_lcms: options.color_gs.has(crate::ColorKind::BpcIso),
             black_point: ifpdf_content::BlackPoint::Default,
@@ -1229,7 +1297,17 @@ impl<'d> Converter<'d> {
             kind_set: [0; 3],
             object_set: 0,
             table,
+            dependence: OutputDependence::default(),
         };
+        // DeviceGray goes through a link on an RGB or gray device, and a proof profile or the
+        // output profile of a kind stays while the output moves.
+        let keys = options.overrides.as_ref().is_some_and(|overrides| {
+            overrides.proof.is_some()
+                || (Kind::ALL.iter()).any(|&kind| overrides.kind(kind).output.is_some())
+        });
+        if converter.device_additive() || keys {
+            converter.mark_plates();
+        }
         if let Some(overrides) = &options.overrides {
             converter.set_overrides(overrides)?;
         }
@@ -1741,6 +1819,9 @@ impl<'d> Converter<'d> {
         }
         if self.gray_replaced(space)? {
             return self.group_space_with(&ColorSpace::DeviceGray, gray_bytes);
+        }
+        if self.cmyk_replaced(space)? {
+            return self.group_space_with(&ColorSpace::DeviceCMYK, gray_bytes);
         }
         let device = self.device;
         let own = |own: Own| {
@@ -2547,6 +2628,13 @@ impl<'d> Converter<'d> {
     /// Whether the profile of an ICCBased space is not processed (the check of
     /// [`Converter::icc`]), once per profile object.
     fn unprocessed(&mut self, n: u8, p: Option<u8>, profile: &Src) -> Result<bool, Error> {
+        if n == 4 && p.is_none() && self.cmyk_profile_replaced(profile)? {
+            return Ok(false);
+        }
+        // An output no link is built into leaves the image out of a mask too.
+        if self.target.in_mask() {
+            self.mark_plates();
+        }
         let id = profile.value().and_then(Value::id);
         if let Some(found) = id.and_then(|id| self.undrawn.get(&id)) {
             return Ok(*found);
@@ -2721,6 +2809,9 @@ impl<'d> Converter<'d> {
                     links: Default::default(),
                 },
             };
+        }
+        if self.leaf_depends(&leaf) {
+            self.dependence.equivalents = true;
         }
         let counts = if matches!(&*first.space, ColorSpace::Separation { .. }) {
             SEPARATION_COUNTS
@@ -2903,6 +2994,7 @@ impl<'d> Converter<'d> {
 
     fn space_slot(&mut self, space: &Arc<ColorSpace>) -> Result<Box<Slot>, Error> {
         let prepared = self.prepare(space)?;
+        self.mark_space(&prepared);
         Ok(Box::new(Slot {
             space: space.clone(),
             prepared,
@@ -3818,7 +3910,7 @@ impl<'d> Converter<'d> {
     fn leaf_model(&self, leaf: &Leaf) -> Option<Model> {
         match &leaf.way {
             Way::Link { model, .. } => Some(*model),
-            Way::Identity => Some(icc_model(self.device)),
+            Way::Identity { .. } => Some(icc_model(self.device)),
             Way::GrayProfile => Some(Model::Gray),
             Way::Gray | Way::Curve => None,
         }
@@ -3860,6 +3952,193 @@ impl<'d> Converter<'d> {
             }
             _ => Ok(false),
         }
+    }
+
+    /// Whether [`Options::icc_cmyk`] reads `space` as DeviceCMYK: an ICCBased of four components,
+    /// outside a soft mask, with `/Range` [0 1] four times or without it, whose profile loads, is a
+    /// CMYK one, and has a version and a class [`Converter::icc_profile`] accepts. Any other
+    /// ICCBased stays what it is, with the notes and refusals of [`crate::IccCmyk::Convert`]. A
+    /// profile whose link would not be built is read as DeviceCMYK: no link is asked for.
+    ///
+    pub fn cmyk_replaced(&mut self, space: &ColorSpace) -> Result<bool, Error> {
+        match space {
+            ColorSpace::IccBased {
+                n: 4,
+                p: None,
+                profile,
+                ..
+            } => self.cmyk_profile_replaced(profile),
+            _ => Ok(false),
+        }
+    }
+
+    /// [`Converter::cmyk_replaced`] of a space of four components by its profile.
+    fn cmyk_profile_replaced(&mut self, profile: &Src) -> Result<bool, Error> {
+        if self.icc_cmyk == crate::IccCmyk::Convert || self.target.in_mask() {
+            return Ok(false);
+        }
+        // A held profile has no `/Range`: the default.
+        if let Some(value) = profile.value() {
+            let node = Node::Value(value.clone());
+            if self.key_of(&node, b"Range")?.is_some()
+                && self.numbers(&node, b"Range")?.as_deref()
+                    != Some(&[0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0][..])
+            {
+                return Ok(false);
+            }
+        }
+        let Ok(loaded) = self.load_src(profile)? else {
+            return Ok(false);
+        };
+        Ok(loaded.unsupported().is_none()
+            && loaded.profile.color_space() == ifpdf_icc::ColorSpace::Cmyk
+            && self.icc_cmyk.takes(loaded.id.bytes()))
+    }
+
+    /// [`Converter::cmyk_replaced`] of a space the file gives as an array `[/ICCBased stream]`, not
+    /// parsed; its `/N` is the stream's.
+    fn cmyk_array_replaced(&mut self, space: &Node) -> Result<bool, Error> {
+        if self.icc_cmyk == crate::IccCmyk::Convert || array_len(space).is_none() {
+            return Ok(false);
+        }
+        let family = self.reader()?.item(space, 0)?;
+        if family
+            .as_ref()
+            .and_then(node_object)
+            .and_then(Object::as_name)
+            != Some(b"ICCBased")
+        {
+            return Ok(false);
+        }
+        let Some(Node::Value(stream)) = self.reader()?.item(space, 1)? else {
+            return Ok(false);
+        };
+        let node = Node::Value(stream.clone());
+        Ok(self.number(&node, b"N")? == Some(4.0)
+            && self.cmyk_profile_replaced(&Src::Value(stream))?)
+    }
+
+    /// [`Converter::cmyk_replaced`] of the value of a resource entry (a `/DefaultCMYK`).
+    pub(crate) fn cmyk_value_replaced(&mut self, value: &Value) -> Result<bool, Error> {
+        self.cmyk_array_replaced(&Node::Value(value.clone()))
+    }
+
+    /// What of the colours converted so far, and of the spaces marked by the caller, depends on the
+    /// output profile, with the CMYK profiles met.
+    pub fn output_dependence(&self) -> &OutputDependence {
+        &self.dependence
+    }
+
+    /// The plates depend on the output profile. A fork never adds the mark: it takes a space whose
+    /// colour the converter it is of has converted.
+    pub fn mark_plates(&mut self) {
+        debug_assert!(self.doc.is_some() || self.dependence.plates);
+        self.dependence.plates = true;
+    }
+
+    /// The link of an ICCBased into the output is not built: the space goes on as its alternate,
+    /// and both the plates and an equivalent may go by it.
+    fn mark_unlinked(&mut self) {
+        self.mark_plates();
+        self.dependence.equivalents = true;
+    }
+
+    /// Marks the plates for a colour of the space `prepared` painted into the target, before any
+    /// link is asked for. They stay the same only where the target is the output's own space with no
+    /// CIE-based one above it, and the space gives values without the output profile.
+    fn mark_space(&mut self, prepared: &Prepared) {
+        if self.dependence.plates {
+            return;
+        }
+        let own = match &self.target {
+            Target::MaskGray => return,
+            Target::Process(group) if group.is_mask() => return,
+            Target::Process(group) => group.is_plates() && group.near.iter().all(Option::is_none),
+            Target::Planes => self.planes_near.is_none(),
+        };
+        if !own || prepared_depends(prepared, self.gray_curve) {
+            self.mark_plates();
+        }
+    }
+
+    fn leaf_depends(&self, leaf: &Leaf) -> bool {
+        leaf_depends(leaf, self.gray_curve)
+    }
+
+    /// The output profile of the page, whatever set is active.
+    fn page_output(&self) -> &[u8] {
+        match self.sets.first() {
+            Some(page) if self.active != 0 => page.profiles.output(),
+            _ => self.profiles.output(),
+        }
+    }
+
+    /// A space with the profile `loaded` is met outside a soft mask, read as DeviceCMYK where
+    /// `replaced`; a profile that is not CMYK is no source.
+    fn note_source(&mut self, loaded: &Arc<Loaded>, replaced: bool) {
+        if self.target.in_mask() || loaded.profile.color_space() != ifpdf_icc::ColorSpace::Cmyk {
+            return;
+        }
+        let mut dependence = std::mem::take(&mut self.dependence);
+        dependence.meet(loaded, replaced, self.page_output());
+        self.dependence = dependence;
+    }
+
+    /// [`Converter::note_source`] of a profile not loaded here, where it loads.
+    fn note_source_of(&mut self, profile: &Src, replaced: bool) -> Result<(), Error> {
+        if let Ok(loaded) = self.load_src(profile)? {
+            self.note_source(&loaded, replaced);
+        }
+        Ok(())
+    }
+
+    /// [`Converter::cmyk_replaced`] of a space the caller reads as DeviceCMYK by itself where it is
+    /// replaced: the converter never sees the space, so its profile is met here.
+    pub fn read_as_device_cmyk(&mut self, space: &ColorSpace) -> Result<bool, Error> {
+        let replaced = self.cmyk_replaced(space)?;
+        if replaced && let ColorSpace::IccBased { profile, .. } = space {
+            self.note_source_of(profile, true)?;
+        }
+        Ok(replaced)
+    }
+
+    /// The `/CS` of a form, pattern, matte or page group is looked up outside a soft mask: its CMYK
+    /// profile is met, and the plates are marked unless it is the output's own space, whatever
+    /// comes of the lookup.
+    pub fn mark_group_space(&mut self, space: &ColorSpace) -> Result<(), Error> {
+        if self.target.in_mask() {
+            return Ok(());
+        }
+        let replaced = self.cmyk_replaced(space)?;
+        if let ColorSpace::IccBased { n: 4, profile, .. } = space {
+            self.note_source_of(profile, replaced)?;
+        }
+        let cmyk = replaced || matches!(space, ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_));
+        if !(cmyk && self.profiles.cmyk_identity()) {
+            self.mark_plates();
+        }
+        Ok(())
+    }
+
+    /// [`Converter::mark_group_space`] of the `/CS` of the page group: a DeviceCMYK is not the
+    /// output's own under a `/DefaultCMYK` of the page's `resources` that [`Options::icc_cmyk`]
+    /// does not replace.
+    pub fn mark_page_space(
+        &mut self,
+        resources: &ifpdf_model::Resources<'_>,
+        space: &ColorSpace,
+    ) -> Result<(), Error> {
+        if matches!(space, ColorSpace::DeviceCMYK) {
+            let found = resources
+                .lookup(ifpdf_model::Category::ColorSpace, b"DefaultCMYK")
+                .map_err(Error::Pdf)?;
+            if let Some(value) = found.value
+                && !self.cmyk_value_replaced(&value)?
+            {
+                self.mark_plates();
+            }
+        }
+        self.mark_group_space(space)
     }
 
     /// The values C, M, Y, K of a leaf (cv) by the path `path`; `Ok(Err)`: the link is not built.
@@ -3947,7 +4226,7 @@ impl<'d> Converter<'d> {
                     GrayWay::Link => Ok(self.gray_link(g, intent).map(|out| out.map(quantize))),
                 }
             }
-            Way::Identity => {
+            Way::Identity { .. } => {
                 let u = self.unit_inputs(leaf, components, input);
                 let mut out = [0u16; 4];
                 for (slot, value) in out.iter_mut().zip(u) {
@@ -4426,7 +4705,7 @@ impl<'d> Converter<'d> {
                 device: false,
             },
             way: if self.profiles.direct(self.profiles.cmyk()) {
-                Way::Identity
+                Way::Identity { by_bytes: false }
             } else {
                 Way::Link {
                     source: Source::Default(LinkKind::Cmyk),
@@ -4452,6 +4731,12 @@ impl<'d> Converter<'d> {
     fn prepare_space(&mut self, space: &ColorSpace) -> Result<Prepared, Error> {
         if self.gray_replaced(space)? {
             return Ok(self.leaf_of(&ColorSpace::DeviceGray));
+        }
+        if self.cmyk_replaced(space)? {
+            if let ColorSpace::IccBased { profile, .. } = space {
+                self.note_source_of(profile, true)?;
+            }
+            return Ok(self.leaf_of(&ColorSpace::DeviceCMYK));
         }
         match space {
             ColorSpace::DeviceGray
@@ -4910,12 +5195,22 @@ impl<'d> Converter<'d> {
         else {
             return Ok(false);
         };
+        // Read as DeviceCMYK: no link is asked for.
+        if self.cmyk_replaced(space)? {
+            return Ok(false);
+        }
         Ok(
             match self.icc_profile(p.unwrap_or(*n), alternate.as_deref(), profile)? {
                 // A space read with P refuses there ([`Converter::icc`]).
                 Profiled::Alternate(_) if p.is_some() => false,
                 Profiled::Alternate(not) => !(not.invalid && self.reading == Reading::Gs),
-                Profiled::Prepared(_) => false,
+                Profiled::Prepared(prepared) => {
+                    // An output no link is built into would add those plates.
+                    if prepared_depends(&prepared, self.gray_curve) {
+                        self.mark_plates();
+                    }
+                    false
+                }
             },
         )
     }
@@ -4979,18 +5274,11 @@ impl<'d> Converter<'d> {
             //
             Err(kind) => return not(ranges, kind, kind == PROFILE_STREAM_UNREAD, true),
         };
-        // ICC.1:2022 §7.2.4: the major version is byte 8 of the header.
-        if loaded.bytes.get(8).is_some_and(|&major| major >= 5) {
-            return not(ranges, "major profile version 5 or later", true, false);
+        if n == 4 {
+            self.note_source(&loaded, false);
         }
-        if !matches!(
-            loaded.profile.class(),
-            ifpdf_icc::Class::Input
-                | ifpdf_icc::Class::Display
-                | ifpdf_icc::Class::Output
-                | ifpdf_icc::Class::ColorSpace
-        ) {
-            return not(ranges, "profile class outside Table 67", true, false);
+        if let Some(why) = loaded.unsupported() {
+            return not(ranges, why, true, false);
         }
         let space = loaded.profile.color_space();
         let channels = match space {
@@ -5078,7 +5366,7 @@ impl<'d> Converter<'d> {
                         device: false,
                     },
                     way: if profiles.direct(bytes) {
-                        Way::Identity
+                        Way::Identity { by_bytes: true }
                     } else if bytes == profiles.cmyk() {
                         Way::Link {
                             source: Source::Default(LinkKind::Cmyk),
@@ -5115,8 +5403,25 @@ impl<'d> Converter<'d> {
                         *slot = Some(link);
                     }
                 }
-                Err(_) => return not(leaf_ranges(&leaf), "link not built", true, false),
+                Err(_) => {
+                    // The output may be what no link is built into.
+                    self.mark_unlinked();
+                    return not(leaf_ranges(&leaf), "link not built", true, false);
+                }
             }
+        }
+        // With an output no link is built into, a soft mask would take the `/Alternate`, which
+        // gives the same gray only for a Device space of the same number of components.
+        if self.target.in_mask()
+            && (space == ifpdf_icc::ColorSpace::Lab
+                || usable_alternate(n, alternate).is_some_and(|space| {
+                    !matches!(
+                        space,
+                        ColorSpace::DeviceGray | ColorSpace::DeviceRGB | ColorSpace::DeviceCMYK
+                    )
+                }))
+        {
+            self.mark_plates();
         }
         Ok(Profiled::Prepared(Prepared::Leaf(leaf)))
     }
@@ -5408,7 +5713,15 @@ impl<'d> Converter<'d> {
                     && let Ok(loaded) = self.load_stream(&stream)?
                     && loaded.profile.color_space() == ifpdf_icc::ColorSpace::Cmyk
                 {
+                    // A space read as DeviceCMYK goes by the rule at the end.
+                    let replaced = self.cmyk_array_replaced(&space)?;
+                    self.note_source(&loaded, replaced);
+                    if replaced {
+                        return Ok(self.process_cmyk());
+                    }
                     if self.profiles.direct(&loaded.bytes) {
+                        // Only by the equality with this output.
+                        self.mark_plates();
                         return Ok(None);
                     }
                     return Ok(Some(Leaf {
@@ -5426,10 +5739,12 @@ impl<'d> Converter<'d> {
                 }
             }
         }
-        if self.profiles.direct(self.profiles.cmyk()) {
-            return Ok(None);
-        }
-        Ok(Some(self.cmyk_leaf()))
+        Ok(self.process_cmyk())
+    }
+
+    /// [`Converter::process_link`] of a DeviceCMYK `/Process`.
+    fn process_cmyk(&self) -> Option<Leaf> {
+        (!self.profiles.direct(self.profiles.cmyk())).then(|| self.cmyk_leaf())
     }
 
     /// A group space with its own space (the target is `Process`, not the output one): the process
@@ -5796,9 +6111,21 @@ impl<'d> Converter<'d> {
                 .and_then(Object::as_name)
                 .map(<[u8]>::to_vec))
         };
-        if item(0)?.as_deref() != Some(b"Separation") || item(2)?.as_deref() != Some(b"DeviceCMYK")
-        {
+        if item(0)?.as_deref() != Some(b"Separation") {
             return Ok(None);
+        }
+        if item(2)?.as_deref() != Some(b"DeviceCMYK") {
+            // An ICCBased alternate read as DeviceCMYK.
+            let alternate = self.reader()?.item(&entry, 2)?;
+            let Some(alternate) = alternate else {
+                return Ok(None);
+            };
+            if !self.cmyk_array_replaced(&alternate)? {
+                return Ok(None);
+            }
+            if let Some(Node::Value(stream)) = self.reader()?.item(&alternate, 1)? {
+                self.note_source_of(&Src::Value(stream), true)?;
+            }
         }
         let Some(tint) = self.reader()?.item(&entry, 3)? else {
             return Ok(None);
@@ -6043,7 +6370,7 @@ fn prepared_quiet(prepared: &Prepared, flag: bool, target: &Target, own: bool) -
     let leaf = |leaf: &Leaf| {
         matches!(leaf.family, Family::Cmyk { device: true, .. })
             && match target {
-                Target::Planes => matches!(leaf.way, Way::Identity) && own,
+                Target::Planes => matches!(leaf.way, Way::Identity { .. }) && own,
                 Target::MaskGray => true,
                 _ => false,
             }

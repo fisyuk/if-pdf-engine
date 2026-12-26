@@ -8,6 +8,8 @@ use ifpdf_model::{
 };
 use sha2::{Digest, Sha256};
 
+pub use ifpdf_model::icc::{TEXT, cut};
+
 use crate::data::{
     FileData, IntentData, LayerConfig, LayerData, MetadataData, OrderEntry, ProcessingStepData,
     ProfileData, RefusalData, State, ValueKind,
@@ -15,23 +17,11 @@ use crate::data::{
 use crate::read::{Found, Reader, VALUE};
 use crate::{icc, text, xmp};
 
-/// A string from XMP or a profile that is longer — the first `TEXT` characters and `info.value`
-/// (R3, R4).
-pub const TEXT: usize = 1024;
-
 /// Decompressed bytes of one output intent profile — at most this (R4, R10).
 pub(crate) const PROFILE_BUDGET: usize = 64 << 20;
 
 /// Distinct output intent profiles per call — at most this (R4).
 const PROFILES: usize = 16;
-
-/// The first [`TEXT`] characters and the truncation flag.
-pub fn cut(text: String) -> (String, bool) {
-    match text.char_indices().nth(TEXT) {
-        Some((at, _)) => (text[..at].to_string(), true),
-        None => (text, false),
-    }
-}
 
 /// R9: a document with edits or without a source file — refusal `pdf.unsupported`, before reading
 /// the info: otherwise the `sha256` and `/ID` of the source would mix with the edited one.

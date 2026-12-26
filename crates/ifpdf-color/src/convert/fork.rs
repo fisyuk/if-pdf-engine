@@ -232,6 +232,7 @@ impl Converter<'_> {
             limits: self.limits,
             draft: self.draft,
             reading: self.reading,
+            icc_cmyk: self.icc_cmyk.clone(),
             bpc: self.bpc,
             bpc_lcms: self.bpc_lcms,
             black_point: self.black_point,
@@ -277,6 +278,7 @@ impl Converter<'_> {
             kind_set: [0; 3],
             object_set: 0,
             table: None,
+            dependence: self.dependence.clone(),
         }
     }
 }

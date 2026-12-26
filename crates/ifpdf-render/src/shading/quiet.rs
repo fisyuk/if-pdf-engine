@@ -37,7 +37,7 @@ fn proved(
     let Some((space, _)) = pattern.shading.as_ref() else {
         return Ok(false);
     };
-    let space: Arc<ColorSpace> = Arc::clone(space);
+    let space: Arc<ColorSpace> = dev.read_space(Arc::clone(space))?;
     let Some(shading) = resolve(doc, pattern.pattern.key(b"Shading"))? else {
         return Ok(false);
     };

@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use common::{PSO, Pdf, stream};
 use ifpdf_model::{Bytes, Document, Limits};
-use ifpdf_preview::{PreviewOptions, preview_max_k};
-use ifpdf_render::{KeptDocument, Options};
+use ifpdf_preview::{PreviewOptions, preview_max_k, preview_plates_max_k};
+use ifpdf_render::{KeptDocument, Options, render};
 
 #[test]
 fn preview_through_kept() {
@@ -40,6 +40,11 @@ fn preview_through_kept() {
         let served = preview_max_k(&doc, &page, &options, 4);
         assert_eq!(format!("{served:?}"), format!("{fresh:?}"), "{ppi} ppi");
         assert!(fresh.is_ok());
+        // The answer of the plates is the render's.
+        let plates = preview_plates_max_k(&doc, &page, &options, 4).unwrap();
+        let rendered = render(&doc, &page, &Options::new(ppi)).unwrap();
+        assert!(rendered.output_dependence.plates);
+        assert_eq!(plates.output_dependence, rendered.output_dependence);
         if k > 0 {
             assert!(kept.stats().hits > 0, "{:?}", kept.stats());
         }

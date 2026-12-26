@@ -48,6 +48,7 @@
 mod annots;
 mod document;
 mod edit;
+pub mod icc;
 mod intents;
 mod layers;
 mod new;

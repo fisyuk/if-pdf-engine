@@ -94,7 +94,10 @@ pub use geometry::{Geometry, GsMedia, Media, geometry};
 /// The type of the field [`Options::color_gs`] and of the count [`Spent::color_gs_differs`].
 /// Tests and stands of crates that do not have `ifpdf-color` among their dependencies
 /// (`ifpdf-preview` through the common test module) call them from here.
-pub use ifpdf_color::{COLOR_KINDS, ColorGs, ColorKind, KeepBlack, KeepCmyk, KeepGray, KeepRgb};
+pub use ifpdf_color::{
+    COLOR_KINDS, CmykSource, ColorGs, ColorKind, IccCmyk, KeepBlack, KeepCmyk, KeepGray, KeepRgb,
+    OutputDependence,
+};
 /// The records of the objects a drawn page leaves out.
 pub use ifpdf_model::{
     Omissions, Omitted, Painted, REASONS, REPAIR_REASONS, Repaired, RepairedSet,
@@ -892,6 +895,10 @@ pub struct Options {
     /// default. Passed to colour conversion unchanged, as `bpc`.
     ///
     pub keep_black: KeepBlack,
+    /// How an ICCBased CMYK source is read ([`ifpdf_color::Options::icc_cmyk`]): through its
+    /// profile by default, or as DeviceCMYK, every one of them or those of a list. Holds for
+    /// the page alone: a soft mask reads its sources through their profiles.
+    pub icc_cmyk: IccCmyk,
     /// Keep the 'smooth colour' mask ([`Rendered::smooth`]): no.
     pub smooth_mask: bool,
     /// The font limits.
@@ -1412,6 +1419,13 @@ fn default_applied(
         if keys.contains(&key) {
             continue;
         }
+        // A default read as DeviceCMYK ([`Options::icc_cmyk`]) is not applied.
+        if key == DefaultKey::Cmyk
+            && let Some(converter) = device.converter.as_mut()
+            && converter.cmyk_replaced(space)?
+        {
+            continue;
+        }
         let output = key == DefaultKey::Cmyk
             && match device.converter.as_mut() {
                 Some(converter) => {
@@ -1537,6 +1551,7 @@ impl Default for Options {
             color: ColorLimits::default(),
             bpc: false,
             keep_black: KeepBlack::OFF,
+            icc_cmyk: IccCmyk::Convert,
             smooth_mask: false,
             fonts: FontLimits::default(),
             rollback: Rollback::default(),
@@ -1918,6 +1933,10 @@ pub struct Rendered {
     /// (`docs/guide/repaired.md`). The same along the axes of [`Rendered::omitted`], with its
     /// exceptions.
     pub repaired: RepairedSet,
+    /// What of the plates and of their equivalents depends on the output profile, and the CMYK
+    /// profiles of the page, of what the render processed: for a window, of the objects it does not
+    /// skip. [`ifpdf_color::OutputDependence`] says what "yes" and "no" mean.
+    pub output_dependence: OutputDependence,
 }
 
 /// A render refusal.
@@ -2233,6 +2252,7 @@ fn color_options(options: &Options) -> ifpdf_color::Options {
         reading: ifpdf_color::Reading::Gs,
         bpc: options.bpc,
         keep_black: options.keep_black,
+        icc_cmyk: options.icc_cmyk.clone(),
         overrides: options.keys.color.clone(),
         color_gs: color_gs(options),
     }
@@ -2930,6 +2950,7 @@ fn rows_masked_measured(
     let window = options.window;
     let mut top = window.is_some();
     let mut memory = 0u64;
+    let mut dependence = OutputDependence::default();
     // The `image_work` count read from the cache: in the sum over passes — only the actual
     // decompression.
     let mut replayed = 0u64;
@@ -3031,6 +3052,10 @@ fn rows_masked_measured(
         memory = memory.max(rendered.spent.memory);
         total.memory = total.memory.max(memory);
         let mut rendered = rendered;
+        // The last pass's answer is that of all of them. Today every pass marks all that the page
+        // or the window holds, so the sum adds nothing: it guards a future pass that does not.
+        rendered.output_dependence.join(&dependence);
+        dependence.clone_from(&rendered.output_dependence);
         let rows = rendered.plates.height;
         let empty = |samples: &Samples| match samples {
             Samples::U8(_) => Samples::U8(Vec::new()),
@@ -3532,6 +3557,8 @@ struct Fresh<'d> {
     page_cs: bool,
     /// The census found text: the page render creates its FreeType library.
     text: bool,
+    /// What the census and the `/CS` of the page mark ([`Rendered::output_dependence`]).
+    dependence: OutputDependence,
 }
 
 /// The part of a page record that the window checks read: the geometry, the planes, the
@@ -3566,6 +3593,17 @@ struct Tail {
     omitted: Omissions,
     /// The records of the objects it draws with a repair ([`Rendered::repaired`]).
     repaired: RepairedSet,
+    /// [`Rendered::output_dependence`].
+    output_dependence: OutputDependence,
+}
+
+/// The allocator's blocks of a render's CMYK profiles.
+fn dependence_bytes(set: &OutputDependence) -> u64 {
+    let texts = (set.cmyk_sources.iter())
+        .filter_map(|source| source.description.as_ref())
+        .map(|text| kept::block(text.capacity() as u64))
+        .sum::<u64>();
+    kept::vec_block(&set.cmyk_sources).saturating_add(texts)
 }
 
 /// The allocator's blocks of a page's records: the list at its capacity, each text and one
@@ -3595,6 +3633,9 @@ pub(crate) struct CensusRecord {
     by_gs: bool,
     tint: ifpdf_color::function::TintState,
     intents: ifpdf_model::IntentMemo,
+    /// The marks of the converter the census asked, without its CMYK profiles: the census asks of
+    /// spaces no render paints.
+    marks: OutputDependence,
 }
 
 impl CensusRecord {
@@ -3636,6 +3677,7 @@ pub(crate) struct PreparedPage {
     census_spent: ifpdf_content::Spent,
     page_cs: bool,
     text: bool,
+    dependence: OutputDependence,
     ran: (
         Result<ifpdf_content::Outcome, ifpdf_model::Error>,
         ifpdf_content::Spent,
@@ -3653,6 +3695,7 @@ impl PreparedPage {
         (kept::arc_block::<PreparedPage>())
             .saturating_add(kept::vec_block(&self.warnings))
             .saturating_add(warnings)
+            .saturating_add(dependence_bytes(&self.dependence))
             .saturating_add(self.calls.bytes)
     }
 }
@@ -3694,6 +3737,7 @@ impl PageRecord {
             + kept::vec_block(&tail.unpainted)
             + omitted_bytes(&tail.omitted)
             + repaired_bytes(&tail.repaired)
+            + dependence_bytes(&tail.output_dependence)
             + self.a.tables()
     }
 
@@ -3841,8 +3885,10 @@ fn fresh_head<'d>(
             .as_mut()
             .is_some_and(|checker| checker.icc_alternate_plates(space).unwrap_or(false))
     };
+    let mut dependence = OutputDependence::default();
     let (mut census, census_spent, walked, by_gs) = match &record {
         Some(record) => {
+            dependence.join_marks(&record.marks);
             *content = record.spent;
             intents.replace(record.intents.clone());
             let census = record.census.clone();
@@ -3852,6 +3898,9 @@ fn fresh_head<'d>(
             let (census, census_spent) = interpreter.inks_measured_icc(page, &mut icc);
             *content = census_spent;
             let census = census?;
+            if let Some(checker) = &checker {
+                dependence.join_marks(checker.output_dependence());
+            }
             // The compositor: by the page resources, as gs.
             let (walked, by_gs) = gs_compositor::enabled_and_gs(
                 doc,
@@ -3879,6 +3928,7 @@ fn fresh_head<'d>(
                     by_gs,
                     tint,
                     intents: intents.copy(),
+                    marks: dependence.clone(),
                 };
                 kept.put_census(key, record);
             }
@@ -3902,12 +3952,18 @@ fn fresh_head<'d>(
     // resources there is no other transparency on the page: `/AIS`, `/TK`, `/I` and `/K` of groups
     // without alpha and mode change nothing by the standard (V1, V11, P6).
     let by_standard = !walked.found && census.features.contains(&Feature::BlendMode);
-    // The page group colour space acts by itself ([`page_cs_composes`]); kind `page_cs`
-    // in the set — the gs rule, only with transparency in the resources.
-    let page_cs = !walked.found
-        && !by_standard
-        && !color.color_gs.has(ifpdf_color::ColorKind::PageCs)
-        && page_cs_composes(doc, page, census.page_cs.as_deref(), color)?;
+    // The page group colour space acts by itself ([`page_cs_composes`]); kind `page_cs` in
+    // the set — the gs rule, only with transparency in the resources. With another reason
+    // to compose the device marks the space as it opens the page group.
+    //
+    let page_cs = if !walked.found && !by_standard {
+        let space = census.page_cs.as_deref();
+        let (composes, marks) = ifpdf_color::page_group_dependence(doc, page, space, color)?;
+        dependence.join(&marks);
+        composes && !color.color_gs.has(ifpdf_color::ColorKind::PageCs)
+    } else {
+        false
+    };
     let composing = walked.found || by_standard || page_cs;
     if composing {
         census.features.insert(Feature::GsCompositor);
@@ -3985,6 +4041,7 @@ fn fresh_head<'d>(
         features: census.features,
         census_spent,
         page_cs,
+        dependence,
     })
 }
 
@@ -4509,10 +4566,11 @@ fn run_attempt(
                 census_spent,
                 page_cs,
                 text,
+                dependence,
                 ..
             }),
             _,
-        ) => Some((warnings, features, census_spent, page_cs, text)),
+        ) => Some((warnings, features, census_spent, page_cs, text, dependence)),
         (None, Some(prepared)) => {
             // The records of what is left out and of the repairs are told by the calls and by the
             // device, for the call's own window.
@@ -4522,12 +4580,15 @@ fn run_attempt(
                 prepared.census_spent,
                 prepared.page_cs,
                 prepared.text,
+                prepared.dependence.clone(),
             ))
         }
         (None, None) => None,
     };
-    let (Some((warnings, features, census_spent, page_cs, text)), Some((outcome, run_spent))) =
-        (parts, ran)
+    let (
+        Some((warnings, features, census_spent, page_cs, text, mut dependence)),
+        Some((outcome, run_spent)),
+    ) = (parts, ran)
     else {
         return Err(Error::Pdf(ifpdf_model::Error::new(
             ifpdf_model::ErrorKind::Unsupported,
@@ -4543,6 +4604,7 @@ fn run_attempt(
             census_spent,
             page_cs,
             text,
+            dependence: dependence.clone(),
             ran: (outcome.clone(), run_spent),
             calls,
         };
@@ -4579,6 +4641,9 @@ fn run_attempt(
     };
     *spent = device.spent();
     equivalents?;
+    if let Some(converter) = &device.converter {
+        dependence.join(converter.output_dependence());
+    }
     // The `/Default*` note of the file — before taking off the converter: the CMYK profile is
     // compared with the output one.
     let applied = default_applied(&mut device, &outcome.default_applied)?;
@@ -4790,6 +4855,7 @@ fn run_attempt(
         unpainted: device.unpainted(device_planes.unwrap_or_else(|| planes.count()) + 1),
         omitted: std::mem::take(&mut device.omitted),
         repaired: std::mem::take(&mut device.repaired),
+        output_dependence: dependence,
     };
     let image_cut = device.image_cut.clone();
     let a = device.take_a(early);
@@ -5076,6 +5142,7 @@ fn assemble(
         smooth,
         omitted: tail.omitted.clone(),
         repaired: tail.repaired.clone(),
+        output_dependence: tail.output_dependence.clone(),
     })
 }
 

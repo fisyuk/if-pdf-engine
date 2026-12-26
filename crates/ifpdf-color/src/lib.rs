@@ -53,9 +53,11 @@
 
 mod cache;
 mod convert;
+mod dependence;
 pub mod function;
 pub mod group;
 mod icc;
+mod icc_cmyk;
 mod iccw;
 mod keep;
 mod kinds;
@@ -77,6 +79,8 @@ pub use convert::{
     SHORT_TABLE, ShadeSpace, SharedLink, Spent, blend_process, held_profile, indexed_index,
     intent_of,
 };
+pub use dependence::{CmykSource, OutputDependence};
+pub use icc_cmyk::IccCmyk;
 pub use keep::{KeepBlack, KeepCmyk, KeepGray, KeepRgb};
 pub use kinds::{COLOR_KINDS, ColorGs, ColorKind};
 pub use link::{Link, LinkError, LinkErrorKind, Model, Space};
@@ -90,7 +94,7 @@ pub use profiles::{
     builtin_romm_rgb_profile,
 };
 pub use quant::Intent;
-pub use targets::{BufferConvert, GroupSpace, Target, page_group_composes};
+pub use targets::{BufferConvert, GroupSpace, Target, page_group_composes, page_group_dependence};
 
 /// The profile data equal the default output profile of the renderer (an ICCBased alternate N = 4
 /// equal to the output one is converted to DeviceCMYK).

@@ -1186,6 +1186,9 @@ pub struct PreviewPlates {
     /// The records of what the same render drew with a repair
     /// ([`ifpdf_render::Rendered::repaired`]).
     pub repaired: ifpdf_render::RepairedSet,
+    /// What of the plates and of their equivalents depends on the output profile, and the CMYK
+    /// profiles of the page, of the same render ([`ifpdf_render::Rendered::output_dependence`]).
+    pub output_dependence: ifpdf_render::OutputDependence,
 }
 
 /// The averaged plates of the preview with the largest k = `max_k`: the plates that
@@ -1256,6 +1259,7 @@ pub fn preview_plates_max_k(
         skipped,
         omitted,
         repaired,
+        output_dependence,
         ..
     } = rendered;
     warnings.extend(repairs);
@@ -1271,6 +1275,7 @@ pub fn preview_plates_max_k(
             skipped,
             omitted,
             repaired,
+            output_dependence,
         }),
     )
 }

@@ -44,6 +44,8 @@ sha2 = "0.11"
 [dev-dependencies]
 gsref = { path = "../gsref" }
 ifpdf-cos = { path = "../ifpdf-cos", features = ["testing"] }
+# The digests and descriptions of `Rendered::output_dependence` against the document report.
+ifpdf-info = { path = "../ifpdf-info" }
 ifpdf-jpeg = { path = "../ifpdf-jpeg" }
 
 # Thread CPU clock of the timing tests (`ifpdf-cos/tests/cpu_time`).

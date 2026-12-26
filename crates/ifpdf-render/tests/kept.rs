@@ -11,7 +11,7 @@ use common::{ISOCOATED, PSO, Pdf, stream};
 use ifpdf_host::Cancel;
 use ifpdf_model::{Bytes, Document, Limits, Repair};
 use ifpdf_render::{
-    KeptDocument, Options, Profiles, Window, render, render_measured, render_rows_measured,
+    IccCmyk, KeptDocument, Options, Profiles, Window, render, render_measured, render_rows_measured,
 };
 
 type Outcome = Result<ifpdf_render::Rendered, ifpdf_render::Error>;
@@ -624,6 +624,79 @@ fn page_records_by_level() {
     drop((probe, kept, page));
     drop(doc);
     assert!(weak.upgrade().is_none(), "a store holds the document");
+}
+
+/// One store through a change of [`Options::icc_cmyk`] and back. No record of one mode answers
+/// another, and what does not depend on the mode is not decoded again.
+#[test]
+fn a_store_through_the_cmyk_modes() {
+    let doc = icc_page();
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let mut options = banded(72);
+    let first = same(&doc, &kept, &options).expect("renders");
+    let digest = first.output_dependence.cmyk_sources[0].sha256;
+    let mut change = |mode: IccCmyk| {
+        let before = kept.stats();
+        options.icc_cmyk = mode;
+        same(&doc, &kept, &options).expect("renders");
+        let after = kept.stats();
+        (
+            after.image_misses - before.image_misses,
+            after.page_hits - before.page_hits,
+        )
+    };
+    assert_eq!(change(IccCmyk::Device), (0, 0), "Device");
+    assert_eq!(change(IccCmyk::Convert), (0, 1), "Convert again");
+    assert_eq!(change(IccCmyk::listed([digest])), (0, 0), "listed");
+}
+
+//
+//
+#[test]
+fn a_replaced_page_space_keeps_the_image_records() {
+    let images = |space: &str| {
+        let mut pdf = Pdf::new(
+            "0 0 144 108",
+            "/G gs 0.2 0.4 0 0 k 20 20 100 60 re f q 40 0 0 14 10 90 cm /Im Do Q",
+        );
+        pdf.page
+            .push_str(&format!("/Group << /S /Transparency /CS {space} >>"));
+        pdf.resources = "/ExtGState << /G << /SMask << /S /Luminosity /G 7 0 R >> >> >> \
+                         /XObject << /Im 6 0 R >>"
+            .into();
+        pdf.objects = vec![
+            stream("/N 4", PSO),
+            stream(
+                "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceCMYK \
+                 /BitsPerComponent 8",
+                &samples(64, 3),
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 144 108] \
+                 /Group << /S /Transparency /CS /DeviceGray >>",
+                b"0.5 g 0 0 144 108 re f",
+            ),
+        ];
+        let doc = open(pdf.bytes());
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        for y in [60, 90] {
+            let mut options = Options::new(100);
+            options.icc_cmyk = IccCmyk::Device;
+            options.window = Some(Window {
+                x: 0,
+                y,
+                width: 200,
+                height: 40,
+            });
+            same(&doc, &kept, &options).expect("renders");
+        }
+        let stats = kept.stats();
+        assert_eq!(stats.prepared_hits, 1, "{space}: {stats:?}");
+        stats.images
+    };
+    let twin = images("/DeviceCMYK");
+    assert!(twin > 0, "proves nothing");
+    assert_eq!(images("[/ICCBased 5 0 R]"), twin);
 }
 
 /// L3's page: 144 × 144 pt, a 1024 × 1024 CMYK Flate image under a `/ca 0.5` group, so the image's

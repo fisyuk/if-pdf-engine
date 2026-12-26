@@ -126,6 +126,10 @@ impl ProfileId {
     pub(crate) fn of(bytes: &[u8]) -> ProfileId {
         ProfileId(Sha256::digest(bytes).into())
     }
+
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
 /// The engine profiles: bytes and default links. Opaque; shared between threads.

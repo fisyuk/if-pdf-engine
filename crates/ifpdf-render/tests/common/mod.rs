@@ -628,6 +628,22 @@ pub const CGATS: &[u8] =
 pub const PSO: &[u8] =
     include_bytes!("../../../ifpdf-icc/tests/fixtures/icc/PSO_Uncoated_ISO12647_bas.ICC");
 
+/// `profile` without its tags of a signature that starts with `of` (ICC.1:2022, 7.3): their entries
+/// of the tag table get a signature no reader knows.
+pub fn without_tags(profile: &[u8], of: &[u8]) -> Vec<u8> {
+    let mut out = profile.to_vec();
+    let count = u32::from_be_bytes(profile[128..132].try_into().unwrap()) as usize;
+    let mut renamed = 0;
+    for entry in out[132..132 + 12 * count].chunks_mut(12) {
+        if entry.starts_with(of) {
+            entry[0] = b'x';
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0, "no such tag");
+    out
+}
+
 /// The profile set of a run: the reference one (`gsref.txt`) or a foreign CMYK
 /// (`gsref-foreign.txt`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]

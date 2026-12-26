@@ -65,6 +65,15 @@ fn mark(pages: &mut Option<Pages>, number: u32) {
     push(pages.get_or_insert_with(Vec::new), number);
 }
 
+/// A profile of drawing.
+struct ProfileAcc {
+    /// Its stream: the first of the first page, whose facts are in object order.
+    id: ObjId,
+    profile: ProfileData,
+    contexts: BTreeSet<Context>,
+    pages: Pages,
+}
+
 struct ImageAcc {
     roles: BTreeSet<Role>,
     fields: ImageFields,
@@ -86,7 +95,7 @@ pub struct Book {
     registered_set: BTreeSet<Vec<u8>>,
     spaces: BTreeMap<(&'static str, u32), (BTreeSet<Context>, Pages)>,
     /// The profiles of drawing by `(sha256, components)`.
-    profiles: BTreeMap<(String, u32), (ProfileData, BTreeSet<Context>, Pages)>,
+    profiles: BTreeMap<(String, u32), ProfileAcc>,
     fonts: BTreeMap<FontKey, (BTreeSet<Context>, Pages)>,
     images: BTreeMap<ObjId, ImageAcc>,
 }
@@ -316,9 +325,14 @@ impl Book {
             let entry = self
                 .profiles
                 .entry((profile.sha256.clone(), components))
-                .or_insert_with(|| (profile.clone(), BTreeSet::new(), Pages::new()));
-            entry.1.insert(context);
-            push(&mut entry.2, number);
+                .or_insert_with(|| ProfileAcc {
+                    id,
+                    profile: profile.clone(),
+                    contexts: BTreeSet::new(),
+                    pages: Pages::new(),
+                });
+            entry.contexts.insert(context);
+            push(&mut entry.pages, number);
         }
         for (key, contexts) in facts.fonts {
             let entry = self.fonts.entry(key).or_default();
@@ -375,14 +389,13 @@ impl Book {
         let mut profiles: Vec<ProfileUseData> = self
             .profiles
             .into_iter()
-            .map(
-                |((_, components), (profile, contexts, pages))| ProfileUseData {
-                    profile,
-                    components,
-                    contexts: contexts.into_iter().collect(),
-                    pages,
-                },
-            )
+            .map(|((_, components), acc)| ProfileUseData {
+                object: Some(crate::read::object(acc.id)),
+                profile: acc.profile,
+                components,
+                contexts: acc.contexts.into_iter().collect(),
+                pages: acc.pages,
+            })
             .collect();
         // Name first, as `fonts`: `null` first, then the bytes, then the count.
         profiles.sort_by(|a, b| {

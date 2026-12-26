@@ -100,7 +100,7 @@ fn checks(xs: &[[i32; 4]]) -> Vec<Check> {
 
 fn leaf_linearity(leaf: &Leaf) -> Linearity {
     match &leaf.way {
-        Way::Identity => Linearity::Always,
+        Way::Identity { .. } => Linearity::Always,
         _ => Linearity::Icc,
     }
 }
@@ -335,7 +335,7 @@ impl Converter<'_> {
                     GrayWay::Link => self.gray_link(u[0], intent).ok(),
                 })
             }
-            Way::Identity => Ok(Some(*u)),
+            Way::Identity { .. } => Ok(Some(*u)),
             Way::Link { .. } => Ok(self.link_apply(leaf, u, intent)?.ok()),
         }
     }

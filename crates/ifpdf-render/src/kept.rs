@@ -345,6 +345,10 @@ struct Conf {
 /// options of its colour converter. A link is served only to a render of an equal configuration,
 /// compared by the equality of `Options`; the store holds the clones, so a field compared by
 /// pointer ([`Profiles`]) cannot match a new value at a reused address.
+///
+/// [`Options::icc_cmyk`] is not here: it chooses which links a render asks for, nothing a link
+/// holds, so renders of both modes share them. The records of the page compare the whole
+/// [`Options`].
 #[derive(Clone, PartialEq)]
 struct Config {
     profiles: Profiles,

@@ -1196,6 +1196,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Object CMYK profiles and a new output profile
+
+`Options::icc_cmyk` tells how an ICCBased space of four components is read. By default
+(`IccCmyk::Convert`) its colour is converted through its profile. `IccCmyk::Device` reads every
+such space as DeviceCMYK, with all the rules of DeviceCMYK (ISO 32000-2, 8.6.5.7), so the plates
+hold the percentages the file gives; a `/DefaultCMYK` does not apply to a space read so.
+`IccCmyk::listed` does so for the profiles named by their SHA-256, the digest `ifpdf-info`
+reports as `sha256` of a profile. The same entry of `Data::profiles` gives `object`, the object
+`"N G"` of the profile's stream; it came with the data schema number 17 (was 16). A space stays as it is by default in a soft mask, with a
+`/Range` other than [0 1], and where its profile is not a CMYK one the engine processes.
+
+The percentages stay only while the `cmyk` and the `output` profile of `Options::profiles` are the
+same bytes: with two different ones DeviceCMYK itself is converted. That is the caller's duty.
+
+`Rendered::output_dependence`, and the same field of `PreviewPlates`, tells what of the answer goes
+by the output profile:
+
+- `plates`: a sample of the plates may change when `output` is replaced, and `cmyk` with it where
+  the two are equal. "No" is certain, "yes" may be too much: always so on an RGB or gray device,
+  with a proof profile or an own output profile of an object kind, and on a page whose `/CS` is not
+  the output's own space.
+- `equivalents`: the same for the CMYK equivalents of the spot plates (`Plane::equivalent`).
+- `cmyk_sources`: the CMYK profiles the objects use, each with its digest, its description, whether
+  it equals the output profile, and `replaced`, true where the mode read every space met with it as
+  DeviceCMYK.
+
+A viewer keeps the marks beside each tile. When the output profile changes, a tile whose `plates`
+is "no" keeps its plates; only its composite or screen picture is made again, for that goes by the
+output profile whatever the marks say. If `equivalents` is "no" too, the equivalents of its spots
+stay as well. The other tiles are rendered again. The marks may cover objects outside the tile.
+`equals_output` speaks of the output profile of its own render: for a kept tile, compare the
+`sha256` of the source with the digest of the new profile.
+
+The modes may share one store (`Options::kept`), and a record of one never serves another. A switch
+of the mode there and back, with the same `Profiles` value, finds the decoded images and the ICC
+links whatever the mode; the ink list, page records and prepared pages are kept for each mode
+apart, and those of the first mode serve again while the store's limit still holds them.
+
 ## Cancelling a run
 
 `Resources::cancel` is the cancel flag of a run, an `ifpdf_host::Cancel`. The caller keeps

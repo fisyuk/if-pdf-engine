@@ -655,10 +655,11 @@ impl Device<'_> {
         }
         // A drawn stroke whose colour call paints nothing walks nothing and leaves the memory:
         // only a device space without `OP`, converted, surely paints (every plane drawn).
+        // [`Options::icc_cmyk`] gives such a space too, by the answer [`Device::cull`] asked for.
         let device = matches!(
             &*state.stroke.space,
             ColorSpace::DeviceGray | ColorSpace::DeviceRGB | ColorSpace::DeviceCMYK
-        );
+        ) || self.stroke_replaced(&state.stroke.space);
         if !device || state.overprint.stroke || self.converter.is_none() {
             return None;
         }
