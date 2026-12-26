@@ -3,10 +3,13 @@
 //! painting a piece (§12) and thin segments (§4.2). The stream: a piece is built when the next
 //! segment has arrived; for a closed subpath the first is kept.
 
+mod placed;
+
 use std::cell::{Cell, RefCell};
 
 use super::adjust::{self, Target};
 use super::geom::{Matrix, P, add, sub, trunc};
+use super::grid::{Bands, Line, Placer};
 use super::piece::{self, End, Outline, Seg, Shape, Start};
 use super::record::Mark;
 use super::thin;
@@ -82,6 +85,10 @@ pub(crate) struct Ctx<'a> {
     /// The piece fills search outside the rows of `window` ([`crate::fill_search`]) instead of
     /// building rows, and set the flag at a span.
     pub(crate) search: Option<Search<'a>>,
+    /// The pixels of the finished picture its straight lines are placed on.
+    pub(crate) placer: Option<Placer>,
+    /// The last lines drawn, for those that touch them.
+    pub(crate) bands: Cell<Bands>,
 }
 
 impl Ctx<'_> {
@@ -123,6 +130,7 @@ struct Raw {
     e: P,
     nf: bool,
     tan: Option<P>,
+    line: Option<Line>,
 }
 
 /// A segment left after skipping zero ones (§11.1).
@@ -136,18 +144,31 @@ struct Eff {
     zero: bool,
     /// A point: the zero tangent replaced by the direction [`DOT`] (§10.5, §11.2).
     dot: bool,
+    /// The place of its line; the points stay the path's own.
+    line: Option<Line>,
 }
 
-/// A repeated subpath walk: the segments — the end, 'not first', the closing one.
-pub(crate) type Replay<'r> =
-    dyn FnMut(&mut dyn FnMut(P, bool, bool) -> Result<(), Error>) -> Result<(), Error> + 'r;
+/// A subpath segment on its way to the stroker: the end, 'not first', the closing one, and its
+/// line's place where the subpath is placed ([`super::grid`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Step {
+    pub(crate) e: P,
+    pub(crate) nf: bool,
+    pub(crate) close: bool,
+    pub(crate) line: Option<Line>,
+}
+
+/// What takes the segments of a subpath.
+pub(crate) type Steps<'r> = dyn FnMut(Step) -> Result<(), Error> + 'r;
+
+/// A repeated subpath walk.
+pub(crate) type Replay<'r> = dyn FnMut(&mut Steps<'_>) -> Result<(), Error> + 'r;
 
 /// The sink of subpath segments after flattening: the stroker or the dash before it.
 pub(crate) trait Stream {
     /// A new subpath; whether it is closed is known at once.
     fn open(&mut self, start: P, closed: bool);
-    /// A segment to `e`: 'not first', the closing one.
-    fn push(&mut self, e: P, nf: bool, close: bool) -> Result<(), Error>;
+    fn push(&mut self, step: Step) -> Result<(), Error>;
     /// The end of the subpath; `replay` — a repeated walk (the dash carry, §10.3).
     fn close(&mut self, replay: &mut Replay<'_>) -> Result<(), Error>;
     /// The segment count per page before generation (R14): the `stroke_segments` limit.
@@ -161,8 +182,8 @@ impl Stream for Walker<'_, '_> {
         self.begin(start, closed);
     }
 
-    fn push(&mut self, e: P, nf: bool, _close: bool) -> Result<(), Error> {
-        self.segment(e, nf, None)
+    fn push(&mut self, step: Step) -> Result<(), Error> {
+        self.segment(step.e, step.nf, None, step.line)
     }
 
     fn close(&mut self, _replay: &mut Replay<'_>) -> Result<(), Error> {
@@ -215,6 +236,12 @@ pub(crate) struct Walker<'w, 'a> {
     /// its end by `J` is known only then (zero segments after it are skipped, §11.1). The start,
     /// the end, the number, the start by `J`.
     thin_held: Option<(P, P, u64, bool)>,
+    /// The place of the last segment, with a zero one.
+    line: Option<Line>,
+    /// The placed segment waiting for the next one, and the first of a closed subpath: its start
+    /// is known only at the end.
+    placed: Option<placed::Body>,
+    placed_first: Option<placed::Body>,
 }
 
 impl<'w, 'a> Walker<'w, 'a> {
@@ -259,6 +286,9 @@ impl<'w, 'a> Walker<'w, 'a> {
             contour: None,
             thin_plain: false,
             thin_held: None,
+            line: None,
+            placed: None,
+            placed_first: None,
         }
     }
 
@@ -297,15 +327,26 @@ impl<'w, 'a> Walker<'w, 'a> {
         self.first = None;
         self.prev_end = None;
         self.thin_held = None;
+        self.line = None;
+        self.placed = None;
+        self.placed_first = None;
     }
 
     /// A segment to `e`; for a 'dash segment' — the tangent `tan`.
-    pub(crate) fn segment(&mut self, e: P, nf: bool, tan: Option<P>) -> Result<(), Error> {
+    pub(crate) fn segment(
+        &mut self,
+        e: P,
+        nf: bool,
+        tan: Option<P>,
+        line: Option<Line>,
+    ) -> Result<(), Error> {
+        self.line = line;
         let raw = Raw {
             o: self.cur,
             e,
             nf,
             tan,
+            line,
         };
         self.cur = e;
         self.raws += 1;
@@ -346,9 +387,13 @@ impl<'w, 'a> Walker<'w, 'a> {
                     tan: Some(DOT),
                     zero: true,
                     dot: true,
+                    line: self.line,
                 },
                 true,
             )?;
+        }
+        if let Some(last) = self.placed.take() {
+            return self.place_last(last);
         }
         let Some(last) = self.prev.take() else {
             return Ok(());
@@ -379,6 +424,7 @@ impl<'w, 'a> Walker<'w, 'a> {
                         tan: Some(if dot { DOT } else { tan }),
                         zero: true,
                         dot,
+                        line: raw.line,
                     },
                     last,
                 );
@@ -407,6 +453,7 @@ impl<'w, 'a> Walker<'w, 'a> {
                 tan: raw.tan,
                 zero: false,
                 dot: false,
+                line: raw.line,
             },
             last,
         )
@@ -417,6 +464,9 @@ impl<'w, 'a> Walker<'w, 'a> {
     fn push(&mut self, eff: Eff, last: bool) -> Result<(), Error> {
         let index = self.effective;
         self.effective += 1;
+        if let (Some(line), Some(placer)) = (eff.line, &self.ctx.placer) {
+            return self.place(eff, line, placer, index);
+        }
         if self.ctx.thin {
             let closed = self.closed && !self.all_zero;
             if let Some((o, e, i, start)) = self.thin_held.take() {
@@ -490,6 +540,7 @@ impl<'w, 'a> Walker<'w, 'a> {
             if ctx.s.adjust {
                 let single = last && self.raws == 1 && (!self.closed || self.all_zero);
                 let mut fired = false;
+                let raw = (seg.o, seg.e, seg.p);
                 self.gradient.memory = adjust::apply(
                     Target {
                         o: &mut seg.o,
@@ -503,6 +554,9 @@ impl<'w, 'a> Walker<'w, 'a> {
                     256,
                     &mut fired,
                 );
+                if ctx.placer.is_some() {
+                    self.follow(raw, &mut seg);
+                }
                 if fired {
                     self.spent.gradient_after += 1;
                 }

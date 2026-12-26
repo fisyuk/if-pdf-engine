@@ -6,7 +6,8 @@
 
 use super::charge;
 use super::geom::{Matrix, P, fma, len, sub, trunc};
-use super::walk::{Replay, Stream, Walker};
+use super::grid::Line;
+use super::walk::{Replay, Step, Stream, Walker};
 use super::{Cap, Dash, Kind};
 use crate::limits::Error;
 
@@ -125,14 +126,6 @@ impl<'a> Pattern<'a> {
     }
 }
 
-/// A subpath segment waiting for the next one: the 'last' will become known later.
-#[derive(Clone, Copy, Debug)]
-struct Pending {
-    e: P,
-    nf: bool,
-    close: bool,
-}
-
 /// The dash before the stroker: takes the segments of a subpath, gives the dashes.
 pub(crate) struct Dasher<'d, 'w, 'a> {
     pattern: &'d Pattern<'d>,
@@ -150,7 +143,8 @@ pub(crate) struct Dasher<'d, 'w, 'a> {
     suppress: bool,
     cur: P,
     nonzero: bool,
-    pending: Option<Pending>,
+    /// A segment waiting for the next one: the 'last' will become known later.
+    pending: Option<Step>,
     // Dash.
     active: bool,
     segments: u64,
@@ -207,24 +201,28 @@ impl<'d, 'w, 'a> Dasher<'d, 'w, 'a> {
     }
 
     /// A dash segment: the first segment of each dash is 'first' (§10.3).
-    fn line_to(&mut self, p: P, tan: Option<P>, nf: bool) -> Result<(), Error> {
+    fn line_to(
+        &mut self,
+        p: P,
+        tan: Option<P>,
+        (nf, line): (bool, Option<Line>),
+    ) -> Result<(), Error> {
         if !self.active {
             self.move_to(p, false)?;
         }
         let nf = nf && self.segments > 0;
         self.segments += 1;
-        self.walker.segment(p, nf, tan)
+        self.walker.segment(p, nf, tan, line)
     }
 
     /// A segment to `e` (§10.3 items 1–4); `true` — the second carry pass has ended.
     fn step(
         &mut self,
-        e: P,
-        nf: bool,
-        close: bool,
+        Step { e, nf, close, line }: Step,
         last: bool,
         second: bool,
     ) -> Result<bool, Error> {
+        let of = (nf, line);
         let u = sub(e, self.cur);
         let length = if u == (0, 0) {
             // Item 1: a zero segment — only with round caps (and the closing one of a non-zero
@@ -265,7 +263,7 @@ impl<'d, 'w, 'a> Dasher<'d, 'w, 'a> {
             if self.ink {
                 if !self.suppress {
                     let step = (point.0 - x.0).unsigned_abs() + (point.1 - x.1).unsigned_abs();
-                    self.line_to(point, (step < 128).then_some(u), nf)?;
+                    self.line_to(point, (step < 128).then_some(u), of)?;
                 }
             } else {
                 self.move_to(point, false)?;
@@ -288,7 +286,7 @@ impl<'d, 'w, 'a> Dasher<'d, 'w, 'a> {
             if !self.suppress {
                 let step = (e.0 - x.0).unsigned_abs() + (e.1 - x.1).unsigned_abs();
                 let tan = (step < 128 && u != (0, 0)).then_some(u);
-                self.line_to(e, tan, nf)?;
+                self.line_to(e, tan, of)?;
             }
         } else {
             self.move_to(e, false)?;
@@ -297,9 +295,9 @@ impl<'d, 'w, 'a> Dasher<'d, 'w, 'a> {
                     // A zero dash at the end of a subpath — from the point X (3360758).
                     let step = (e.0 - x.0).unsigned_abs() + (e.1 - x.1).unsigned_abs();
                     let tan = (step < 128 && u != (0, 0)).then_some(u);
-                    self.line_to(e, tan, nf)?;
+                    self.line_to(e, tan, of)?;
                 } else if self.pattern.element((self.idx + 1) % size) == 0.0 {
-                    self.line_to(e, Some(u), nf)?;
+                    self.line_to(e, Some(u), of)?;
                     self.idx = (self.idx + 2) % size;
                     self.ink = false;
                     self.rem = self.pattern.element(self.idx);
@@ -322,7 +320,7 @@ impl<'d, 'w, 'a> Dasher<'d, 'w, 'a> {
     }
 
     /// A segment waiting for the next one; the second pass — up to the first gap.
-    fn take(&mut self, next: Option<Pending>, second: bool) -> Result<(), Error> {
+    fn take(&mut self, next: Option<Step>, second: bool) -> Result<(), Error> {
         if self.done {
             return Ok(());
         }
@@ -331,7 +329,7 @@ impl<'d, 'w, 'a> Dasher<'d, 'w, 'a> {
             None => self.pending.take(),
         };
         if let Some(p) = previous
-            && self.step(p.e, p.nf, p.close, next.is_none(), second)?
+            && self.step(p, next.is_none(), second)?
         {
             self.done = true;
         }
@@ -358,8 +356,8 @@ impl Stream for Dasher<'_, '_, '_> {
         }
     }
 
-    fn push(&mut self, e: P, nf: bool, close: bool) -> Result<(), Error> {
-        self.take(Some(Pending { e, nf, close }), false)
+    fn push(&mut self, step: Step) -> Result<(), Error> {
+        self.take(Some(step), false)
     }
 
     fn charge(&mut self, need: u64, limit: u64) -> Result<(), Error> {
@@ -385,7 +383,7 @@ impl Stream for Dasher<'_, '_, '_> {
             if !self.active {
                 self.move_to(self.start, true)?;
             }
-            replay(&mut |e, nf, close| self.take(Some(Pending { e, nf, close }), true))?;
+            replay(&mut |step| self.take(Some(step), true))?;
             self.take(None, true)?;
         }
         if self.active {

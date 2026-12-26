@@ -451,15 +451,17 @@ fn resolution_axes_scale_apart() {
 
 /// Under smoothing a line of width 0 is one pixel of the picture wide (ISO 32000-2 8.4.3.2), not
 /// one of the k-raster. On the middle of a pixel it has the bytes of k 1, the two end pixels aside;
-/// on an edge it is two pixels of half strength; a slanted line has the ink of k 1 within a pixel
-/// at each end.
+/// on an edge it is the one pixel of k 1; a slanted line has the ink of k 1 within a pixel at each
+/// end. The blocks of the averaging and the pixels the lines stand on begin at one row: on a page
+/// whose k-raster is not k times as high (80.4 pt: 322 rows and 161) an axial line is that of k 1,
+/// and `1 w` with `/SA true` is one full pixel wherever it lies.
 #[test]
 fn zero_width_is_one_pixel_at_any_k() {
-    let drawn = |line: &str, k: u8| {
+    let on = |media: &str, line: &str, k: u8| {
         let pdf = sg(
-            "0 0 120 80",
+            media,
             &format!("0 0 0 1 K 0 w {line} S\n"),
-            "",
+            "/ExtGState << /Sa << /SA true >> >>",
             Vec::new(),
         );
         let doc = open(&pdf);
@@ -472,6 +474,7 @@ fn zero_width_is_one_pixel_at_any_k() {
         assert_eq!((p.k, p.width, p.height), (k, 120, 80));
         p.cmyk
     };
+    let drawn = |line: &str, k: u8| on("0 0 120 80", line, k);
     let black = |cmyk: &[u8], x: usize, y: usize| cmyk[(y * 120 + x) * 4 + 3];
     let ink = |cmyk: &[u8]| cmyk.iter().map(|&v| f64::from(v)).sum::<f64>() / 255.0;
     for k in [2, 4] {
@@ -490,7 +493,20 @@ fn zero_width_is_one_pixel_at_any_k() {
         let edge = drawn("10.5 40 m 100.5 40 l", k);
         for x in 11..100 {
             let column = [38, 39, 40, 41].map(|y| black(&edge, x, y));
-            assert_eq!(column, [0, 128, 128, 0], "k {k}: column {x}");
+            assert_eq!(column, [0, 0, 255, 0], "k {k}: column {x}");
+        }
+
+        let high = |line: &str, k: u8| on("0 0 120 80.4", line, k);
+        for f in ["0", "25", "5", "75"] {
+            for line in [
+                format!("10.3 40.{f} m 100.8 40.{f} l"),
+                format!("30.{f} 10.3 m 30.{f} 60.8 l"),
+            ] {
+                assert!(high(&line, 1) == high(&line, k), "k {k}: {line}");
+                // One pixel, 91 or 51 long, all of it.
+                let got = high(&format!("/Sa gs 1 w {line}"), k);
+                assert!(got == high(&line, 1), "k {k}: 1 w {line}");
+            }
         }
 
         for line in ["5 10.5 m 115 12.7 l", "10 70.3 m 100 20.6 l"] {

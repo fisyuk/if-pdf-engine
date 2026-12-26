@@ -17,6 +17,13 @@ pub(crate) struct Memory {
     pub(crate) before_event: bool,
 }
 
+impl Memory {
+    /// The segment is drawn elsewhere than [`apply`] put it.
+    pub(crate) fn redrawn(&mut self, o: P, e: P, p: P) {
+        (self.ao, self.ae, self.pa) = (o, e, p);
+    }
+}
+
 /// A point component by axis: 0 — x, 1 — y.
 fn get(p: P, axis: usize) -> i64 {
     if axis == 0 { p.0 } else { p.1 }

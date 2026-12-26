@@ -993,9 +993,16 @@ pub struct Options {
     ///
     /// It reaches only strokes: a line of width 0 is this many pixels wide (one device pixel, ISO
     /// 32000-2 8.4.3.2), and so is a line under one pixel of the finished picture with `/SA true`
-    /// (10.7.5); every other width stays as it is. The line is centred on its path and not moved to
-    /// the finished picture's pixels: on an edge between two of them it is spread over both. Not
-    /// read with [`Options::gs_mode`].
+    /// (10.7.5); every other width stays as it is.
+    ///
+    /// The straight horizontal and vertical lines of such strokes, and with `/SA true` those of any
+    /// width, stand on whole pixels of the finished picture, a whole number of them thick (10.7.5):
+    /// the nearest place, on a tie the one to the right and down. The blocks start at column 0 and at
+    /// the row H_k − k·H of the whole page's raster, H_k its height and H the height at 1/k of the
+    /// resolution; a caller whose blocks start elsewhere sees a line spread over two pixels. A path
+    /// with a slant, a curve or an edge of its clip along one of its lines stays where it is, and so
+    /// do Type 3 glyphs, stroked text and pattern cells. Not read with [`Options::gs_mode`].
+    ///
     pub output_pixel: u8,
 }
 

@@ -395,10 +395,20 @@ what the engine did; what Ghostscript does is listed on this page.
     draws them as Ghostscript does in three cases: with `/SA true`, inside a Type 3
     glyph, and at width 0. With anti-aliasing a line of width 0 (8.4.3.2), and one thinner
     than a pixel under `/SA true` (10.7.5), is as thick as one pixel of the finished
-    picture, as without it. Such a line, one of width 0 included, is not moved to the pixels:
-    on the edge between two it is spread over both at half strength. Ghostscript counts
-    in samples: with 4 alpha bits the line of width 0 is one sample thick, about a
-    quarter of the ink (measured). The page reports nothing for this. With
+    picture, as without it. A straight horizontal or vertical line of width 0, and one of any
+    width under `/SA true`, stands on whole pixels of the finished picture and is a whole number
+    of them thick, the nearest to its width and at least one (10.7.5): `1 w` under `/SA true` at
+    72 ppi is one pixel, two without anti-aliasing. A line that touches one of the last two
+    parallel ones is widened to meet it where whole pixels would leave a gap, so a hatched area
+    stays solid; touching strokes drawn in another order can show a gap of a pixel. The ends of
+    dashes, and of separate lines shorter than 8 pixels, are not moved along the line and can be
+    gray. Spread over the pixels it crosses, as before, stay: a path with a slanted or curved
+    piece, a path with a line on or within a pixel of an edge of its clip (such as table cells
+    clipped to themselves), a path of more than four straight lines one of which is shorter than
+    a pixel, Type 3 glyphs, stroked text and pattern cells. Ghostscript counts in samples: with
+    4 alpha bits the line of width 0 is one sample thick, about a quarter of the ink, and `1 w`
+    under `/SA true` lies on two pixels wherever it is (measured). The page reports nothing for
+    this. With
     `-dDownScaleFactor` the pixel is that of `-r`, as in Ghostscript;
   - dash patterns: dashes are drawn at any length, and the array is taken in order
     (8.4.3.6). Ghostscript draws a stroke solid when every element of its dash array is
@@ -1402,10 +1412,9 @@ what the engine did; what Ghostscript does is listed on this page.
 - RGB and gray devices (`png16m`, `jpeg`, `pnggray` and the others marked `*` in the
   help) without `-difPDFProof` follow the standard where Ghostscript departs from it:
   - anti-aliasing averages k × k samples of everything, images, shadings and clip edges
-    too; Ghostscript has its own formula and smooths only fills, strokes and text. Under
-    `/SA true` strokes are adjusted to the samples, as in Ghostscript, not to the pixels of
-    the finished picture (10.7.5), so a line on the edge between two pixels is spread over
-    both;
+    too; Ghostscript has its own formula and smooths only fills, strokes and text. Straight
+    horizontal and vertical strokes under `/SA true` are adjusted to the pixels of the finished
+    picture (10.7.5; the thin-lines rule above names what stays), in Ghostscript to the samples;
   - shadings are interpolated in full precision; Ghostscript rounds the vertex colours to
     8 bits first, a few levels inside a shading;
   - with a profile switch, the device space of the device family stays as it is

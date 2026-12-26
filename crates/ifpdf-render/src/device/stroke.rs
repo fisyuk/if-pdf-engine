@@ -42,6 +42,8 @@ pub(super) struct Strokes {
     gs: bool,
     /// [`Options::output_pixel`]; 1 in the gs mode.
     output_pixel: u8,
+    /// The finished picture ([`Layout::picture`]) and this raster.
+    picture: (PixelRect, PixelRect),
     /// The depth of Type 3 glyphs: a non-zero width in a glyph, thin for gs, is stroked by a thin
     /// path, as in gs (ISO 32000-1 §10.6.4, last paragraph).
     glyphs: u32,
@@ -98,6 +100,15 @@ impl Strokes {
             } else {
                 options.output_pixel
             },
+            picture: (
+                layout.picture,
+                PixelRect {
+                    x0: 0,
+                    y0: 0,
+                    x1: layout.geometry.width as i32,
+                    y1: layout.geometry.height as i32,
+                },
+            ),
             glyphs: 0,
             reflected: xy * yx > xx * yy,
             dash: None,
@@ -118,17 +129,56 @@ impl Strokes {
         ifpdf_raster::thin_side(width, self.adjust(state), self.gs, self.output_pixel)
     }
 
+    /// The pixels a stroke of the width `width` in `state` can be moved by where its lines are
+    /// placed on the finished picture's ([`Strokes::grid`]): one of those, otherwise 0. `tile`:
+    /// [`Device::in_tile`].
+    fn step(&self, state: &GState<'_>, width: f32, tile: bool) -> u8 {
+        match self.side(state, width) {
+            side if side > 1 && self.placing(tile) => side,
+            _ => 0,
+        }
+    }
+
+    /// Whether strokes stand on the page's grid: not in a Type 3 glyph nor in a pattern cell, whose
+    /// copies must look the same at steps that are not whole pixels.
+    fn placing(&self, tile: bool) -> bool {
+        self.output_pixel > 1 && self.glyphs == 0 && !tile
+    }
+
+    /// The pixels of the finished picture for a stroke under a clip of the outer box `clip`. A side
+    /// of it on the raster's own is no edge: it goes past the picture.
+    fn grid(&self, clip: PixelRect, tile: bool) -> Option<ifpdf_raster::Grid> {
+        let (picture, raster) = self.picture;
+        let low = |v: i32, edge: i32| if v <= edge { i32::MIN } else { v };
+        let high = |v: i32, edge: i32| if v >= edge { i32::MAX } else { v };
+        self.placing(tile).then_some(ifpdf_raster::Grid {
+            picture,
+            clip: PixelRect {
+                x0: low(clip.x0, raster.x0),
+                y0: low(clip.y0, raster.y0),
+                x1: high(clip.x1, raster.x1),
+                y1: high(clip.y1, raster.y1),
+            },
+        })
+    }
+
     /// A culled stroke erases the memory ([`Device::stroke_cull_memory`]).
     pub(super) fn forget_culled(&mut self) {
         self.gradient.forget();
     }
 
-    /// A paint with a stroke part in `state` was met (drawn or culled): one that adjusts with a
-    /// butt cap can leave the memory written.
-    pub(super) fn note_writer(&mut self, state: &GState<'_>) {
-        if self.adjust(state) && state.line.cap == 0 {
+    /// A paint with a stroke part in `state` was met (drawn or culled) that can
+    /// leave the memory written.
+    pub(super) fn note_writer(&mut self, state: &GState<'_>, tile: bool) {
+        if self.writes(state, tile) {
             self.written = true;
         }
+    }
+
+    /// Whether a stroke in `state` can leave the memory written: one that adjusts, with a butt cap
+    /// or, placed on the page's grid, with any. `tile`: [`Device::in_tile`].
+    fn writes(&self, state: &GState<'_>, tile: bool) -> bool {
+        self.adjust(state) && (state.line.cap == 0 || self.placing(tile))
     }
 
     /// No paint met so far can have written the §5.4 memory ([`Strokes::note_writer`]): it is
@@ -200,16 +250,32 @@ pub(super) struct Scalars {
     gs: bool,
     glyph: bool,
     output_pixel: u8,
+    /// Taken under the stroke's own clip: a later walk goes under a cut one.
+    grid: Option<ifpdf_raster::Grid>,
     flatness: f64,
     variant: ifpdf_raster::Variant,
     reflected: bool,
 }
 
 impl Scalars {
-    /// [`Strokes::side`] of this stroke.
-    fn side(&self) -> u8 {
-        ifpdf_raster::thin_side(self.width, self.adjust, self.gs, self.output_pixel)
+    /// The margin of this stroke for [`ifpdf_raster::stroke_reaches`].
+    fn margin(&self) -> f64 {
+        let side = ifpdf_raster::thin_side(self.width, self.adjust, self.gs, self.output_pixel);
+        margin(
+            side,
+            if side > 1 && self.grid.is_some() {
+                side
+            } else {
+                0
+            },
+        )
     }
+}
+
+/// How far past the widened path [`ifpdf_raster::stroke_reaches`] looks: half of a thin segment of
+/// `side` pixels, and the `step` of a placed stroke ([`Strokes::step`]).
+fn margin(side: u8, step: u8) -> f64 {
+    f64::from(side) / 2.0 + f64::from(step)
 }
 
 /// The line cap code of the state (0…3; the interpreter lets no others through, R10).
@@ -263,9 +329,14 @@ fn never_marks(space: &ColorSpace) -> bool {
 /// How far a stroke's pixels reach from its path, in device pixels: half the line `width` times
 /// the largest stretch of the pen matrix `m` and the join's or cap's factor (a miter join up to
 /// its `miter` limit, the triangular join `4 j` 2 as the raster's stroker reaches, otherwise √2: a
-/// square cap's corner), at least `side` pixels (the thinnest line, [`Strokes::side`]).
-///
-fn stroke_reach((width, miter): (f32, f32), (_, join): (Cap, Join), side: u8, m: [f32; 6]) -> f64 {
+/// square cap's corner), at least `side` pixels (the thinnest line, [`Strokes::side`]), and
+/// further by the `step` of a placed stroke ([`Strokes::step`]).
+fn stroke_reach(
+    (width, miter): (f32, f32),
+    (_, join): (Cap, Join),
+    (side, step): (u8, u8),
+    m: [f32; 6],
+) -> f64 {
     let [a, b, c, d] = [m[0], m[1], m[2], m[3]].map(f64::from);
     let sum = a * a + b * b + c * c + d * d;
     let root = ((a * a + b * b - c * c - d * d).powi(2) + 4.0 * (a * c + b * d).powi(2)).sqrt();
@@ -275,7 +346,7 @@ fn stroke_reach((width, miter): (f32, f32), (_, join): (Cap, Join), side: u8, m:
         Join::Triangle => 2.0,
         _ => std::f64::consts::SQRT_2,
     };
-    (f64::from(width) / 2.0 * stretch * factor).max(f64::from(side))
+    (f64::from(width) / 2.0 * stretch * factor).max(f64::from(side)) + f64::from(step)
 }
 
 /// The reach of a stroke of the line `line` under the pen matrix `m` ([`stroke_reach`]); `side`:
@@ -284,7 +355,7 @@ pub(super) fn line_reach(line: &ifpdf_content::Line, side: u8, m: [f32; 6]) -> f
     stroke_reach(
         (line.width.abs() as f32, line.miter as f32),
         (cap(line.cap), join(line.join)),
-        side,
+        (side, 0),
         m,
     )
 }
@@ -358,7 +429,7 @@ impl Device<'_> {
                     y1,
                     ..area.outer()
                 };
-                if !ifpdf_raster::stroke_reaches(raster, pen_of, pen.side(), block) {
+                if !ifpdf_raster::stroke_reaches(raster, pen_of, pen.margin(), block) {
                     return Ok(false);
                 }
             }
@@ -409,7 +480,7 @@ impl Device<'_> {
                 y1,
                 ..area.outer()
             });
-            if !ifpdf_raster::stroke_reaches(raster, pen_of, pen.side(), block) {
+            if !ifpdf_raster::stroke_reaches(raster, pen_of, pen.margin(), block) {
                 return Ok((None, ifpdf_raster::Work::default()));
             }
             let framed = frame.as_ref().map(|frame| super::text::meet(area, frame));
@@ -513,6 +584,7 @@ impl Device<'_> {
             gs: pen.gs,
             glyph: pen.glyph,
             output_pixel: pen.output_pixel,
+            grid: pen.grid,
             flatness: pen.flatness,
             variant: pen.variant,
             reflected: pen.reflected,
@@ -633,7 +705,10 @@ impl Device<'_> {
         let reach = stroke_reach(
             (width, line.miter as f32),
             (cap(line.cap), join(line.join)),
-            self.strokes.side(state, width),
+            (
+                self.strokes.side(state, width),
+                self.strokes.step(state, width, self.in_tile()),
+            ),
             raster.matrix(),
         );
         let (y0, y1) = ifpdf_raster::reach_rows(&raster, reach)?;
@@ -655,7 +730,7 @@ impl Device<'_> {
         let reach = stroke_reach(
             (pen.width, line.miter as f32),
             (cap(line.cap), join(line.join)),
-            side,
+            (side, 0),
             raster.matrix(),
         );
         let (y0, y1) = ifpdf_raster::reach_rows(raster, reach)?;
@@ -665,11 +740,11 @@ impl Device<'_> {
 
     /// The §5.4 transition of a culled path stroke in `state` where it needs no walk: `Some(false)`
     /// leaves the memory as it is, `Some(true)` erases it; `None`, the stroke is not culled. A stroke
-    /// that adjusts with a butt cap can write the memory (§5.4): its walk decides. Any other leaves
-    /// an empty memory empty (each segment erases it or leaves it), so before the first writer of the
-    /// page ([`Strokes::note_writer`]) it changes nothing. After one, it erases where it surely walks
-    /// a segment that erases: a colour that surely paints (a device space without `OP`; a stroke
-    /// whose colour call paints nothing leaves the memory), no dash, a pen no thinner than
+    /// that can write the memory ([`Strokes::writes`]): its walk decides. Any other leaves an empty
+    /// memory empty (each segment erases it or leaves it), so before the first writer of the page
+    /// ([`Strokes::note_writer`]) it changes nothing. After one, it erases where it surely walks a
+    /// segment that erases: a colour that surely paints (a device space without `OP`; a stroke whose
+    /// colour call paints nothing leaves the memory), no dash, a pen no thinner than
     /// [`Strokes::side`] across (no segment is thin), a line, rectangle side or closing segment of at
     /// least a pixel.
     pub(super) fn stroke_cull_memory(
@@ -677,7 +752,7 @@ impl Device<'_> {
         path: &ifpdf_content::Path,
         state: &GState<'_>,
     ) -> Option<bool> {
-        if self.strokes.adjust(state) && state.line.cap == 0 {
+        if self.strokes.writes(state, self.in_tile()) {
             return None;
         }
         if !self.strokes.written {
@@ -856,6 +931,12 @@ impl Device<'_> {
         let line = &state.line;
         let width = pen.map_or(line.width.abs() as f32, |pen| pen.width);
         let side = self.strokes.side(state, width);
+        // A glyph's outline stays where it is: each side of a stem would go to a pixel of its own,
+        // the fill not.
+        let step = match pen {
+            None => self.strokes.step(state, width, self.in_tile()),
+            Some(_) => 0,
+        };
         // A cut stroke's box widened by its reach, its rows and columns. One whose box misses the
         // held area's rows or columns builds no row (`rows`), so every piece of it is left out and
         // the answer is the one of any such window.
@@ -877,7 +958,7 @@ impl Device<'_> {
                 let reach = stroke_reach(
                     (line.width.abs() as f32, line.miter as f32),
                     (cap(line.cap), join(line.join)),
-                    side,
+                    (side, step),
                     raster.matrix(),
                 );
                 Some((
@@ -929,7 +1010,7 @@ impl Device<'_> {
         // alone).
         let reaches = bound.map(|bound| match &planned {
             Some(super::Outside::Stroke(o)) if o.bound == Some(bound) => !o.empty,
-            _ => ifpdf_raster::stroke_reaches(raster.get(), pen_of, side, bound),
+            _ => ifpdf_raster::stroke_reaches(raster.get(), pen_of, margin(side, step), bound),
         });
         let area = match lazy {
             Some(super::LazyClip::Bound(_)) if reaches == Some(false) => {
@@ -969,6 +1050,10 @@ impl Device<'_> {
             }
         } else {
             ifpdf_raster::Variant::Opaque
+        };
+        let grid = match step {
+            0 => None,
+            _ => self.strokes.grid(area.outer(), self.in_tile()),
         };
         let strokes = &mut self.strokes;
         if !strokes.dash.as_ref().is_some_and(|(arc, bits, _)| {
@@ -1052,6 +1137,7 @@ impl Device<'_> {
             gs: *gs,
             glyph: *glyphs > 0,
             output_pixel: *output_pixel,
+            grid,
             flatness: state.flatness,
             variant,
             reflected: *reflected,
@@ -1074,6 +1160,7 @@ impl Device<'_> {
                 gs: s.gs,
                 glyph: s.glyph,
                 output_pixel: s.output_pixel,
+                grid: s.grid,
                 flatness: s.flatness,
                 variant: s.variant,
                 reflected: s.reflected,
@@ -1405,11 +1492,13 @@ impl Device<'_> {
         state: &GState<'_>,
     ) -> ifpdf_blend::Rect {
         let shift = self.offset();
-        let side = self.strokes.side(state, state.line.width.abs() as f32);
+        let width = state.line.width.abs() as f32;
+        let side = self.strokes.side(state, width);
+        let step = self.strokes.step(state, width, self.in_tile());
         let frame = self.tile_cut(fill_stroke_frame(
             path,
             state,
-            side,
+            (side, step),
             shift,
             self.width,
             self.height,
@@ -1820,7 +1909,7 @@ enum Pass {
 
 /// A pixel of the stroke 'ceiling' with an integer boundary it clips. Where a thin segment is
 /// `side` pixels across, more than one ([`Strokes::side`]), at least half of them on each axis: the
-/// frame holds the line whole.
+/// frame holds the line whole; `step` pixels more for a placed stroke ([`Strokes::step`]).
 ///
 ///
 ///
@@ -1830,7 +1919,7 @@ enum Pass {
 fn fill_stroke_frame(
     path: &ifpdf_content::Path,
     state: &GState<'_>,
-    side: u8,
+    (side, step): (u8, u8),
     shift: (i32, i32),
     width: u32,
     height: u32,
@@ -1969,7 +2058,8 @@ fn fill_stroke_frame(
         return page;
     }
     let half = if side > 1 { f64::from(side) / 2.0 } else { 0.0 };
-    let (ex, ey) = (ex.max(half), ey.max(half));
+    let step = f64::from(step);
+    let (ex, ey) = (ex.max(half) + step, ey.max(half) + step);
     let clamp = |v: f64, by: i32, hi: u32| (v + f64::from(by)).clamp(0.0, f64::from(hi)) as u32;
     ifpdf_blend::Rect::new(
         clamp((x0 - ex).floor(), shift.0, width),

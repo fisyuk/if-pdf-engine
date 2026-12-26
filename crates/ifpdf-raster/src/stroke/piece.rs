@@ -79,6 +79,21 @@ impl Outline {
         }
     }
 
+    /// The rectangle `[x0, y0, x1, y1]`, wound as the pieces are (`r0`: [`Shape::r0`]).
+    pub(crate) fn block([x0, y0, x1, y1]: [i64; 4], r0: bool) -> Outline {
+        let (first, second) = if r0 {
+            ((x0, y1), (x1, y0))
+        } else {
+            ((x1, y0), (x0, y1))
+        };
+        let mut out = Outline::default();
+        out.move_to((x0, y0));
+        for q in [first, (x1, y1), second] {
+            out.line_to(q);
+        }
+        out
+    }
+
     /// Contour points.
     fn points(&self) -> impl Iterator<Item = P> + '_ {
         self.subs.iter().flat_map(|(start, items)| {
@@ -397,6 +412,17 @@ fn miter_ok(s: &Seg, next: &Seg, shape: &Shape<'_>, x: P, n: P) -> bool {
     } else {
         num < 0.0 && num >= dc
     }
+}
+
+/// Whether the join of `s` with `next` keeps its sharp corner ([`miter_ok`]).
+pub(crate) fn mitred(s: &Seg, next: &Seg, shape: &Shape<'_>) -> bool {
+    let left = s.p.0 as f64 * next.p.1 as f64 > next.p.0 as f64 * s.p.1 as f64;
+    let (x, n) = if left != shape.r0 {
+        (sub(s.e, s.p), sub(next.o, next.p))
+    } else {
+        (add(s.e, s.p), add(next.o, next.p))
+    };
+    miter_ok(s, next, shape, x, n)
 }
 
 /// The edge direction for the bevel point (§7.4): a short one (`|d.x| + |d.y| < 16`) — the segment

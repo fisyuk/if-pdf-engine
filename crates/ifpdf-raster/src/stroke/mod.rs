@@ -13,6 +13,7 @@
 mod adjust;
 mod dash;
 mod geom;
+mod grid;
 mod piece;
 /// The marks of [`stroke_marks`] and the test machinery of the gs-equivalent input:
 /// `record::recorded`, hidden, is not a working API.
@@ -21,6 +22,7 @@ mod source;
 mod thin;
 mod walk;
 
+pub use grid::Grid;
 pub use source::stroke_reaches;
 
 use crate::fill::{Held, RowCut, Rows};
@@ -119,6 +121,10 @@ pub struct Stroke<'a> {
     /// (ISO 32000-2 8.4.3.2) and, with [`Stroke::adjust`], one under a pixel of the picture (10.7.5)
     /// is that wide ([`thin_side`]).
     pub output_pixel: u8,
+    /// Where the pixels of the finished picture stand, for a stroke whose straight lines are placed
+    /// on them ([`Grid`]; 10.7.5); `None`: a line stays where its path is. Read only where
+    /// [`thin_side`] is over 1.
+    pub grid: Option<Grid>,
     /// The flatness of the graphics state, before the clamp.
     pub flatness: f64,
     /// The painting variant of pieces and of a thin line ([`crate::Variant`]).
@@ -152,6 +158,8 @@ pub fn thin_side(width: f32, adjust: bool, gs: bool, output_pixel: u8) -> u8 {
 #[derive(Clone, Debug, Default)]
 pub struct Gradient {
     memory: Option<adjust::Memory>,
+    /// The same for lines on the pixels of the finished picture ([`Stroke::grid`]).
+    bands: grid::Bands,
 }
 
 impl Gradient {
@@ -159,6 +167,7 @@ impl Gradient {
     /// (§5.4).
     pub fn forget(&mut self) {
         self.memory = None;
+        self.bands = grid::Bands::default();
     }
 
     /// A fill, image or text on a page without transparency: the memory stays, its trigger is
@@ -167,6 +176,7 @@ impl Gradient {
         if let Some(memory) = &mut self.memory {
             memory.before_event = true;
         }
+        self.bands.event();
     }
 }
 
@@ -609,6 +619,7 @@ mod tests {
             gs: false,
             glyph: false,
             output_pixel: 1,
+            grid: None,
             flatness: 1.0,
             variant: crate::Variant::Opaque,
             reflected: true,
@@ -669,6 +680,7 @@ mod tests {
             gs: false,
             glyph: false,
             output_pixel: 4,
+            grid: None,
             flatness: 1.0,
             variant: crate::Variant::Opaque,
             reflected: true,
@@ -791,6 +803,7 @@ mod tests {
                 gs: false,
                 glyph: false,
                 output_pixel: 1,
+                grid: None,
                 flatness: 1.0,
                 variant,
                 reflected: true,
@@ -847,6 +860,7 @@ mod tests {
                 gs: false,
                 glyph: false,
                 output_pixel: 1,
+                grid: None,
                 flatness: 1.0,
                 variant,
                 reflected: true,
@@ -890,7 +904,17 @@ mod tests {
         let frame = Frame::new(100, 100).unwrap();
         let array = [6.0f32, 3.0];
         let path = device(&[(5.0, 10.0), (90.0, 20.0), (15.0, 50.0), (85.0, 90.0)]);
-        for variant in [crate::Variant::Opaque, crate::Variant::Transparent] {
+        // A line placed on the finished picture's pixels.
+        let line = device(&[(5.0, 10.0), (90.0, 10.0)]);
+        let grid = Grid {
+            picture: PAGE,
+            clip: PAGE,
+        };
+        for (variant, path, grid) in [
+            (crate::Variant::Opaque, &path, None),
+            (crate::Variant::Transparent, &path, None),
+            (crate::Variant::Opaque, &line, Some(grid)),
+        ] {
             let need = crate::testing::need_holds(|work, memory| {
                 let fill_limits = Limits {
                     work,
@@ -902,15 +926,16 @@ mod tests {
                     cap: Cap::Butt,
                     join: Join::Miter,
                     miter: 10.0,
-                    dash: Some(Dash {
+                    dash: grid.is_none().then_some(Dash {
                         array: &array,
                         phase: 0.0,
                     }),
-                    adjust: false,
+                    adjust: grid.is_some(),
                     gs_adjust: false,
                     gs: false,
                     glyph: false,
-                    output_pixel: 1,
+                    output_pixel: if grid.is_some() { 2 } else { 1 },
+                    grid,
                     flatness: 1.0,
                     variant,
                     reflected: true,
@@ -920,7 +945,7 @@ mod tests {
                     limits: &limits,
                 };
                 let mut spent = StrokeWork::default();
-                let runs = stroke_area(&path, &s, &mut Gradient::default(), &mut spent)?;
+                let runs = stroke_area(path, &s, &mut Gradient::default(), &mut spent)?;
                 Ok(((format!("{runs:?}"), spent.fill, spent.memory), spent.need))
             });
             assert!(need.work > 0, "{variant:?}");
@@ -962,6 +987,7 @@ mod tests {
                 gs: false,
                 glyph: false,
                 output_pixel: 1,
+                grid: None,
                 flatness: 1.0,
                 variant: crate::Variant::Transparent,
                 reflected: true,
@@ -1204,6 +1230,7 @@ mod tests {
             gs: false,
             glyph: false,
             output_pixel: 1,
+            grid: None,
             flatness: 1.0,
             variant: crate::Variant::Opaque,
             reflected: true,
@@ -1265,6 +1292,7 @@ mod tests {
                 gs: false,
                 glyph: false,
                 output_pixel: 1,
+                grid: None,
                 flatness: 1.0,
                 variant: crate::Variant::Opaque,
                 reflected: true,
@@ -1356,6 +1384,7 @@ mod tests {
                 gs: false,
                 glyph: false,
                 output_pixel: 1,
+                grid: None,
                 flatness: 1.0,
                 variant: crate::Variant::Opaque,
                 reflected: true,
@@ -1417,6 +1446,7 @@ mod tests {
                 gs,
                 glyph: false,
                 output_pixel: 1,
+                grid: None,
                 flatness: 1.0,
                 variant: crate::Variant::Opaque,
                 reflected: true,
@@ -1465,6 +1495,7 @@ mod tests {
                 gs: false,
                 glyph: false,
                 output_pixel: 1,
+                grid: None,
                 flatness: 1.0,
                 variant: crate::Variant::Opaque,
                 reflected: true,
@@ -1517,6 +1548,7 @@ mod tests {
                 gs: false,
                 glyph: false,
                 output_pixel: 1,
+                grid: None,
                 flatness: 1.0,
                 variant: crate::Variant::Opaque,
                 reflected: true,
@@ -1562,6 +1594,7 @@ mod tests {
             gs: false,
             glyph: false,
             output_pixel: 1,
+            grid: None,
             flatness: 1.0,
             variant: crate::Variant::Opaque,
             reflected: true,

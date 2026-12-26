@@ -207,6 +207,10 @@ pub(crate) struct Layout {
     pub(crate) clip: PixelRect,
     /// The CropBox clip (§1.6): the rectangle `re` and the matrix after the rotation.
     pub(crate) crop: Option<Crop>,
+    /// The finished picture of a raster that is averaged by [`Options::output_pixel`], in pixels of
+    /// this raster: its sides are those of the page at the resolution divided by it, its first row
+    /// is where `ifpdf_preview::shift` puts it, before row 0 or after.
+    pub(crate) picture: PixelRect,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -355,10 +359,11 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         }
     };
     // The canvas (`Fixed`, `Fit`) — its own size, otherwise — from the page box.
-    let (width, height) = match options.media.pixels([rx, ry]) {
+    let sides = |[rx, ry]: [f64; 2]| match options.media.pixels([rx, ry]) {
         Some([cw, ch]) => (cw, ch),
         None => (side(w, rx), side(h, ry)),
     };
+    let (width, height) = sides([rx, ry]);
     let max = f64::from(MAX_SIDE);
     if !(width <= max && height <= max) {
         let need = if width.is_finite() && height.is_finite() {
@@ -373,6 +378,15 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         });
     }
     let (width, height) = (width.max(0.0) as u32, height.max(0.0) as u32);
+    let k = f64::from(options.output_pixel);
+    let (across, down) = sides([rx / k, ry / k]);
+    let first = f64::from(height) - k * down;
+    let picture = PixelRect {
+        x0: 0,
+        y0: first as i32,
+        x1: (k * across) as i32,
+        y1: height as i32,
+    };
     // §1.3 item 1.
     let initial = [
         (rx / 72.0) as f32,
@@ -507,6 +521,7 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
             },
             clip,
             crop,
+            picture,
         },
         warnings,
     })

@@ -649,6 +649,7 @@ impl Run<'_> {
             gs: false,
             glyph: false,
             output_pixel: 1,
+            grid: None,
             flatness: 4.0,
             variant: ifpdf_raster::Variant::Opaque,
             reflected: false,

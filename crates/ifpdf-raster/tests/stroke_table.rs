@@ -266,6 +266,7 @@ impl Painter {
             gs: self.gs,
             glyph: false,
             output_pixel: 1,
+            grid: None,
             flatness: state.flatness,
             variant: ifpdf_raster::Variant::Opaque,
             reflected: true,

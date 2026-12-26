@@ -6,7 +6,8 @@ use super::dash::{Dasher, Pattern};
 use std::cell::{Cell, RefCell};
 
 use super::geom::{Matrix, P, miter_bound, trunc};
-use super::walk::{Ctx, Marks, Search, Stream, Walker};
+use super::grid::{Bands, Line, Lines, Placer, Points};
+use super::walk::{Ctx, Marks, Search, Step, Steps, Stream, Walker};
 use super::{Gradient, Join, Kind, STROKE_WIDTH, Stroke, StrokeKinds, StrokeWork};
 use crate::fill::Variant;
 use crate::fixed::{FIXED_LIMIT, to_fixed};
@@ -27,6 +28,8 @@ pub(crate) struct View<'p> {
     pub(crate) start: P,
     pub(crate) closed: bool,
     items: &'p [Item],
+    /// The places of its lines, where it is placed.
+    lines: Option<Lines<'p>>,
 }
 
 fn fix(p: DPoint) -> P {
@@ -123,16 +126,19 @@ impl Flat {
 
     /// The subpath segments in order: the end, 'not first', the closing one (§9.2: for a curve
     /// 'first' is only the first segment of the whole curve).
-    pub(crate) fn walk(
-        &self,
-        view: &View<'_>,
-        out: &mut dyn FnMut(P, bool, bool) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    pub(crate) fn walk(&self, view: &View<'_>, out: &mut Steps<'_>) -> Result<(), Error> {
+        let mut lines = view.lines.clone();
+        let mut line = || lines.as_mut().and_then(Lines::next);
         let mut at = view.start;
         for item in view.items() {
             match item {
                 FItem::Line(q) => {
-                    out(q, false, false)?;
+                    out(Step {
+                        e: q,
+                        nf: false,
+                        close: false,
+                        line: line(),
+                    })?;
                     at = q;
                 }
                 FItem::Curve(a, b, c) => {
@@ -142,22 +148,28 @@ impl Flat {
             }
         }
         if view.closed {
-            out(view.start, false, true)?;
+            out(Step {
+                e: view.start,
+                nf: false,
+                close: true,
+                line: line(),
+            })?;
         }
         Ok(())
     }
 
     /// The segments of a flattened curve: 'first' is only the first (§9.2).
-    fn curve(
-        &self,
-        p: &[P; 4],
-        out: &mut dyn FnMut(P, bool, bool) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    fn curve(&self, p: &[P; 4], out: &mut Steps<'_>) -> Result<(), Error> {
         let mut first = true;
         let mut failed = Ok(());
         flatten::exact(p, self.samples(p) as i32, &mut |q| {
             if failed.is_ok() {
-                failed = out(q, !first, false);
+                failed = out(Step {
+                    e: q,
+                    nf: !first,
+                    close: false,
+                    line: None,
+                });
             }
             first = false;
         });
@@ -224,7 +236,7 @@ pub(crate) fn run(
     // them it paints every touched pixel (§10.6.4), even when thinner than a pixel.
     //
     let thin_as_gs = s.adjust || s.glyph || s.gs;
-    let ctx = Ctx {
+    let mut ctx = Ctx {
         s,
         matrix,
         hw,
@@ -240,6 +252,8 @@ pub(crate) fn run(
         whole: Cell::new(crate::fill::Whole::default()),
         cut: Cell::new(crate::fill::RowCut::default()),
         search,
+        placer: None,
+        bands: Cell::new(Bands::default()),
     };
     let flat = Flat::new(&matrix, hw, tolerance);
     let beyond = path.subpaths.iter().any(|sub| {
@@ -256,7 +270,9 @@ pub(crate) fn run(
     // recording and no erasing of the recognizer memory (§5.4). The marks entry has no clip:
     // every stroke is generated.
     let pen = (s.cap, s.join, s.miter);
-    if marks.is_none() && !reaches_clip(path, pen, &m, (hw, side), s.clip.outer()) {
+    let grid = s.grid.as_ref().filter(|_| side > 1);
+    let margin = f64::from(side) / 2.0 + grid.map_or(0.0, |_| f64::from(side));
+    if marks.is_none() && !reaches_clip(path, pen, &m, (hw, margin), s.clip.outer()) {
         return Ok(());
     }
     // The dash array is walked entirely on every stroke (the initial state §10.1, the largest
@@ -276,6 +292,12 @@ pub(crate) fn run(
     let pattern = s.dash.as_ref().and_then(Pattern::new);
     let small = pattern.as_ref().is_some_and(|p| p.small(&matrix, hw));
     let pattern = if small && s.gs { None } else { pattern };
+    ctx.placer =
+        grid.map(|grid| Placer::new(grid, &matrix, (hw, side), ctx.thin, pattern.is_some()));
+    // A stroke that is not placed ends the touching lines, as its segments erase the memory of §5.4.
+    if grid.is_some() {
+        ctx.bands.set(gradient.bands);
+    }
     if small && !s.gs {
         ctx.differs.set(ctx.differs.get().with(Kind::Dash));
     }
@@ -299,6 +321,8 @@ pub(crate) fn run(
         marks,
         out,
     );
+    gradient.bands = ctx.bands.get();
+    spent.gradient_after += std::mem::take(&mut gradient.bands.after);
     cut.add(ctx.cut.get());
     let kinds = ctx.differs.get();
     if !kinds.is_empty() {
@@ -398,11 +422,22 @@ fn strokes(
         None => &mut walker,
     };
     for sub in &path.subpaths {
+        let lines = |fix: fn(DPoint) -> P| {
+            let mut lines = ctx.placer.as_ref()?.lines(Points {
+                start: fix(sub.start),
+                closed: sub.closed,
+                items: &sub.items,
+                fix,
+            })?;
+            ctx.bands.set(lines.follow(ctx.bands.get()));
+            Some(lines)
+        };
         if !beyond {
             let view = View {
                 start: fix(sub.start),
                 closed: sub.closed,
                 items: &sub.items,
+                lines: lines(fix),
             };
             subpath(&view, flat, s.limits.segments, stream)?;
             continue;
@@ -414,7 +449,12 @@ fn strokes(
         let left = stream.left(s.limits.segments);
         stream.charge(cut.count(sub, flat, left), s.limits.segments)?;
         let scan = cut.scan(sub)?;
-        cut.emit(sub, &scan, flat, stream)?;
+        // The dash of a cut path begins at the cut: such a stroke is not placed.
+        let lines = match pattern {
+            Some(_) => None,
+            None => lines(|p| wide_fixed(sanitize(p))),
+        };
+        cut.emit(sub, &scan, flat, lines.as_ref(), stream)?;
     }
     walker.finish();
     Ok(())
@@ -449,7 +489,7 @@ fn subpath(view: &View<'_>, flat: &Flat, limit: u64, stream: &mut dyn Stream) ->
     let left = stream.left(limit);
     stream.charge(flat.count(view, left), limit)?;
     stream.open(view.start, view.closed);
-    flat.walk(view, &mut |e, nf, close| stream.push(e, nf, close))?;
+    flat.walk(view, &mut |step| stream.push(step))?;
     stream.close(&mut |out| flat.walk(view, out))
 }
 
@@ -484,13 +524,14 @@ fn sanitize(p: DPoint) -> DPoint {
 }
 
 /// Whether the stroke reaches the clip box (measurement Z7). The box of the path points (with the
-/// control points of curves) in device pixels, extended by `hw · k` and by another 0.5 px (half of
-/// `side`, the pixels across a thin segment, [`super::thin_side`]), strictly intersects the outer
-/// clip box. `k` is the larger of the end (√2 for a square one, otherwise 1) and the join (`M` for
-/// a miter, 2 for a triangular one, otherwise 1); the join does not extend a path of one segment
-/// and a path where all subpaths are closed and all segments are axial. The extension along an axis
-/// is the image of a circle of radius `hw · k`: `√(xx² + yx²)` along x, `√(xy² + yy²)` along y; for
-/// a rotation and a non-uniform matrix not measured.
+/// control points of curves) in device pixels, extended by `hw · k` and by another 0.5 px
+/// (`margin`: half of the pixels across a thin segment, [`super::thin_side`], and all of them again
+/// for a stroke placed on the finished picture's pixels, [`Stroke::grid`]), strictly intersects the
+/// outer clip box. `k` is the larger of the end (√2 for a square one, otherwise 1) and the join
+/// (`M` for a miter, 2 for a triangular one, otherwise 1); the join does not extend a path of one
+/// segment and a path where all subpaths are closed and all segments are axial. The extension along
+/// an axis is the image of a circle of radius `hw · k`: `√(xx² + yx²)` along x, `√(xy² + yy²)`
+/// along y; for a rotation and a non-uniform matrix not measured.
 ///
 ///
 /// The measurement (72 ppi, `4 w`): a round point with the edge at −0.45 px erases the memory, at
@@ -502,7 +543,7 @@ fn reaches_clip(
     path: &Path,
     (cap, join, miter): (super::Cap, Join, f32),
     m: &[f32; 6],
-    (hw, side): (f32, u8),
+    (hw, margin): (f32, f64),
     clip: crate::PixelRect,
 ) -> bool {
     if clip.is_empty() {
@@ -555,7 +596,6 @@ fn reaches_clip(
     };
     let k = f64::from(hw) * cap.max(join);
     let axis = |a: f32, b: f32| (f64::from(a) * f64::from(a) + f64::from(b) * f64::from(b)).sqrt();
-    let margin = f64::from(side) / 2.0;
     let ex = k * axis(m[0], m[2]) + margin;
     let ey = k * axis(m[1], m[3]) + margin;
     // `0 w` with `M` beyond f32 — 0·∞ = NaN (principle 7: an error, not a quiet loss): the box is
@@ -571,13 +611,14 @@ fn reaches_clip(
 
 /// Whether a stroke of `path` with the width, cap, join and miter limit `pen` reaches a clip whose
 /// outer box lies in `clip` by the test of [`run`] (`reaches_clip`). Where it does not, the stroke
-/// under that clip is not drawn at all (§5.4, measurement Z7), whatever the area. `side`: the
-/// pixels across a thin segment of the stroke ([`super::thin_side`]). A matrix with ∞ or NaN
-/// answers true (the stroke ends before the test).
+/// under that clip is not drawn at all (§5.4, measurement Z7), whatever the area. `margin`: half
+/// the pixels across a thin segment of the stroke ([`super::thin_side`]), and all of them again
+/// where [`Stroke::grid`] is set. A matrix with ∞ or NaN answers true (the stroke ends before the
+/// test).
 pub fn stroke_reaches(
     path: &Path,
     pen: (f32, super::Cap, Join, f32),
-    side: u8,
+    margin: f64,
     clip: crate::PixelRect,
 ) -> bool {
     let (width, cap, join, miter) = pen;
@@ -585,7 +626,7 @@ pub fn stroke_reaches(
     if m.iter().any(|v| !v.is_finite()) {
         return true;
     }
-    reaches_clip(path, (cap, join, miter), &m, (half(width), side), clip)
+    reaches_clip(path, (cap, join, miter), &m, (half(width), margin), clip)
 }
 
 /// A point in `fixed` without a clamp: ⌊256·v + 0.5⌋.
@@ -644,15 +685,22 @@ impl Cut {
     fn elements(
         &self,
         sub: &crate::path::Subpath,
+        lines: Option<&Lines<'_>>,
         out: &mut dyn FnMut(DPoint, Elem) -> Result<bool, Error>,
     ) -> Result<(), Error> {
+        let mut lines = lines.cloned();
+        let mut line = || lines.as_mut().and_then(Lines::next);
         let start = sanitize(sub.start);
         let mut at = start;
         for item in &sub.items {
             match *item {
                 Item::Line(q) => {
                     let q = sanitize(q);
-                    if !out(at, Elem::line(q))? {
+                    let el = Elem {
+                        line: line(),
+                        ..Elem::line(q)
+                    };
+                    if !out(at, el)? {
                         return Ok(());
                     }
                     at = q;
@@ -664,6 +712,7 @@ impl Cut {
                             q: c,
                             controls: Some((a, b)),
                             close: false,
+                            line: None,
                         };
                         if !out(at, curve)? {
                             return Ok(());
@@ -694,6 +743,7 @@ impl Cut {
                 q: start,
                 controls: None,
                 close: true,
+                line: line(),
             };
             out(at, close)?;
         }
@@ -771,7 +821,7 @@ impl Cut {
             open: false,
         };
         let mut index = 0usize;
-        self.elements(sub, &mut |at, el| {
+        self.elements(sub, None, &mut |at, el| {
             let act = self.act(at, &el, open);
             if act.begin.is_some() || !act.open {
                 scan.cut = true;
@@ -794,25 +844,19 @@ impl Cut {
         sub: &crate::path::Subpath,
         scan: &Scan,
         flat: &Flat,
+        lines: Option<&Lines<'_>>,
         stream: &mut dyn Stream,
     ) -> Result<(), Error> {
         let start = sanitize(sub.start);
         let begins = self.contains(start);
         if !scan.cut {
             stream.open(wide_fixed(start), sub.closed);
-            self.elements(sub, &mut |at, el| {
-                feed(
-                    &mut |e, nf, close| stream.push(e, nf, close),
-                    flat,
-                    at,
-                    &el,
-                    el.q,
-                    el.close,
-                )?;
+            self.elements(sub, lines, &mut |at, el| {
+                feed(&mut |step| stream.push(step), flat, at, &el, el.q, el.close)?;
                 Ok(true)
             })?;
             return stream.close(&mut |out| {
-                self.elements(sub, &mut |at, el| {
+                self.elements(sub, lines, &mut |at, el| {
                     feed(out, flat, at, &el, el.q, el.close)?;
                     Ok(true)
                 })
@@ -826,7 +870,7 @@ impl Cut {
         if active {
             stream.open(wide_fixed(start), false);
         }
-        self.elements(sub, &mut |at, el| {
+        self.elements(sub, lines, &mut |at, el| {
             let act = self.act(at, &el, open);
             if let Some(point) = act.begin {
                 deferred = false;
@@ -837,14 +881,7 @@ impl Cut {
                 && !deferred
             {
                 let from = act.begin.unwrap_or(at);
-                feed(
-                    &mut |e, nf, c| stream.push(e, nf, c),
-                    flat,
-                    from,
-                    &el,
-                    end,
-                    false,
-                )?;
+                feed(&mut |step| stream.push(step), flat, from, &el, end, false)?;
             }
             if !act.open {
                 if active && !deferred {
@@ -864,17 +901,10 @@ impl Cut {
             let last = scan.head.unwrap_or(0);
             let mut index = 0usize;
             let mut open = true;
-            self.elements(sub, &mut |at, el| {
+            self.elements(sub, lines, &mut |at, el| {
                 let act = self.act(at, &el, open);
                 if let Some(end) = act.end {
-                    feed(
-                        &mut |e, nf, c| stream.push(e, nf, c),
-                        flat,
-                        at,
-                        &el,
-                        end,
-                        false,
-                    )?;
+                    feed(&mut |step| stream.push(step), flat, at, &el, end, false)?;
                 }
                 open = act.open;
                 index += 1;
@@ -893,6 +923,7 @@ struct Elem {
     q: DPoint,
     controls: Option<(DPoint, DPoint)>,
     close: bool,
+    line: Option<Line>,
 }
 
 impl Elem {
@@ -901,6 +932,7 @@ impl Elem {
             q,
             controls: None,
             close: false,
+            line: None,
         }
     }
 }
@@ -925,7 +957,7 @@ struct Scan {
 /// A part of an element to the sink: a segment to `end` or a whole curve (its `end` is the end);
 /// `close` — the closing segment of a subpath not cut by the box.
 fn feed(
-    out: &mut dyn FnMut(P, bool, bool) -> Result<(), Error>,
+    out: &mut Steps<'_>,
     flat: &Flat,
     from: DPoint,
     el: &Elem,
@@ -942,7 +974,12 @@ fn feed(
             ];
             flat.curve(&p, out)
         }
-        None => out(wide_fixed(end), false, close),
+        None => out(Step {
+            e: wide_fixed(end),
+            nf: false,
+            close,
+            line: el.line,
+        }),
     }
 }
 

@@ -8835,10 +8835,74 @@ fn filtered_window_at_4608_ppi() {
     }
 }
 
+/// A shape that is repeated keeps its lines at their own samples, so its copies look the same at
+/// steps that are not whole pixels of the finished picture: a pattern cell, a Type 3 glyph that is
+/// not cached (`d0`), a glyph's stroked outline. The steps are 34 samples, 8.5 pixels.
+#[test]
+fn repeated_shapes_are_not_placed() {
+    let program = bombfonts::tiny_truetype();
+    let mut pdf = Pdf::new(
+        "0 0 136 120",
+        "/Pattern cs /P scn 0 0 136 30 re f \
+         0 0 0 1 K 0 w \
+         BT /T3 20 Tf 1 0 0 1 10 40 Tm (a) Tj 1 0 0 1 44 40 Tm (a) Tj ET \
+         BT /F1 20 Tf 1 Tr 1 0 0 1 10 81 Tm (A) Tj 1 0 0 1 44 81 Tm (A) Tj ET",
+    );
+    pdf.resources = "/Pattern << /P 8 0 R >> \
+         /Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /PdfeTestSquare \
+            /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >> \
+         /T3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+            /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R >> \
+            /Encoding << /Type /Encoding /Differences [97 /a] >> \
+            /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << >> >> >>"
+        .into();
+    pdf.objects = vec![
+        stream(&format!("/Length1 {}", program.len()), &program),
+        b"<< /Type /FontDescriptor /FontName /PdfeTestSquare /Flags 32 /FontBBox [0 0 1000 1000] \
+           /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 /FontFile2 5 0 R >>"
+            .to_vec(),
+        stream("", b"1000 0 d0 0 0 0 1 K 0 w 550 100 m 550 900 l S"),
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 34 30] \
+             /XStep 34 /YStep 30 /Resources << >>",
+            b"0 0 0 1 K 0 w 11 0 m 11 30 l S",
+        ),
+    ];
+    let mut options = Options::new(72);
+    options.output_pixel = 4;
+    let got = plates(&open(&pdf.bytes()), &options, false);
+    let black = got
+        .planes
+        .iter()
+        .find(|plane| plane.name.as_bytes() == b"Black")
+        .map(|plane| match &plane.samples {
+            Samples::U8(v) => v.as_slice(),
+            Samples::U16(_) => panic!("8 bits asked"),
+        })
+        .expect("the black plate");
+    // The four samples about x = 11 of each copy.
+    let columns: Vec<usize> = (0..136).filter(|x| black[105 * 136 + x] != 0).collect();
+    let copies = [
+        9, 10, 11, 12, 43, 44, 45, 46, 77, 78, 79, 80, 111, 112, 113, 114,
+    ];
+    assert_eq!(columns, copies, "a pattern cell");
+    for (name, rows) in [("a Type 3 glyph", 55..85), ("stroked text", 10..45)] {
+        let copy = |x: usize| -> Vec<&[u8]> {
+            rows.clone()
+                .map(|y| &black[y * 136 + x..y * 136 + x + 34])
+                .collect()
+        };
+        assert!(copy(4).concat().iter().any(|&v| v != 0), "{name}: painted");
+        assert_eq!(copy(4), copy(38), "{name}");
+    }
+}
+
 /// The bounds of a stroke hold a line of width 0, or of less than an output pixel under `/SA true`,
 /// 16 pixels across ([`Options::output_pixel`], ISO 32000-2 8.4.3.2 and 10.7.5). On the whole page
 /// each object's line has its 16 pixels across: a frame that cuts it cuts it in a window alike. And
-/// each window of 60 × 60 pixels, their borders 5 pixels from a line, is the page's crop.
+/// each window of 60 × 60 pixels, their borders 5 pixels from a line, is the page's crop. Straight
+/// lines stand on whole blocks of 16 × 16, columns from 0 and rows from -4 (300 rows, 19 blocks),
+/// so a line reaches up to 16 pixels past its path's own reach.
 #[test]
 fn output_pixel_lines() {
     let program = bombfonts::tiny_truetype();
@@ -8854,9 +8918,15 @@ fn output_pixel_lines() {
          BT /F1 50 Tf 1 Tr 1 0 0 -1 160 180 Tm (A) Tj ET \
          q /Half gs /Pattern cs /P scn BT /F1 50 Tf 2 Tr 1 0 0 -1 230 180 Tm (A) Tj ET Q \
          0 0 0 1 k BT /T3 60 Tf 0 Tr 1 0 0 -1 100 230 Tm (a) Tj ET \
-         [20 10] 0 d 170 245 m 280 245 l S";
+         [20 10] 0 d 170 245 m 280 245 l S [] 0 d \
+         q 60 10 88 80 re W n 158 50 m 290 50 l S Q \
+         /Sa gs 24 w 2 j 40 160 m 40 225 l S \
+         q 2 J 38.4 w 5 31.2 m 14 31.2 l S 5 69.6 m 75 69.6 l S Q \
+         q [20 10] 0 d 16 w 180 196 100 30 re S Q \
+         q 120 255 100 45 re W n 150 270 70 100 re S Q";
     let mut pdf = Pdf::new("0 0 300 300", content);
-    pdf.resources = "/ExtGState << /Half << /CA 0.5 >> /HalfSa << /CA 0.5 /SA true >> \
+    pdf.resources =
+        "/ExtGState << /Sa << /SA true >> /Half << /CA 0.5 >> /HalfSa << /CA 0.5 /SA true >> \
             /Masked << /SMask << /S /Alpha /G 8 0 R >> >> >> \
          /Pattern << /P 9 0 R >> \
          /Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /PdfeTestSquare \
@@ -8865,7 +8935,7 @@ fn output_pixel_lines() {
             /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R >> \
             /Encoding << /Type /Encoding /Differences [97 /a] >> \
             /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << >> >> >>"
-        .into();
+            .into();
     pdf.objects = vec![
         stream(&format!("/Length1 {}", program.len()), &program),
         b"<< /Type /FontDescriptor /FontName /PdfeTestSquare /Flags 32 /FontBBox [0 0 1000 1000] \
@@ -8903,8 +8973,8 @@ fn output_pixel_lines() {
     for (name, got, want) in [
         ("a vertical line", painted(50..80, 30..31), 16),
         ("a horizontal line", painted(30..31, 105..145), 16),
-        ("on the page edge", painted(0..20, 190..191), 8),
-        ("4 pixels outside the page", painted(110..111, 280..300), 4),
+        ("on the page edge", painted(0..20, 190..191), 16),
+        ("4 pixels outside the page", painted(110..111, 280..300), 0),
         ("4 pixels outside the clip", painted(100..160, 25..26), 4),
         ("B under /CA", painted(115..116, 55..85), 16),
         ("a thin side of B under /SA", painted(200..201, 55..85), 16),
@@ -8912,7 +8982,11 @@ fn output_pixel_lines() {
         ("stroked text", painted(150..182, 160..161), 16),
         ("text with a tiling fill", painted(220..250, 160..161), 16),
         ("a Type 3 glyph", painted(105..155, 200..201), 16),
-        ("a dash", painted(180..181, 225..265), 16),
+        ("a dash", painted(180..181, 236..256), 16),
+        ("an end past the clip", painted(144..160, 36..60), 4 * 16),
+        ("24 w under /SA", painted(20..80, 200..201), 32),
+        // The second line meets the first, which windows from column 60 on do not hold.
+        ("touching lines", painted(62..63, 40..100), 48),
     ] {
         assert_eq!(got, want, "{name}");
     }

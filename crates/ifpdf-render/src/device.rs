@@ -4979,7 +4979,8 @@ impl Sink for Device<'_> {
                 _ => false,
             }
         {
-            self.strokes.note_writer(paint.state);
+            let tile = self.in_tile();
+            self.strokes.note_writer(paint.state, tile);
         }
         if let Some(flow) = self.cull(paint) {
             return flow;

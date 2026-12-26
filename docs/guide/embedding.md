@@ -428,8 +428,15 @@ neighbour (`Preview::k`, `DevicePage::k`). A viewer that needs one k for all its
 passes the k of its first tile as `max_k` of the others. A caller that renders at k
 times the resolution and averages by itself sets `Options::output_pixel` to k (at most 16):
 a line of width 0, or one thinner than a pixel under `/SA true`, is then one pixel of the
-averaged picture thick, not one of the raster. The previews set it from their own k, so a
-caller of a preview leaves it at 1; `-dDownScaleFactor` does not set it.
+averaged picture thick, not one of the raster. Straight horizontal and vertical lines of
+width 0, and of any width under `/SA true`, then stand on whole pixels of the averaged
+picture (what stays as before: [compatibility](compatibility.md), thin lines). For that
+the caller's blocks start at column 0 and at row H_k − k·H of the whole page's raster
+(H_k is its height, H the height of the page at 1/k of the resolution; the number can be
+negative: those rows are paper), and a window or a band starts a whole multiple of k from
+there. With blocks that start elsewhere such a line is spread over two pixels; nothing
+else changes. The previews set the option from their own k, so a caller of a
+preview leaves it at 1; `-dDownScaleFactor` does not set it.
 
 A viewer that hides inks calls `preview_plates_max_k` per region, then `compose` of the
 plates it shows at k = 1, then `SrgbLink::convert` with one link built once; on an ink
