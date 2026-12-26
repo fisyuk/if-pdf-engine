@@ -1220,3 +1220,52 @@ fn shared_indexed_takes_each_stream_default() {
         assert!(own.plates.iter().any(|p| p == plate), "no plate");
     }
 }
+
+#[test]
+fn soft_mask_image_is_gray_under_a_default() {
+    // The soft mask of an image is DeviceGray (ISO 32000-2 Table 143) also where the image's own
+    // Device space is replaced by a `/Default*` space (§8.6.5.6): its samples are one component a
+    // pixel, not the image's three or four. Four rows, a mask of a value a row.
+    let mask: Vec<u8> = [255u8, 192, 128, 64].iter().flat_map(|v| [*v; 4]).collect();
+    for (key, device, space, pixel) in [
+        ("DefaultRGB", "/DeviceRGB", "61 0 R", &b"\xff\x80\x40"[..]),
+        (
+            "DefaultCMYK",
+            "/DeviceCMYK",
+            "[/DeviceN [/PA /PB /PC /PD] /DeviceCMYK 65 0 R]",
+            &b"\xff\x80\x40\x20"[..],
+        ),
+    ] {
+        let shape = |cs: &str, extra: &str, data: &[u8]| {
+            let mut body = format!(
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8 \
+                 /ColorSpace {cs} {extra} /Length {} >>\nstream\n",
+                data.len()
+            )
+            .into_bytes();
+            body.extend_from_slice(data);
+            body.extend_from_slice(b"\nendstream");
+            body
+        };
+        let draw = |res: &str, cs: &str| {
+            let bytes = page_bytes(
+                &format!("{res} /XObject << /Im 10 0 R >>"),
+                "q 40 0 0 40 10 10 cm /Im Do Q",
+                &[
+                    (10, shape(cs, "/SMask 11 0 R", &pixel.repeat(16))),
+                    (11, shape("/DeviceGray", "", &mask)),
+                ],
+            );
+            drawn(key, &bytes)
+        };
+        let (own, notes) = draw(&format!("/ColorSpace << /{key} {space} >>"), device);
+        let (twin, _) = draw("", space);
+        same_plates(key, &own, &twin);
+        let plate = own.plates.iter().find(|p| p.name == b"PA");
+        assert!(plate.is_some_and(|p| !p.ink.is_blank()), "{key}: plate PA");
+        assert!(
+            !notes.iter().any(|(code, _)| *code == "pdf.gs_repair"),
+            "{key}: {notes:?}"
+        );
+    }
+}

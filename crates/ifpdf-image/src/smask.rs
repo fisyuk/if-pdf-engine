@@ -241,6 +241,11 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
     smask.decode = sdict.get(b"Decode").is_some();
     smask.interpolate = matches!(sdict.get(b"Interpolate"), Some(Object::Bool(true)));
     smask.data = None;
+    // The parent's: a mask is DeviceGray, whatever space the parent declares (Table 143). A renderer
+    // draws this event without [`open_smask`].
+    smask.default_rgb = None;
+    smask.default_cmyk = None;
+    smask.declared_device = None;
     smask.dict = Src::Value(stream.clone());
     Ok(Soft::Image(Box::new(smask), matte, notes))
 }

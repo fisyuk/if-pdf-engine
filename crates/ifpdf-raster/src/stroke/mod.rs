@@ -613,6 +613,29 @@ mod tests {
         p
     }
 
+    /// A line of a non-zero width under 1/128 px on a pixel edge paints pixels in both
+    /// directions, as a wider one does there (ISO 32000-2 §10.7.4), at any scale of the matrix.
+    #[test]
+    fn hair_line_on_a_pixel_edge_stays() {
+        let limits = StrokeLimits::default();
+        let bounds = |a: (f64, f64), b: (f64, f64), scale: f32, width: f32| {
+            let mut path = Path::new([scale, 0.0, 0.0, scale, 0.0, 0.0]);
+            let s = f64::from(scale);
+            path.move_to(a.0 / s, a.1 / s);
+            path.line_to(b.0 / s, b.1 / s);
+            let runs = run_dash(&path, width / scale, &limits, None).0.unwrap();
+            runs.bounds().map(|b| (b.x0, b.y0, b.x1, b.y1))
+        };
+        for scale in [1.0, 0.001, 1000.0] {
+            for width in [1e-6, 0.004, 0.007] {
+                let v = bounds((40.0, 10.5), (40.0, 60.5), scale, width);
+                let h = bounds((10.5, 40.0), (60.5, 40.0), scale, width);
+                assert_eq!(v, Some((39, 10, 41, 61)), "vertical {scale} {width}");
+                assert_eq!(h, Some((10, 39, 61, 41)), "horizontal {scale} {width}");
+            }
+        }
+    }
+
     /// A thin segment under transparency — a polygon with adjustment: a horizontal at an integer
     /// y without adjustment — in the row above, with adjustment — in its own; the gs adjustment
     /// with `/SA` unset (`gs_adjust`) moves the polygon — a divergence count, as for a piece. A

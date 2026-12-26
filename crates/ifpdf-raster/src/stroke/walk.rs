@@ -430,7 +430,19 @@ impl<'w, 'a> Walker<'w, 'a> {
         }
         let ctx = self.ctx;
         let u = eff.tan.unwrap_or(sub(eff.e, eff.o));
-        let (c, p, thin_gs) = ctx.matrix.vectors(ctx.hw, u, ctx.s.reflected);
+        let (c, mut p, thin_gs) = ctx.matrix.vectors(ctx.hw, u, ctx.s.reflected);
+        // A width that rounds to nothing in `fixed` leaves a piece without area, and on a pixel
+        // edge a vertical one painted no pixel; ISO 32000-2 §10.7.4: no shape disappears. The least
+        // width that `fixed` holds instead. The bound: a matrix that flattens the width direction
+        // never gives one.
+        if p == (0, 0) && ctx.hw > 0.0 && u != (0, 0) && !ctx.thin_as_gs {
+            let stretch = ctx.matrix.stretch();
+            let mut hw = ctx.hw;
+            while p == (0, 0) && f64::from(hw) * stretch < 1.0 && hw < f32::MAX / 2.0 {
+                hw *= 2.0;
+                p = ctx.matrix.vectors(hw, u, ctx.s.reflected).1;
+            }
+        }
         // An axial segment thin for gs with a non-uniform matrix (§3 item 6): with `thin_as_gs` —
         // by the thin path, as in gs; otherwise as a piece (ISO 32000-1 §10.6.4: the width is not
         // zero) and a divergence count.
