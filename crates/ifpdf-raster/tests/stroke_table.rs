@@ -265,6 +265,7 @@ impl Painter {
             gs_adjust: state.stroke_adjust.unwrap_or(self.ppi < 150),
             gs: self.gs,
             glyph: false,
+            output_pixel: 1,
             flatness: state.flatness,
             variant: ifpdf_raster::Variant::Opaque,
             reflected: true,

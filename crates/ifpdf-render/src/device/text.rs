@@ -997,7 +997,8 @@ impl Device<'_> {
                 let frame = if rect.is_empty() {
                     ifpdf_blend::Rect::new(0, 0, self.width, self.height)
                 } else {
-                    let reach = pen_reach(paint.state, glyphs, self.gs_mode());
+                    let side = |width| self.strokes.side(paint.state, width);
+                    let reach = pen_reach(paint.state, glyphs, self.gs_mode(), &side);
                     super::compose::grown(&rect, reach, self.width, self.height)
                 };
                 let frame = self.tile_cut(frame);
@@ -1061,7 +1062,10 @@ impl Device<'_> {
             && !(stroked && super::tiling_color(&state.stroke))
         {
             let reach = match stroked {
-                true => super::stroke::line_reach(&state.line, state.ctm.gs),
+                true => {
+                    let side = self.strokes.side(state, state.line.width.abs() as f32);
+                    super::stroke::line_reach(&state.line, side, state.ctm.gs)
+                }
                 false => 0.0,
             };
             if glyphs_miss(glyphs, reach, self.image_cut.held()) {
@@ -1108,7 +1112,8 @@ impl Device<'_> {
         let pen = glyphs
             .iter()
             .find_map(|g| g.gs)
-            .map(|g| text_pen(state, g.matrix, gs_mode));
+            .map(|g| text_pen(state, g.matrix, gs_mode))
+            .map(|(matrix, pen)| (matrix, pen, self.strokes.side(state, pen.width)));
         let mut loads = std::collections::VecDeque::new();
         let mut boxes = Vec::new();
         for glyph in glyphs {
@@ -1124,8 +1129,8 @@ impl Device<'_> {
                 let mut path = Path::new(DEVICE);
                 device_path(segments, shift, &mut path);
                 let drawn = match (stroked, pen) {
-                    (true, Some((matrix, pen))) => {
-                        Device::glyph_stroke_box(&path.with_pen(matrix), state, &pen)
+                    (true, Some((matrix, pen, side))) => {
+                        Device::glyph_stroke_box(&path.with_pen(matrix), state, &pen, side)
                     }
                     (true, None) => None,
                     (false, _) => match (
@@ -3219,9 +3224,10 @@ impl Device<'_> {
 }
 
 /// A bound in pixels of how far the stroke of the glyphs `glyphs` reaches beyond their
-/// outlines (the frame of a group opened before the stroke's area exists): half the pen
-/// through its matrix, times the miter limit (at least 2), plus 2 pixels.
-fn pen_reach(state: &GState<'_>, glyphs: &[Glyph], gs: bool) -> u32 {
+/// outlines (the frame of a group opened before the stroke's area exists): half the pen through
+/// its matrix, times the miter limit (at least 2), plus 2 pixels for each pixel across the
+/// thinnest line (`side` of the pen's width, [`super::stroke::Strokes::side`]).
+fn pen_reach(state: &GState<'_>, glyphs: &[Glyph], gs: bool, side: &dyn Fn(f32) -> u8) -> u32 {
     let Some(show) = glyphs.iter().find_map(|g| g.gs).map(|g| g.matrix) else {
         return u32::MAX;
     };
@@ -3236,7 +3242,7 @@ fn pen_reach(state: &GState<'_>, glyphs: &[Glyph], gs: bool) -> u32 {
     } else {
         2.0
     };
-    let reach = f64::from(pen.width) / 2.0 * scale * k + 2.0;
+    let reach = f64::from(pen.width) / 2.0 * scale * k + 2.0 * f64::from(side(pen.width));
     if reach.is_finite() && reach < f64::from(u32::MAX) {
         reach.ceil() as u32
     } else {

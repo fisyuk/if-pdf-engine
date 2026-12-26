@@ -56,6 +56,8 @@ pub(crate) struct Ctx<'a> {
     /// §10.6.5: thinner than half a pixel — a single-pixel line), a Type 3 glyph (§10.6.4, last
     /// paragraph) or gs mode. Otherwise — in pieces (§10.6.4).
     pub(crate) thin_as_gs: bool,
+    /// The pixels across a thin segment ([`super::thin_side`]).
+    pub(crate) side: u8,
     pub(crate) check: f32,
     /// In the stroke the rule of the standard replaced the gs rule (a thin non-zero width without
     /// adjustment, the `a[0]` error, a fine dash, the gs adjustment with `/SA` unset):
@@ -185,7 +187,7 @@ pub(crate) struct Walker<'w, 'a> {
     /// The marks entry ([`super::stroke_marks`]): pieces and thin segments go to its callback, no
     /// fill and no pixel runs.
     marks: Option<Marks<'w>>,
-    pixels: Vec<(i64, i64)>,
+    pixels: Vec<thin::Span>,
     /// The work of the piece fills at the start of the stroke (`Work::total`): the remainder of the
     /// `work` limit is counted from it.
     work_start: u64,
@@ -446,10 +448,13 @@ impl<'w, 'a> Walker<'w, 'a> {
         // An axial segment thin for gs with a non-uniform matrix (§3 item 6): with `thin_as_gs` —
         // by the thin path, as in gs; otherwise as a piece (ISO 32000-1 §10.6.4: the width is not
         // zero) and a divergence count.
-        let thin = thin_gs && ctx.thin_as_gs;
+        let mut thin = thin_gs && ctx.thin_as_gs;
         if thin_gs && !thin {
             self.mark_differs(Kind::Thin);
         }
+        // With `/SA true` a segment under one pixel of the finished picture (ISO 32000-2 §10.7.5),
+        // in any direction.
+        thin |= ctx.side > 1 && ctx.matrix.thin_across(p, u, ctx.side);
         let mut e = eff.e;
         // §10.5: a zero 'dash segment' with a flat end — 1 px forward along the tangent.
         if eff.zero && !eff.dot && ctx.s.cap == Cap::Butt {
@@ -759,16 +764,20 @@ impl<'w, 'a> Walker<'w, 'a> {
         if bounds.is_empty() {
             return Ok(());
         }
+        let side = self.ctx.side;
         // The limit — before enumeration.
         charge(
             "stroke_thin_pixels",
             &mut self.spent.thin_pixels,
-            thin::estimate(a, b, &bounds),
+            thin::estimate(a, b, side, &bounds),
             self.ctx.s.limits.thin_pixels,
         )?;
         // The pixel of a row or a column is computed for it alone, so the list over the
         // window's rows is the whole list cut.
-        let reach = Reach::of([a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]);
+        let pad = if side > 1 { 128 * i64::from(side) } else { 0 };
+        let (low, high) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
+        let (low, high) = (sub(low, (pad, pad)), add(high, (pad, pad)));
+        let reach = Reach::of([low.0, low.1, high.0, high.1]);
         if self.misses(&reach) {
             return Ok(());
         }
@@ -783,7 +792,7 @@ impl<'w, 'a> Walker<'w, 'a> {
             bounds.y1 = bounds.y1.min(w1);
         }
         self.pixels.clear();
-        thin::pixels(a, b, &bounds, &mut self.pixels);
+        thin::pixels(a, b, side, &bounds, &mut self.pixels);
         if self.pixels.is_empty() {
             return Ok(());
         }
@@ -794,18 +803,19 @@ impl<'w, 'a> Walker<'w, 'a> {
         (self.out)(&runs)
     }
 
-    /// The polygon of a thin segment: for a 'horizontal' one (|dx| > |dy|) the half-width is ½
-    /// px in y and the extension ½ px in x, otherwise the reverse; adjustment — §5.2–§5.3 with
-    /// F2 = 0. The polygon under transparency (`memory`) writes and erases the recognizer
-    /// memory (§5.4) as a piece does; without it, it does not touch it. A zero-length segment
-    /// with a non-round end — `None` (§11.2).
+    /// The polygon of a thin segment: for a 'horizontal' one (|dx| > |dy|) the half-width is ½ px
+    /// ([`Ctx::side`] times) in y and the extension the same in x, otherwise the reverse; adjustment —
+    /// §5.2–§5.3 with F2 = 0. The polygon under transparency (`memory`) writes and erases the
+    /// recognizer memory (§5.4) as a piece does; without it, it does not touch it. A zero-length
+    /// segment with a non-round end — `None` (§11.2).
     fn polygon_seg(&mut self, o: P, e: P, single: bool, memory: bool, forget: bool) -> Option<Seg> {
         let ctx = self.ctx;
         if o == e && ctx.s.cap != Cap::Round {
             return None;
         }
         let (dx, dy) = sub(e, o);
-        let half = |v: i64| if v < 0 { -128 } else { 128 };
+        let wide = 128 * i64::from(ctx.side);
+        let half = |v: i64| if v < 0 { -wide } else { wide };
         let c = if dx.abs() > dy.abs() {
             (half(dx), 0)
         } else {

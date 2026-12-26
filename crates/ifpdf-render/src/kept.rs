@@ -1187,8 +1187,9 @@ struct PreparedKey(PageKey);
 
 /// The key of a census record: the page key in memory with the values of a level set to one:
 /// `ppi` and the limits [`crate::Limits::for_ppi`] and [`ColorLimits::for_ppi`] scale. The census
-/// reads none of them; a census that read a device value is not kept. `resolution` stays: a ratio
-/// of the axes other than 1 is not checked there.
+/// reads none of them; a census that read a device value is not kept. [`Options::output_pixel`]
+/// is one too: the census draws no pixel, so one serves every k of a preview. `resolution` stays:
+/// a ratio of the axes other than 1 is not checked there.
 ///
 #[derive(Clone, PartialEq)]
 pub(crate) struct CensusKey(PageKey);
@@ -1199,6 +1200,7 @@ impl CensusKey {
         key.options.ppi = 0;
         key.options.limits = crate::Limits::default();
         key.options.color.function_ops = 0;
+        key.options.output_pixel = 1;
         CensusKey(key)
     }
 }
@@ -1556,7 +1558,7 @@ mod charge_tests {
 
     use ifpdf_model::{Bytes, Document, Limits, ObjId};
 
-    use super::{ImageKey, KeptDocument, PageKey};
+    use super::{CensusKey, ImageKey, KeptDocument, PageKey};
     use crate::image::Kept;
     use crate::{ImageFilter, Options};
 
@@ -1640,6 +1642,27 @@ mod charge_tests {
             PageKey::of(&page, &options, false)
         };
         assert!(key(ImageFilter::Document) != key(ImageFilter::Off));
+    }
+
+    /// The output pixel is in the page key and not in the census key; 0 and 17 are refused.
+    ///
+    #[test]
+    fn output_pixel_is_in_the_page_key() {
+        let doc = gray_page(4);
+        let page = doc.page(1).expect("the page").expect("the page reads");
+        let options = |side| {
+            let mut options = Options::new(72);
+            options.output_pixel = side;
+            options
+        };
+        let key = |side| PageKey::of(&page, &options(side), false);
+        assert!(key(1) != key(4));
+        let census = |side| CensusKey::of(&page, &options(side));
+        assert!(census(1) == census(4));
+        for side in [0, 17] {
+            let error = crate::render(&doc, &page, &options(side)).expect_err("refused");
+            assert!(matches!(error, crate::Error::Options(_)), "{side}: {error}");
+        }
     }
 
     /// (a) A growth evicts the least recently used entries until `held + pending ≤ limit`.

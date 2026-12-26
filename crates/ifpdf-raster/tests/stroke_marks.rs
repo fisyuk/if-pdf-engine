@@ -105,6 +105,7 @@ fn stroke_marks() {
         gs_adjust: false,
         gs: false,
         glyph: false,
+        output_pixel: 1,
         flatness: 1.0,
         variant: Variant::Opaque,
         reflected: true,

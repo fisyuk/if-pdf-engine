@@ -165,6 +165,11 @@ impl Flat {
     }
 }
 
+/// The half-width of a stroke of the width `width` (§1).
+pub(super) fn half(width: f32) -> f32 {
+    (f64::from(width.abs()) / 2.0) as f32
+}
+
 /// A path stroke: parameters, the limit R, subpaths.
 /// `window` — the rows of the painting fills and, with its columns, the pieces and thin segments
 /// the stroke builds, `cut` — what it left out, accumulated. `marks` — the marks entry
@@ -193,7 +198,8 @@ pub(crate) fn run(
         return Ok(());
     }
     let matrix = Matrix::new(&m);
-    let hw = (f64::from(s.width.abs()) / 2.0) as f32;
+    let hw = half(s.width);
+    let side = super::thin_side(s.width, s.adjust, s.gs, s.output_pixel);
     // R13 item 2: R — the half-width along the larger axis × max(√2, 2 at `4 j`).
     let factor = if s.join == Join::Triangle {
         2.0
@@ -222,7 +228,8 @@ pub(crate) fn run(
         s,
         matrix,
         hw,
-        thin: hw == 0.0 || (thin_as_gs && matrix.thin_everywhere(hw)),
+        thin: hw == 0.0 || (thin_as_gs && matrix.thin_everywhere(hw, side)),
+        side,
         thin_as_gs,
         check: miter_bound(s.miter),
         differs: Cell::new(StrokeKinds::default()),
@@ -248,7 +255,8 @@ pub(crate) fn run(
     // A stroke whose box does not reach the clip box is not drawn at all in gs: no pixels, no
     // recording and no erasing of the recognizer memory (§5.4). The marks entry has no clip:
     // every stroke is generated.
-    if marks.is_none() && !reaches_clip(path, (s.cap, s.join, s.miter), &m, hw, s.clip.outer()) {
+    let pen = (s.cap, s.join, s.miter);
+    if marks.is_none() && !reaches_clip(path, pen, &m, (hw, side), s.clip.outer()) {
         return Ok(());
     }
     // The dash array is walked entirely on every stroke (the initial state §10.1, the largest
@@ -273,7 +281,7 @@ pub(crate) fn run(
     }
     // A non-zero width that is thin in gs (§4.1), without `thin_as_gs`: gs draws it by the thin
     // path of §4.2, by the standard — in pieces, as a thick one; here only the count.
-    if hw > 0.0 && matrix.thin_everywhere(hw) && !thin_as_gs {
+    if hw > 0.0 && matrix.thin_everywhere(hw, 1) && !thin_as_gs {
         ctx.differs.set(ctx.differs.get().with(Kind::Thin));
     }
     let work_start = spent.fill.total();
@@ -476,12 +484,13 @@ fn sanitize(p: DPoint) -> DPoint {
 }
 
 /// Whether the stroke reaches the clip box (measurement Z7). The box of the path points (with the
-/// control points of curves) in device pixels, extended by `hw · k` and by another 0.5 px, strictly
-/// intersects the outer clip box. `k` is the larger of the end (√2 for a square one, otherwise 1)
-/// and the join (`M` for a miter, 2 for a triangular one, otherwise 1); the join does not extend a
-/// path of one segment and a path where all subpaths are closed and all segments are axial. The
-/// extension along an axis is the image of a circle of radius `hw · k`: `√(xx² + yx²)` along x,
-/// `√(xy² + yy²)` along y; for a rotation and a non-uniform matrix not measured.
+/// control points of curves) in device pixels, extended by `hw · k` and by another 0.5 px (half of
+/// `side`, the pixels across a thin segment, [`super::thin_side`]), strictly intersects the outer
+/// clip box. `k` is the larger of the end (√2 for a square one, otherwise 1) and the join (`M` for
+/// a miter, 2 for a triangular one, otherwise 1); the join does not extend a path of one segment
+/// and a path where all subpaths are closed and all segments are axial. The extension along an axis
+/// is the image of a circle of radius `hw · k`: `√(xx² + yx²)` along x, `√(xy² + yy²)` along y; for
+/// a rotation and a non-uniform matrix not measured.
 ///
 ///
 /// The measurement (72 ppi, `4 w`): a round point with the edge at −0.45 px erases the memory, at
@@ -493,7 +502,7 @@ fn reaches_clip(
     path: &Path,
     (cap, join, miter): (super::Cap, Join, f32),
     m: &[f32; 6],
-    hw: f32,
+    (hw, side): (f32, u8),
     clip: crate::PixelRect,
 ) -> bool {
     if clip.is_empty() {
@@ -546,8 +555,9 @@ fn reaches_clip(
     };
     let k = f64::from(hw) * cap.max(join);
     let axis = |a: f32, b: f32| (f64::from(a) * f64::from(a) + f64::from(b) * f64::from(b)).sqrt();
-    let ex = k * axis(m[0], m[2]) + 0.5;
-    let ey = k * axis(m[1], m[3]) + 0.5;
+    let margin = f64::from(side) / 2.0;
+    let ex = k * axis(m[0], m[2]) + margin;
+    let ey = k * axis(m[1], m[3]) + margin;
     // `0 w` with `M` beyond f32 — 0·∞ = NaN (principle 7: an error, not a quiet loss): the box is
     // not known — the stroke goes on.
     if !(ex.is_finite() && ey.is_finite()) {
@@ -561,11 +571,13 @@ fn reaches_clip(
 
 /// Whether a stroke of `path` with the width, cap, join and miter limit `pen` reaches a clip whose
 /// outer box lies in `clip` by the test of [`run`] (`reaches_clip`). Where it does not, the stroke
-/// under that clip is not drawn at all (§5.4, measurement Z7), whatever the area. A matrix with ∞
-/// or NaN answers true (the stroke ends before the test).
+/// under that clip is not drawn at all (§5.4, measurement Z7), whatever the area. `side`: the
+/// pixels across a thin segment of the stroke ([`super::thin_side`]). A matrix with ∞ or NaN
+/// answers true (the stroke ends before the test).
 pub fn stroke_reaches(
     path: &Path,
     pen: (f32, super::Cap, Join, f32),
+    side: u8,
     clip: crate::PixelRect,
 ) -> bool {
     let (width, cap, join, miter) = pen;
@@ -573,8 +585,7 @@ pub fn stroke_reaches(
     if m.iter().any(|v| !v.is_finite()) {
         return true;
     }
-    let hw = (f64::from(width.abs()) / 2.0) as f32;
-    reaches_clip(path, (cap, join, miter), &m, hw, clip)
+    reaches_clip(path, (cap, join, miter), &m, (half(width), side), clip)
 }
 
 /// A point in `fixed` without a clamp: ⌊256·v + 0.5⌋.

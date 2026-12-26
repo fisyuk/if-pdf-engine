@@ -147,15 +147,15 @@ impl Matrix {
         }
     }
 
-    /// The whole stroke is thin (§4.1).
-    pub(crate) fn thin_everywhere(&self, hw: f32) -> bool {
+    /// The whole stroke is thin (§4.1): under `side` pixels across in every direction; gs — 1.
+    pub(crate) fn thin_everywhere(&self, hw: f32, side: u8) -> bool {
         if hw == 0.0 {
             return true;
         }
         let (xx, xy, yx, yy) = (self.xx, self.xy, self.yx, self.yy);
         match self.kind {
-            Kind::Portrait => xx.abs().max(yy.abs()) * hw < 0.5,
-            Kind::Landscape => xy.abs().max(yx.abs()) * hw < 0.5,
+            Kind::Portrait => xx.abs().max(yy.abs()) * hw < 0.5 * f32::from(side),
+            Kind::Landscape => xy.abs().max(yx.abs()) * hw < 0.5 * f32::from(side),
             Kind::Other => {
                 let s = fma32(yy, yy, fma32(yx, yx, fma32(xx, xx, xy * xy)));
                 let (s1, d1) = (xy + yx, xx - yy);
@@ -163,9 +163,18 @@ impl Matrix {
                 let (s2, d2) = (xy - yx, xx + yy);
                 let b = fma32(s2, s2, d2 * d2);
                 let q = (f64::from(s) + (f64::from(a) * f64::from(b)).sqrt()) / 2.0;
-                q * f64::from(hw) * f64::from(hw) < 0.25
+                let side = f64::from(side);
+                q * f64::from(hw) * f64::from(hw) < 0.25 * side * side
             }
         }
+    }
+
+    /// A segment with the vector `u` and the transverse vector `p` is under `side` pixels
+    /// across, measured along the axis across its main one. For a matrix that is not uniform:
+    /// with a uniform one all segments are alike ([`Matrix::thin_everywhere`]).
+    pub(crate) fn thin_across(&self, p: P, u: P, side: u8) -> bool {
+        let [px, py, ux, uy] = [p.0, p.1, u.0, u.1].map(i128::from);
+        !self.uniform && (px * uy - py * ux).abs() < 128 * i128::from(side) * ux.abs().max(uy.abs())
     }
 
     /// The largest stretch of the matrix (the root of the §4.1 `Q` in `double`, without the
@@ -271,11 +280,11 @@ mod tests {
         let m = Matrix::new(&device(300.0));
         let hw = |w: f64| (w.abs() / 2.0) as f32;
         assert_eq!(0.12f32 * (300.0f64 / 72.0) as f32, 0.499_999_97);
-        assert!(m.thin_everywhere(hw(0.24)));
-        assert!(!m.thin_everywhere(hw(0.240_000_1)));
+        assert!(m.thin_everywhere(hw(0.24), 1));
+        assert!(!m.thin_everywhere(hw(0.240_000_1), 1));
         let m = Matrix::new(&device(72.0));
-        assert!(m.thin_everywhere(hw(0.999)));
-        assert!(!m.thin_everywhere(hw(1.0)));
+        assert!(m.thin_everywhere(hw(0.999), 1));
+        assert!(!m.thin_everywhere(hw(1.0), 1));
     }
 
     /// §4.1: for `0.96 0.28 -0.28 0.96 cm` at 72 ppi `Q` = 0.99999994 with fusing — `1 w` is thin
@@ -286,7 +295,7 @@ mod tests {
         // CTM = cm · [1 0 0 −1 0 H] in f32.
         let m = Matrix::new(&[a, -b, -b, -a, 0.0, 40.0]);
         assert_eq!(m.kind, Kind::Other);
-        assert!(m.thin_everywhere(0.5));
+        assert!(m.thin_everywhere(0.5, 1));
         let s = a * a + b * b + b * b + a * a;
         let (s1, d1) = (-b - b, a + a);
         let (s2, d2) = (-b + b, a - a);

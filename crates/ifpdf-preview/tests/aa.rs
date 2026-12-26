@@ -447,6 +447,62 @@ fn resolution_axes_scale_apart() {
     assert!(composed.cmyk == p.cmyk, "cmyk");
 }
 
+// ---------- lines of width 0 ----------
+
+/// Under smoothing a line of width 0 is one pixel of the picture wide (ISO 32000-2 8.4.3.2), not
+/// one of the k-raster. On the middle of a pixel it has the bytes of k 1, the two end pixels aside;
+/// on an edge it is two pixels of half strength; a slanted line has the ink of k 1 within a pixel
+/// at each end.
+#[test]
+fn zero_width_is_one_pixel_at_any_k() {
+    let drawn = |line: &str, k: u8| {
+        let pdf = sg(
+            "0 0 120 80",
+            &format!("0 0 0 1 K 0 w {line} S\n"),
+            "",
+            Vec::new(),
+        );
+        let doc = open(&pdf);
+        let page = doc.page(1).unwrap().unwrap();
+        let options = PreviewOptions {
+            render: ifpdf_render::Options::new(72),
+            ..PreviewOptions::default()
+        };
+        let p = preview_max_k(&doc, &page, &options, k).unwrap();
+        assert_eq!((p.k, p.width, p.height), (k, 120, 80));
+        p.cmyk
+    };
+    let black = |cmyk: &[u8], x: usize, y: usize| cmyk[(y * 120 + x) * 4 + 3];
+    let ink = |cmyk: &[u8]| cmyk.iter().map(|&v| f64::from(v)).sum::<f64>() / 255.0;
+    for k in [2, 4] {
+        let middle = "10.5 40.5 m 100.5 40.5 l";
+        let (one, got) = (drawn(middle, 1), drawn(middle, k));
+        let differ: Vec<usize> = (0..120 * 80)
+            .filter(|at| one[at * 4..at * 4 + 4] != got[at * 4..at * 4 + 4])
+            .collect();
+        let ends = [39 * 120 + 10, 39 * 120 + 100];
+        assert!(
+            differ.iter().all(|at| ends.contains(at)),
+            "k {k}: {differ:?}"
+        );
+        assert_eq!(black(&got, 50, 39), 255);
+
+        let edge = drawn("10.5 40 m 100.5 40 l", k);
+        for x in 11..100 {
+            let column = [38, 39, 40, 41].map(|y| black(&edge, x, y));
+            assert_eq!(column, [0, 128, 128, 0], "k {k}: column {x}");
+        }
+
+        for line in ["5 10.5 m 115 12.7 l", "10 70.3 m 100 20.6 l"] {
+            let (one, got) = (ink(&drawn(line, 1)), ink(&drawn(line, k)));
+            assert!(
+                (one - got).abs() <= 2.0,
+                "k {k}: {line}: {got} against {one}"
+            );
+        }
+    }
+}
+
 // ---------- the SG family ----------
 
 const CIRCLE: &str = "60 20 m 82.09 20 100 37.91 100 60 c 100 82.09 82.09 100 60 100 c \
@@ -471,9 +527,6 @@ struct Sg {
     pdf: Vec<u8>,
     reason: Option<&'static str>,
     waits: Option<&'static str>,
-    /// The stroke width of the page, pt, at the identity matrix and without `/SA` — for the thin
-    /// path mark ([`thin_path`]).
-    stroke: Option<f64>,
 }
 
 fn vector(name: &'static str, pdf: Vec<u8>) -> Sg {
@@ -482,7 +535,6 @@ fn vector(name: &'static str, pdf: Vec<u8>) -> Sg {
         pdf,
         reason: None,
         waits: None,
-        stroke: None,
     }
 }
 
@@ -491,35 +543,6 @@ fn other(name: &'static str, pdf: Vec<u8>, reason: &'static str) -> Sg {
         reason: Some(reason),
         ..vector(name, pdf)
     }
-}
-
-/// A stroke of width `width` pt: vector, except at resolutions where at k × ppi it goes by the thin
-/// path ([`thin_path`]).
-fn stroke(name: &'static str, pdf: Vec<u8>, width: f64) -> Sg {
-    Sg {
-        stroke: Some(width),
-        ..vector(name, pdf)
-    }
-}
-
-/// The path mark: a stroke without `/SA` at k × ppi goes by the thin path — a pixel per step — if
-/// its width is zero (`0 w`; the engine — as gs). A non-zero width smaller than a pixel without
-/// `/SA` is drawn by the engine by the standard — every touched pixel, this is not the thin path.
-/// gs AA4 builds the same line as an outline on the subpixel grid: for a slanted line it touches
-/// more subpixels than a pixel per step at 4 × ppi.
-///
-///
-fn thin_path(width: f64) -> bool {
-    width == 0.0
-}
-
-/// The R6 reason 'thin line' — only by the path mark, not by the numbers of the difference.
-const THIN: &str = "thin line: at k × ppi — the thin path, a pixel per step, in gs AA4 — an outline on the subpixel grid";
-
-/// The reason of a case: its own or, for a stroke by the thin path, 'thin line'.
-fn reason_of(case: &Sg) -> Option<&'static str> {
-    case.reason
-        .or_else(|| case.stroke.is_some_and(thin_path).then_some(THIN))
 }
 
 /// A circle of four curves.
@@ -655,17 +678,7 @@ fn sg_cases() -> Vec<Sg> {
                 Vec::new(),
             ),
         ),
-        stroke(
-            "СГ-stroke_w0",
-            sg(
-                "0 0 120 80",
-                "0 0 0 1 K 0 w 5 10.5 m 115 12.7 l S 10 70.3 m 100 20.6 l S\n",
-                "",
-                Vec::new(),
-            ),
-            0.0,
-        ),
-        stroke(
+        vector(
             "СГ-stroke_w03",
             sg(
                 "0 0 120 80",
@@ -673,9 +686,8 @@ fn sg_cases() -> Vec<Sg> {
                 "",
                 Vec::new(),
             ),
-            0.3,
         ),
-        stroke(
+        vector(
             "СГ-stroke_w1",
             sg(
                 "0 0 120 80",
@@ -683,9 +695,8 @@ fn sg_cases() -> Vec<Sg> {
                 "",
                 Vec::new(),
             ),
-            1.0,
         ),
-        stroke(
+        vector(
             "СГ-stroke_round",
             sg(
                 "0 0 120 80",
@@ -693,9 +704,8 @@ fn sg_cases() -> Vec<Sg> {
                 "",
                 Vec::new(),
             ),
-            3.3,
         ),
-        stroke(
+        vector(
             "СГ-dash",
             sg(
                 "0 0 120 80",
@@ -703,7 +713,6 @@ fn sg_cases() -> Vec<Sg> {
                 "",
                 Vec::new(),
             ),
-            1.5,
         ),
         other(
             "СГ-text",
@@ -1298,11 +1307,11 @@ fn sg_with_gs() {
                 "{key}: {label} — {}{}{}",
                 class_line(r),
                 sign_line(&r.sign),
-                reason_of(case)
+                case.reason
                     .map(|c| format!("; reason: {c}"))
                     .unwrap_or_default()
             ));
-            if reason_of(case).is_none() && r.verdict() == gsref::Verdict::Divergence {
+            if case.reason.is_none() && r.verdict() == gsref::Verdict::Divergence {
                 fail(format!(
                     "{label}: divergence, real ones {} up to {}, the first {:?}",
                     r.real,

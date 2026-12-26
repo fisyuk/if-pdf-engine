@@ -176,7 +176,9 @@ pub struct Limits {
     /// an estimate of a piece before its fill. 2^30.
     pub stroke_edges: u64,
     /// The pixels of thin stroke segments per page inside the clip box: an estimate by
-    /// length before enumeration. 2^32.
+    /// length before enumeration. 2^32. The steps along a line are counted, not its pixels across:
+    /// a step paints at most [`Options::output_pixel`] of them (16), a factor that is not charged.
+    ///
     pub stroke_thin_pixels: u64,
     /// The decompressed bytes of shading mesh streams per page, with repeats. 256
     /// MiB.
@@ -985,6 +987,16 @@ pub struct Options {
     /// A preview averages k × k raster pixels per output pixel, so above k = 1 an output pixel on
     /// a sample edge mixes two samples under `Off` too: sample values come from `max_k` 1.
     pub image_filter: ImageFilter,
+    /// The side of one pixel of the finished picture in pixels of this raster, for a caller that
+    /// draws at k times the resolution and averages blocks of k × k pixels afterwards: k, 1 to 16,
+    /// otherwise `render.options`. 1 by default: the raster is the picture.
+    ///
+    /// It reaches only strokes: a line of width 0 is this many pixels wide (one device pixel, ISO
+    /// 32000-2 8.4.3.2), and so is a line under one pixel of the finished picture with `/SA true`
+    /// (10.7.5); every other width stays as it is. The line is centred on its path and not moved to
+    /// the finished picture's pixels: on an edge between two of them it is spread over both. Not
+    /// read with [`Options::gs_mode`].
+    pub output_pixel: u8,
 }
 
 /// Which filter the images of a render go through ([`Options::image_filter`]).
@@ -1569,6 +1581,7 @@ impl Default for Options {
             translate: None,
             layers: LayerChoice::Document,
             image_filter: ImageFilter::Document,
+            output_pixel: 1,
         }
     }
 }
@@ -2400,6 +2413,12 @@ fn check_options(options: &Options) -> Result<(), Error> {
     use ifpdf_color::link::Model;
     check_geometry(options)?;
     check_window(options)?;
+    if !(1..=16).contains(&options.output_pixel) {
+        return Err(Error::Options(format!(
+            "output_pixel from 1 to 16, got {}",
+            options.output_pixel
+        )));
+    }
     if options.alpha && options.process != Process::Rgb {
         return Err(Error::Options(format!(
             "alpha only with process Rgb, got {:?}",

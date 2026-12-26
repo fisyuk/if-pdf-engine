@@ -425,7 +425,11 @@ matching window of the k-times raster with the shift the whole page has, so tile
 same k butt as the whole preview does. The fallback from k = 4 to 2 and 1 under the
 memory limit is made per call, so a tile can come back with another k than its
 neighbour (`Preview::k`, `DevicePage::k`). A viewer that needs one k for all its tiles
-passes the k of its first tile as `max_k` of the others.
+passes the k of its first tile as `max_k` of the others. A caller that renders at k
+times the resolution and averages by itself sets `Options::output_pixel` to k (at most 16):
+a line of width 0, or one thinner than a pixel under `/SA true`, is then one pixel of the
+averaged picture thick, not one of the raster. The previews set it from their own k, so a
+caller of a preview leaves it at 1; `-dDownScaleFactor` does not set it.
 
 A viewer that hides inks calls `preview_plates_max_k` per region, then `compose` of the
 plates it shows at k = 1, then `SrgbLink::convert` with one link built once; on an ink

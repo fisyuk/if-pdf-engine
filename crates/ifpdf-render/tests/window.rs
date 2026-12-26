@@ -8834,3 +8834,99 @@ fn filtered_window_at_4608_ppi() {
         );
     }
 }
+
+/// The bounds of a stroke hold a line of width 0, or of less than an output pixel under `/SA true`,
+/// 16 pixels across ([`Options::output_pixel`], ISO 32000-2 8.4.3.2 and 10.7.5). On the whole page
+/// each object's line has its 16 pixels across: a frame that cuts it cuts it in a window alike. And
+/// each window of 60 × 60 pixels, their borders 5 pixels from a line, is the page's crop.
+#[test]
+fn output_pixel_lines() {
+    let program = bombfonts::tiny_truetype();
+    // User space is the raster's: y goes down.
+    let content = "1 0 0 -1 0 300 cm 0 0 0 1 K 0 w \
+         65 10 m 65 50 l S 10 125 m 50 125 l S \
+         0 150 m 0 230 l S 80 304 m 140 304 l S \
+         q 100 10 40 30 re W n 144 5 m 144 50 l S Q \
+         0.5 0 0 0 k \
+         q /Half gs 90 70 50 40 re B Q \
+         q /HalfSa gs 2 w 10 0 0 0.1 0 0 cm 17 700 6 500 re B Q \
+         q /Masked gs 65 240 m 65 290 l S Q \
+         BT /F1 50 Tf 1 Tr 1 0 0 -1 160 180 Tm (A) Tj ET \
+         q /Half gs /Pattern cs /P scn BT /F1 50 Tf 2 Tr 1 0 0 -1 230 180 Tm (A) Tj ET Q \
+         0 0 0 1 k BT /T3 60 Tf 0 Tr 1 0 0 -1 100 230 Tm (a) Tj ET \
+         [20 10] 0 d 170 245 m 280 245 l S";
+    let mut pdf = Pdf::new("0 0 300 300", content);
+    pdf.resources = "/ExtGState << /Half << /CA 0.5 >> /HalfSa << /CA 0.5 /SA true >> \
+            /Masked << /SMask << /S /Alpha /G 8 0 R >> >> >> \
+         /Pattern << /P 9 0 R >> \
+         /Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /PdfeTestSquare \
+            /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >> \
+         /T3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+            /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R >> \
+            /Encoding << /Type /Encoding /Differences [97 /a] >> \
+            /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << >> >> >>"
+        .into();
+    pdf.objects = vec![
+        stream(&format!("/Length1 {}", program.len()), &program),
+        b"<< /Type /FontDescriptor /FontName /PdfeTestSquare /Flags 32 /FontBBox [0 0 1000 1000] \
+           /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 /FontFile2 5 0 R >>"
+            .to_vec(),
+        stream("", b"1000 0 0 0 1000 1000 d1 0 w 500 200 m 500 800 l S"),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency >>",
+            b"0 g 0 0 300 300 re f",
+        ),
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 4] \
+             /XStep 4 /YStep 4 /Resources << >>",
+            b"0.5 0 0 0 k 0 0 4 4 re f",
+        ),
+    ];
+    let doc = open(&pdf.bytes());
+    let mut options = Options::new(72);
+    options.output_pixel = 16;
+    let whole = plates(&doc, &options, false);
+    let black = whole
+        .planes
+        .iter()
+        .find(|plane| plane.name.as_bytes() == b"Black")
+        .map(|plane| match &plane.samples {
+            Samples::U8(v) => v.clone(),
+            Samples::U16(_) => panic!("8 bits asked"),
+        })
+        .expect("the black plate");
+    let painted = |cols: std::ops::Range<usize>, rows: std::ops::Range<usize>| {
+        rows.flat_map(|y| cols.clone().map(move |x| y * 300 + x))
+            .filter(|&at| black[at] != 0)
+            .count()
+    };
+    for (name, got, want) in [
+        ("a vertical line", painted(50..80, 30..31), 16),
+        ("a horizontal line", painted(30..31, 105..145), 16),
+        ("on the page edge", painted(0..20, 190..191), 8),
+        ("4 pixels outside the page", painted(110..111, 280..300), 4),
+        ("4 pixels outside the clip", painted(100..160, 25..26), 4),
+        ("B under /CA", painted(115..116, 55..85), 16),
+        ("a thin side of B under /SA", painted(200..201, 55..85), 16),
+        ("under a soft mask", painted(50..80, 265..266), 16),
+        ("stroked text", painted(150..182, 160..161), 16),
+        ("text with a tiling fill", painted(220..250, 160..161), 16),
+        ("a Type 3 glyph", painted(105..155, 200..201), 16),
+        ("a dash", painted(180..181, 225..265), 16),
+    ] {
+        assert_eq!(got, want, "{name}");
+    }
+    for at in 0..25 {
+        let window = Window {
+            x: 60 * (at % 5),
+            y: 60 * (at / 5),
+            width: 60,
+            height: 60,
+        };
+        options.window = Some(window);
+        let got = plates(&doc, &options, false);
+        if let Some(diff) = first_difference(&got, &crop(&whole, &window, &[])) {
+            panic!("{window:?}: {diff}");
+        }
+    }
+}

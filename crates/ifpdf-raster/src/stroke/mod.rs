@@ -66,8 +66,9 @@ pub struct StrokeLimits {
     pub segments: u64,
     /// Piece edges: polygons, arcs, contours 'under the join'.
     pub edges: u64,
-    /// Pixels of thin segments inside the clip box — an estimate before the enumeration.
-    ///
+    /// Pixels of thin segments inside the clip box — an estimate before the enumeration. The
+    /// steps along the segment are counted, not the pixels across: a step paints at most
+    /// [`Stroke::output_pixel`] of them, a factor that is not charged.
     pub thin_pixels: u64,
 }
 
@@ -113,6 +114,11 @@ pub struct Stroke<'a> {
     /// A stroke in a Type 3 glyph: ISO 32000-1 does not specify glyph rasterization (§10.6.4, last
     /// paragraph) — a non-zero width that is thin for gs goes by the thin path, as in gs.
     pub glyph: bool,
+    /// The side of one pixel of the finished picture in pixels of this raster (1 to 16), for a
+    /// caller that averages the raster afterwards; 1: the raster is the picture. A stroke of width 0
+    /// (ISO 32000-2 8.4.3.2) and, with [`Stroke::adjust`], one under a pixel of the picture (10.7.5)
+    /// is that wide ([`thin_side`]).
+    pub output_pixel: u8,
     /// The flatness of the graphics state, before the clamp.
     pub flatness: f64,
     /// The painting variant of pieces and of a thin line ([`crate::Variant`]).
@@ -128,6 +134,17 @@ pub struct Stroke<'a> {
     /// adds the increment [`StrokeWork::fill`] to the page count. `memory` is per piece.
     pub fill_limits: &'a Limits,
     pub limits: &'a StrokeLimits,
+}
+
+/// How many pixels of the raster a thin segment of a stroke is across: `output_pixel`
+/// ([`Stroke::output_pixel`]) where the width is 0 or the stroke adjusts (ISO 32000-2 8.4.3.2,
+/// 10.7.5), otherwise, and always in the gs mode, 1.
+pub fn thin_side(width: f32, adjust: bool, gs: bool, output_pixel: u8) -> u8 {
+    if !gs && (adjust || source::half(width) == 0.0) {
+        output_pixel.max(1)
+    } else {
+        1
+    }
 }
 
 /// The memory of the 'gradient from strokes' recognizer (§5.4): lives with the page device and
@@ -591,6 +608,7 @@ mod tests {
             gs_adjust: false,
             gs: false,
             glyph: false,
+            output_pixel: 1,
             flatness: 1.0,
             variant: crate::Variant::Opaque,
             reflected: true,
@@ -636,6 +654,117 @@ mod tests {
         }
     }
 
+    /// The stroke of `path` on [`PAGE`] with butt caps, `edit` applied to its parameters.
+    fn drawn(path: &Path, edit: &dyn Fn(&mut Stroke<'_>)) -> Runs {
+        let (clip, frame) = (Area::Rect(PAGE), Frame::new(100, 100).unwrap());
+        let (fill_limits, limits) = (Limits::default(), StrokeLimits::default());
+        let mut s = Stroke {
+            width: 0.0,
+            cap: Cap::Butt,
+            join: Join::Miter,
+            miter: 10.0,
+            dash: None,
+            adjust: false,
+            gs_adjust: false,
+            gs: false,
+            glyph: false,
+            output_pixel: 4,
+            flatness: 1.0,
+            variant: crate::Variant::Opaque,
+            reflected: true,
+            clip: &clip,
+            frame: &frame,
+            fill_limits: &fill_limits,
+            limits: &limits,
+        };
+        edit(&mut s);
+        let (mut memory, mut spent) = (Gradient::default(), StrokeWork::default());
+        stroke_area(path, &s, &mut memory, &mut spent).unwrap()
+    }
+
+    /// A line of width 0 at `output_pixel` 4 has the same pixels under transparency (a polygon)
+    /// as without it, so its weight does not change at `/CA`.
+    #[test]
+    fn output_pixel_line_is_the_same_under_transparency() {
+        for points in [
+            [(10.25, 40.0), (60.75, 40.0)],
+            [(10.25, 40.25), (60.75, 40.25)],
+            [(40.0, 10.25), (40.0, 60.75)],
+            [(40.25, 10.25), (40.25, 60.75)],
+            [(20.25, 20.25), (33.6, 60.75)],
+        ] {
+            let path = device(&points);
+            let opaque = drawn(&path, &|_| ());
+            let transparent = drawn(&path, &|s| s.variant = crate::Variant::Transparent);
+            assert!(!opaque.is_empty());
+            assert_eq!(opaque, transparent, "{points:?}");
+        }
+    }
+
+    /// With the adjustment a line under one pixel of the finished picture is 4 pixels across (ISO
+    /// 32000-2 10.7.5) and one of exactly that pixel goes the thick way (5); under a matrix that
+    /// is not uniform a single segment is judged by its own width; without the adjustment nothing
+    /// changes.
+    #[test]
+    fn output_pixel_widens_the_adjusted_thin_line() {
+        // The pixels of each column of `cols`.
+        let across = |runs: &Runs, cols: std::ops::Range<i32>| -> Vec<i64> {
+            cols.map(|c| {
+                let column = PixelRect {
+                    x0: c,
+                    x1: c + 1,
+                    ..PAGE
+                };
+                runs.clip_rect(&column).count() as i64
+            })
+            .collect()
+        };
+        // A line of the device points `a`, `b` under the matrix `m`.
+        let line = |m: [f32; 6], a: (f64, f64), b: (f64, f64)| {
+            let [xx, xy, yx, yy] = [m[0], m[1], m[2], m[3]].map(f64::from);
+            let det = xx * yy - xy * yx;
+            let back = |(x, y): (f64, f64)| ((x * yy - y * yx) / det, (y * xx - x * xy) / det);
+            let mut path = Path::new(m);
+            path.move_to(back(a).0, back(a).1);
+            path.line_to(back(b).0, back(b).1);
+            path
+        };
+        let adjusted = |path: &Path, width: f32| {
+            drawn(path, &|s| {
+                (s.width, s.adjust, s.gs_adjust) = (width, true, true);
+            })
+        };
+        let one = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let level = line(one, (10.0, 42.0), (90.0, 42.0));
+        for (width, want) in [(0.4, 4), (2.4, 4), (3.96, 4), (4.0, 5)] {
+            let got = across(&adjusted(&level, width), 20..80);
+            assert_eq!(got, vec![want; 60], "{width}");
+        }
+        let (sin, cos) = (0.5, 0.75f32.sqrt());
+        let turned = line([cos, sin, -sin, cos, 0.0, 0.0], (10.0, 20.0), (90.0, 66.2));
+        for width in [2.4, 3.96] {
+            let got = across(&adjusted(&turned, width), 20..80);
+            assert_eq!(got, vec![4; 60], "turned {width}");
+        }
+        let flat = [10.0, 0.0, 0.0, 0.1, 0.0, 0.0];
+        for end in [42.0, 60.0] {
+            let got = across(
+                &adjusted(&line(flat, (10.0, 42.0), (90.0, end)), 1.0),
+                20..80,
+            );
+            assert!(got.iter().all(|&n| n >= 4), "flattened to {end}: {got:?}");
+        }
+        // D4: without `/SA`, and a nonzero width in a Type 3 glyph.
+        for (width, glyph) in [(2.4, false), (0.4, true)] {
+            let of = |side: u8| {
+                drawn(&level, &|s| {
+                    (s.width, s.glyph, s.output_pixel) = (width, glyph, side);
+                })
+            };
+            assert_eq!(of(4), of(1), "{width} {glyph}");
+        }
+    }
+
     /// A thin segment under transparency — a polygon with adjustment: a horizontal at an integer
     /// y without adjustment — in the row above, with adjustment — in its own; the gs adjustment
     /// with `/SA` unset (`gs_adjust`) moves the polygon — a divergence count, as for a piece. A
@@ -661,6 +790,7 @@ mod tests {
                 gs_adjust,
                 gs: false,
                 glyph: false,
+                output_pixel: 1,
                 flatness: 1.0,
                 variant,
                 reflected: true,
@@ -716,6 +846,7 @@ mod tests {
                 gs_adjust: false,
                 gs: false,
                 glyph: false,
+                output_pixel: 1,
                 flatness: 1.0,
                 variant,
                 reflected: true,
@@ -779,6 +910,7 @@ mod tests {
                     gs_adjust: false,
                     gs: false,
                     glyph: false,
+                    output_pixel: 1,
                     flatness: 1.0,
                     variant,
                     reflected: true,
@@ -829,6 +961,7 @@ mod tests {
                 gs_adjust: false,
                 gs: false,
                 glyph: false,
+                output_pixel: 1,
                 flatness: 1.0,
                 variant: crate::Variant::Transparent,
                 reflected: true,
@@ -1070,6 +1203,7 @@ mod tests {
             gs_adjust: false,
             gs: false,
             glyph: false,
+            output_pixel: 1,
             flatness: 1.0,
             variant: crate::Variant::Opaque,
             reflected: true,
@@ -1130,6 +1264,7 @@ mod tests {
                 gs_adjust: false,
                 gs: false,
                 glyph: false,
+                output_pixel: 1,
                 flatness: 1.0,
                 variant: crate::Variant::Opaque,
                 reflected: true,
@@ -1220,6 +1355,7 @@ mod tests {
                 gs_adjust: false,
                 gs: false,
                 glyph: false,
+                output_pixel: 1,
                 flatness: 1.0,
                 variant: crate::Variant::Opaque,
                 reflected: true,
@@ -1280,6 +1416,7 @@ mod tests {
                 gs_adjust: false,
                 gs,
                 glyph: false,
+                output_pixel: 1,
                 flatness: 1.0,
                 variant: crate::Variant::Opaque,
                 reflected: true,
@@ -1327,6 +1464,7 @@ mod tests {
                 gs_adjust: false,
                 gs: false,
                 glyph: false,
+                output_pixel: 1,
                 flatness: 1.0,
                 variant: crate::Variant::Opaque,
                 reflected: true,
@@ -1378,6 +1516,7 @@ mod tests {
                 gs_adjust: false,
                 gs: false,
                 glyph: false,
+                output_pixel: 1,
                 flatness: 1.0,
                 variant: crate::Variant::Opaque,
                 reflected: true,
@@ -1422,6 +1561,7 @@ mod tests {
             gs_adjust: false,
             gs: false,
             glyph: false,
+            output_pixel: 1,
             flatness: 1.0,
             variant: crate::Variant::Opaque,
             reflected: true,

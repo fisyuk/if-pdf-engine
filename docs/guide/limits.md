@@ -286,7 +286,7 @@ Stroking of one path into pieces for the rasteriser. A hit gives the `.limit` co
 |---|---|---|
 | `segments` | 67108864 (2^26) | stroke segments after flattening and dashing, per stroke |
 | `edges` | 1073741824 (2^30) | edges of stroke pieces per stroke |
-| `thin_pixels` | 4294967296 (2^32) | pixels of thin segments inside the clip, per stroke (estimate) |
+| `thin_pixels` | 4294967296 (2^32) | pixels of thin segments inside the clip, per stroke (estimate; counted along the line: the up to 16 pixels across of `output_pixel` are not charged) |
 
 ## `ifpdf_render::ColorLimits`
 
@@ -339,7 +339,7 @@ Page rendering: every raster device, preview and separation. Above 600 ppi, `ifp
 | `image_cache` | 268435456 (2^28) | bytes of the colour cache of one image |
 | `stroke_segments` | 67108864 (2^26) | stroke segments per page after flattening and dashing |
 | `stroke_edges` | 1073741824 (2^30) | edges of stroke pieces per page |
-| `stroke_thin_pixels` | 4294967296 (2^32) | pixels of thin stroke segments per page (estimate) |
+| `stroke_thin_pixels` | 4294967296 (2^32) | pixels of thin stroke segments per page (estimate; counted along the line: the up to 16 pixels across of `Options::output_pixel` are not charged) |
 | `shade_bytes` | 268435456 (2^28) | decoded bytes of shading mesh streams per page, repeats included |
 | `shade_pieces` | 268435456 (2^28) | shading pieces per page: quadrilaterals, triangles, edge strips |
 | `plate_samples` | 1099511627776 (2^40) | plate samples of a page, width × height × planes, checked before the pass |

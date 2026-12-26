@@ -742,6 +742,14 @@ fn by_k_tries<T>(
         // Only a picture asked at k 1 is a rough one; one asked at a larger k that falls back to
         // k 1 is the exact one.
         options.rough_window &= max_k <= 1;
+        // The raster is averaged by k, so one pixel of the picture is k times as many of its pixels.
+        // Above what the render takes, this k stops; at k 1 the caller's value goes on as it is and
+        // the render refuses a wrong one.
+        options.output_pixel = base.output_pixel.saturating_mul(k);
+        if k > 1 && options.output_pixel > 16 {
+            stops.push(format!("k = {k}: output_pixel × k exceeds 16"));
+            continue;
+        }
         match base.resolution {
             // The render takes its resolution from `resolution` and ignores `ppi`: the k-attempt
             // scales both axes by k, and its limits follow ⌈max(rx, ry)⌉.

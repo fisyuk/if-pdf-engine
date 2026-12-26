@@ -393,7 +393,13 @@ what the engine did; what Ghostscript does is listed on this page.
   - thin lines: without stroke adjustment, a stroke thinner than a device pixel marks
     every pixel it touches (10.7.4); Ghostscript draws one pixel per row. The engine
     draws them as Ghostscript does in three cases: with `/SA true`, inside a Type 3
-    glyph, and at width 0;
+    glyph, and at width 0. With anti-aliasing a line of width 0 (8.4.3.2), and one thinner
+    than a pixel under `/SA true` (10.7.5), is as thick as one pixel of the finished
+    picture, as without it. Such a line, one of width 0 included, is not moved to the pixels:
+    on the edge between two it is spread over both at half strength. Ghostscript counts
+    in samples: with 4 alpha bits the line of width 0 is one sample thick, about a
+    quarter of the ink (measured). The page reports nothing for this. With
+    `-dDownScaleFactor` the pixel is that of `-r`, as in Ghostscript;
   - dash patterns: dashes are drawn at any length, and the array is taken in order
     (8.4.3.6). Ghostscript draws a stroke solid when every element of its dash array is
     shorter than half a device pixel (0.5/h pixels when half the line width, h, exceeds
@@ -1396,7 +1402,10 @@ what the engine did; what Ghostscript does is listed on this page.
 - RGB and gray devices (`png16m`, `jpeg`, `pnggray` and the others marked `*` in the
   help) without `-difPDFProof` follow the standard where Ghostscript departs from it:
   - anti-aliasing averages k × k samples of everything, images, shadings and clip edges
-    too; Ghostscript has its own formula and smooths only fills, strokes and text;
+    too; Ghostscript has its own formula and smooths only fills, strokes and text. Under
+    `/SA true` strokes are adjusted to the samples, as in Ghostscript, not to the pixels of
+    the finished picture (10.7.5), so a line on the edge between two pixels is spread over
+    both;
   - shadings are interpolated in full precision; Ghostscript rounds the vertex colours to
     8 bits first, a few levels inside a shading;
   - with a profile switch, the device space of the device family stays as it is
