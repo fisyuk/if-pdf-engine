@@ -28,6 +28,14 @@ use crate::{Bits, Error, Smooth};
 /// estimate).
 const WINDOW_BYTES: usize = 4 << 20;
 
+/// Bytes of commands in the first window of a sink; each next window is twice as large, up to
+/// [`WINDOW_BYTES`]. The bands of a pass with few commands over large areas then start with its
+/// first commands, not near the end of phase A. A pass that may be a cheap page
+/// ([`Pipeline::with_single`]) has whole windows alone: it counts them. So has one captured within
+/// a pass budget ([`Capture::stopping`]): each window cuts the open runs, and the record has to
+/// stay within that budget.
+const FIRST_WINDOW_BYTES: usize = 256 << 10;
+
 /// Bytes of the band buffers (R4): the band height — from the width, the number of planes and the
 /// bit depth, not from the number of threads; no less than one row.
 pub(crate) const BAND_BYTES: u64 = 4 << 20;
@@ -801,7 +809,7 @@ impl Window {
 /// The bytes of a command number in the window layout.
 const INDEX_BYTES: usize = std::mem::size_of::<u32>();
 
-/// Recording the commands of phase A: a window up to [`WINDOW_BYTES`], then — to the bands.
+/// Recording the commands of phase A: a window up to [`Sink::limit`], then — to the bands.
 pub(crate) struct Sink {
     pipe: Arc<Pipeline>,
     /// A hand-over saw the cancel flag: A records nothing more, and every painting call
@@ -809,6 +817,10 @@ pub(crate) struct Sink {
     cancelled: bool,
     window: Window,
     bytes: usize,
+    /// Bytes of the present window ([`FIRST_WINDOW_BYTES`]).
+    limit: usize,
+    /// No window was handed over yet ([`Sink::room`]).
+    first: bool,
     /// The run being recorded: in the window once it closes.
     open: Option<Box<Cmd>>,
     last: Option<Arc<Ink>>,
@@ -1169,11 +1181,17 @@ impl Capture {
 
 impl Sink {
     pub(crate) fn new(pipe: Arc<Pipeline>, planes: usize, bits: Bits) -> Sink {
+        let limit = match pipe.lock().single {
+            Some(_) => WINDOW_BYTES,
+            None => FIRST_WINDOW_BYTES,
+        };
         Sink {
             pipe,
             cancelled: false,
             window: Window::default(),
             bytes: 0,
+            limit,
+            first: true,
             open: None,
             last: None,
             shade: None,
@@ -1185,8 +1203,28 @@ impl Sink {
         }
     }
 
+    /// Room for one more command. A window is no larger than `limit` and has no more commands than
+    /// that, so its list is reserved at once. The first one, which on most pages is the only one
+    /// and small, begins with [`FIRST_WINDOW_BYTES`] and moves to its full size once.
+    fn room(&mut self) {
+        let cmds = &mut self.window.cmds;
+        if cmds.len() < cmds.capacity() {
+            return;
+        }
+        let bytes = if self.first && cmds.is_empty() {
+            self.limit.min(FIRST_WINDOW_BYTES)
+        } else {
+            self.limit
+        };
+        let full = bytes / std::mem::size_of::<Cmd>() + 1;
+        cmds.reserve_exact(full.saturating_sub(cmds.len()));
+    }
+
     /// Capture the commands for a page record as sink `id` of `capture`.
     pub(crate) fn capture(&mut self, capture: &Arc<Mutex<Capture>>, id: u8) {
+        if capture.lock().unwrap_or_else(|e| e.into_inner()).stop {
+            self.limit = WINDOW_BYTES;
+        }
         self.capture = Some((Arc::clone(capture), id));
     }
 
@@ -1234,7 +1272,7 @@ impl Sink {
         self.window.tail = None;
         self.window.routed = None;
         self.bytes += bytes + std::mem::size_of::<Cmd>() + routed;
-        if self.bytes >= WINDOW_BYTES {
+        if self.bytes >= self.limit {
             self.hand_over();
         }
     }
@@ -1289,7 +1327,7 @@ impl Sink {
             }
         }
         self.bytes += bytes + std::mem::size_of::<Cmd>() + routed;
-        if self.bytes >= WINDOW_BYTES {
+        if self.bytes >= self.limit {
             self.hand_over();
         }
     }
@@ -1354,7 +1392,7 @@ impl Sink {
 
     /// A part just added to the open run, counted as its command was before runs: `bytes` of
     /// data, `size_of::<Cmd>()` and the routing of its row `y`. The window is handed over at
-    /// the part where the count reaches [`WINDOW_BYTES`].
+    /// the part where the count reaches [`Sink::limit`].
     pub(crate) fn part(&mut self, y: i64, bytes: usize) {
         if self.cancelled {
             return;
@@ -1363,7 +1401,7 @@ impl Sink {
         let routed = self.weight(&touched);
         self.captured(|capture, id| capture.part(id));
         self.bytes += bytes + std::mem::size_of::<Cmd>() + routed;
-        if self.bytes >= WINDOW_BYTES {
+        if self.bytes >= self.limit {
             self.close();
             self.hand_over();
         }
@@ -1411,11 +1449,7 @@ impl Sink {
     /// A closed run into the window and its layout; the capture charges its heap.
     fn place(&mut self, mut cmd: Cmd) {
         cmd.shrink();
-        if self.window.cmds.capacity() == 0 {
-            self.window
-                .cmds
-                .reserve_exact(WINDOW_BYTES / std::mem::size_of::<Cmd>() + 1);
-        }
+        self.room();
         let index = u32::try_from(self.window.cmds.len()).unwrap_or(u32::MAX);
         self.route(&cmd, index);
         let (heap, blocks) = (cmd.heap(), cmd.blocks());
@@ -1450,13 +1484,7 @@ impl Sink {
             return;
         }
         self.close();
-        if self.window.cmds.capacity() == 0 {
-            // A window is no larger than `WINDOW_BYTES` — it has no more commands than that:
-            // without reallocations while recording.
-            self.window
-                .cmds
-                .reserve_exact(WINDOW_BYTES / std::mem::size_of::<Cmd>() + 1);
-        }
+        self.room();
         let index = u32::try_from(self.window.cmds.len()).unwrap_or(u32::MAX);
         let routed = self.route(&cmd, index);
         let blocks = cmd.blocks();
@@ -1466,7 +1494,7 @@ impl Sink {
             return;
         }
         self.bytes += bytes + std::mem::size_of::<Cmd>() + routed;
-        if self.bytes >= WINDOW_BYTES {
+        if self.bytes >= self.limit {
             self.hand_over();
         }
     }
@@ -1493,6 +1521,8 @@ impl Sink {
         }
         let mut window = std::mem::take(&mut self.window);
         self.bytes = 0;
+        self.limit = (self.limit * 2).min(WINDOW_BYTES);
+        self.first = false;
         let mut over = false;
         if let Some((capture, id)) = &self.capture {
             let mut capture = capture.lock().unwrap_or_else(|e| e.into_inner());
@@ -2599,10 +2629,16 @@ mod tests {
             spans(sink)
         });
         let weight = std::mem::size_of::<Cmd>() + INDEX_BYTES;
-        let windows = (n * weight).div_ceil(WINDOW_BYTES);
+        // The windows of 256 KiB to 2 MiB, then whole ones.
+        let growing = (WINDOW_BYTES / FIRST_WINDOW_BYTES).trailing_zeros();
+        let before = WINDOW_BYTES - FIRST_WINDOW_BYTES;
+        let windows = growing as usize + (n * weight - before).div_ceil(WINDOW_BYTES);
         assert_eq!(fresh.iter().map(|w| w.1).sum::<usize>(), n);
         assert!(fresh.iter().map(|w| w.0).sum::<usize>() < n, "{fresh:?}");
         assert!(fresh.len().abs_diff(windows) <= 1, "{fresh:?}, {windows}");
+        // The bands start with the first 256 KiB.
+        let first = fresh.first().map_or(0, |w| w.1);
+        assert_eq!(first, FIRST_WINDOW_BYTES.div_ceil(weight), "{fresh:?}");
         let capture = std::mem::take(&mut *capture.lock().unwrap());
         let half = drive(layout(ROWS / 2), &mut |sink| spans(sink));
         let served = drive(layout(ROWS / 2), &mut |mut sink| {
