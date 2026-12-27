@@ -6,6 +6,11 @@
 //! not here. A value read by another rule with nothing skipped (a shading's `/SM` outside 0 to 1
 //! too), a valid file drawn with a substitute, and a repair of the file, of the page or of an ink
 //! are not records. The public guide is `docs/guide/repaired.md`.
+//!
+//! A second set of the same types holds the notes ([`NOTE_REASONS`], [`Repaired::is_note`]): the
+//! objects a warning concerns that itself skipped, replaced or reread nothing, so that what it
+//! names takes effect as written. The set speaks of the warning, not of the whole object: one
+//! object may stand in both. The public guide is `docs/guide/noted.md`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -13,17 +18,18 @@ use std::sync::Arc;
 use crate::{ObjId, Painted, Rect};
 
 /// One occurrence of an object painted while something the file gives for it was skipped or
-/// replaced against the standard.
+/// replaced against the standard, or one a warning concerns that changed nothing
+/// ([`Repaired::is_note`]).
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Repaired {
     /// The kind of the object.
     pub kind: Painted,
-    /// A stable id of [`REPAIR_REASONS`]; a viewer keys its texts on it.
+    /// A stable id of [`REPAIR_REASONS`] or [`NOTE_REASONS`]; a viewer keys its texts on it.
     pub reason: &'static str,
     /// The clause that names the defect, such as `"ISO 32000-2 8.6.6.4"`, where one does.
     pub clause: Option<&'static str>,
-    /// The code of the warning of the repair (`pdf.gs_repair`, `pdf.content`, …).
+    /// The code of the warning of the repair or of the note (`pdf.gs_repair`, `pdf.content`, …).
     pub code: &'static str,
     /// The text of that warning, byte for byte: one text for all the objects of one cause.
     pub text: Arc<str>,
@@ -41,8 +47,10 @@ pub struct Repaired {
     pub offset: Option<usize>,
     /// The content stream holding what was repaired: the skipped operator or the token read
     /// another way; the painting operator's own stream where the repair is of the object itself.
+    /// For a note, the stream holding the operator its warning is about.
     pub cause_stream: Option<ObjId>,
-    /// The offset of what was repaired in the decoded data of [`Repaired::cause_stream`].
+    /// The offset of what was repaired in the decoded data of [`Repaired::cause_stream`]; for a
+    /// note, the offset of the operator its warning is about.
     pub cause_offset: Option<usize>,
 }
 
@@ -68,6 +76,12 @@ impl Repaired {
             cause_stream: None,
             cause_offset: None,
         }
+    }
+
+    /// Whether the record is a note: its reason is one of [`NOTE_REASONS`], and its warning
+    /// skipped, replaced or reread nothing.
+    pub fn is_note(&self) -> bool {
+        NOTE_REASONS.iter().any(|(id, _)| *id == self.reason)
     }
 }
 
@@ -195,6 +209,20 @@ pub const REPAIR_REASONS: &[(&str, &str)] = &[
         "annotation",
         "The annotation's appearance lacks an entry the standard requires, or has it broken, and \
          was drawn.",
+    ),
+];
+
+/// The closed list of the reason ids of the notes, each with one English sentence. No id is in
+/// [`REPAIR_REASONS`] too: the id alone tells which set a record belongs to.
+pub const NOTE_REASONS: &[(&str, &str)] = &[
+    (
+        "colour_operator",
+        "The colour was set by `SC` or `sc` in a colour space only `SCN` and `scn` take; the \
+         operator took effect all the same.",
+    ),
+    (
+        "form_empty",
+        "The form's `/BBox` has no width or no height, so nothing of the form can show.",
     ),
 ];
 

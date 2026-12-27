@@ -726,6 +726,10 @@ pub struct Color<'d> {
     /// The colour was kept by a `cs` or `CS` skipped by the standard, its member above
     /// `/Size`: [`SizeSkip`]. Only a space change of its side clears it.
     pub(crate) size_skip: Option<SizeSkip>,
+    /// Set by `sc` or `SC` in a space only `scn` and `SCN` take, with the note
+    /// [`crate::repairs::operator_note`]: each paint that uses the colour gives a record of it
+    /// ([`crate::run::Run::mend_colours`]). No drawing decision reads it.
+    pub(crate) noted: bool,
 }
 
 /// The mark of a colour kept by a `cs` or `CS` whose space has a member above `/Size`, skipped by
@@ -835,6 +839,8 @@ impl ColorOwned {
             gs_differs: self.gs_differs,
             short_table: self.short_table,
             size_skip: self.size_skip,
+            // A prepared page tells the records of its put again.
+            noted: false,
         }
     }
 }
@@ -852,6 +858,7 @@ impl<'d> Color<'d> {
             gs_differs: false,
             short_table: false,
             size_skip: None,
+            noted: false,
         }
     }
 

@@ -243,19 +243,20 @@ The JPEG 2000 decoder (OpenJPEG). A hit gives the `.limit` code of the calling o
 
 ## `ifpdf_model::Limits`
 
-The file reader: every operation opens its input with it. A hit gives `pdf.limit`.
+The file reader: every operation opens its input with it. A hit gives `pdf.limit`. `entries` and `chain_entries` are ceilings only: the memory of the cross-reference index is bounded by `index_bytes` and the length of the file, and the streams that `structural` counts by the length of the file too, so a small file that claims millions of entries is refused before they are allocated. Counts that repeat one object do not follow `entries` above 100000: in the page tree (pages, nodes, `/Kids` references) they may reach the number of objects of the file where that is more, the `/Annots` references of a page transfer four times that number. A save is held to the bounds of an open, also with `SaveOptions::verify` off. It is refused too when its cross-reference table would list more than 100000 numbers without an object, and more than four times both the objects of the output and the entries of the input; and `Store::add` refuses a number that a reference of the input names more than 100000 above the input's numbers, as a save with object streams does for the numbers of its own new streams.
 
 | Field | Default | Meaning |
 |---|---|---|
 | `file_bytes` | 268435456 (2^28) | bytes of the input file |
-| `entries` | 100000 | cross-reference entries in one section, and live entries of the file |
-| `chain_entries` | 400000 | cross-reference entries over all sections of the chain |
+| `entries` | 8388607 | cross-reference entries in one section, and live entries of the file |
+| `chain_entries` | 33554428 | cross-reference entries over all sections of the chain |
+| `index_bytes` | 2147483648 (2^31) | bytes of memory reckoned for the cross-reference index at open; one open has at most 2^27 + 64 × the file length |
 | `sections` | 256 | cross-reference sections: tables and streams |
 | `depth` | 64 | nesting depth of arrays and dictionaries; levels of one visibility expression (`/VE`), across its references, at most 256 |
 | `items` | 1000000 | elements of one array or pairs of one dictionary |
 | `value_items` | 1000000 | elements and pairs of one value read in full; elements of one visibility expression |
 | `cache_items` | 4000000 | elements and pairs of values kept in the object cache; 0 turns the cache off |
-| `structural` | 67108864 (2^26) | decoded bytes of cross-reference and object streams at open |
+| `structural` | 1073741824 (2^30) | decoded bytes of cross-reference and object streams at open; one open has at most 2^26 + 16 × the file length |
 | `open_items` | 16000000 | elements and pairs read to build the document view |
 | `header_window` | 1024 (2^10) | bytes from the file start within which `%PDF-` must begin |
 

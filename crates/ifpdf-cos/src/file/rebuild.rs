@@ -8,12 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use super::{
-    Base, Cache, Cause, Entry, File, Found, History, Index, Kept, Kind, Lazy, Located, Opener,
-    Revision, SectionKind, container_offset, encrypted, header, is_catalog,
+    Base, Cache, Cause, Entry, File, Found, FoundBodies, History, Index, Kept, Kind, Lazy, Line,
+    Opener, Revision, STRUCTURAL_BASE, SectionKind, container_offset, encrypted, header,
+    is_catalog, length_holders, owners,
 };
 use crate::bytes::Bytes;
 use crate::error::{Error, ErrorKind, Limits, Warning, limit, malformed};
-use crate::indirect::{self, HeadKind, Length};
+use crate::indirect::{self, HeadKind};
+use crate::ledger::{self, Ledger};
 use crate::lexer::whitespace;
 use crate::object::{Dict, Name, ObjId, Object};
 use crate::objstm::Container;
@@ -29,6 +31,7 @@ pub(super) fn rebuild(
     pct: usize,
     cause: Cause,
     kept: Option<Box<Kept>>,
+    ledger: &Ledger,
 ) -> Result<File, Error> {
     let base = if pct == 0 {
         Base::Start
@@ -59,8 +62,12 @@ pub(super) fn rebuild(
         None => format!("xref table rebuilt by scanning the file: {}", cause.text()),
     };
     warnings.push(Warning::new(RepairKind::Xref.code(), text).at(None, 0));
-    let scan = scan::scan(&bytes, 0, limits)?;
+    let before = ledger.used();
+    let mut scan = scan::scan(&bytes, 0, limits, ledger)?;
+    scan.settle(ledger, before);
     let opener = Opener {
+        ledger,
+        structural_left: limits.structural_of(STRUCTURAL_BASE, input.len()),
         marker: bytes.len(),
         bytes,
         input,
@@ -68,7 +75,6 @@ pub(super) fn rebuild(
         repair,
         start: 0,
         warnings,
-        structural_left: limits.structural,
         items_left: limits.value_items,
         header,
         xref: 0,
@@ -93,7 +99,7 @@ struct Member {
     container: usize,
 }
 
-impl Opener {
+impl Opener<'_> {
     /// The rebuild needs the kind: outside the set — a refusal naming the kind (R1).
     fn need(&self, kind: RepairKind, what: &str) -> Result<(), Error> {
         if self.repair.contains(kind) {
@@ -117,6 +123,12 @@ impl Opener {
         // The entry a kept section lists for a number (§7.5.6).
         let listed = |num: u32| kept.and_then(|kept| kept.entries.get(&num).copied());
 
+        // The kept entries go into the maps of the rebuilt table.
+        if let Some(kept) = kept {
+            self.ledger
+                .charge(ledger::ROW, kept.entries.len(), kept.at)?;
+        }
+
         // Index, item 1: the last body of a number; the bodies differ — the kind `duplicate`.
         let mut winners: BTreeMap<u32, usize> = BTreeMap::new();
         let mut differ = BTreeSet::new();
@@ -132,6 +144,8 @@ impl Opener {
                 None => {}
                 Some(Raw::Direct { offset, r#gen }) => {
                     if offset == head.start && r#gen == head.id.r#gen {
+                        self.ledger
+                            .charge(ledger::BODY + ledger::WINNER, 1, head.start)?;
                         winners.insert(head.id.num, i);
                     }
                     continue;
@@ -141,6 +155,10 @@ impl Opener {
                     continue;
                 }
                 Some(_) => continue,
+            }
+            if !winners.contains_key(&head.id.num) {
+                let body = ledger::ROW + ledger::BODY + ledger::WINNER;
+                self.ledger.charge(body, 1, head.start)?;
             }
             if let Some(previous) = winners.insert(head.id.num, i)
                 && let Some(before) = headers.get(previous)
@@ -166,62 +184,69 @@ impl Opener {
         };
 
         // Bodies: a body error is an unreadable body (item 2), not a refusal.
-        let mut history = History::new();
-        let mut found = BTreeMap::new();
+        let row = |number: u32, raw: Raw| Line {
+            number,
+            section: 0,
+            kind: Kind::Live(raw),
+        };
+        let mut rows = Vec::with_capacity(winners.len());
+        let mut found = Vec::with_capacity(winners.len());
         for (&num, &i) in &winners {
             let Some(head) = headers.get(i) else {
                 continue;
             };
-            history.insert(
+            rows.push(row(
                 num,
-                vec![(
-                    0,
-                    Kind::Live(Raw::Direct {
-                        offset: head.start,
-                        r#gen: head.id.r#gen,
-                    }),
-                )],
-            );
+                Raw::Direct {
+                    offset: head.start,
+                    r#gen: head.id.r#gen,
+                },
+            ));
             let limit = bound(i);
             let fix = indirect::Fix::of(self.repair);
             match indirect::scan_with(&self.bytes, head.start, limit, Some(head.id), false, fix) {
-                Ok(parsed) => {
-                    self.warnings.extend(parsed.warnings.iter().cloned());
+                Ok((parsed, warnings)) => {
+                    self.warn(warnings, head.start)?;
                     let end = match parsed.kind {
                         HeadKind::Plain { end } => Some(end),
-                        HeadKind::Stream { .. } => None,
+                        HeadKind::Stream { .. } => {
+                            self.ledger.charge(ledger::REBUILT_STREAM, 1, head.start)?;
+                            None
+                        }
                     };
-                    found.insert(
-                        head.start,
-                        Found {
-                            head: parsed,
-                            offset: head.start,
-                            section: 0,
-                            live: true,
-                            end,
-                            data: None,
-                            limit,
-                        },
-                    );
+                    found.push(Found {
+                        head: parsed,
+                        offset: head.start,
+                        section: 0,
+                        live: true,
+                        gone: false,
+                        end,
+                        data: None,
+                        limit,
+                    });
                 }
                 Err(error) if error.kind == ErrorKind::Malformed => {
+                    self.ledger.charge(ledger::WARNING, 1, head.start)?;
                     self.unreadable.insert(num, error);
                 }
                 Err(error) => return Err(error),
             }
         }
 
+        let history = History::of(std::iter::once(rows));
+        let mut found = FoundBodies::of(found);
+
         // Index, item 3: the found `/ObjStm`; a broken one is a refusal (G10).
         let mut containers: BTreeMap<usize, Arc<Container>> = BTreeMap::new();
         let mut members_total = 0;
         let streams = found
             .iter()
-            .filter_map(|(&offset, body)| match &body.head.kind {
+            .filter_map(|body| match &body.head.kind {
                 HeadKind::Stream { dict, .. } => self
                     .bytes
                     .get(dict.clone())
                     .is_some_and(|bytes| contains(bytes, b"ObjStm"))
-                    .then(|| (offset, body.head.id, dict.clone())),
+                    .then(|| (body.offset, body.head.id, dict.clone())),
                 HeadKind::Plain { .. } => None,
             })
             .collect::<Vec<_>>();
@@ -269,6 +294,7 @@ impl Opener {
                 }
                 let index = u32::try_from(index)
                     .map_err(|_| limit("too many compressed objects of /ObjStm"))?;
+                self.ledger.charge(ledger::ROW, 1, offset)?;
                 packed.insert(
                     *num,
                     Member {
@@ -299,20 +325,10 @@ impl Opener {
         }
         for (&num, member) in &packed {
             if listed(num).is_some() {
-                history.insert(
-                    num,
-                    vec![(
-                        0,
-                        Kind::Live(Raw::Packed {
-                            stream: member.stream,
-                            index: member.index,
-                        }),
-                    )],
-                );
                 continue;
             }
             if let Some((_, head)) = winner(num) {
-                let direct = found.get(&head.start).and_then(|body| {
+                let direct = found.get(head.start).and_then(|body| {
                     self.bytes
                         .get(body.head.value.clone())
                         .map(|value| trim(value).to_vec())
@@ -329,19 +345,9 @@ impl Opener {
                 if direct.as_deref() != packed_bytes && !unkinded_lost {
                     differ.insert(num);
                 }
-                found.remove(&head.start);
+                found.remove(head.start);
                 self.unreadable.remove(&num);
             }
-            history.insert(
-                num,
-                vec![(
-                    0,
-                    Kind::Live(Raw::Packed {
-                        stream: member.stream,
-                        index: member.index,
-                    }),
-                )],
-            );
         }
         if winners.len() + packed.len() > self.limits.entries {
             return Err(limit("too many objects during the xref rebuild"));
@@ -358,36 +364,50 @@ impl Opener {
                 } else {
                     "the object number has different bodies; the last one in the file is taken"
                 };
-                self.warnings.push(
-                    Warning::new(RepairKind::Duplicate.code(), text)
-                        .at(Some(ObjId::new(num, 0)), at),
-                );
+                let id = Some(ObjId::new(num, 0));
+                self.warn(
+                    vec![Warning::new(RepairKind::Duplicate.code(), text).at(id, at)],
+                    at,
+                )?;
             }
         }
 
+        // A compressed object takes the row of a direct body of its number.
+        let mut rows = history.into_sections();
+        rows.retain(|row| !packed.contains_key(&row.number));
+        rows.extend(packed.iter().map(|(&num, member)| {
+            let (stream, index) = (member.stream, member.index);
+            row(num, Raw::Packed { stream, index })
+        }));
+        let history = History::of(std::iter::once(rows));
         self.frame_streams(&mut found, &history, &containers)?;
 
         // Merged entries: direct bodies (and unreadable ones) and compressed objects of `/ObjStm`.
-        let mut entries = BTreeMap::new();
+        // One vector for the map, whose nodes are then full; of a number the last entry stays.
+        let mut entries = Vec::new();
+        entries.reserve_exact(
+            kept.map_or(0, |kept| kept.entries.len()) + winners.len() + packed.len(),
+        );
         // D7: the free entries of the kept sections stay free; a reference to one is null.
         for (&num, raw) in kept.map(|kept| &kept.entries).into_iter().flatten() {
             if let Raw::Free { r#gen } = *raw {
-                entries.insert(num, Entry::Free { r#gen });
+                entries.push((num, Entry::Free { r#gen }));
             }
         }
         for (&num, &(offset, r#gen)) in &astray {
+            self.ledger.charge(ledger::WARNING, 1, offset)?;
             self.unreadable.insert(
                 num,
                 malformed("xref entry does not point to the header of its object")
                     .at(Some(ObjId::new(num, r#gen)), offset),
             );
-            entries.insert(
+            entries.push((
                 num,
                 Entry::Direct {
                     r#gen,
                     span: offset..offset,
                 },
-            );
+            ));
         }
         if !freed.is_empty() {
             self.warnings.push(
@@ -410,26 +430,27 @@ impl Opener {
                 continue;
             }
             let end = found
-                .get(&head.start)
+                .get(head.start)
                 .and_then(|body| body.end)
                 .unwrap_or_else(|| span(i, head).end);
-            entries.insert(
+            entries.push((
                 num,
                 Entry::Direct {
                     r#gen: head.id.r#gen,
                     span: head.start..end,
                 },
-            );
+            ));
         }
         for (&num, member) in &packed {
-            entries.insert(
+            entries.push((
                 num,
                 Entry::Packed {
                     stream: member.stream,
                     index: member.index,
                 },
-            );
+            ));
         }
+        let entries = entries.into_iter().collect::<BTreeMap<_, _>>();
         let present = |id: ObjId| match entries.get(&id.num) {
             Some(Entry::Direct { r#gen, .. }) => *r#gen == id.r#gen,
             Some(Entry::Packed { .. }) => id.r#gen == 0,
@@ -452,7 +473,7 @@ impl Opener {
         let positions = past_trivia(&self.bytes, &starts);
         for at in positions {
             let Some(HeadKind::Stream { dict: range, .. }) =
-                found.get(&at).map(|body| body.head.kind.clone())
+                found.get(at).map(|body| body.head.kind.clone())
             else {
                 continue;
             };
@@ -572,31 +593,9 @@ impl Opener {
             );
         }
 
-        let mut located = BTreeMap::new();
-        let mut owners = BTreeMap::new();
-        let mut length_holders: BTreeMap<ObjId, Vec<ObjId>> = BTreeMap::new();
-        for body in found.into_values() {
-            if let Some(data) = &body.data {
-                owners.insert(data.start, body.head.id);
-            }
-            if let HeadKind::Stream {
-                length: Length::Ref(target),
-                ..
-            } = body.head.kind
-            {
-                length_holders.entry(target).or_default().push(body.head.id);
-            }
-            located.insert(
-                body.head.id.num,
-                Located {
-                    head: body.head,
-                    data: body.data,
-                },
-            );
-        }
-        for holders in length_holders.values_mut() {
-            holders.sort_unstable();
-        }
+        let owners = owners(&found);
+        let length_holders = length_holders(&found);
+        let located = found.located(|_| true);
         let containers = containers
             .into_values()
             .map(|container| (container.id.num, container))
@@ -618,8 +617,10 @@ impl Opener {
                 orphans: BTreeSet::new(),
             },
             root,
+            structural_used: self.structural_used(),
             warnings: self.warnings,
-            structural_used: self.limits.structural - self.structural_left,
+            #[cfg(any(test, feature = "testing"))]
+            index_charged: self.ledger.highest(),
             limits: self.limits,
             repair: self.repair,
             located,
@@ -647,7 +648,7 @@ impl Opener {
     /// The object `id` is a dictionary with `/Type /Catalog`.
     fn catalog(
         &mut self,
-        found: &BTreeMap<usize, Found>,
+        found: &FoundBodies,
         containers: &BTreeMap<usize, Arc<Container>>,
         history: &History,
         entries: &BTreeMap<u32, Entry>,
@@ -665,7 +666,7 @@ impl Opener {
                         self.repair.contains(RepairKind::Number),
                     )
                 }),
-            Some(Entry::Direct { span, .. }) => found.get(&span.start).map(|body| {
+            Some(Entry::Direct { span, .. }) => found.get(span.start).map(|body| {
                 indirect::parse_counted(
                     &self.bytes,
                     &body.head,
@@ -687,7 +688,7 @@ impl Opener {
     /// objects of `/ObjStm` are not visible. One — the kind `catalog`, several — `catalog_choice`.
     fn find_catalog(
         &mut self,
-        found: &BTreeMap<usize, Found>,
+        found: &FoundBodies,
         entries: &BTreeMap<u32, Entry>,
     ) -> Result<ObjId, Error> {
         let mut catalogs = Vec::new();
@@ -695,7 +696,7 @@ impl Opener {
             let Entry::Direct { r#gen, span } = entry else {
                 continue;
             };
-            let Some(body) = found.get(&span.start) else {
+            let Some(body) = found.get(span.start) else {
                 continue;
             };
             if !matches!(body.head.kind, HeadKind::Plain { .. })

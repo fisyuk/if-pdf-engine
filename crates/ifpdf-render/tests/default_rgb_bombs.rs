@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
-use ifpdf_model::{Bytes, Document, ErrorKind, Limits};
+use ifpdf_model::ErrorKind;
 use ifpdf_render::{Error, Options, Rendered, Spent, render_measured};
 
 /// The multiplier and the margin of the peak formula.
@@ -270,32 +270,33 @@ fn chain(length: usize) -> Vec<u8> {
     page("1 0 0 rg 0 0 10 10 re f", false, objects)
 }
 
-/// A6, row 3: `/DefaultRGB` through a chain of 10⁵ references — `Limit` or `Err`, no stack
-/// overflow. 10⁵ references exceed the xref entry limit (`Limits::entries`, 10⁵): the document does
-/// not open (`Limit`); a chain of 99,990 references opens, the render outcome is `Limit` or `Err`.
+/// The bound of the peak of a chain, bytes per reference: 409 measured from 50,000 references to
+/// 400,000, and a quarter more.
+const CHAIN: u64 = 512;
+
+/// A6, row 3: `/DefaultRGB` through a chain of 99,990 and of 10⁵ references is followed to its
+/// value (ISO 32000-2, 7.3.10, lets the value of an object be a reference), with no stack overflow;
+/// the peak is linear in the references.
 #[test]
 #[ignore]
 fn default_by_long_reference_chain() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let long = Document::open(Bytes::from(chain(100_000)), &Limits::default());
-    match long {
-        Err(e) => {
-            eprintln!("chain of 10⁵: opening — {}", e.kind.code());
-            assert!(
-                e.kind == ErrorKind::Limit || e.kind == ErrorKind::Malformed,
-                "{e:?}"
-            );
-        }
-        Ok(doc) => {
-            let page = doc.page(1).unwrap().unwrap();
-            let (result, _, _) = render_measured(&doc, &page, &Options::new(72));
-            eprintln!("chain of 10⁵: {:?}", result.as_ref().map(|_| ()));
-            assert!(result.is_err(), "the chain of 10⁵ was drawn");
-        }
+    for length in [99_990, 100_000] {
+        let r = run(&chain(length), &Options::new(72));
+        let bound = CHAIN * length as u64;
+        eprintln!(
+            "chain of {length}: {}; peak {} bytes, {} per reference",
+            told(&r),
+            r.peak,
+            r.peak / length as u64
+        );
+        assert_eq!(outcome(&r), "Ok", "{}", told(&r));
+        assert!(
+            r.peak <= bound,
+            "chain of {length}: peak {} > {bound}",
+            r.peak
+        );
     }
-    let r = run(&chain(99_990), &Options::new(72));
-    check_peak("chain of 99 990", &r);
-    assert!(r.result.is_err(), "the chain of 99 990 was drawn");
 }
 
 /// Form 5 calls itself; each level has its own `/DefaultRGB` (`own`) or not.

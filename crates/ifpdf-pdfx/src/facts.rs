@@ -478,8 +478,7 @@ impl<'a> Facts<'a> {
     }
 
     /// Decoded bytes of `stream` in the pass budget (at most `PROFILE_BUDGET`) and the
-    /// outcome. A failed decode is charged as in [`Facts::header`]: `Limit` charges
-    /// `PROFILE_BUDGET`, another error the bytes produced.
+    /// outcome. A failed decode is charged by the decoder, as in [`Facts::header`].
     fn decode(
         &self,
         stream: &Stream,
@@ -489,14 +488,6 @@ impl<'a> Facts<'a> {
         let decoded = self.doc.decode(stream, PROFILE_BUDGET, &mut work, |block| {
             out.extend_from_slice(block);
         });
-        if let Err(error) = &decoded {
-            let spent = if error.kind == ErrorKind::Limit {
-                PROFILE_BUDGET
-            } else {
-                out.len()
-            };
-            work = Work::new(work.left().saturating_sub(spent));
-        }
         self.work.set(work);
         (out, decoded)
     }
@@ -516,26 +507,15 @@ impl<'a> Facts<'a> {
 
     /// Decompress a profile stream counted in the common counter; only the header is kept.
     ///
-    /// `decode` charges the output of a link only on the success of the link: the link where
-    /// decompression broke off is charged here. The limit (`Limit`) — the link reached the ceiling
-    /// `min(PROFILE_BUDGET, remainder)`; any other error — the bytes given before the break.
+    /// The decoder charges the link where decompression broke off too: the limit (`Limit`) — its
+    /// ceiling `min(PROFILE_BUDGET, remainder)`; any other error — the bytes before the break.
     fn header(&self, stream: &Stream) -> Profile {
         let mut header = Vec::with_capacity(HEADER);
-        let mut given = 0usize;
         let mut work = self.work.get();
         let decoded = self.doc.decode(stream, PROFILE_BUDGET, &mut work, |block| {
-            given = given.saturating_add(block.len());
             let room = HEADER.saturating_sub(header.len());
             header.extend(block.iter().take(room));
         });
-        if let Err(error) = &decoded {
-            let spent = if error.kind == ErrorKind::Limit {
-                PROFILE_BUDGET
-            } else {
-                given
-            };
-            work = Work::new(work.left().saturating_sub(spent));
-        }
         self.work.set(work);
         match decoded {
             Ok(decoded) if decoded.image.is_some() => {
@@ -629,5 +609,55 @@ impl<'a> Facts<'a> {
             Profile::Missing => Err("the GTS_PDFX intent has no profile".to_string()),
             Profile::Broken(reason) => Err(reason),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ifpdf_cos::testing::{document, stream_object};
+    use ifpdf_model::{Bytes, Document};
+
+    use super::{Facts, Limits, ObjId, Object, Profile};
+
+    const GIVEN: usize = 10_000;
+
+    /// A document whose object 4 is a profile stream that breaks after `GIVEN` bytes.
+    fn broken_profile() -> Document {
+        let data = [b"41".repeat(GIVEN), b"!".to_vec()].concat();
+        let bytes = document(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << >> >>".to_vec(),
+            stream_object(&data, "/N 4 /Filter /ASCIIHexDecode"),
+        ]);
+        Document::open(Bytes::from(bytes), &Default::default()).unwrap()
+    }
+
+    /// The bytes the pass budget loses to `read` of the broken profile.
+    fn spent(read: impl FnOnce(&Facts<'_>, &ifpdf_model::Stream)) -> usize {
+        let doc = broken_profile();
+        let facts = Facts::read(&doc, &crate::X4, &Limits::default());
+        let value = super::got(&doc, Some(&Object::Ref(ObjId::new(4, 0))));
+        let before = facts.work.get().left();
+        read(&facts, value.stream().unwrap());
+        before - facts.work.get().left()
+    }
+
+    /// The broken profile takes its bytes from the pass budget once: the decoder charges
+    /// them, the caller does not repeat it.
+    #[test]
+    fn broken_stream_is_charged_once_by_decode() {
+        assert_eq!(
+            spent(|facts, stream| assert!(facts.decode(stream).1.is_err())),
+            GIVEN
+        );
+    }
+
+    #[test]
+    fn broken_profile_is_charged_once_by_header() {
+        assert_eq!(
+            spent(|facts, stream| assert!(matches!(facts.header(stream), Profile::Broken(_)))),
+            GIVEN
+        );
     }
 }

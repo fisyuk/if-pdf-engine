@@ -200,6 +200,9 @@ pub struct Encoded {
     /// The records of what the same render drew with a repair
     /// ([`ifpdf_render::Rendered::repaired`]).
     pub repaired: ifpdf_render::RepairedSet,
+    /// The records of what a warning of the same render concerns that skipped and replaced nothing
+    /// ([`ifpdf_render::Rendered::noted`]).
+    pub noted: ifpdf_render::RepairedSet,
 }
 
 /// The outcome of the call: the file or an error; the warnings (code, text) in order, also on a
@@ -292,6 +295,7 @@ fn encode(
     Ok(Encoded {
         omitted: std::mem::take(&mut result.omitted),
         repaired: std::mem::take(&mut result.repaired),
+        noted: std::mem::take(&mut result.noted),
         bytes,
         data: Data {
             page: number,
@@ -413,6 +417,7 @@ fn draw(
                 skipped: result.skipped,
                 omitted: result.omitted,
                 repaired: result.repaired,
+                noted: result.noted,
             };
             (rows, size, file)
         }

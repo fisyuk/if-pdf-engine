@@ -145,7 +145,7 @@ fn shared_pages(count: u32, resources: &str, content: Vec<u8>) -> BTreeMap<u32, 
     objects
 }
 
-/// Parse limits of a file: 100 000 pages — more than the default 100 000 xref entries.
+/// Parse limits of a file of 100 000 pages: 400 000 xref entries.
 /// `Document::open` is called by the caller, not by `info` (R11).
 fn file_limits() -> ifpdf_model::Limits {
     ifpdf_model::Limits {

@@ -669,12 +669,53 @@ fn section_and_entry_limits() {
         ErrorKind::Limit,
         "xref section limit exceeded",
     );
-    open(&many_entries(3)).unwrap();
-    refused(
-        &many_entries(4),
-        ErrorKind::Limit,
-        "too many xref stream entries",
+    let limits = Limits {
+        entries: MAX_ENTRIES,
+        chain_entries: 4 * MAX_ENTRIES,
+        ..Limits::default()
+    };
+    let open = |fillers| File::open(Bytes::from(many_entries(fillers)), &limits);
+    open(3).unwrap();
+    let error = open(4).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit);
+    assert!(
+        error.message.contains("too many xref stream entries"),
+        "{error}"
     );
+}
+
+/// `value_items` bounds values, not the count of streams: more streams than it allows, each with
+/// an indirect `/Length` of its own, open. A target that is not an integer keeps its charge: it
+/// may be an array of a million items.
+#[test]
+fn integer_lengths_do_not_count_against_value_items() {
+    const STREAMS: u32 = 300;
+    let limits = Limits {
+        value_items: 200,
+        ..Limits::default()
+    };
+    let with_lengths = |target: &dyn Fn(usize) -> String| {
+        let mut file = Builder::new("1.7");
+        let mut rows = file.base(RED);
+        for number in 5..5 + STREAMS {
+            let data = indirect_paint(BLUE_DATA, number + STREAMS);
+            rows.push((number, Row::At(file.obj(number, 0, &data), 0)));
+        }
+        for number in 5 + STREAMS..5 + 2 * STREAMS {
+            let body = target(BLUE_DATA.len());
+            rows.push((number, Row::At(file.obj(number, 0, body.as_bytes()), 0)));
+        }
+        let size = 5 + 2 * STREAMS;
+        let xref = file.table(&rows, &format!("/Size {size} /Root 1 0 R"));
+        file.startxref(xref);
+        // The kind `length` finds the end of a stream whose `/Length` does not resolve.
+        File::open_with(Bytes::from(file.0), &limits, Repair::gs())
+    };
+    let file = with_lengths(&|length| length.to_string()).unwrap();
+    let last = file.get(ObjId::new(4 + STREAMS, 0)).unwrap().unwrap();
+    assert!(matches!(&last.body, Body::Stream(stream) if &stream.data[..] == BLUE_DATA));
+    let error = with_lengths(&|length| format!("[{length}]")).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
 }
 
 const RED_DATA: &[u8] = b"1 0 0 rg 0 0 40 40 re f";

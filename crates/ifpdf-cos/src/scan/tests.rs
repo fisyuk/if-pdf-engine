@@ -1,5 +1,9 @@
 use super::*;
 
+fn scan(bytes: &[u8], from: usize, limits: &Limits) -> Result<Scan, Error> {
+    super::scan(bytes, from, limits, &Ledger::new(limits, bytes.len()))
+}
+
 fn find(haystack: &[u8], needle: &[u8]) -> usize {
     haystack
         .windows(needle.len())

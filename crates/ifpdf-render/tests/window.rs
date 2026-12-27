@@ -2391,13 +2391,17 @@ fn repair_outside_the_window() {
 
 /// A prepared page tells the repairs of its walk again. A fill under a skipped `cs` and one painted
 /// inside a text object, each across the rows of both windows; the page record of the put does not
-/// hold the rows served, so the prepared page serves them.
+/// hold the rows served, so the prepared page serves them. The notes too, a fill in the colour of
+/// an `sc` in a Separation space.
 #[test]
 fn repairs_of_a_prepared_page() {
-    let pdf = Pdf::new(
+    let mut pdf = Pdf::new(
         MEDIA,
-        "q /Nope cs 20 40 40 60 re f Q BT 80 40 40 60 re f ET",
+        "q /Nope cs 20 40 40 60 re f Q BT 80 40 40 60 re f ET q /Sep cs .5 sc 124 40 16 60 re f Q",
     );
+    pdf.resources = "/ColorSpace << /Sep [/Separation /Black /DeviceGray \
+         << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>] >>"
+        .into();
     let windows = (PUT_ROWS, ROWS_WINDOW);
     let stats = check_served_pair("repairs", &pdf, &Options::new(PPI), windows);
     assert_eq!(stats.prepared_hits, 1, "{stats:?}");

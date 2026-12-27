@@ -10,10 +10,15 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use compact::{FoundBodies, History, Line, Places};
+
 use crate::bytes::Bytes;
-use crate::error::{Error, ErrorKind, Limits, Warning, limit, malformed, quote, unsupported};
+use crate::error::{
+    Error, ErrorKind, Limits, STRUCTURAL_BASE, Warning, limit, malformed, quote, unsupported,
+};
 use crate::filter::{self, Filter, Params, Predictor, PredictorKind, Work};
 use crate::indirect::{self, Closing, Fix, Head, HeadKind, Length, Word};
+use crate::ledger::{self, Ledger};
 use crate::lexer::{Lexer, boundary, whitespace};
 use crate::object::{Body, Dict, Name, ObjId, Object, Parsed, Stream, Version};
 use crate::objstm::{self, Container};
@@ -360,8 +365,10 @@ pub struct File {
     repair: Repair,
     warnings: Vec<Warning>,
     structural_used: usize,
+    #[cfg(any(test, feature = "testing"))]
+    index_charged: usize,
     /// Direct bodies in use.
-    located: BTreeMap<u32, Located>,
+    located: Places,
     /// `/ObjStm` in use by number.
     containers: BTreeMap<u32, Arc<Container>>,
     /// The start of stream data → its object: the place of `decode` errors.
@@ -407,8 +414,16 @@ impl File {
             return Err(limit("file size limit exceeded"));
         }
         let pct = signature(&bytes, limits.header_window)?;
-        let attempt =
-            |base: Base| Opener::new(bytes.clone(), limits, repair, base).and_then(Opener::run);
+        let ledger = Ledger::new(limits, bytes.len());
+        let attempt = |base: Base| {
+            let before = ledger.used();
+            Opener::new(bytes.clone(), limits, repair, base, &ledger)
+                .and_then(Opener::run)
+                .inspect_err(|failure| {
+                    let kept = failure.kept.as_ref().map_or(0, |kept| kept.charge());
+                    ledger.back_to(before + kept);
+                })
+        };
         let failure = if pct == 0 {
             match attempt(Base::Start) {
                 Ok(file) => return Ok(file),
@@ -422,7 +437,12 @@ impl File {
                 Err(first) if first.error.kind() == ErrorKind::Malformed => {
                     match attempt(Base::Zero(pct)) {
                         Ok(file) => return Ok(file),
-                        Err(_) => first,
+                        Err(second) => {
+                            // Only what the first attempt kept goes on.
+                            let kept = second.kept.as_ref().map_or(0, |kept| kept.charge());
+                            ledger.back_to(ledger.used() - kept);
+                            first
+                        }
                     }
                 }
                 Err(first) => first,
@@ -432,7 +452,7 @@ impl File {
         // by scanning, without it the former error.
         match failure.cause {
             Some(cause) if repair.contains(RepairKind::Xref) => {
-                rebuild::rebuild(bytes, limits, repair, pct, cause, failure.kept)
+                rebuild::rebuild(bytes, limits, repair, pct, cause, failure.kept, &ledger)
             }
             _ => Err(failure.error),
         }
@@ -557,6 +577,12 @@ impl File {
             .or_insert_with(|| warning.clone());
     }
 
+    /// The highest sum of the reckoned index memory during the open.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn index_charged(&self) -> usize {
+        self.index_charged
+    }
+
     /// How much was taken from the structural decompression budget.
     pub fn structural_used(&self) -> usize {
         self.structural_used
@@ -574,7 +600,7 @@ impl File {
             Some(Entry::Direct { r#gen, .. }) if *r#gen == id.r#gen => {
                 let located = self
                     .located
-                    .get(&id.num)
+                    .get(id.num)
                     .ok_or_else(|| malformed("no verified object body").at(Some(id), 0))?;
                 indirect::parse_counted(
                     &self.bytes,
@@ -588,7 +614,7 @@ impl File {
             Some(Entry::Direct { .. }) if self.other_gen(id) => {
                 let located = self
                     .located
-                    .get(&id.num)
+                    .get(id.num)
                     .ok_or_else(|| malformed("no verified object body").at(Some(id), 0))?;
                 indirect::parse_counted(
                     &self.bytes,
@@ -726,9 +752,8 @@ impl File {
     }
 
     fn zero_uncached(&self, id: ObjId) -> Result<Zero, Miss> {
-        let (parsed, limit) = self.zero_head(id)?;
+        let (parsed, mut warnings, limit) = self.zero_head(id)?;
         let start = parsed.start;
-        let mut warnings = parsed.warnings.clone();
         let (data, end) = match parsed.kind {
             HeadKind::Plain { end } => (None, end),
             HeadKind::Stream {
@@ -840,14 +865,14 @@ impl File {
         let Some(Entry::Direct { r#gen, .. }) = self.index.entries.get(&num) else {
             return None;
         };
-        let header = self.located.get(&num)?.head.id.r#gen;
+        let header = self.located.get(num)?.head.id.r#gen;
         (header != *r#gen).then_some((*r#gen, header))
     }
 
     /// The header of the body of a number with offset 0 by scan and the body boundary — without
     /// stream framing and without resolving references: resolving `/Length` does not recurse
     /// (principle 7).
-    fn zero_head(&self, id: ObjId) -> Result<(Head, usize), Miss> {
+    fn zero_head(&self, id: ObjId) -> Result<(Head, Vec<Warning>, usize), Miss> {
         let bodies = self.lazy.scanned.get_or_init(|| {
             // The scan is from `%PDF-` (R3): with a base from byte 0 the bytes before it are not
             // read.
@@ -856,7 +881,9 @@ impl File {
             } else {
                 0
             };
-            scan::scan(&self.bytes, from, &self.limits)
+            // After the open: the memory of the index is not in this ledger.
+            let ledger = Ledger::new(&self.limits, self.input.len());
+            scan::scan(&self.bytes, from, &self.limits, &ledger)
                 .map(|scanned| Bodies::new(&self.bytes, scanned))
         });
         let bodies = bodies
@@ -888,9 +915,10 @@ impl File {
             .get(last + 1)
             .map_or(self.bytes.len(), |next| next.start);
         let fix = Fix::of(self.repair);
-        let parsed = indirect::scan_with(&self.bytes, head.start, limit, Some(id), false, fix)
-            .map_err(Miss::Failed)?;
-        Ok((parsed, limit))
+        let (parsed, warnings) =
+            indirect::scan_with(&self.bytes, head.start, limit, Some(id), false, fix)
+                .map_err(Miss::Failed)?;
+        Ok((parsed, warnings, limit))
     }
 
     /// The indirect `/Length` of the stream `owner` when reading: an integer of a direct body, of a
@@ -926,7 +954,7 @@ impl File {
         let zero;
         let (source, from, to) = match self.index.entries.get(&target.num) {
             Some(Entry::Direct { r#gen, .. }) if *r#gen == target.r#gen => {
-                plain(&self.located.get(&target.num).ok_or_else(unresolved)?.head)?
+                plain(&self.located.get(target.num).ok_or_else(unresolved)?.head)?
             }
             Some(Entry::Packed { stream, index }) if target.r#gen == 0 => {
                 let container = self
@@ -969,7 +997,7 @@ impl File {
         self.repair.contains(RepairKind::Generation)
             && self
                 .located
-                .get(&id.num)
+                .get(id.num)
                 .is_some_and(|located| located.head.id.r#gen == id.r#gen)
             && matches!(
                 self.index.entries.get(&id.num),
@@ -1141,7 +1169,7 @@ impl File {
             Some(Entry::Direct { r#gen, .. }) if *r#gen == id.r#gen || self.other_gen(id) => {
                 let located = self
                     .located
-                    .get(&id.num)
+                    .get(id.num)
                     .ok_or_else(|| malformed("no verified object body").at(Some(id), 0))?;
                 Ok(trimmed(&located.head))
             }
@@ -1161,7 +1189,7 @@ impl File {
         let zero;
         let head = match self.index.entries.get(&id.num) {
             Some(Entry::Direct { r#gen, .. }) if *r#gen == id.r#gen => {
-                &self.located.get(&id.num)?.head
+                &self.located.get(id.num)?.head
             }
             Some(Entry::ZeroOffset { r#gen })
                 if *r#gen == id.r#gen && self.repair.contains(RepairKind::XrefZero) =>
@@ -2169,7 +2197,7 @@ fn image_codec(name: &[u8]) -> bool {
 struct Part {
     start: usize,
     end: usize,
-    entries: BTreeMap<u32, Raw>,
+    entries: xref::Entries,
 }
 
 /// A section of the chain. A hybrid one is a table with an `/XRefStm` stream.
@@ -2212,21 +2240,37 @@ enum Kind {
     Live(Raw),
 }
 
-/// Entries of a number by sections, from the newest.
-type History = BTreeMap<u32, Vec<(usize, Kind)>>;
-
 /// A body indexed by a non-service entry of the chain.
 struct Found {
     head: Head,
     offset: usize,
     /// The newest section where an entry indexes the body.
-    section: usize,
+    section: u32,
     live: bool,
+    /// Taken out of the bodies.
+    gone: bool,
     /// The end of the object and the stream data.
     end: Option<usize>,
     data: Option<Range<usize>>,
     /// Bytes up to the next boundary.
     limit: usize,
+}
+
+/// The place of a body by the entries.
+struct Indexed {
+    offset: usize,
+    id: ObjId,
+    /// The newest section that lists it.
+    section: u32,
+    /// The newest entry of the number is this one.
+    live: bool,
+}
+
+impl Kept {
+    /// The part of the charge that goes on with it.
+    fn charge(&self) -> usize {
+        self.entries.len().saturating_mul(ledger::KEPT)
+    }
 }
 
 /// The base of the file offsets for a file with bytes before `%PDF-` (T7).
@@ -2306,7 +2350,8 @@ pub(super) struct Kept {
     pub(super) cause: String,
 }
 
-struct Opener {
+struct Opener<'l> {
+    ledger: &'l Ledger,
     bytes: Bytes,
     input: Bytes,
     limits: Limits,
@@ -2342,7 +2387,7 @@ struct Opener {
     kept: Option<Box<Kept>>,
 }
 
-impl Opener {
+impl<'l> Opener<'l> {
     /// The rebuild reason of a `Malformed` error; the first one found stays.
     fn tag(&mut self, error: Error, cause: Cause) -> Error {
         if error.kind == ErrorKind::Malformed && self.cause.is_none() {
@@ -2351,7 +2396,13 @@ impl Opener {
         error
     }
 
-    fn new(input: Bytes, limits: &Limits, repair: Repair, base: Base) -> Result<Self, Failure> {
+    fn new(
+        input: Bytes,
+        limits: &Limits,
+        repair: Repair,
+        base: Base,
+        ledger: &'l Ledger,
+    ) -> Result<Self, Failure> {
         let bytes = match base {
             Base::Percent(pct) => input.tail(pct),
             Base::Start | Base::Zero(_) => input.clone(),
@@ -2390,13 +2441,14 @@ impl Opener {
             kept: None,
         })?;
         Ok(Self {
+            ledger,
+            structural_left: limits.structural_of(STRUCTURAL_BASE, input.len()),
             bytes,
             input,
             limits: *limits,
             repair,
             start,
             warnings,
-            structural_left: limits.structural,
             items_left: limits.value_items,
             header,
             marker,
@@ -2412,6 +2464,28 @@ impl Opener {
         })
     }
 
+    fn structural_used(&self) -> usize {
+        self.limits
+            .structural_of(STRUCTURAL_BASE, self.input.len())
+            .saturating_sub(self.structural_left)
+    }
+
+    /// Warnings of one body: their count grows with the bodies, so they are charged.
+    fn warn(&mut self, warnings: Vec<Warning>, at: usize) -> Result<(), Error> {
+        self.ledger.charge(ledger::WARNING, warnings.len(), at)?;
+        self.warnings.extend(warnings);
+        Ok(())
+    }
+
+    /// An indirect `/Length` that is an integer: its item goes back to `value_items`, which bounds
+    /// values and not the count of streams, and its place is charged.
+    fn length_read(&mut self, integer: bool, before: usize, at: usize) -> Result<(), Error> {
+        if integer {
+            self.items_left = before;
+        }
+        self.ledger.charge(ledger::LENGTH, 1, at)
+    }
+
     fn run(mut self) -> Result<File, Failure> {
         match self.build() {
             Ok(file) => Ok(file),
@@ -2424,21 +2498,13 @@ impl Opener {
     }
 
     fn build(&mut self) -> Result<File, Error> {
-        let sections = self.read_chain()?;
+        let mut sections = self.read_chain()?;
         let starts = sections
             .iter()
             .flat_map(Section::parts)
             .map(|part| part.start)
             .collect::<BTreeSet<_>>();
-        let mut history = History::new();
-        let mut revisions_kinds = Vec::with_capacity(sections.len());
-        for (index, section) in sections.iter().enumerate() {
-            let kinds = combine(section, &starts)?;
-            for (&number, &kind) in &kinds {
-                history.entry(number).or_default().push((index, kind));
-            }
-            revisions_kinds.push(kinds);
-        }
+        let history = combined(&mut sections, &starts)?;
         let newest = sections
             .first()
             .ok_or_else(|| malformed("empty xref chain"))?;
@@ -2449,13 +2515,9 @@ impl Opener {
             .map_err(|_| self.tag(malformed("invalid /Size").offset(at), Cause::BadSection))?;
         // T3, Table 15: a number greater than /Size is absent (the body stays part of the file
         // layout but does not serve as an object); a number equal to /Size is the kind `size`.
-        let beyond = history
-            .range(size..)
-            .filter(|(_, versions)| matches!(versions.first(), Some((_, Kind::Live(_)))))
-            .map(|(&number, _)| number)
-            .collect::<Vec<_>>();
+        let absent = |number: u32, kind: Kind| number > size && matches!(kind, Kind::Live(_));
         let mut index_size = size;
-        if beyond.first() == Some(&size) {
+        if matches!(history.lookup(0, size), Some(Kind::Live(_))) {
             if !self.repair.contains(RepairKind::Size) {
                 return Err(
                     malformed(format!("object number {size} is not less than /Size")).offset(at),
@@ -2470,35 +2532,36 @@ impl Opener {
             );
             index_size = size.saturating_add(1);
         }
-        let absent = beyond
-            .into_iter()
-            .filter(|&number| number > size)
-            .collect::<BTreeSet<_>>();
-        if let Some(first) = absent.first() {
+        // The first of the absent numbers and their count.
+        let above = history
+            .newest()
+            .filter(|&(number, kind)| absent(number, kind))
+            .fold(None, |seen: Option<(u32, usize)>, (number, _)| {
+                Some(seen.map_or((number, 1), |(first, count)| (first, count + 1)))
+            });
+        if let Some((first, count)) = above {
             self.warnings.push(
                 Warning::new(
                     "pdf.size",
                     format!(
                         "numbers above /Size {size}: {} (first {first}); the objects are missing (Table 15)",
-                        absent.len()
+                        count
                     ),
                 )
                 .at(None, at),
             );
         }
-        let live = history
-            .iter()
-            .filter_map(|(&number, versions)| match versions.first() {
-                Some((_, Kind::Live(raw))) => Some((number, *raw)),
+        let live = || {
+            history.newest().filter_map(|(number, kind)| match kind {
+                Kind::Live(raw) => Some((number, raw)),
                 _ => None,
             })
-            .collect::<BTreeMap<_, _>>();
+        };
         // An object stream numbered above /Size is ignored and missing, so its compressed objects
         // cannot be read: they stay out of the merged entries and of the container reading, kept in
         // their sections (`Index::above_size`).
-        let far = live
-            .iter()
-            .filter_map(|(&number, raw)| match *raw {
+        let far = live()
+            .filter_map(|(number, raw)| match raw {
                 Raw::Packed { stream, .. } if stream > size => Some((number, u64::from(stream))),
                 Raw::Beyond { field, .. } => Some((number, field)),
                 _ => None,
@@ -2517,7 +2580,7 @@ impl Opener {
                 .at(None, at),
             );
         }
-        if live.len() > self.limits.entries {
+        if live().count() > self.limits.entries {
             return Err(limit("too many in-use xref objects"));
         }
         let root = root_of(&newest.dict)
@@ -2541,13 +2604,8 @@ impl Opener {
             );
         }
 
-        let mut found = self.read_bodies(&sections, &history, &live)?;
-        let packed = live
-            .iter()
-            .filter(|(number, _)| !far.contains_key(number))
-            .map(|(&number, &raw)| (number, raw))
-            .collect::<BTreeMap<_, _>>();
-        let containers = self.read_containers(&mut found, &history, &packed, size)?;
+        let mut found = self.read_bodies(&starts, &history)?;
+        let containers = self.read_containers(&mut found, &history, &far, size)?;
         self.frame_streams(&mut found, &history, &containers)?;
         let orphans = self.check_layout(&sections, &found)?;
 
@@ -2572,7 +2630,7 @@ impl Opener {
                 }
                 Kind::Live(Raw::Direct { offset, r#gen }) => {
                     let body = found
-                        .get(&offset)
+                        .get(offset)
                         .ok_or_else(|| malformed("no verified object body"))?;
                     Entry::Direct {
                         r#gen,
@@ -2583,23 +2641,10 @@ impl Opener {
                 Kind::Live(Raw::Zero { r#gen }) => Entry::ZeroOffset { r#gen },
             })
         };
-        let mut revisions = Vec::with_capacity(sections.len());
-        for (section, kinds) in sections.into_iter().zip(revisions_kinds) {
-            let entries = kinds
-                .into_iter()
-                .map(|(number, kind)| entry(kind).map(|entry| (number, entry)))
-                .collect::<Result<BTreeMap<_, _>, _>>()?;
-            revisions.push(Revision {
-                offset: section.start(),
-                kind: section.kind(),
-                trailer: section.dict,
-                entries,
-            });
-        }
+        // From a sorted iterator a map has full nodes.
         let entries = history
-            .iter()
-            .filter_map(|(&number, versions)| versions.first().map(|(_, kind)| (number, *kind)))
-            .filter(|(number, _)| !absent.contains(number) && !far.contains_key(number))
+            .newest()
+            .filter(|(number, kind)| !absent(*number, *kind) && !far.contains_key(number))
             .map(|(number, kind)| entry(kind).map(|entry| (number, entry)))
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         // Bodies outside the sections above /Size with no entry: a reference reads null by the
@@ -2650,7 +2695,7 @@ impl Opener {
                         )
                     }),
                 _ => found
-                    .values()
+                    .iter()
                     .find(|body| body.live && body.head.id == root)
                     .map(|body| {
                         indirect::parse_counted(
@@ -2669,34 +2714,25 @@ impl Opener {
             }
         }
 
-        let mut located = BTreeMap::new();
-        let mut owners = BTreeMap::new();
-        let mut length_holders: BTreeMap<ObjId, Vec<ObjId>> = BTreeMap::new();
-        for body in found.into_values() {
-            if let Some(data) = &body.data {
-                owners.insert(data.start, body.head.id);
-            }
-            if body.live
-                && let HeadKind::Stream {
-                    length: Length::Ref(target),
-                    ..
-                } = body.head.kind
-            {
-                length_holders.entry(target).or_default().push(body.head.id);
-            }
-            if body.live && !absent.contains(&body.head.id.num) {
-                located.insert(
-                    body.head.id.num,
-                    Located {
-                        head: body.head,
-                        data: body.data,
-                    },
-                );
-            }
+        // The rows are freed with the last map made of them, before the bodies are copied.
+        let mut rows = history.into_sections().into_iter().peekable();
+        let mut revisions = Vec::with_capacity(sections.len());
+        for (index, section) in (0u32..).zip(sections) {
+            let entries = std::iter::from_fn(|| rows.next_if(|row| row.section == index))
+                .map(|row| entry(row.kind).map(|entry| (row.number, entry)))
+                .collect::<Result<BTreeMap<_, _>, _>>()?;
+            revisions.push(Revision {
+                offset: section.start(),
+                kind: section.kind(),
+                trailer: section.dict,
+                entries,
+            });
         }
-        for holders in length_holders.values_mut() {
-            holders.sort_unstable();
-        }
+        drop(rows);
+        let owners = owners(&found);
+        let length_holders = length_holders(&found);
+        // A live body above `/Size` is absent.
+        let located = found.located(|body| body.live && body.head.id.num <= size);
         let containers = containers
             .into_values()
             .map(|container| (container.id.num, container))
@@ -2715,7 +2751,9 @@ impl Opener {
             },
             root,
             warnings: std::mem::take(&mut self.warnings),
-            structural_used: self.limits.structural - self.structural_left,
+            structural_used: self.structural_used(),
+            #[cfg(any(test, feature = "testing"))]
+            index_charged: self.ledger.highest(),
             limits: self.limits,
             repair: self.repair,
             located,
@@ -2785,6 +2823,7 @@ impl Opener {
                     );
                 }
                 let table = xref::read_table_counted(
+                    self.ledger,
                     self.repair.contains(RepairKind::XrefEntry),
                     &self.bytes,
                     at,
@@ -2861,14 +2900,14 @@ impl Opener {
                         true => error.offset(offset),
                         false => error,
                     })
-                    .map_err(|error| {
+                    .or_else(|error| {
                         if !newest
                             && error.message == message
                             && self.cause == Some(Cause::NotSection)
                         {
-                            self.keep(&sections, message);
+                            self.keep(&mut sections, message)?;
                         }
-                        self.tag(error, Cause::BadSection)
+                        Err(self.tag(error, Cause::BadSection))
                     })?;
                 if at != offset {
                     self.warnings.push(
@@ -2911,7 +2950,7 @@ impl Opener {
             };
             if previous >= self.marker {
                 let error = malformed("/Prev is outside the file").offset(offset);
-                self.keep(&sections, "/Prev is outside the file");
+                self.keep(&mut sections, "/Prev is outside the file")?;
                 return Err(self.tag(error, Cause::NotSection));
             }
             offset = previous;
@@ -2921,44 +2960,48 @@ impl Opener {
     /// Remember the sections read whole before the broken `/Prev` for the rebuild. The newest
     /// entry of a number wins (§7.5.6); sections whose table and `/XRefStm` conflict are not
     /// kept (the whole rebuild, as before).
-    fn keep(&mut self, sections: &[Section], cause: &str) {
-        let Some(newest) = sections.first() else {
-            return;
+    fn keep(&mut self, sections: &mut [Section], cause: &str) -> Result<(), Error> {
+        let rows = sections
+            .iter()
+            .flat_map(Section::parts)
+            .map(|part| part.entries.len());
+        let count = rows.sum();
+        let Some((at, trailer)) = sections
+            .first()
+            .map(|newest| (newest.start(), newest.dict.clone()))
+        else {
+            return Ok(());
         };
+        self.ledger.charge(ledger::KEPT, count, at)?;
         let starts = sections
             .iter()
             .flat_map(Section::parts)
             .map(|part| part.start)
             .collect::<BTreeSet<_>>();
-        let mut entries = BTreeMap::new();
-        for section in sections {
-            let Ok(kinds) = combine(section, &starts) else {
-                return;
-            };
-            for (number, kind) in kinds {
-                let raw = match kind {
-                    Kind::Free(r#gen) => Some(Raw::Free { r#gen }),
-                    // A `Beyond` entry is kept, and the rebuild reads it as the chain does:
-                    // missing, never scanned.
-                    Kind::Live(
-                        raw @ (Raw::Direct { .. } | Raw::Packed { .. } | Raw::Beyond { .. }),
-                    ) => Some(raw),
-                    Kind::Live(Raw::Free { .. } | Raw::Zero { .. })
-                    | Kind::Zero(_)
-                    | Kind::Service(_) => None,
-                };
-                entries.entry(number).or_insert(raw);
+        let Ok(history) = combined(sections, &starts) else {
+            return Ok(());
+        };
+        let raw = |kind| match kind {
+            Kind::Free(r#gen) => Some(Raw::Free { r#gen }),
+            // A `Beyond` entry is kept, and the rebuild reads it as the chain does: missing,
+            // never scanned.
+            Kind::Live(raw @ (Raw::Direct { .. } | Raw::Packed { .. } | Raw::Beyond { .. })) => {
+                Some(raw)
             }
-        }
+            Kind::Live(Raw::Free { .. } | Raw::Zero { .. }) | Kind::Zero(_) | Kind::Service(_) => {
+                None
+            }
+        };
         self.kept = Some(Box::new(Kept {
-            entries: entries
-                .into_iter()
-                .filter_map(|(number, raw)| Some((number, raw?)))
+            entries: history
+                .newest()
+                .filter_map(|(number, kind)| Some((number, raw(kind)?)))
                 .collect(),
-            trailer: newest.dict.clone(),
-            at: newest.start(),
+            trailer,
+            at,
             cause: cause.to_string(),
         }));
+        Ok(())
     }
 
     fn count_section(&self, parts: &mut usize) -> Result<(), Error> {
@@ -2978,7 +3021,7 @@ impl Opener {
     ) -> Result<(ObjId, Dict, Part), Error> {
         let not_section = || malformed(message).offset(offset);
         let head = match indirect::scan(&self.bytes, offset, self.marker, None, false) {
-            Ok(head) => head,
+            Ok((head, _)) => head,
             Err(error) if error.kind == ErrorKind::Malformed => {
                 return Err(self.tag(not_section(), Cause::NotSection));
             }
@@ -3020,6 +3063,9 @@ impl Opener {
             u32::try_from(size).map_err(|_| place(limit("invalid /Size of the xref stream")))?;
         let layout =
             xref::stream_layout(&dict, size, self.limits.entries.min(*remaining)).map_err(place)?;
+        self.ledger
+            .charge(ledger::ROW, layout.count(), range.start)
+            .map_err(place)?;
         // `/Filter` and `/DecodeParms` are direct (§7.5.8.2). An xref stream with an unknown filter
         // is unreadable (cause 3); so is one that names `/Crypt` ("shall not have a Filter entry
         // that specifies a Crypt filter", §7.5.8.2). The error stays `pdf.unsupported`, with the
@@ -3057,7 +3103,8 @@ impl Opener {
             }
         }
         .map_err(|error| error.at(id, frame.data.start))?;
-        let (entries, warnings) = xref::stream_entries(&decoded, &layout).map_err(place)?;
+        let (entries, warnings) =
+            xref::stream_entries(self.ledger, range.start, &decoded, &layout).map_err(place)?;
         // Entry warnings are at the start of the xref stream.
         self.warnings
             .extend(warnings.into_iter().map(|w| w.at(id, frame.data.start)));
@@ -3178,45 +3225,18 @@ impl Opener {
     /// the boundary of the value; the stream frames come later.
     fn read_bodies(
         &mut self,
-        sections: &[Section],
+        starts: &BTreeSet<usize>,
         history: &History,
-        live: &BTreeMap<u32, Raw>,
-    ) -> Result<BTreeMap<usize, Found>, Error> {
-        let mut indexed = BTreeMap::new();
-        for (&number, versions) in history {
-            for &(section, kind) in versions {
-                let Kind::Live(Raw::Direct { offset, r#gen }) = kind else {
-                    continue;
-                };
-                let id = ObjId::new(number, r#gen);
-                match indexed.entry(offset) {
-                    Slot::Vacant(slot) => {
-                        slot.insert((id, section));
-                    }
-                    Slot::Occupied(slot) if slot.get().0 == id => {}
-                    Slot::Occupied(_) => {
-                        let error =
-                            malformed("one offset under different object numbers").offset(offset);
-                        return Err(self.tag(error, Cause::BadEntry));
-                    }
-                }
-            }
-        }
-        let mut boundaries = indexed.keys().copied().collect::<BTreeSet<_>>();
-        boundaries.extend(
-            sections
-                .iter()
-                .flat_map(Section::parts)
-                .map(|part| part.start),
-        );
+    ) -> Result<FoundBodies, Error> {
+        let indexed = self.indexed(history)?;
         // The body of an entry runs to the next table offset, the start of a section or
         // `startxref`.
         let marker = self.marker;
-        let next_boundary = |offset: usize| {
-            boundaries
-                .range(offset + 1..)
-                .next()
-                .map_or(marker, |next| (*next).min(marker))
+        let next_boundary = |index: usize, offset: usize| {
+            let section = starts.range(offset + 1..).next().copied();
+            let body = indexed.get(index + 1).map(|next| next.offset);
+            let next = section.unwrap_or(marker).min(body.unwrap_or(marker));
+            next.min(marker)
         };
         // Reason 4 of R3 comes before the body errors: an entry off the header splits a foreign
         // body at the boundary, and its error ('no endobj') would hide the reason (`inc_upd_bad`).
@@ -3225,11 +3245,14 @@ impl Opener {
         // the entries of different sections inside one long run of white space or a comment would
         // each pass through it anew.
         if self.repair.contains(RepairKind::Xref) {
-            for (&offset, &(id, _)) in &indexed {
+            for (index, &Indexed { offset, id, .. }) in indexed.iter().enumerate() {
                 if offset >= marker {
                     continue;
                 }
-                let source = self.bytes.get(..next_boundary(offset)).unwrap_or_default();
+                let source = self
+                    .bytes
+                    .get(..next_boundary(index, offset))
+                    .unwrap_or_default();
                 let at = {
                     let mut lexer = Lexer::new(source, offset);
                     lexer.skip_trivia();
@@ -3242,17 +3265,24 @@ impl Opener {
                 }
             }
         }
-        let mut found = BTreeMap::new();
-        for (&offset, &(id, section)) in &indexed {
+        let mut found = Vec::with_capacity(indexed.len());
+        for (index, body) in indexed.iter().enumerate() {
+            let &Indexed {
+                offset,
+                id,
+                section,
+                live,
+            } = body;
             if offset >= marker {
                 let error =
                     malformed("xref object offset is outside the file").at(Some(id), offset);
                 return Err(self.tag(error, Cause::BadEntry));
             }
-            let next = next_boundary(offset);
+            let next = next_boundary(index, offset);
             let fix = Fix::of(self.repair);
-            let head = match indirect::scan_with(&self.bytes, offset, next, Some(id), true, fix) {
-                Ok(head) => head,
+            let scanned = indirect::scan_with(&self.bytes, offset, next, Some(id), true, fix);
+            let (head, warnings) = match scanned {
+                Ok(scanned) => scanned,
                 Err(error) => {
                     // Reason 4 is only a header of another number or not a header; an error inside
                     // the body and the generation (T2) do not start a rebuild. The pass without a
@@ -3269,23 +3299,18 @@ impl Opener {
                     // boundary kinds — with `body` the number is unreadable.
                     if self.repair.contains(RepairKind::Body) && error.kind == ErrorKind::Malformed
                     {
-                        self.warnings.push(
-                            Warning::new(
-                                RepairKind::Body.code(),
-                                format!(
-                                    "object {} {}: body at a correct xref entry cannot be read \
-                                     ({}); the object is unreadable",
-                                    id.num, id.r#gen, error.message
-                                ),
-                            )
-                            .at(Some(id), offset),
+                        let text = format!(
+                            "object {} {}: body at a correct xref entry cannot be read ({}); the \
+                             object is unreadable",
+                            id.num, id.r#gen, error.message
                         );
-                        let is_live = live.get(&id.num)
-                            == Some(&Raw::Direct {
-                                offset,
-                                r#gen: id.r#gen,
-                            });
-                        if is_live {
+                        // The refusal itself is kept too.
+                        self.ledger.charge(ledger::WARNING, 1, offset)?;
+                        self.warn(
+                            vec![Warning::new(RepairKind::Body.code(), text).at(Some(id), offset)],
+                            offset,
+                        )?;
+                        if live {
                             self.unreadable.insert(id.num, error);
                         }
                         self.lost.insert(offset, id);
@@ -3294,48 +3319,91 @@ impl Opener {
                     return Err(error);
                 }
             };
-            self.warnings.extend(head.warnings.iter().cloned());
-            let is_live = live.get(&id.num)
-                == Some(&Raw::Direct {
-                    offset,
-                    r#gen: id.r#gen,
-                });
+            self.warn(warnings, offset)?;
             let end = match head.kind {
                 HeadKind::Plain { end } => Some(end),
                 HeadKind::Stream { .. } => None,
             };
-            found.insert(
+            found.push(Found {
+                head,
                 offset,
-                Found {
-                    head,
-                    offset,
-                    section,
-                    live: is_live,
-                    end,
-                    data: None,
-                    limit: next,
-                },
-            );
+                section,
+                live,
+                gone: false,
+                end,
+                data: None,
+                limit: next,
+            });
         }
-        Ok(found)
+        Ok(FoundBodies::of(found))
+    }
+
+    /// The offsets of the bodies the entries of the chain index, in ascending order, each with the
+    /// newest section that lists it.
+    fn indexed(&mut self, history: &History) -> Result<Vec<Indexed>, Error> {
+        let mut indexed = Vec::new();
+        indexed.reserve_exact(
+            history
+                .rows()
+                .iter()
+                .filter(|row| matches!(row.kind, Kind::Live(Raw::Direct { .. })))
+                .count(),
+        );
+        let mut before = None;
+        for row in history.rows() {
+            let newest = before.replace(row.number) != Some(row.number);
+            if let Kind::Live(Raw::Direct { offset, r#gen }) = row.kind {
+                indexed.push(Indexed {
+                    offset,
+                    id: ObjId::new(row.number, r#gen),
+                    section: row.section,
+                    live: newest,
+                });
+            }
+        }
+        // The order of the rows within an offset stays: by number, then by section.
+        let key = |body: &Indexed| (body.offset, body.id.num, body.section);
+        if !indexed.is_sorted_by_key(key) {
+            indexed.sort_unstable_by_key(key);
+        }
+        // The refusal names the first row that repeats the offset of another object.
+        let conflict = indexed
+            .chunk_by(|a, b| a.offset == b.offset)
+            .filter_map(|same| {
+                let first = same.first()?.id;
+                same.iter().find(|body| body.id != first)
+            })
+            .min_by_key(|body| (body.id.num, body.section))
+            .map(|body| body.offset);
+        if let Some(offset) = conflict {
+            let error = malformed("one offset under different object numbers").offset(offset);
+            return Err(self.tag(error, Cause::BadEntry));
+        }
+        indexed.dedup_by_key(|body| body.offset);
+        let at = indexed.first().map_or(0, |body| body.offset);
+        self.ledger.charge(ledger::BODY, indexed.len(), at)?;
+        Ok(indexed)
     }
 
     /// Only `/ObjStm` with live compressed objects are decoded; they are checked against the
     /// `/Size` of the last section. Dead `/ObjStm` are checked only as bodies.
     fn read_containers(
         &mut self,
-        found: &mut BTreeMap<usize, Found>,
+        found: &mut FoundBodies,
         history: &History,
-        live: &BTreeMap<u32, Raw>,
+        far: &BTreeMap<u32, u64>,
         size: u32,
     ) -> Result<BTreeMap<usize, Arc<Container>>, Error> {
         let missing = || malformed("xref entry refers to a missing /ObjStm");
         let mut containers = BTreeMap::new();
         let mut members = 0;
-        for (&number, raw) in live {
-            let Raw::Packed { stream, index } = *raw else {
+        for (number, kind) in history.newest() {
+            let Kind::Live(Raw::Packed { stream, index }) = kind else {
                 continue;
             };
+            if far.contains_key(&number) {
+                continue;
+            }
             let id = Some(ObjId::new(number, 0));
             let offset = container_offset(history, 0, stream).ok_or_else(|| missing().at(id, 0))?;
             if let Slot::Vacant(slot) = containers.entry(offset) {
@@ -3355,14 +3423,14 @@ impl Opener {
 
     fn read_container(
         &mut self,
-        found: &mut BTreeMap<usize, Found>,
+        found: &mut FoundBodies,
         history: &History,
         offset: usize,
         size: u32,
         members: &mut usize,
     ) -> Result<Container, Error> {
         let missing = || malformed("xref entry refers to a missing /ObjStm");
-        let body = found.get(&offset).ok_or_else(|| missing().offset(offset))?;
+        let body = found.get(offset).ok_or_else(|| missing().offset(offset))?;
         let id = body.head.id;
         let place = |error: Error| error.at(Some(id), offset);
         let HeadKind::Stream {
@@ -3390,6 +3458,10 @@ impl Opener {
         external(&dict).map_err(place)?;
         let count = required_int(&dict, b"N").map_err(place)?;
         objstm::count_members(members, count, &self.limits).map_err(place)?;
+        self.ledger
+            .charge(ledger::CONTAINER, 1, offset)
+            .and_then(|()| self.ledger.charge(ledger::MEMBER, count, offset))
+            .map_err(place)?;
         let first = required_int(&dict, b"First").map_err(place)?;
         // `/Length` is a direct integer or a reference to a direct, not compressed, integer entry.
         let length = match length {
@@ -3400,8 +3472,8 @@ impl Opener {
         let limit = body.limit;
         let head = body.head.clone();
         let frame = indirect::frame(&self.bytes, &head, keyword, length, limit, Closing::Endobj)?;
-        self.warnings.extend(frame.warnings);
-        if let Some(body) = found.get_mut(&offset) {
+        self.warn(frame.warnings, offset)?;
+        if let Some(body) = found.get_mut(offset) {
             body.end = Some(frame.end);
             body.data = Some(frame.data.clone());
         }
@@ -3637,7 +3709,7 @@ impl Opener {
     /// Another target is `pdf.unsupported` naming the reference.
     fn objstm_value(
         &mut self,
-        found: &BTreeMap<usize, Found>,
+        found: &FoundBodies,
         history: &History,
         dict: &Dict,
         key: &[u8],
@@ -3653,9 +3725,9 @@ impl Opener {
                 target.r#gen
             ))
         };
-        let body = match lookup(history, 0, target.num) {
+        let body = match history.lookup(0, target.num) {
             Some(Kind::Live(Raw::Direct { offset, r#gen })) if r#gen == target.r#gen => {
-                found.get(&offset).ok_or_else(unresolved)?
+                found.get(offset).ok_or_else(unresolved)?
             }
             _ => return Err(unresolved()),
         };
@@ -3680,15 +3752,15 @@ impl Opener {
     /// The integer of a direct, not compressed, object `target` as the section `view` sees it.
     fn direct_integer(
         &mut self,
-        found: &BTreeMap<usize, Found>,
+        found: &FoundBodies,
         history: &History,
-        view: usize,
+        view: u32,
         target: ObjId,
     ) -> Result<usize, Error> {
         let unresolved = || malformed("indirect /Length did not resolve to an integer");
-        let body = match lookup(history, view, target.num) {
+        let body = match history.lookup(view, target.num) {
             Some(Kind::Live(Raw::Direct { offset, r#gen })) if r#gen == target.r#gen => {
-                found.get(&offset).ok_or_else(unresolved)?
+                found.get(offset).ok_or_else(unresolved)?
             }
             _ => return Err(unresolved().at(Some(target), 0)),
         };
@@ -3698,6 +3770,8 @@ impl Opener {
         if let Some(known) = self.lengths.get(&body.offset) {
             return known.clone();
         }
+        let before = self.items_left;
+        let mut integer = false;
         let result = indirect::parse_counted(
             &self.bytes,
             &body.head,
@@ -3707,14 +3781,16 @@ impl Opener {
             false,
         )
         .and_then(|parsed| {
-            self.warnings.extend(parsed.warnings);
+            self.warn(parsed.warnings, body.offset)?;
             match parsed.body {
                 Body::Object(Object::Int(value)) => {
+                    integer = true;
                     usize::try_from(value).map_err(|_| unresolved().at(Some(target), body.offset))
                 }
                 _ => Err(unresolved().at(Some(target), body.offset)),
             }
         });
+        self.length_read(integer, before, body.offset)?;
         self.lengths.insert(body.offset, result.clone());
         result
     }
@@ -3723,17 +3799,17 @@ impl Opener {
     /// one — by the newest indexing section and the older ones.
     fn frame_streams(
         &mut self,
-        found: &mut BTreeMap<usize, Found>,
+        found: &mut FoundBodies,
         history: &History,
         containers: &BTreeMap<usize, Arc<Container>>,
     ) -> Result<(), Error> {
         let offsets = found
             .iter()
-            .filter(|(_, body)| body.end.is_none())
-            .map(|(offset, _)| *offset)
+            .filter(|body| body.end.is_none())
+            .map(|body| body.offset)
             .collect::<Vec<_>>();
         for offset in offsets {
-            let Some(body) = found.get(&offset) else {
+            let Some(body) = found.get(offset) else {
                 continue;
             };
             let HeadKind::Stream {
@@ -3753,10 +3829,11 @@ impl Opener {
             };
             let fix = Fix::of(self.repair);
             let (bytes, limits, keywords) = (&self.bytes, &self.limits, &mut self.keywords);
+            let ledger = self.ledger;
             // Positions of `endstream` — one search per open, only if the frame did not match (R8).
             let mut find = |word: Word, at: usize| -> Result<Option<usize>, Error> {
                 if keywords.is_none() {
-                    *keywords = Some(scan::Keywords::find(bytes, 0, limits)?);
+                    *keywords = Some(scan::Keywords::find(bytes, 0, limits, ledger)?);
                 }
                 Ok(keywords
                     .as_ref()
@@ -3770,14 +3847,15 @@ impl Opener {
                 Ok(frame) => frame,
                 // Rebuild: an unreadable body, not an open refusal (R3, 'Index', item 2).
                 Err(error) if self.tolerant && error.kind == ErrorKind::Malformed => {
+                    self.ledger.charge(ledger::WARNING, 1, offset)?;
                     self.unreadable.insert(head.id.num, error);
-                    found.remove(&offset);
+                    found.remove(offset);
                     continue;
                 }
                 Err(error) => return Err(error),
             };
-            self.warnings.extend(frame.warnings);
-            if let Some(body) = found.get_mut(&offset) {
+            self.warn(frame.warnings, offset)?;
+            if let Some(body) = found.get_mut(offset) {
                 body.end = Some(frame.end);
                 body.data = Some(frame.data);
             }
@@ -3787,14 +3865,14 @@ impl Opener {
 
     fn length_of(
         &mut self,
-        found: &BTreeMap<usize, Found>,
+        found: &FoundBodies,
         history: &History,
         containers: &BTreeMap<usize, Arc<Container>>,
-        view: usize,
+        view: u32,
         target: ObjId,
     ) -> Result<usize, Error> {
         let unresolved = || malformed("indirect /Length did not resolve to an integer");
-        match lookup(history, view, target.num) {
+        match history.lookup(view, target.num) {
             Some(Kind::Live(Raw::Direct { .. })) => {
                 self.direct_integer(found, history, view, target)
             }
@@ -3809,17 +3887,21 @@ impl Opener {
                 if let Some(known) = self.packed_lengths.get(&key) {
                     return known.clone();
                 }
+                let before = self.items_left;
+                let mut integer = false;
                 let result = container
                     .parse(target, index, &self.limits, &mut self.items_left, false)
                     .and_then(|parsed| {
-                        self.warnings.extend(parsed.warnings);
+                        self.warn(parsed.warnings, *offset)?;
                         match parsed.body {
                             Body::Object(Object::Int(value)) => {
+                                integer = true;
                                 usize::try_from(value).map_err(|_| unresolved())
                             }
                             _ => Err(unresolved()),
                         }
                     });
+                self.length_read(integer, before, *offset)?;
                 self.packed_lengths.insert(key, result.clone());
                 result
             }
@@ -3833,19 +3915,25 @@ impl Opener {
     fn check_layout(
         &mut self,
         sections: &[Section],
-        found: &BTreeMap<usize, Found>,
+        found: &FoundBodies,
     ) -> Result<BTreeMap<ObjId, usize>, Error> {
-        let mut extents = found
-            .values()
-            .map(|body| (body.offset, body.end.unwrap_or(body.offset)))
-            .chain(
-                sections
-                    .iter()
-                    .flat_map(Section::parts)
-                    .map(|part| (part.start, part.end)),
-            )
+        let mut parts = sections
+            .iter()
+            .flat_map(Section::parts)
+            .map(|part| (part.start, part.end))
             .collect::<Vec<_>>();
-        extents.sort_unstable();
+        parts.sort_unstable();
+        let mut parts = parts.into_iter().peekable();
+        let mut bodies = found
+            .iter()
+            .map(|body| (body.offset, body.end.unwrap_or(body.offset)))
+            .peekable();
+        // Both are by offset: the lesser of the two is the next extent.
+        let extents = std::iter::from_fn(|| match (parts.peek(), bodies.peek()) {
+            (Some(part), Some(body)) if part < body => parts.next(),
+            (Some(_), None) => parts.next(),
+            _ => bodies.next(),
+        });
         let mut orphans = BTreeMap::new();
         let mut cursor = self.start;
         for (start, end) in extents {
@@ -3878,7 +3966,10 @@ impl Opener {
         };
         let mut bodies = 0usize;
         for (at, id) in headers(gap, garbage) {
-            orphans.entry(id).or_insert(start + at);
+            if let Slot::Vacant(slot) = orphans.entry(id) {
+                self.ledger.charge(ledger::ORPHAN, 1, start + at)?;
+                slot.insert(start + at);
+            }
             if orphans.len() > self.limits.entries {
                 return Err(limit("too many bodies outside xref sections").offset(start + at));
             }
@@ -3891,9 +3982,8 @@ impl Opener {
                 "bytes outside bodies and xref sections skipped; N G obj headers in them: {bodies}, such bodies are not indexed"
             )
         };
-        self.warnings
-            .push(Warning::new("pdf.gap", text).at(None, start + garbage));
-        Ok(())
+        let warning = Warning::new("pdf.gap", text).at(None, start + garbage);
+        self.warn(vec![warning], start + garbage)
     }
 }
 
@@ -4092,7 +4182,12 @@ fn tail(bytes: &[u8], warnings: &mut Vec<Warning>) -> Result<(usize, usize), Err
 /// Entries of one section. The stream number of a section and an entry at the start of any section
 /// of the chain are service ones. In a hybrid section `f` does not hide a live entry of the other
 /// part (§7.5.8.4).
-fn combine(section: &Section, starts: &BTreeSet<usize>) -> Result<BTreeMap<u32, Kind>, Error> {
+/// The rows of the section `index` are by number; its parts give their entries away.
+fn combine(
+    section: &mut Section,
+    index: u32,
+    starts: &BTreeSet<usize>,
+) -> Result<Vec<Line>, Error> {
     let own = section.stream.as_ref().map(|(id, _)| id.num);
     let classify = |number: u32, raw: Raw| match raw {
         Raw::Free { r#gen } => Kind::Free(r#gen),
@@ -4102,44 +4197,88 @@ fn combine(section: &Section, starts: &BTreeSet<usize>) -> Result<BTreeMap<u32, 
         Raw::Direct { offset, r#gen } if starts.contains(&offset) => Kind::Service(r#gen),
         raw => Kind::Live(raw),
     };
-    let mut kinds = BTreeMap::new();
-    for (&number, &raw) in section.table.iter().flat_map(|part| &part.entries) {
-        kinds.insert(number, classify(number, raw));
+    let rows = |part: &mut Part| {
+        let mut rows = std::mem::take(&mut part.entries)
+            .into_iter()
+            .map(|(number, raw)| Line {
+                number,
+                section: index,
+                kind: classify(number, raw),
+            })
+            .collect::<Vec<_>>();
+        rows.shrink_to_fit();
+        rows
+    };
+    let (table, stream) = match (&mut section.table, &mut section.stream) {
+        (Some(table), Some((_, stream))) => (rows(table), rows(stream)),
+        (Some(part), None) | (None, Some((_, part))) => return Ok(rows(part)),
+        (None, None) => return Ok(Vec::new()),
+    };
+    let mut merged = Vec::with_capacity(table.len() + stream.len());
+    let mut stream = stream.into_iter().peekable();
+    for mut row in table {
+        while let Some(before) = stream.next_if(|other| other.number < row.number) {
+            merged.push(before);
+        }
+        if let Some(other) = stream.next_if(|other| other.number == row.number) {
+            row.kind = match (row.kind, other.kind) {
+                (table, stream) if table == stream => table,
+                (Kind::Free(_), other) | (other, Kind::Free(_)) => other,
+                (Kind::Zero(_), other) | (other, Kind::Zero(_)) => other,
+                _ => {
+                    return Err(malformed(format!(
+                        "conflict between the table and /XRefStm for object {}",
+                        row.number
+                    )));
+                }
+            };
+        }
+        merged.push(row);
     }
-    let stream = section.stream.iter().flat_map(|(_, part)| &part.entries);
-    for (&number, &raw) in stream {
-        let kind = classify(number, raw);
-        match kinds.entry(number) {
-            Slot::Vacant(slot) => {
-                slot.insert(kind);
-            }
-            Slot::Occupied(mut slot) => {
-                let merged = match (*slot.get(), kind) {
-                    (table, stream) if table == stream => table,
-                    (Kind::Free(_), other) | (other, Kind::Free(_)) => other,
-                    (Kind::Zero(_), other) | (other, Kind::Zero(_)) => other,
-                    _ => {
-                        return Err(malformed(format!(
-                            "conflict between the table and /XRefStm for object {number}"
-                        )));
-                    }
-                };
-                slot.insert(merged);
-            }
+    merged.extend(stream);
+    Ok(merged)
+}
+
+/// The entries of the sections, taken out of them.
+fn combined(sections: &mut [Section], starts: &BTreeSet<usize>) -> Result<History, Error> {
+    let mut failure = None;
+    let rows = (0u32..).zip(sections).map_while(|(index, section)| {
+        combine(section, index, starts)
+            .map_err(|error| failure = Some(error))
+            .ok()
+    });
+    let history = History::of(rows);
+    failure.map_or(Ok(history), Err)
+}
+
+/// The start of the data of each stream and its object.
+fn owners(found: &FoundBodies) -> BTreeMap<usize, ObjId> {
+    found
+        .iter()
+        .filter_map(|body| Some((body.data.as_ref()?.start, body.head.id)))
+        .collect()
+}
+
+/// The targets of the indirect `/Length` of the live streams and those streams by number.
+fn length_holders(found: &FoundBodies) -> BTreeMap<ObjId, Vec<ObjId>> {
+    let mut targets: BTreeMap<ObjId, Vec<ObjId>> = BTreeMap::new();
+    for body in found.iter().filter(|body| body.live) {
+        if let HeadKind::Stream {
+            length: Length::Ref(target),
+            ..
+        } = body.head.kind
+        {
+            targets.entry(target).or_default().push(body.head.id);
         }
     }
-    Ok(kinds)
+    for holders in targets.values_mut() {
+        holders.sort_unstable();
+    }
+    targets
 }
 
-/// The entry of a number as the section `view` sees it together with the older ones.
-fn lookup(history: &History, view: usize, number: u32) -> Option<Kind> {
-    let versions = history.get(&number)?;
-    let at = versions.partition_point(|(section, _)| *section < view);
-    versions.get(at).map(|(_, kind)| *kind)
-}
-
-fn container_offset(history: &History, view: usize, stream: u32) -> Option<usize> {
-    match lookup(history, view, stream) {
+fn container_offset(history: &History, view: u32, stream: u32) -> Option<usize> {
+    match history.lookup(view, stream) {
         Some(Kind::Live(Raw::Direct { offset, .. })) => Some(offset),
         _ => None,
     }
@@ -4229,6 +4368,7 @@ fn header_at(gap: &[u8], at: usize) -> Option<ObjId> {
     Some(ObjId::new(number, generation))
 }
 
+mod compact;
 mod rebuild;
 
 #[cfg(test)]

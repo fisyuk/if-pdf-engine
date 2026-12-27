@@ -61,7 +61,6 @@ pub(crate) struct Head {
     /// The tokens of the value: from `obj` to `endobj` or `stream`.
     pub(crate) value: Range<usize>,
     pub(crate) kind: HeadKind,
-    pub(crate) warnings: Vec<Warning>,
 }
 
 #[derive(Clone, Debug)]
@@ -104,7 +103,8 @@ fn bad_header() -> Error {
     malformed("unreadable object header N G obj")
 }
 
-/// The header and the value boundary of the object at `offset`; bytes beyond `limit` are not read.
+/// The header and the value boundary of the object at `offset` with its warnings, apart because
+/// few bodies have any; bytes beyond `limit` are not read.
 /// `lenient` allows white space and comments before `N` (`pdf.xref_offset`).
 pub(crate) fn scan(
     bytes: &[u8],
@@ -112,7 +112,7 @@ pub(crate) fn scan(
     limit: usize,
     expected: Option<ObjId>,
     lenient: bool,
-) -> Result<Head, Error> {
+) -> Result<(Head, Vec<Warning>), Error> {
     scan_with(bytes, offset, limit, expected, lenient, Fix::default())
 }
 
@@ -127,7 +127,7 @@ pub(crate) fn scan_with(
     expected: Option<ObjId>,
     lenient: bool,
     fix: Fix,
-) -> Result<Head, Error> {
+) -> Result<(Head, Vec<Warning>), Error> {
     let source = bytes.get(..limit.min(bytes.len())).unwrap_or_default();
     let mut lexer = Lexer::new(source, offset);
     let mut warnings = Vec::new();
@@ -206,13 +206,13 @@ pub(crate) fn scan_with(
             Some(id),
             value_end,
         ));
-        Head {
+        let head = Head {
             id,
             start,
             value: value_start..value_end,
             kind: HeadKind::Plain { end: value_end },
-            warnings,
-        }
+        };
+        (head, warnings)
     };
     loop {
         let position = lexer.position();
@@ -275,15 +275,15 @@ pub(crate) fn scan_with(
         }
         let value = value_start..at;
         if word == b"endobj" {
-            return Ok(Head {
+            let head = Head {
                 id,
                 start,
                 value,
                 kind: HeadKind::Plain {
                     end: token.span.end,
                 },
-                warnings,
-            });
+            };
+            return Ok((head, warnings));
         }
         // `stream`: the value is exactly one dictionary.
         let dict = match &top {
@@ -293,7 +293,7 @@ pub(crate) fn scan_with(
         // A `/Length` error is at the frame (`Length::Missing`): with the kind `length` the
         // boundary is by `endstream` (R4).
         let length = stream_length(source, dict.clone()).unwrap_or(Length::Missing);
-        return Ok(Head {
+        let head = Head {
             id,
             start,
             value,
@@ -302,8 +302,8 @@ pub(crate) fn scan_with(
                 keyword: token.span.end,
                 length,
             },
-            warnings,
-        });
+        };
+        return Ok((head, warnings));
     }
 }
 

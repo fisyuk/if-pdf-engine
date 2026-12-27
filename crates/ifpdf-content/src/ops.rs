@@ -3523,6 +3523,7 @@ impl<'i, 'd> Run<'i, 'd> {
         }
         let n = space.components();
         let mut pattern = None;
+        let mut noted = false;
         let components: Vec<f64>;
         if let ColorSpace::Pattern { base } = &*space {
             if !extended {
@@ -3725,14 +3726,9 @@ impl<'i, 'd> Run<'i, 'd> {
                     | ColorSpace::IccBased { .. }
             );
             if !extended && table74 {
-                self.content(
-                    format!(
-                        "{} in space {} (Table 74 allows only SCN, class 2)",
-                        quoted(name),
-                        space.family()
-                    ),
-                    at.from,
-                );
+                let side = if fill { Side::Fill } else { Side::Stroke };
+                self.content(repairs::operator_note(side, space.family()), at.from);
+                noted = true;
             }
         }
         if mode.uncolored {
@@ -3753,6 +3749,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 gs_differs,
                 short_table,
                 size_skip,
+                noted,
             };
             if let Some(gone) = frame.state.pattern_gone.get_mut(usize::from(!fill)) {
                 *gone = None;
@@ -3810,6 +3807,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 gs_differs: selected.differs,
                 short_table: false,
                 size_skip: None,
+                noted: false,
             };
             if let Some(gone) = frame.state.pattern_gone.get_mut(usize::from(!fill)) {
                 *gone = None;
@@ -6160,10 +6158,25 @@ impl<'i, 'd> Run<'i, 'd> {
             self.chain_note(text, at.from);
         }
         if info.bbox.right - info.bbox.left == 0.0 || info.bbox.top - info.bbox.bottom == 0.0 {
-            self.content(
-                "form with a BBox of zero width or height is not drawn (class A)",
-                at.from,
-            );
+            let text = "form with a BBox of zero width or height is not drawn (class A)";
+            self.content(text, at.from);
+            // The empty result is the right one: a note, no omission. Nothing is painted, so the
+            // repairs that wait at this `Do` stay without a record.
+            if self.takes_repairs
+                && let Some(omit) = omit("form_empty")
+            {
+                let (stream, offset) = self.place_at(at.from);
+                let mark = repairs::Mark {
+                    reason: omit.reason,
+                    clause: Some("ISO 32000-2 8.10.2"),
+                    code: "pdf.content",
+                    text: Arc::from(text),
+                    stream,
+                    offset,
+                    own: false,
+                };
+                self.repaired(&omit, None, at.from, &mark);
+            }
             self.emit(b"Do", ops, at);
             return Ok(());
         }
@@ -8001,6 +8014,7 @@ fn ready_cell<'d>(run: &mut Run<'_, 'd>, cell: &Cell<'d>) -> Result<Option<Ready
                 gs_differs: false,
                 short_table: false,
                 size_skip: None,
+                noted: false,
             };
             start.fill = color.clone();
             start.stroke = color;

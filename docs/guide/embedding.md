@@ -528,7 +528,8 @@ preview carries the set of the attempt whose raster it returns, and the command 
 `render.omitted` line per page with records and writes the records with `-sifPDFOmitted=<file>`
 ([objects left out](omitted.md)). `Rendered::repaired` lists the objects drawn while something the
 file gives for them was skipped or replaced, each with the place of its cause
-([objects drawn with a repair](repaired.md)).
+([objects drawn with a repair](repaired.md)). `Rendered::noted` lists, in the same type, the objects
+concerned by two warnings that skip and replace nothing ([objects noted](noted.md)).
 
 ## Limits
 

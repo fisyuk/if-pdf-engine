@@ -4,8 +4,8 @@ use super::*;
 use crate::ErrorKind;
 
 /// The object boundary at the start of `source` and the stream frame, if it is a stream.
-fn open(source: &[u8], closing: Closing) -> Result<(Head, Option<Frame>), Error> {
-    let head = scan(source, 0, source.len(), None, false)?;
+fn open(source: &[u8], closing: Closing) -> Result<(Head, Vec<Warning>, Option<Frame>), Error> {
+    let (head, warnings) = scan(source, 0, source.len(), None, false)?;
     let frame = match head.kind {
         HeadKind::Plain { .. } => None,
         HeadKind::Stream {
@@ -22,13 +22,13 @@ fn open(source: &[u8], closing: Closing) -> Result<(Head, Option<Frame>), Error>
         )?),
         HeadKind::Stream { .. } => panic!("indirect /Length"),
     };
-    Ok((head, frame))
+    Ok((head, warnings, frame))
 }
 
 /// Warnings of the object boundary and the frame.
 fn codes(source: &[u8], closing: Closing) -> Vec<&'static str> {
-    let (head, frame) = open(source, closing).unwrap();
-    head.warnings
+    let (_, warnings, frame) = open(source, closing).unwrap();
+    warnings
         .iter()
         .chain(frame.iter().flat_map(|frame| &frame.warnings))
         .map(|warning| warning.code)
@@ -51,7 +51,7 @@ fn stream(dict: &str, between: &[u8]) -> Vec<u8> {
 fn plain_objects_accept_comments_and_obj_without_space() {
     // `3 0 obj<<` without a space: `<` is a delimiter (§7.2.2), case 1.
     let source = b"3 0 obj<</A 1>>endobj";
-    let (head, _) = open(source, Closing::Endobj).unwrap();
+    let (head, _, _) = open(source, Closing::Endobj).unwrap();
     assert_eq!(head.id, ObjId::new(3, 0));
     assert_eq!((head.start, head.value.clone()), (0, 7..15));
     assert!(matches!(head.kind, HeadKind::Plain { end: 21 }));
@@ -71,10 +71,10 @@ fn broken_headers_and_offsets_are_refused() {
     assert!(error.message.contains("different number"), "{error}");
     // An offset to white space or a comment before `N G obj` — case 2.
     let source = b" % c\n 3 0 obj 1 endobj";
-    let head = scan(source, 0, source.len(), None, true).unwrap();
+    let (head, warnings) = scan(source, 0, source.len(), None, true).unwrap();
     assert_eq!(head.start, 6);
     assert_eq!(
-        head.warnings.iter().map(|w| w.code).collect::<Vec<_>>(),
+        warnings.iter().map(|w| w.code).collect::<Vec<_>>(),
         ["pdf.xref_offset"]
     );
     scan(source, 0, source.len(), None, false).unwrap_err();
@@ -101,7 +101,7 @@ fn value_boundaries_are_checked_at_open() {
 
 #[test]
 fn stream_frames_follow_the_table() {
-    let (_, frame) = open(
+    let (_, _, frame) = open(
         &stream("/Length 3", b"\nabc\nendstream\nendobj"),
         Closing::Endobj,
     )
@@ -197,12 +197,13 @@ fn stream_frames_follow_the_table() {
 
 #[test]
 fn length_is_the_first_top_level_entry() {
-    let length =
-        |dict: &str| match scan(&stream(dict, b"\n"), 0, 999, None, false).map(|head| head.kind) {
-            Ok(HeadKind::Stream { length, .. }) => Ok(length),
-            Ok(_) => panic!(),
-            Err(error) => Err(error),
-        };
+    let length = |dict: &str| match scan(&stream(dict, b"\n"), 0, 999, None, false)
+        .map(|(head, _)| head.kind)
+    {
+        Ok(HeadKind::Stream { length, .. }) => Ok(length),
+        Ok(_) => panic!(),
+        Err(error) => Err(error),
+    };
     assert_eq!(length("/Length 3 /Length 5").unwrap(), Length::Direct(3));
     assert_eq!(
         length("/D << /Length 5 >> /Length 3").unwrap(),
@@ -225,7 +226,7 @@ fn length_is_the_first_top_level_entry() {
         // The error is at the frame: with the kind `length` the boundary is by
         // `endstream`.
         assert_eq!(length(broken).unwrap(), Length::Missing, "{broken}");
-        let head = scan(&stream(broken, b"\n"), 0, 999, None, false).unwrap();
+        let (head, _) = scan(&stream(broken, b"\n"), 0, 999, None, false).unwrap();
         let error = missing_length(&head);
         assert!(error.message.contains("/Length"), "{broken}: {error}");
     }
@@ -237,7 +238,7 @@ fn length_is_the_first_top_level_entry() {
 fn values_are_parsed_on_read() {
     let limits = Limits::default();
     let bytes = Bytes::from(b"3 0 obj << /A 1 /A 2 >> endobj".to_vec());
-    let head = scan(&bytes, 0, bytes.len(), None, false).unwrap();
+    let (head, _) = scan(&bytes, 0, bytes.len(), None, false).unwrap();
     let parsed = parse(&bytes, &head, None, &limits).unwrap();
     let Body::Object(Object::Dict(dict)) = &parsed.body else {
         panic!()
@@ -247,7 +248,7 @@ fn values_are_parsed_on_read() {
     assert_eq!(parsed.warnings[0].object, Some(ObjId::new(3, 0)));
 
     let bytes = Bytes::from(stream("/Length 3 /F [1]", b"\nabc\nendstream\nendobj"));
-    let head = scan(&bytes, 0, bytes.len(), None, false).unwrap();
+    let (head, _) = scan(&bytes, 0, bytes.len(), None, false).unwrap();
     let HeadKind::Stream { keyword, .. } = head.kind else {
         panic!()
     };
@@ -260,7 +261,7 @@ fn values_are_parsed_on_read() {
     assert!(stream.dict.contains_key(b"F"));
 
     let bytes = Bytes::from(b"3 0 obj [1 99999999999999999999] endobj".to_vec());
-    let head = scan(&bytes, 0, bytes.len(), None, false).unwrap();
+    let (head, _) = scan(&bytes, 0, bytes.len(), None, false).unwrap();
     let error = parse(&bytes, &head, None, &limits).unwrap_err();
     assert_eq!(
         (error.object, error.offset),

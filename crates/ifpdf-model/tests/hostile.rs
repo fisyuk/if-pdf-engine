@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use ifpdf_cos::testing::{Builder, Row};
 use ifpdf_model::{
     Bytes, Category, Document, ErrorKind, LayerItem, LayerOrder, Limits, ObjId, Object, Repair,
+    Transfer,
 };
 
 /// A root with `/Kids` from `kids` and bodies `bodies` (number, body); catalog 1, root 2.
@@ -70,12 +71,16 @@ fn hundreds_of_thousands_of_warnings_are_collected_in_linear_time() {
     assert!(elapsed < Duration::from_secs(60), "{elapsed:?}");
 }
 
-/// Repeated references in `/Kids` count against `Limits::entries` like the first ones: a root of
-/// 100,001 references to an empty node and one page — `Limit` at the walk.
+/// What the counts with repeats of a small file allow at the default limits: a count that
+/// followed `Limits::entries` would let a few hundred bytes take gigabytes.
+const REPEATS: usize = 100_000;
+
+/// Repeated references in `/Kids` count like the first ones: a root of 100,001 references to an
+/// empty node and one page — `Limit` at the walk.
 #[test]
 fn repeated_kids_references_count_against_entries() {
     let limits = Limits::default();
-    let mut kids = "5 0 R ".repeat(limits.entries + 1);
+    let mut kids = "5 0 R ".repeat(REPEATS + 1);
     kids.push_str("3 0 R");
     let bodies = vec![
         (
@@ -98,8 +103,8 @@ fn repeated_kids_references_count_against_entries() {
         "{error}"
     );
     assert!(started.elapsed() < Duration::from_secs(20));
-    // Exactly `entries` references pass.
-    let mut kids = "5 0 R ".repeat(limits.entries - 1);
+    // Exactly `REPEATS` references pass.
+    let mut kids = "5 0 R ".repeat(REPEATS - 1);
     kids.push_str("3 0 R");
     let pdf = tree(&kids, 1, &bodies);
     let document = Document::open(Bytes::from(pdf), &limits).unwrap();
@@ -109,7 +114,7 @@ fn repeated_kids_references_count_against_entries() {
 /// A bomb of nodes without leaves: node `k` is `/Kids [k+1 k+1]`, the last is empty, next to it one
 /// page. The `/Kids` references and leaves are few, the tree passes the `/Count` check, but the
 /// path expansion doubles at each level. The node visits in the expansion are at most
-/// `Limits::entries`: 17 levels — 131,071 visits at a limit of 100,000.
+/// `REPEATS`: 17 levels — 131,071 visits at a limit of 100,000.
 #[test]
 fn a_bomb_of_empty_nodes_is_a_limit() {
     let limits = Limits::default();
@@ -143,6 +148,70 @@ fn a_bomb_of_empty_nodes_is_a_limit() {
         "{error}"
     );
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Six nodes, each listing the next one ten times, the last a page: 1,000,000 pages out of a few
+/// hundred bytes — `Limit` at the count of pages.
+#[test]
+fn a_bomb_of_repeated_pages_is_a_limit() {
+    let ten = |number: u32| format!("{number} 0 R ").repeat(10);
+    let mut bodies: Vec<(u32, Vec<u8>)> = (3..8)
+        .map(|number| {
+            let (count, kids) = (10u32.pow(8 - number), ten(number + 1));
+            let parent = number - 1;
+            let body =
+                format!("<< /Type /Pages /Parent {parent} 0 R /Count {count} /Kids [{kids}] >>");
+            (number, body.into_bytes())
+        })
+        .collect();
+    bodies.push((
+        8,
+        b"<< /Type /Page /Parent 7 0 R /MediaBox [0 0 1 1] >>".to_vec(),
+    ));
+    let pdf = tree(&ten(3), 1_000_000, &bodies);
+    let error = Document::open(Bytes::from(pdf), &Limits::default()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+    assert!(
+        error
+            .message
+            .contains("too many pages in the tree with repeats"),
+        "{error}"
+    );
+}
+
+/// 400 pages share one `/Annots` array of 1,000 references: 400,000 clones of a dictionary for the
+/// transfer of one page — `Limit`.
+#[test]
+fn shared_annots_count_with_repeats() {
+    const PAGES: u32 = 400;
+    let mut bodies = vec![
+        (3, format!("[{}]", "4 0 R ".repeat(1_000)).into_bytes()),
+        (
+            4,
+            b"<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] >>".to_vec(),
+        ),
+    ];
+    bodies.extend((5..5 + PAGES).map(|number| {
+        let page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Annots 3 0 R >>";
+        (number, page.to_vec())
+    }));
+    let kids: String = (5..5 + PAGES)
+        .map(|number| format!("{number} 0 R "))
+        .collect();
+    let pdf = tree(&kids, PAGES as usize, &bodies);
+    let source = Document::open(Bytes::from(pdf.clone()), &Limits::default()).unwrap();
+    let mut target = Document::open(Bytes::from(pdf), &Limits::default()).unwrap();
+    let error = Transfer::new(&source)
+        .pages(&mut target, &[1], 1)
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+    assert!(
+        error
+            .message
+            .contains("annotations and field nodes of the source exceed the limit"),
+        "{error}"
+    );
 }
 
 /// A file from bodies `bodies` (number, body); the catalog is object 1.

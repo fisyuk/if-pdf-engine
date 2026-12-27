@@ -649,23 +649,17 @@ fn cases_read_like_gs() {
 /// to size is checked by `rebuild_bombs_are_linear` (`tests/repair.rs`).
 const VOLUME_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Step 8, volume cases of §1: `big_noxref_50k` and `many_dup_100k` are read by rebuild, as gs does
-/// (C+Y · M), equal bodies of one number — without `pdf.repair_duplicate` (R3); `big_noxref_200k` —
-/// `pdf.limit` by `Limits::entries` (R8), not a hang and not a panic. `off()` — the refusal 'no
-/// startxref' in all three.
+/// Step 8, volume cases of §1: `big_noxref_200k` and `many_dup_100k` are read by rebuild, as gs
+/// does (C+Y · M), equal bodies of one number — without `pdf.repair_duplicate` (R3), not a hang and
+/// not a panic. `off()` — the refusal 'no startxref' in both.
 #[test]
 fn volume_cases_read_like_gs() {
     type Volume = (&'static str, Vec<u8>, Result<Gs, ErrorKind>);
     let rows: Vec<Volume> = vec![
         (
-            "big_noxref_50k",
-            cases::big_noxref(50_000),
-            Ok(read(1, &[X, CAT], P)),
-        ),
-        (
             "big_noxref_200k",
             cases::big_noxref(200_000),
-            Err(ErrorKind::Limit),
+            Ok(read(1, &[X, CAT], P)),
         ),
         (
             "many_dup_100k",

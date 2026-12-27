@@ -316,6 +316,11 @@ pub struct PageData {
     #[serde(skip)]
     #[schemars(skip)]
     pub repaired: ifpdf_render::RepairedSet,
+    /// The records of what a warning of the same render concerns that skipped and replaced nothing
+    /// ([`ifpdf_render::Rendered::noted`]), under the same rule.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub noted: ifpdf_render::RepairedSet,
 }
 
 /// A report plate.
@@ -913,7 +918,7 @@ impl Job<'_> {
                 }
                 notes.add(Some(number), warning);
             }
-            let (omitted, repaired) = (rendered.omitted, rendered.repaired);
+            let (omitted, repaired, noted) = (rendered.omitted, rendered.repaired, rendered.noted);
             let skipped = ifpdf_render::entries(&rendered.skipped)
                 .iter()
                 .map(|e| Skipped {
@@ -945,6 +950,7 @@ impl Job<'_> {
             page_data.skipped = skipped;
             page_data.omitted = omitted;
             page_data.repaired = repaired;
+            page_data.noted = noted;
             notes.next_page();
             data.pages.push(page_data);
         }
@@ -1441,6 +1447,7 @@ impl Job<'_> {
             skipped: Vec::new(),
             omitted: ifpdf_render::Omissions::default(),
             repaired: ifpdf_render::RepairedSet::default(),
+            noted: ifpdf_render::RepairedSet::default(),
         })
     }
 }

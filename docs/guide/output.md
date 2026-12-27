@@ -422,6 +422,11 @@ Every other 8-bit image goes as above.
   run with `version.lower`.
 - With `-dWriteObjStms=false` and `-dWriteXRefStm=false` the file has a cross-reference
   table and no object streams; without them the layout of the input is kept.
+- Numbers without an object are free. When there are more than 100000 of them, a
+  cross-reference stream lists only object 0 and the numbers in use, unless the numbers in
+  use form too many separate ranges (250000 at the default limits): then it lists the free
+  numbers too. A cross-reference table, which lists every number, may be refused with
+  `pdf.limit` (see [limits.md](limits.md)).
 - `-dPDFX=1` and `=3` write PDF 1.3 with transparency flattened, `=4` writes PDF 1.6. A
   page without a TrimBox gets one equal to its visible area (the CropBox within the
   MediaBox), and under `=3` and `=4` a BleedBox too; transfer functions are removed. The

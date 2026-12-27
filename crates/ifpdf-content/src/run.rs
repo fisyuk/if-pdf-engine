@@ -1000,6 +1000,9 @@ pub(crate) struct Run<'i, 'd> {
     /// The last space with a CalGray in it and whether that lacks `/WhitePoint`
     /// ([`Run::mend_space`]).
     pub(crate) white: Option<(Arc<ColorSpace>, bool)>,
+    /// The last mark of each side for a colour set by `sc` or `SC` in a space only `scn` and `SCN`
+    /// take ([`Color::noted`](crate::Color)), and the family of that space.
+    pub(crate) noted: [Option<(&'static str, Arc<crate::repairs::Mark>)>; 2],
     /// A token is being read and no operator runs: a repair is of an operand. Written only around
     /// what is not one ([`Run::apart`], [`Run::closer`], [`Run::operator`]), so that a token costs
     /// nothing.
@@ -1216,6 +1219,7 @@ impl<'i, 'd> Run<'i, 'd> {
             mended: Vec::new(),
             annotation_mended: Vec::new(),
             white: None,
+            noted: [None, None],
             tokens: false,
             raised: Vec::new(),
             emitted: false,

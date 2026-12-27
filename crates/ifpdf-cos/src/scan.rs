@@ -8,6 +8,7 @@
 
 use crate::error::{Error, Limits, limit};
 use crate::indirect;
+use crate::ledger::{self, Ledger};
 use crate::lexer::{Lexer, Token, TokenKind};
 use crate::object::{Dict, ObjId};
 
@@ -24,7 +25,12 @@ pub(crate) struct Keywords {
 
 impl Keywords {
     /// One pass over the bytes from `from`.
-    pub(crate) fn find(bytes: &[u8], from: usize, limits: &Limits) -> Result<Self, Error> {
+    pub(crate) fn find(
+        bytes: &[u8],
+        from: usize,
+        limits: &Limits,
+        ledger: &Ledger,
+    ) -> Result<Self, Error> {
         let mut keywords = Keywords::default();
         let mut at = from;
         while let Some(found) = bytes
@@ -34,9 +40,11 @@ impl Keywords {
             let start = at + found;
             let rest = bytes.get(start..).unwrap_or_default();
             if rest.starts_with(ENDSTREAM) {
+                ledger.charge(ledger::KEYWORD, 1, start)?;
                 push(&mut keywords.endstream, start, limits, "endstream")?;
                 at = start + ENDSTREAM.len();
             } else if rest.starts_with(ENDOBJ) {
+                ledger.charge(ledger::KEYWORD, 1, start)?;
                 push(&mut keywords.endobj, start, limits, "endobj")?;
                 at = start + ENDOBJ.len();
             } else {
@@ -75,8 +83,17 @@ fn push(list: &mut Vec<usize>, at: usize, limits: &Limits, what: &str) -> Result
     if list.len() >= limits.chain_entries {
         return Err(limit(format!("too many {what} during the scan")).offset(at));
     }
+    grow(list);
     list.push(at);
     Ok(())
+}
+
+/// Room for one more item, a quarter of the list at a time: twice the list would be the peak of an
+/// open that scans.
+fn grow<T>(list: &mut Vec<T>) {
+    if list.len() == list.capacity() {
+        list.reserve_exact(list.len() / 4 + 16);
+    }
 }
 
 /// The stream data by the scan: `stream` and the first `endstream` after it.
@@ -119,6 +136,23 @@ pub(crate) struct Scan {
     pub(crate) keywords: Keywords,
 }
 
+impl Scan {
+    /// The lists grow no more: of what they were charged, above `before`, only their items stay.
+    pub(crate) fn settle(&mut self, ledger: &Ledger, before: usize) {
+        self.headers.shrink_to_fit();
+        self.keywords.endstream.shrink_to_fit();
+        self.keywords.endobj.shrink_to_fit();
+        let keywords = self.keywords.endstream.len() + self.keywords.endobj.len();
+        let others = self.trailers.len() + self.startxrefs.len();
+        ledger.back_to(
+            before
+                + self.headers.len() * size_of::<Header>()
+                + keywords * size_of::<usize>()
+                + others * ledger::POSITION,
+        );
+    }
+}
+
 /// A dictionary after `trailer` that is not yet closed.
 struct Pending {
     at: usize,
@@ -127,8 +161,13 @@ struct Pending {
 }
 
 /// A scan from `from` (the start of `%PDF-`) to the end of `bytes` (R3, 'Scan', items 1–6).
-pub(crate) fn scan(bytes: &[u8], from: usize, limits: &Limits) -> Result<Scan, Error> {
-    let keywords = Keywords::find(bytes, from, limits)?;
+pub(crate) fn scan(
+    bytes: &[u8],
+    from: usize,
+    limits: &Limits,
+    ledger: &Ledger,
+) -> Result<Scan, Error> {
+    let keywords = Keywords::find(bytes, from, limits, ledger)?;
     let mut scan = Scan::default();
     let mut lexer = Lexer::new(bytes, from);
     // The two tokens before the current one: a header is an integer, an integer, `obj` in a row.
@@ -189,6 +228,7 @@ pub(crate) fn scan(bytes: &[u8], from: usize, limits: &Limits) -> Result<Scan, E
             if scan.startxrefs.len() >= limits.chain_entries {
                 return Err(limit("too many startxref during the scan").offset(keyword));
             }
+            ledger.charge(ledger::POSITION, 1, keyword)?;
             scan.startxrefs.push((keyword, value));
         }
         let word = |text: &[u8]| token.kind == TokenKind::Word && token.bytes(bytes) == text;
@@ -208,6 +248,7 @@ pub(crate) fn scan(bytes: &[u8], from: usize, limits: &Limits) -> Result<Scan, E
                     if scan.trailers.len() >= limits.chain_entries {
                         return Err(limit("too many trailer during the scan").offset(trailer));
                     }
+                    ledger.charge(ledger::POSITION, 1, trailer)?;
                     scan.trailers.push(Trailer {
                         at: trailer,
                         dict: parsed,
@@ -233,6 +274,8 @@ pub(crate) fn scan(bytes: &[u8], from: usize, limits: &Limits) -> Result<Scan, E
                 );
             }
             open = true;
+            ledger.charge(ledger::POSITION, 1, at)?;
+            grow(&mut scan.headers);
             scan.headers.push(Header {
                 id,
                 start: number.span.start,

@@ -329,6 +329,30 @@ fn work_counter_is_charged_by_every_link() {
     );
 }
 
+/// An error costs what was done: a link that fails after output takes the bytes it produced
+/// beside those of the links before it, a link stopped by its cap takes the whole cap.
+#[test]
+fn work_counter_is_charged_on_an_error() {
+    let given = 3 * SMALL;
+    let text = [b"41".repeat(given), b"!".to_vec()].concat();
+    let packed = run_length(&text);
+    let chain = [Filter::RunLength, Filter::AsciiHex];
+    let left = |budget: usize| {
+        let mut work = Work::new(LARGE);
+        let result = decode(
+            &packed,
+            &chain,
+            &[Params::default(); 2],
+            budget,
+            &mut work,
+            |_| {},
+        );
+        (result.unwrap_err().kind, LARGE - work.left())
+    };
+    assert_eq!(left(LARGE), (ErrorKind::Malformed, text.len() + given));
+    assert_eq!(left(SMALL), (ErrorKind::Limit, SMALL));
+}
+
 // Predictors: the encoding is here, the reverse is the adapter; relations, not numbers.
 //
 

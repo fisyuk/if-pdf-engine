@@ -18,8 +18,8 @@ inner object, however many tiles or glyphs it draws.
 These are not records:
 
 - what the standard itself makes empty: hidden optional content, a form or appearance whose
-  `/BBox` has no area, a Separation `/None`, an appearance the standard leaves empty, a path that is
-  not painted;
+  `/BBox` has no area (a `Do` of such a form has a [note](noted.md)), a Separation `/None`, an
+  appearance the standard leaves empty, a path that is not painted;
 - what the engine draws otherwise: a state operator skipped, a colour read another way, an object
   drawn as its allowed twin, a substituted font; where that repairs a violation of the standard, the
   object has a record of [its own set](repaired.md);

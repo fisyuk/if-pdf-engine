@@ -178,6 +178,10 @@ pub trait Sink {
 
     /// An object the run draws with a repair: once per occurrence and cause, after its paint, only
     /// where [`Sink::takes_repairs`] is `true`. A sink that wraps another forwards both.
+    ///
+    /// The notes come here too: the objects a warning concerns that itself skipped, replaced or
+    /// reread nothing. [`Repaired::is_note`] tells them apart, by a reason of
+    /// [`ifpdf_model::NOTE_REASONS`] instead of [`ifpdf_model::REPAIR_REASONS`].
     fn repaired(&mut self, record: Repaired) {
         let _ = record;
     }

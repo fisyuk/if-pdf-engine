@@ -443,6 +443,7 @@ impl Job<'_> {
             skipped: Vec::new(),
             omitted: ifpdf_render::Omissions::default(),
             repaired: ifpdf_render::RepairedSet::default(),
+            noted: ifpdf_render::RepairedSet::default(),
         })
     }
 

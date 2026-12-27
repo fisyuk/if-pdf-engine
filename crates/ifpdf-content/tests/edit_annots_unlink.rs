@@ -430,8 +430,8 @@ fn k1_13_malformed_annots_hold_nothing() {
     }
 }
 
-/// K4: a result or an error, no stack overflow, under 10 s. The xref section of the chain
-/// is over the default 100 000 entries: the limit is raised for the input to open.
+/// K4: a result or an error, no stack overflow, under 10 s, with a limit of twice the entries of the
+/// chain.
 fn bounded(objects: Vec<Vec<u8>>, gone: u32) -> Result<Unlinked, ifpdf_model::Error> {
     let limits = Limits {
         entries: 200_000,

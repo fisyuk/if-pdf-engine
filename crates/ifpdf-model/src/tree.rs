@@ -690,11 +690,12 @@ struct Frame {
 
 struct Builder<'r, 'd> {
     reader: &'r mut Reader<'d>,
-    limits: Limits,
     records: Vec<Record>,
     kinds: Vec<Kind>,
     by_id: BTreeMap<ObjId, usize>,
-    /// `/Kids` items with repeats: at most `limits.entries`.
+    /// The bound of the three counts with repeats ([`repeats_bound`]).
+    bound: usize,
+    /// `/Kids` items with repeats: at most `bound`.
     references: usize,
     /// A tree without pages is allowed.
     allow_empty: bool,
@@ -711,6 +712,14 @@ struct Builder<'r, 'd> {
     past_hole: bool,
 }
 
+/// The bound of a count with repeats: references that repeat each other reach any count from a file
+/// of a few hundred bytes, and each costs memory, so the count follows `live`, the objects there
+/// are, and not `Limits::entries`.
+pub(crate) fn repeats_bound(limits: &Limits, live: usize) -> usize {
+    const REPEATS: usize = 100_000;
+    limits.entries.min(live.max(REPEATS))
+}
+
 /// Read the page tree of the catalog. A tree without pages is a refusal (the gs rule), except
 /// `allow_empty`: a document without an original, `Document::new`.
 pub(crate) fn read(
@@ -720,8 +729,8 @@ pub(crate) fn read(
     allow_empty: bool,
 ) -> Result<Tree, Error> {
     let mut builder = Builder {
+        bound: repeats_bound(limits, reader.file().live()),
         reader,
-        limits: *limits,
         records: Vec::new(),
         kinds: Vec::new(),
         by_id: BTreeMap::new(),
@@ -1217,7 +1226,7 @@ impl Builder<'_, '_> {
         // Repeated references are counted equally with the first ones: without repeats, there are
         // no more `/Kids` items than tree dictionaries.
         self.references += 1;
-        if self.references > self.limits.entries {
+        if self.references > self.bound {
             return Err(limit(
                 self.reader.file(),
                 at,
@@ -1469,7 +1478,7 @@ impl Builder<'_, '_> {
                 generation |= *other;
             }
             leaves = leaves.saturating_add(self.leaves(kid));
-            if leaves > self.limits.entries {
+            if leaves > self.bound {
                 return Err(limit(
                     self.reader.file(),
                     place,
@@ -1591,7 +1600,7 @@ impl Builder<'_, '_> {
     }
 
     /// The pages in walk order with repeats and the chains of their attributes along the `/Kids`
-    /// path (§7.7.3.4), with their links. Nodes with repeats — at most `limits.entries`.
+    /// path (§7.7.3.4), with their links. Nodes with repeats — at most `bound`.
     fn expand(
         &self,
         root: usize,
@@ -1625,7 +1634,7 @@ impl Builder<'_, '_> {
                 }
                 Some(Kind::Node { .. }) => {
                     visits += 1;
-                    if visits > self.limits.entries {
+                    if visits > self.bound {
                         return Err(limit(
                             self.reader.file(),
                             self.holder(kid),

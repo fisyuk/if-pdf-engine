@@ -1,6 +1,24 @@
 //! Xref sections: a classic table by §7.5.4 and xref stream entries by §7.5.8.
 use super::*;
 
+fn stream_entries(
+    data: &[u8],
+    layout: &StreamLayout,
+) -> Result<(BTreeMap<u32, Raw>, Vec<Warning>), Error> {
+    let read = super::stream_entries(
+        &Ledger::new(&Limits::default(), data.len()),
+        0,
+        data,
+        layout,
+    );
+    read.map(|(entries, warnings)| (entries.into_iter().collect(), warnings))
+}
+
+fn read_row(table: &Table, number: u32) -> Option<&Raw> {
+    let mut rows = table.entries.iter();
+    rows.find_map(|(other, raw)| (*other == number).then_some(raw))
+}
+
 fn table(rows: &[&str], trailer: &str) -> Vec<u8> {
     let mut bytes = b"xref\n".to_vec();
     for row in rows {
@@ -35,7 +53,7 @@ fn table_entries_are_exactly_twenty_bytes() {
     assert!(codes(&table).is_empty());
     assert_eq!(table.subsections, [(0, 3), (5, 1)]);
     assert_eq!(
-        table.entries.into_iter().collect::<Vec<_>>(),
+        table.entries,
         [
             (0, Raw::Free { r#gen: 65535 }),
             (
@@ -98,7 +116,7 @@ fn free_generation_above_limit_is_clamped() {
         let read_back = read(&table(&["0 1\n", row], "<< /Size 1 >>")).unwrap();
         assert_eq!(codes(&read_back), ["pdf.xref_free0"], "{row}");
         assert_eq!(
-            read_back.entries.get(&0),
+            read_row(&read_back, 0),
             Some(&Raw::Free { r#gen: u16::MAX })
         );
     }
@@ -106,7 +124,7 @@ fn free_generation_above_limit_is_clamped() {
     let read_back = read(&table(&rows, "<< /Size 2 >>")).unwrap();
     assert_eq!(codes(&read_back), ["pdf.xref_free_gen"]);
     assert_eq!(
-        read_back.entries.get(&1),
+        read_row(&read_back, 1),
         Some(&Raw::Free { r#gen: u16::MAX })
     );
     assert!(read_back.warnings[0].text.contains("65536"));
@@ -182,7 +200,7 @@ fn object_zero_and_zero_offsets() {
     ))
     .unwrap();
     assert_eq!(codes(&read_back), ["pdf.xref_free0", "pdf.xref_zero"]);
-    assert_eq!(read_back.entries.get(&1), Some(&Raw::Zero { r#gen: 0 }));
+    assert_eq!(read_row(&read_back, 1), Some(&Raw::Zero { r#gen: 0 }));
     assert_eq!(read_back.warnings[1].offset, Some(29));
 }
 

@@ -132,8 +132,9 @@ impl Work {
 /// receives the result in parts and in total not more than `budget` bytes.
 ///
 /// The output of each filter is subtracted from `work`, and the filter stops as soon as the output
-/// exceeds the remainder. Without filters there is no decompression, and the counter does not
-/// change.
+/// exceeds the remainder. An error costs as much: the whole cap of the filter that hit it, the bytes
+/// produced before any other error. Without filters there is no decompression, and the counter does
+/// not change ([`decode_predicted`] says whose duty those bytes are).
 pub fn decode(
     data: &[u8],
     filters: &[Filter],
@@ -149,6 +150,9 @@ pub fn decode(
 /// as decompression proceeds, a row error comes after the rows already delivered. A row longer than
 /// `budget` is a failure before allocation. An incomplete last row is passed only with the switch
 /// of [`Work::set_tail`] on.
+///
+/// The bytes of a stream without a filter are not subtracted from `work`: nothing is decompressed.
+/// A caller that bounds the bytes it takes counts them itself, once.
 pub fn decode_predicted(
     data: &[u8],
     filters: &[Filter],
@@ -198,17 +202,18 @@ pub(crate) fn decode_predicted_with(
     let mut current = Cow::Borrowed(data);
     for (filter, params) in links {
         let mut next = Vec::new();
-        charged(budget, work, |cap| {
+        charged(budget, work, |cap, produced| {
             warnings.extend(link(
                 *filter,
                 *params,
                 &current,
                 cap,
+                produced,
                 |block| next.extend_from_slice(block),
                 adler32,
                 false,
             )?);
-            Ok(next.len())
+            Ok(())
         })?;
         current = Cow::Owned(next);
     }
@@ -217,24 +222,21 @@ pub(crate) fn decode_predicted_with(
         .transpose()?;
     // The fault is recorded only for a chain of one `/FlateDecode`.
     let single = work.partial && filters.len() == 1 && *last == Filter::Flate;
-    let result = charged(budget, work, |cap| {
-        let mut produced = 0;
+    let result = charged(budget, work, |cap, produced| {
         warnings.extend(link(
             *last,
             *last_params,
             &current,
             cap,
-            |block| {
-                produced += block.len();
-                match unpredict.as_mut() {
-                    Some(unpredict) => unpredict.push(block, &mut append),
-                    None => append(block),
-                }
+            produced,
+            |block| match unpredict.as_mut() {
+                Some(unpredict) => unpredict.push(block, &mut append),
+                None => append(block),
             },
             adler32,
             single,
         )?);
-        Ok(produced)
+        Ok(())
     });
     if let Err(error) = result {
         if single && flate::data_error(&error, &current) {
@@ -486,35 +488,42 @@ pub(crate) fn decode_structural_broken(
     }
 }
 
-/// A link with the limit `min(budget, work)`; its output is subtracted from `work`. If the link hit
-/// the remainder of the counter, not the stream budget, the refusal names the counter.
+/// A link with the limit `min(budget, work)`; its output is subtracted from `work`, on an error
+/// too: the whole cap when the link hit it, else the bytes produced before the error. If the link
+/// hit the remainder of the counter, not the stream budget, the refusal names the counter.
 fn charged(
     budget: usize,
     work: &mut Work,
-    run: impl FnOnce(usize) -> Result<usize, Error>,
+    run: impl FnOnce(usize, &mut usize) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let cap = budget.min(work.left);
-    let produced = run(cap).map_err(|error| {
-        if error.kind == crate::ErrorKind::Limit && cap < budget {
-            limit("total decompression budget of the file exceeded")
-        } else {
-            error
-        }
-    })?;
-    work.left = work.left.checked_sub(produced).ok_or_else(over_budget)?;
-    Ok(())
+    let mut produced = 0;
+    let result = run(cap, &mut produced);
+    let limited = matches!(&result, Err(error) if error.kind == crate::ErrorKind::Limit);
+    work.left -= if limited { cap } else { produced.min(cap) };
+    if limited && cap < budget {
+        return Err(limit("total decompression budget of the file exceeded"));
+    }
+    result
 }
 
+/// One link; `produced` is the number of its output bytes, after an error too.
+#[allow(clippy::too_many_arguments)]
 fn link(
     filter: Filter,
     params: Params,
     data: &[u8],
     budget: usize,
-    append: impl FnMut(&[u8]),
+    produced: &mut usize,
+    mut append: impl FnMut(&[u8]),
     adler32: bool,
     partial: bool,
 ) -> Result<Vec<Warning>, Error> {
     if filter == Filter::Flate {
+        let append = |block: &[u8]| {
+            *produced += block.len();
+            append(block);
+        };
         return flate::inflate_with(data, budget, append, flate::Tail::Padded, partial, adler32);
     }
     let mut out = Output {
@@ -522,13 +531,15 @@ fn link(
         buffer: Vec::with_capacity(CHUNK.min(budget)),
         left: budget,
     };
-    match filter {
-        Filter::Lzw => lzw(data, params.early_change, &mut out)?,
-        Filter::AsciiHex => ascii_hex(data, &mut out)?,
-        Filter::Ascii85 => ascii85(data, &mut out)?,
-        Filter::RunLength => run_length(data, &mut out)?,
-        Filter::Flate => return Err(malformed("unreadable FlateDecode")),
-    }
+    let result = match filter {
+        Filter::Lzw => lzw(data, params.early_change, &mut out),
+        Filter::AsciiHex => ascii_hex(data, &mut out),
+        Filter::Ascii85 => ascii85(data, &mut out),
+        Filter::RunLength => run_length(data, &mut out),
+        Filter::Flate => Err(malformed("unreadable FlateDecode")),
+    };
+    *produced = budget - out.left;
+    result?;
     out.finish();
     Ok(Vec::new())
 }

@@ -27,12 +27,18 @@ fn schema_file() {
     );
 }
 
-/// The reasons tables of the guide are `REASONS` and, for the repairs, `REPAIR_REASONS`: the same
-/// ids in the same order, each with its sentence.
+/// The reasons tables of the guide are `REASONS`, for the repairs `REPAIR_REASONS` and for the
+/// notes `NOTE_REASONS`: the same ids in the same order, each with its sentence. No id is both a
+/// repair's and a note's: the id decides the set.
 #[test]
 fn reasons_table() {
     check_reasons("omitted.md", ifpdf_render::REASONS);
     check_reasons("repaired.md", ifpdf_render::REPAIR_REASONS);
+    check_reasons("noted.md", ifpdf_render::NOTE_REASONS);
+    for (id, _) in ifpdf_render::NOTE_REASONS {
+        let repair = ifpdf_render::REPAIR_REASONS.iter().any(|(r, _)| r == id);
+        assert!(!repair, "{id} is in both lists");
+    }
 }
 
 fn check_reasons(name: &str, listed: &[(&str, &str)]) {

@@ -120,7 +120,7 @@ pub use read::CUT as GS_CUT;
 ///
 pub use read::STOP as GS_STOP;
 pub use read::loop_refusal;
-pub use repaired::{REPAIR_REASONS, Repaired, RepairedSet};
+pub use repaired::{NOTE_REASONS, REPAIR_REASONS, Repaired, RepairedSet};
 pub use resources::{Category, ResourceCategory, Resources};
 pub use textstring::{marked_text, text};
 pub use transfer::steps as transfer_steps;

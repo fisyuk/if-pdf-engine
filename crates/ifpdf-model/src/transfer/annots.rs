@@ -93,11 +93,13 @@ fn limit(count: usize, limits: usize) -> Result<(), Error> {
 }
 
 impl Members {
-    /// The build: without recursion, with a set of visited ones; more than `limits.entries`
-    /// items — `Limit`.
+    /// The build: without recursion, with a set of visited ones; more than `limits.entries` items
+    /// — `Limit`; the references of `/Annots` are counted with repeats, so their bound follows
+    /// the live objects, four times: pages may share one array.
     pub(crate) fn build(source: &Document) -> Result<Members, Error> {
         let limits = source.limits;
         let mut members = Members::default();
+        let bound = crate::tree::repeats_bound(&limits, source.store.live().saturating_mul(4));
         let mut seen = 0usize;
         let mut widgets = Vec::new();
         let mut records = BTreeSet::new();
@@ -116,7 +118,7 @@ impl Members {
             };
             for id in refs_of(source, page.dict().get(b"Annots")) {
                 seen += 1;
-                limit(seen, limits.entries)?;
+                limit(seen, bound)?;
                 let Some(dict) = dict_of(source, id) else {
                     continue;
                 };

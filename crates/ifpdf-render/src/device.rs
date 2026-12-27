@@ -387,6 +387,8 @@ pub(crate) struct Device<'d> {
     pub(crate) omitted: ifpdf_model::Omissions,
     /// The records of the objects it draws with a repair, by [`Sink::repaired`].
     pub(crate) repaired: ifpdf_model::RepairedSet,
+    /// Those of [`Sink::repaired`] that are notes ([`ifpdf_model::Repaired::is_note`]).
+    pub(crate) noted: ifpdf_model::RepairedSet,
     /// The outer paints of the cells and glyphs being run: the first is the
     /// outermost, by which the device folds its own records.
     outers: Vec<ifpdf_content::Outer>,
@@ -1456,6 +1458,7 @@ impl<'d> Device<'d> {
             images: crate::image::Page::new(&options.limits, options.draft),
             omitted: ifpdf_model::Omissions::default(),
             repaired: ifpdf_model::RepairedSet::default(),
+            noted: ifpdf_model::RepairedSet::default(),
             outers: Vec::new(),
             folded: Folds::default(),
             folded_mends: Folds::default(),
@@ -4889,7 +4892,12 @@ impl Sink for Device<'_> {
         {
             return;
         }
-        self.repaired.push(record);
+        let set = if record.is_note() {
+            &mut self.noted
+        } else {
+            &mut self.repaired
+        };
+        set.push(record);
     }
 
     /// The device takes the records of a cell no tile ran.

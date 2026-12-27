@@ -175,10 +175,11 @@ impl fmt::Display for Warning {
     }
 }
 
-/// Parse limits. Defaults: a file up to 256 MiB, 100 000 entries in a section and in use, 400 000
-/// in a chain, 256 sections, nesting 64, 1 000 000 items of an array or dictionary and as many in
-/// the whole value, structural decompression 64 MiB, a value cache of 4 000 000 items, the build of
-/// the model's document view — 16 000 000 items of the objects read.
+/// Parse limits. Defaults: a file up to 256 MiB, 8 388 607 entries in a section and in use,
+/// 33 554 428 in a chain, 2 GiB for the index of them, 256 sections, nesting 64, 1 000 000 items of
+/// an array or dictionary and as many in the whole value, structural decompression 1 GiB (the
+/// index and the decompression are bounded by the length of the file too), a value cache of
+/// 4 000 000 items, the build of the model's document view — 16 000 000 items of the objects read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// The largest file size.
@@ -187,6 +188,10 @@ pub struct Limits {
     pub entries: usize,
     /// The largest number of entries of all sections of the chain.
     pub chain_entries: usize,
+    /// The largest memory the cross-reference index may take on opening, as the engine reckons it.
+    /// One open has the lesser of this and 128 MiB + 64 bytes per byte of the file, so a small file
+    /// that claims millions of entries is refused before they are allocated.
+    pub index_bytes: usize,
     /// The largest number of sections — tables and streams, `/XRefStm` included.
     pub sections: usize,
     /// The largest nesting of arrays and dictionaries.
@@ -203,7 +208,8 @@ pub struct Limits {
     /// no cache. 4 000 000 is about 130–300 MB: `Object` is 32 bytes, a dictionary pair 56 bytes, a
     /// name on the heap, and 4 bytes of index in a dictionary of 32 pairs or more.
     pub cache_items: usize,
-    /// The sum of decompression of xref streams and `/ObjStm` on opening.
+    /// The sum of decompression of xref streams and `/ObjStm` on opening. One open has the lesser
+    /// of this and 64 MiB + 16 bytes per byte of the file.
     pub structural: usize,
     /// The sum of `Parsed::items` of the logical reads of the model's document-view build
     /// (`ifpdf_model::Document::open`, `Document::new`, the view rebuild after an edit): the
@@ -228,18 +234,33 @@ pub struct Limits {
     pub header_window: usize,
 }
 
+/// The structural decompression a file of any length has.
+pub(crate) const STRUCTURAL_BASE: usize = 64 * 1024 * 1024;
+
+impl Limits {
+    /// The structural decompression of a file of `length` bytes: `base` and 16 bytes per byte, at
+    /// most `structural`.
+    pub(crate) fn structural_of(&self, base: usize, length: usize) -> usize {
+        let allowance = length.saturating_mul(16).saturating_add(base);
+        allowance.min(self.structural)
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
             file_bytes: 256 * 1024 * 1024,
-            entries: 100_000,
-            chain_entries: 400_000,
+            // Table C.1 of ISO 32000-1 names 8 388 607 indirect objects. The standard forbids no
+            // more: the number is a choice.
+            entries: 8_388_607,
+            chain_entries: 33_554_428,
+            index_bytes: 1 << 31,
             sections: 256,
             depth: 64,
             items: 1_000_000,
             value_items: 1_000_000,
             cache_items: 4_000_000,
-            structural: 64 * 1024 * 1024,
+            structural: 1 << 30,
             open_items: 16_000_000,
             header_window: 1024,
         }

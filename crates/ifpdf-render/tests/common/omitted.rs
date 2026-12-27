@@ -43,8 +43,9 @@ pub fn stream(dict: &str, data: &[u8]) -> (String, Option<Vec<u8>>) {
 }
 
 /// The content of the kinds page: one object per kind, each cause with its own note text, every
-/// case in `q`…`Q`. The last line is drawn with a repair: a fill after a `cs` of a space the page
-/// does not have.
+/// case in `q`…`Q`. The last but one is drawn with a repair: a fill after a `cs` of a space the
+/// page does not have. The last is a note: a form whose `/BBox` has no height.
+///
 pub const KINDS: &str = "\
 q /C1 cs 1 0 0 sc 10 10 20 20 re f Q
 q /C2 CS 0 0 1 SC 4 w 40 10 20 20 re S Q
@@ -60,6 +61,7 @@ q 1 0 0 1 100 100 cm /GM gs 1 0 0 1 5 5 cm 0 0 10 10 re f Q
 q 1 0 0 1 50 150 cm /GM gs Q
 q 30 0 0 30 160 40 cm /Mi Do Q
 q /Nope cs 10 120 10 10 re f Q
+/Fe Do
 ";
 
 /// The kinds page: object 4 its content [`KINDS`], object 5 a second content stream whose
@@ -71,7 +73,7 @@ pub fn kinds_pdf() -> Vec<u8> {
         dict(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [4 0 R 5 0 R] \
              /Annots [14 0 R] /Resources << \
-             /XObject << /Im 6 0 R /Fm 7 0 R /Mi 15 0 R >> /Shading << /Sh 8 0 R >> \
+             /XObject << /Im 6 0 R /Fm 7 0 R /Mi 15 0 R /Fe 20 0 R >> /Shading << /Sh 8 0 R >> \
              /Font << /T3 9 0 R >> /ExtGState << /GN 11 0 R /GM 12 0 R >> \
              /ColorSpace << /C1 [/CalRGB << /Gamma [1 1 1] >>] \
              /C2 [/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [1 1] >>] \
@@ -129,6 +131,10 @@ pub fn kinds_pdf() -> Vec<u8> {
             "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
              /BitsPerComponent 8 /Filter /DCTDecode",
             b"\xff\xd8\xff\xd9",
+        ),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 50 0]",
+            b"0 g 0 0 50 50 re f",
         ),
     ])
 }

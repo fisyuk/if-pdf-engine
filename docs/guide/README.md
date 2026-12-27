@@ -19,6 +19,8 @@
   [schema](omitted-schema.json) for `-sifPDFOmitted`.
 - [Objects drawn with a repair](repaired.md): the record of every object a page draws although
   something the file gives for it was skipped or replaced, its reasons and its limit.
+- [Objects noted](noted.md): the record of every object concerned by two warnings that skip and
+  replace nothing, its reasons and how to join it to the warning.
 - [Limits and protection](limits.md): what each operation may count, decode and hold,
   the default of every limit, and what happens when one is hit.
 - [Using the engine as a library](embedding.md): depending on the crates, the entry

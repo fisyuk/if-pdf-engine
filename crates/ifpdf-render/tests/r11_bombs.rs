@@ -82,8 +82,7 @@ fn intent_is_read_once_per_group() {
 
 /// A 200 × 100 page with `count` printable `Square` annotations of one appearance (object 5):
 /// `/Annots` — an array object 7 of `count` references to annotation 6. As direct dictionaries 10⁶
-/// annotations would not pass the `value_items` limit of the model (10⁶ value elements), as
-/// different objects — the `entries` limit (10⁵ xref entries).
+/// annotations would not pass the `value_items` limit of the model (10⁶ value elements).
 fn annotations(count: usize) -> Vec<u8> {
     let mut pdf = Pdf::new("0 0 200 100", "");
     pdf.objects.push(stream(
@@ -253,34 +252,19 @@ fn shared_ocmds(count: usize, groups: usize, direct: bool) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// A8: 10⁵ OCMDs of 10⁴ OCGs each. As objects — a model limit before any work: there are more xref
-/// entries than `Limits::entries` (10⁵), the document does not open; this half checks only the xref
-/// entry limit, not the OCMDs. As direct dictionaries in `/Properties` with a shared `/OCGs` — they
-/// pass: `Ok`, the time is linear — 10⁵ OCMDs not longer than 15 × 10⁴. The linearity both for
-/// objects and for direct dictionaries is given by the visibility memory by the `/OCGs` reference
-/// (`ifpdf-content/src/memo.rs`, key `Membership`); the second half holds it.
+/// A8: 10⁵ OCMDs of 10⁴ OCGs each, direct dictionaries in `/Properties` with a shared `/OCGs`:
+/// `Ok`, the time is linear — 10⁵ OCMDs not longer than 15 × 10⁴. The linearity both for objects
+/// and for direct dictionaries is given by the visibility memory by the `/OCGs` reference
+/// (`ifpdf-content/src/memo.rs`, key `Membership`).
 #[test]
 #[ignore]
-fn ocmd_bomb_is_refused_before_work_or_linear() {
-    let objects = shared_ocmds(100_000, 10_000, false);
-    let t = Instant::now();
-    let opened = ifpdf_model::Document::open(
-        ifpdf_model::Bytes::from(objects),
-        &ifpdf_model::Limits::default(),
-    );
-    let t_open = t.elapsed();
-    match opened {
-        Err(error) => assert_eq!(error.kind, ErrorKind::Limit, "{error:?}"),
-        Ok(_) => panic!("10⁵ OCMDs as objects opened"),
-    }
+fn ocmd_bomb_is_linear() {
     let small = shared_ocmds(10_000, 10_000, true);
     let big = shared_ocmds(100_000, 10_000, true);
     let [t_small, t_big] = least([&|| render_page(&small).expect("10⁴ OCMD"), &|| {
         render_page(&big).expect("10⁵ OCMD")
     }]);
-    eprintln!(
-        "OCMD × OCG: 10⁵ × 10⁴ as objects — Limit in {t_open:?}; direct: 10⁴ — {t_small:?}, 10⁵ — {t_big:?}"
-    );
+    eprintln!("OCMD × OCG: 10⁴ — {t_small:?}, 10⁵ — {t_big:?}");
     assert!(
         t_big.as_secs_f64() <= 15.0 * t_small.as_secs_f64(),
         "{t_big:?} > 15 × {t_small:?}"

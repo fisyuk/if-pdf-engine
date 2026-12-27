@@ -98,9 +98,9 @@ pub use ifpdf_color::{
     COLOR_KINDS, CmykSource, ColorGs, ColorKind, IccCmyk, KeepBlack, KeepCmyk, KeepGray, KeepRgb,
     OutputDependence,
 };
-/// The records of the objects a drawn page leaves out.
+/// The records of the objects a drawn page leaves out, draws with a repair or notes.
 pub use ifpdf_model::{
-    Omissions, Omitted, Painted, REASONS, REPAIR_REASONS, Repaired, RepairedSet,
+    NOTE_REASONS, Omissions, Omitted, Painted, REASONS, REPAIR_REASONS, Repaired, RepairedSet,
 };
 pub use kept::{KeptDocument, KeptStats};
 pub use kept_record::{ImageRecord, ImageRecords, RecordKey, Rejected, records_identity};
@@ -1953,6 +1953,11 @@ pub struct Rendered {
     /// (`docs/guide/repaired.md`). The same along the axes of [`Rendered::omitted`], with its
     /// exceptions.
     pub repaired: RepairedSet,
+    /// The objects a warning concerns that itself skipped, replaced or reread nothing: what it
+    /// names takes effect as written ([`ifpdf_model::Repaired::is_note`]). The set speaks of the
+    /// warning: one object may stand here and in [`Rendered::repaired`], whose limits and contract
+    /// it has (`docs/guide/noted.md`).
+    pub noted: RepairedSet,
     /// What of the plates and of their equivalents depends on the output profile, and the CMYK
     /// profiles of the page, of what the render processed: for a window, of the objects it does not
     /// skip. [`ifpdf_color::OutputDependence`] says what "yes" and "no" mean.
@@ -3619,6 +3624,8 @@ struct Tail {
     omitted: Omissions,
     /// The records of the objects it draws with a repair ([`Rendered::repaired`]).
     repaired: RepairedSet,
+    /// The records of the objects its warnings note ([`Rendered::noted`]).
+    noted: RepairedSet,
     /// [`Rendered::output_dependence`].
     output_dependence: OutputDependence,
 }
@@ -3763,6 +3770,7 @@ impl PageRecord {
             + kept::vec_block(&tail.unpainted)
             + omitted_bytes(&tail.omitted)
             + repaired_bytes(&tail.repaired)
+            + repaired_bytes(&tail.noted)
             + dependence_bytes(&tail.output_dependence)
             + self.a.tables()
     }
@@ -4881,6 +4889,7 @@ fn run_attempt(
         unpainted: device.unpainted(device_planes.unwrap_or_else(|| planes.count()) + 1),
         omitted: std::mem::take(&mut device.omitted),
         repaired: std::mem::take(&mut device.repaired),
+        noted: std::mem::take(&mut device.noted),
         output_dependence: dependence,
     };
     let image_cut = device.image_cut.clone();
@@ -5168,6 +5177,7 @@ fn assemble(
         smooth,
         omitted: tail.omitted.clone(),
         repaired: tail.repaired.clone(),
+        noted: tail.noted.clone(),
         output_dependence: tail.output_dependence.clone(),
     })
 }
@@ -5791,6 +5801,7 @@ mod omitted_tail {
         let rendered = render(&doc, &page, &options).expect("render");
         assert!(rendered.omitted.is_empty(), "{:?}", rendered.omitted);
         assert!(rendered.repaired.is_empty(), "{:?}", rendered.repaired);
+        assert!(rendered.noted.is_empty(), "{:?}", rendered.noted);
         assert_eq!(kept.stats().pages, 1, "the page record is put");
         let record = [true, false]
             .into_iter()
@@ -5802,7 +5813,9 @@ mod omitted_tail {
         assert_eq!(set.list.capacity(), 0, "the empty set holds a heap");
         assert!(set.more.is_empty());
         assert_eq!(
-            omitted_bytes(set) + repaired_bytes(&record.tail.repaired),
+            omitted_bytes(set)
+                + repaired_bytes(&record.tail.repaired)
+                + repaired_bytes(&record.tail.noted),
             0,
             "the empty sets' terms in the record's charge"
         );

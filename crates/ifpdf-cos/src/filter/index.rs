@@ -142,11 +142,11 @@ pub fn decode_indexed(
     let single = work.partial;
     let mut warnings = Vec::new();
     let spacing = if indexing { span } else { u64::MAX };
-    let result = charged(budget, work, |cap| {
-        warnings.extend(inflate_points(
-            data, cap, &mut taker, single, adler32, spacing,
-        )?);
-        Ok(usize::try_from(taker.pushed).unwrap_or(usize::MAX))
+    let result = charged(budget, work, |cap, produced| {
+        let inflated = inflate_points(data, cap, &mut taker, single, adler32, spacing);
+        *produced = usize::try_from(taker.pushed).unwrap_or(usize::MAX);
+        warnings.extend(inflated?);
+        Ok(())
     });
     if let Err(error) = result {
         if single && flate::data_error(&error, data) {

@@ -133,26 +133,45 @@ fn io_error(path: &Path, e: std::io::Error) -> Error {
     Error::new("cache", format!("{}: {e}", path.display()))
 }
 
+/// Writes `bytes` to `path` through `temp` and a rename. Several threads or processes may write the
+/// same content to the same `path` at once: on Windows a rename over a file that another one is
+/// replacing or reading is refused ("Access is denied"), and so may be a read of it. So the content
+/// of `path` decides, not the rename, and a refusal is tried again for up to a second.
+fn store(temp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    const TRIES: u32 = 50;
+    let mut tries = 0;
+    let result = loop {
+        let placed = fs::write(temp, bytes).and_then(|()| fs::rename(temp, path));
+        let held = fs::read(path);
+        if held.as_ref().is_ok_and(|held| held == bytes) {
+            break Ok(());
+        }
+        tries += 1;
+        if tries == TRIES {
+            break Err(match placed.and(held) {
+                Err(e) => e,
+                Ok(_) => std::io::Error::other("the content written does not match"),
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let _ = fs::remove_file(temp);
+    result
+}
+
 /// Copy of `bytes` with the sum `sum` in `<dir>/<sha256>.<ext>`: the sum is checked, a damaged one
 /// is written anew. `what` is the name in the error.
 fn copy(dir: &Path, bytes: &[u8], sum: &[u8; 32], ext: &str, what: &str) -> Result<PathBuf, Error> {
     let path = dir.join(format!("{}.{ext}", hex(sum)));
     let fresh = fs::read(&path).is_ok_and(|have| sha256(&have) == *sum);
     if !fresh {
-        let temp = dir.join(temp_name(&hex(sum)));
-        fs::write(&temp, bytes)
-            .and_then(|()| fs::rename(&temp, &path))
-            .map_err(|e| {
-                let _ = fs::remove_file(&temp);
-                io_error(&path, e)
-            })?;
-        let written = fs::read(&path).map_err(|e| io_error(&path, e))?;
-        if sha256(&written) != *sum {
+        if sha256(bytes) != *sum {
             return Err(Error::new(
                 "cache",
                 format!("font copy {what}: the sum does not match"),
             ));
         }
+        store(&dir.join(temp_name(&hex(sum))), &path, bytes).map_err(|e| io_error(&path, e))?;
     }
     Ok(path)
 }
@@ -200,13 +219,7 @@ pub fn prepare_with(root: &Path, symbols: &[SymbolFont]) -> Result<(PathBuf, Nam
     };
     let map = dir.join(format!("{stem}.map"));
     if fs::read_to_string(&map).ok().as_deref() != Some(text.as_str()) {
-        let temp = dir.join(temp_name(&stem));
-        fs::write(&temp, &text)
-            .and_then(|()| fs::rename(&temp, &map))
-            .map_err(|e| {
-                let _ = fs::remove_file(&temp);
-                io(&map, e)
-            })?;
+        store(&dir.join(temp_name(&stem)), &map, text.as_bytes()).map_err(|e| io(&map, e))?;
     }
     Ok((map, named))
 }

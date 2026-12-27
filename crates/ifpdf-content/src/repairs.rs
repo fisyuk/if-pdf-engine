@@ -6,6 +6,11 @@
 //! parameter ([`Param::uses`]) births a [`Repaired`](ifpdf_model::Repaired) record with the place
 //! of the mark's note as its cause. A successful set of the parameter ends the mark. No drawing
 //! decision reads the marks.
+//!
+//! A warning that skipped, replaced or reread nothing gives a note
+//! ([`Repaired::is_note`]) by the same way out. The note of a colour set by the wrong operator is
+//! no mark of a parameter: it lives in the colour itself ([`Color::noted`](crate::Color)), beside a
+//! repair of the same operator.
 
 use std::sync::Arc;
 
@@ -13,6 +18,7 @@ use ifpdf_cos::ObjId;
 use ifpdf_model::Repaired;
 
 use crate::color::ColorSpace;
+use crate::events::Pos;
 use crate::run::{Omit, Run};
 
 /// The colour side of a parameter.
@@ -314,6 +320,15 @@ pub(crate) struct Mending {
     omit: Omit,
 }
 
+/// The text of the note of `sc` or `SC` in a space of `family`, which takes only `scn` and `SCN`.
+pub(crate) fn operator_note(side: Side, family: &str) -> String {
+    let name = match side {
+        Side::Fill => "sc",
+        Side::Stroke => "SC",
+    };
+    format!("{name} in space {family} (Table 74 allows only SCN, class 2)")
+}
+
 /// Whether the operator `name` paints an object (`n` and the path construction do not).
 fn paints(name: &[u8]) -> bool {
     Omit::operator(name, "operands").is_some_and(|omit| !omit.path)
@@ -423,7 +438,8 @@ impl Run<'_, '_> {
     }
 
     /// The colours `paint` takes from the state, and those of their shading patterns: one of a
-    /// CalGray without `/WhitePoint` is a repair of the paint ([`Run::mend_space`]).
+    /// CalGray without `/WhitePoint` is a repair of the paint ([`Run::mend_space`]), one set by the
+    /// wrong operator a note ([`Run::colour_note`]).
     pub(crate) fn mend_colours(&mut self, paint: Use) {
         if !self.takes_repairs {
             return;
@@ -436,14 +452,50 @@ impl Run<'_, '_> {
                 Side::Fill => &frame.state.fill,
                 Side::Stroke => &frame.state.stroke,
             };
+            let set_by = color.set_by.filter(|_| color.noted);
+            let family = color.space.family();
             let shading = color.pattern.as_ref().and_then(|p| p.shading.as_ref());
             let space = shading.map_or(&color.space, |(space, _)| space);
-            if crate::space::cal_gray(space).is_none() {
-                continue;
+            let gray = crate::space::cal_gray(space).map(|_| Arc::clone(space));
+            if let Some(span) = set_by {
+                self.colour_note(side, family, span.from);
             }
-            let space = Arc::clone(space);
-            self.mend_space(&space);
+            if let Some(space) = gray {
+                self.mend_space(&space);
+            }
         }
+    }
+
+    /// A paint with the colour of `side` that `sc` or `SC` at `place` set in a space of `family`
+    /// ([`Color::noted`](crate::Color)): the note of that operator waits for the paint. The last
+    /// mark of the side is taken again; the place alone does not tell it, since a form that sets no
+    /// space runs in its caller's, and one `sc` then gives a text per space.
+    fn colour_note(&mut self, side: Side, family: &'static str, place: Pos) {
+        let (stream, offset) = (Some(place.stream.id()), Some(place.offset as usize));
+        let [fill, stroke] = &mut self.noted;
+        let held = match side {
+            Side::Fill => fill,
+            Side::Stroke => stroke,
+        };
+        let known = held.as_ref().filter(|(last, _)| *last == family);
+        let mark = match known {
+            Some((_, mark)) if mark.stream == stream && mark.offset == offset => Arc::clone(mark),
+            _ => {
+                let text = known.map(|(_, mark)| Arc::clone(&mark.text));
+                let mark = Arc::new(Mark {
+                    reason: "colour_operator",
+                    clause: Some("ISO 32000-2 8.6.8"),
+                    code: "pdf.content",
+                    text: text.unwrap_or_else(|| operator_note(side, family).into()),
+                    stream,
+                    offset,
+                    own: false,
+                });
+                *held = Some((family, Arc::clone(&mark)));
+                mark
+            }
+        };
+        self.wait(mark);
     }
 
     /// A paint in `space`, where that is a CalGray without `/WhitePoint` or stands over one: the
@@ -766,7 +818,7 @@ impl Run<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use ifpdf_model::{Omitted, Rect, Repaired};
+    use ifpdf_model::{Omitted, Painted, Rect, Repaired, Warning};
 
     use crate::run::folds::file;
     use crate::{Interpreter, Options, Sink};
@@ -775,6 +827,8 @@ mod tests {
     struct Records {
         omitted: Vec<Omitted>,
         repaired: Vec<Repaired>,
+        noted: Vec<Repaired>,
+        warnings: Vec<Warning>,
     }
 
     impl Sink for Records {
@@ -787,7 +841,11 @@ mod tests {
         }
 
         fn repaired(&mut self, record: Repaired) {
-            self.repaired.push(record);
+            if record.is_note() {
+                self.noted.push(record);
+            } else {
+                self.repaired.push(record);
+            }
         }
     }
 
@@ -803,6 +861,8 @@ mod tests {
 
     const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 5 0 R";
     const TYPE3: &str = "/Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FirstChar 97 /LastChar 97 /Widths [10] /Encoding << /Differences [97 /a] >> /Resources 5 0 R";
+    /// The alternate and the tint transform of a space of one ink.
+    const TINT: &str = "/DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>";
     /// ExtGStates: a correct one and one with a broken value, by the key of each kind of
     /// parameter.
     const STATES: [(&str, &str, &str); 11] = [
@@ -838,8 +898,9 @@ mod tests {
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 5 0 R /Contents 4 0 R >>".to_owned(),
             stream("", page.content),
             format!(
-                "<< /Font << /F 6 0 R /T 7 0 R /Flat 14 0 R >> /XObject << /Form 8 0 R /Image 9 0 R >> \
-                 /ColorSpace << /White [/CalGray << >>] >> \
+                "<< /Font << /F 6 0 R /T 7 0 R /Flat 14 0 R >> /XObject << /Form 8 0 R /Image 9 0 R /Flat 15 0 R >> \
+                 /ColorSpace << /White [/CalGray << >>] /Sep [/Separation /S {TINT}] \
+                 /One [/DeviceN [/S] {TINT}] >> \
                  /Pattern << /Cell 10 0 R >> /Properties << /Off 12 0 R >> \
                  /ExtGState << {states} /Three << /ca 2 /TR /X /BG /X >> \
                  /Masked << /SMask << /Type /Mask /S /Luminosity /G 13 0 R >> >> >> >>"
@@ -862,6 +923,7 @@ mod tests {
                 page.form,
             ),
             format!("<< {TYPE3} /FontMatrix [0 0 0 0 0 0] /CharProcs << /a 11 0 R >> >>"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 50 0]", FILL),
         ]);
         let read = doc.page(1).expect("page 1").expect("page 1");
         let mut interpreter = Interpreter::new(&doc, Options::default())
@@ -869,7 +931,8 @@ mod tests {
             .value;
         interpreter.set_gs_reading(page.gs);
         let mut sink = Records::default();
-        interpreter.run(&read, &mut sink).expect("run");
+        let outcome = interpreter.run(&read, &mut sink).expect("run");
+        sink.warnings = outcome.warnings;
         sink
     }
 
@@ -1249,6 +1312,182 @@ mod tests {
         };
         let seen = count("a Type 3 show", two, &["text_state"]).repaired;
         assert_eq!(seen[0].bounds, Some(rect(0.0, 0.0, 10.0, 10.0)));
+    }
+
+    /// T1: each object painted with a colour `sc` or `SC` set in a space only `scn` and `SCN` take
+    /// has a note, as long as the colour stays, with the place and the text of that operator's own
+    /// warning; no other object has.
+    #[test]
+    fn colour_operator_notes() {
+        const OTHER: &str = "9 9 9 9 re f";
+        const BOTH: &str = "20 0 9 9 re B";
+        let page = Page::default();
+        // The streams, the notes (the stream and the text of the paint, those of its cause, the
+        // family of the space), the reasons of the repairs.
+        type Note<'a> = (u32, &'a str, u32, &'a str, &'a str);
+        let rows: [(Page<'_>, &[Note<'_>], &[&str]); 7] = [
+            (
+                Page {
+                    content: &format!("/Sep cs .5 sc {FILL} {OTHER} {STROKE}"),
+                    ..page
+                },
+                &[
+                    (4, FILL, 4, ".5 sc", "Separation"),
+                    (4, OTHER, 4, ".5 sc", "Separation"),
+                ],
+                &[],
+            ),
+            (
+                Page {
+                    content: &format!("/Sep CS .5 SC {STROKE} {FILL} {BOTH}"),
+                    ..page
+                },
+                &[
+                    (4, STROKE, 4, ".5 SC", "Separation"),
+                    (4, BOTH, 4, ".5 SC", "Separation"),
+                ],
+                &[],
+            ),
+            (
+                Page {
+                    content: &format!("/Sep cs .5 sc {FILL} .5 scn {OTHER}"),
+                    ..page
+                },
+                &[(4, FILL, 4, ".5 sc", "Separation")],
+                &[],
+            ),
+            (
+                Page {
+                    content: &format!("/Sep cs .5 sc {FILL} .7 sc {OTHER}"),
+                    ..page
+                },
+                &[
+                    (4, FILL, 4, ".5 sc", "Separation"),
+                    (4, OTHER, 4, ".7 sc", "Separation"),
+                ],
+                &[],
+            ),
+            (
+                Page {
+                    content: "/Sep cs /Form Do /One cs /Form Do",
+                    form: &format!(".5 sc {FILL}"),
+                    ..page
+                },
+                &[
+                    (8, FILL, 8, ".5 sc", "Separation"),
+                    (8, FILL, 8, ".5 sc", "DeviceN"),
+                ],
+                &[],
+            ),
+            (
+                Page {
+                    content: &format!("/Sep cs 9e0 sc {FILL} /X sc {OTHER}"),
+                    gs: true,
+                    ..page
+                },
+                &[
+                    (4, FILL, 4, "9e0 sc", "Separation"),
+                    (4, OTHER, 4, "9e0 sc", "Separation"),
+                ],
+                &["operands", "colour"],
+            ),
+            (
+                Page {
+                    content: &format!("q /Sep cs .5 sc /Form Do Q {FILL}"),
+                    form: OTHER,
+                    ..page
+                },
+                &[(8, OTHER, 4, ".5 sc", "Separation")],
+                &[],
+            ),
+        ];
+        for (page, notes, repairs) in rows {
+            let name = page.content;
+            let seen = run(page);
+            let at = |stream: u32, text: &str| {
+                let content = if stream == 4 { page.content } else { page.form };
+                content.find(text).expect("the text is in the stream")
+            };
+            let reasons: Vec<_> = seen.repaired.iter().map(|r| r.reason).collect();
+            assert_eq!(reasons, repairs, "{name}: {:?}", seen.repaired);
+            assert_eq!(seen.noted.len(), notes.len(), "{name}: {:?}", seen.noted);
+            for (note, (stream, paint, cause_stream, cause, family)) in seen.noted.iter().zip(notes)
+            {
+                let (kind, bounds) = match *paint {
+                    FILL => (Painted::Fill, rect(0.0, 0.0, 9.0, 9.0)),
+                    OTHER => (Painted::Fill, rect(9.0, 9.0, 18.0, 18.0)),
+                    // Half the line width 1 more on each side.
+                    STROKE => (Painted::Stroke, rect(-0.5, -0.5, 9.5, 9.5)),
+                    _ => (Painted::FillStroke, rect(19.5, -0.5, 29.5, 9.5)),
+                };
+                assert_eq!(
+                    (note.reason, note.clause, note.kind, note.bounds),
+                    (
+                        "colour_operator",
+                        Some("ISO 32000-2 8.6.8"),
+                        kind,
+                        Some(bounds)
+                    ),
+                    "{name}"
+                );
+                let place = |id: Option<ifpdf_cos::ObjId>, offset| (id.map(|id| id.num), offset);
+                assert_eq!(
+                    (
+                        place(note.stream, note.offset),
+                        place(note.cause_stream, note.cause_offset)
+                    ),
+                    (
+                        (Some(*stream), Some(at(*stream, paint) + paint.len() - 1)),
+                        (Some(*cause_stream), Some(at(*cause_stream, cause)))
+                    ),
+                    "{name}"
+                );
+                assert!(note.text.contains(family), "{name}: {note:?}");
+                assert!(warned(&seen, note), "{name}: {note:?}");
+            }
+        }
+    }
+
+    /// T2: a form whose `/BBox` has no height has a note at its `Do`, with the box on the page; the
+    /// repaired operand of a `Do` that draws nothing gives no record.
+    #[test]
+    fn empty_form_note() {
+        let content = format!("q 1 0 0 1 10 20 cm 9e0 /Flat Do Q {FILL}");
+        let seen = run(Page {
+            content: &content,
+            gs: true,
+            ..Page::default()
+        });
+        assert!(seen.repaired.is_empty(), "{:?}", seen.repaired);
+        assert!(seen.omitted.is_empty(), "{:?}", seen.omitted);
+        let [note] = &seen.noted[..] else {
+            panic!("{:?}", seen.noted);
+        };
+        assert_eq!(
+            (note.reason, note.clause, note.kind, note.bounds),
+            (
+                "form_empty",
+                Some("ISO 32000-2 8.10.2"),
+                Painted::Form,
+                Some(rect(10.0, 20.0, 60.0, 20.0))
+            )
+        );
+        assert_eq!(note.object.map(|id| id.num), Some(15));
+        assert_eq!(
+            (note.stream, note.offset),
+            (note.cause_stream, note.cause_offset)
+        );
+        assert!(warned(&seen, note), "{note:?} {:?}", seen.warnings);
+    }
+
+    /// Whether the run gave the warning `note` is about: its code, its text, its place.
+    fn warned(seen: &Records, note: &Repaired) -> bool {
+        seen.warnings.iter().any(|warning| {
+            warning.code == note.code
+                && *warning.text == *note.text
+                && warning.object == note.cause_stream
+                && warning.offset == note.cause_offset
+        })
     }
 
     fn rect(left: f64, bottom: f64, right: f64, top: f64) -> Rect {

@@ -3,7 +3,7 @@
 //! warnings of the output by code are a subset of the input warnings; the objects whose bytes the
 //! writer composed are read with the same value, and the data of the written streams with the
 //! same length. A divergence is a code error, not a client file error.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::bytes::Bytes;
 use crate::error::{Error, ErrorKind, limit};
@@ -24,8 +24,8 @@ pub enum Kind {
 pub struct Expect {
     pub size: u32,
     pub root: ObjId,
-    /// The in-use numbers of the output: generation and kind of entry.
-    pub entries: BTreeMap<u32, (u16, Kind)>,
+    /// The in-use numbers of the output, ascending: generation and kind of entry.
+    pub entries: Vec<(u32, (u16, Kind))>,
     /// Offsets of the output sections, from new to old.
     pub sections: Vec<usize>,
     /// Objects whose bytes the writer composed.
@@ -72,11 +72,12 @@ pub fn check(store: &Store, bytes: &Bytes, expect: &Expect) -> Result<(), Error>
         let Some(found) = found else {
             continue;
         };
+        // Both go by ascending number, so the first difference is at the same place of the two.
+        let written = expect.entries.get(live);
         live += 1;
-        if expect.entries.get(number) != Some(&found) {
+        if written != Some(&(*number, found)) {
             return Err(internal(format!(
-                "entry of object {number} in the output is {found:?}, written {:?}",
-                expect.entries.get(number)
+                "entry of object {number} in the output is {found:?}, written {written:?}"
             )));
         }
     }

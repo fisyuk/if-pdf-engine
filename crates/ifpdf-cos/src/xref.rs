@@ -1,8 +1,10 @@
 //! Xref sections: a classic table (§7.5.4) with a trailer (§7.5.5) and an xref stream (§7.5.8). The
 //! section entries are parsed here, the merge of the chain is in [`crate::file`].
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::error::{Error, ErrorKind, Limits, Warning, limit, malformed, quote};
+use crate::ledger::{self, Ledger};
 use crate::lexer::{Lexer, boundary, whitespace};
 use crate::object::{Dict, Name, ObjId, Object, Values};
 use crate::repair::RepairKind;
@@ -34,13 +36,16 @@ pub(crate) enum Raw {
     },
 }
 
+/// The entries of a section by ascending number.
+pub(crate) type Entries = Vec<(u32, Raw)>;
+
 /// A classic table and its trailer.
 #[derive(Debug)]
 pub(crate) struct Table {
     pub(crate) start: usize,
     /// The end `>>` of the trailer.
     pub(crate) end: usize,
-    pub(crate) entries: BTreeMap<u32, Raw>,
+    pub(crate) entries: Entries,
     /// Subsections: the first number and the number of entries.
     pub(crate) subsections: Vec<(u32, u32)>,
     pub(crate) trailer: Dict,
@@ -61,6 +66,7 @@ pub(crate) fn read_table(
     remaining: &mut usize,
 ) -> Result<Table, Error> {
     read_table_counted(
+        &Ledger::new(limits, bytes.len()),
         false,
         bytes,
         offset,
@@ -72,11 +78,13 @@ pub(crate) fn read_table(
 }
 
 /// A classic table at `offset`. The word `xref` stands exactly at `offset`; for the newest section
-/// white space or comments are allowed before it (`pdf.startxref`) — the caller checks that. The trailer items
-/// count toward the shared open counter `items_left`. `fix_entry` — the kind `xref_entry` (G7): a
-/// 19-byte entry (one EOL byte) and an in-use object 0 are read (as free), one warning
-/// `pdf.repair_xref_entry` per section.
+/// white space or comments are allowed before it (`pdf.startxref`) — the caller checks that. The
+/// trailer items count toward the shared open counter `items_left`. `fix_entry` — the kind
+/// `xref_entry` (G7): a 19-byte entry (one EOL byte) and an in-use object 0 are read (as free),
+/// one warning `pdf.repair_xref_entry` per section.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn read_table_counted(
+    ledger: &Ledger,
     fix_entry: bool,
     bytes: &[u8],
     offset: usize,
@@ -90,7 +98,9 @@ pub(crate) fn read_table_counted(
         return Err(malformed("/Prev does not point to an xref section").offset(offset));
     }
     let mut cursor = offset + b"xref".len();
-    let mut entries = BTreeMap::new();
+    let mut entries = Entries::new();
+    // The numbers read, start → end, to find a repeated one.
+    let mut listed: BTreeMap<u32, u64> = BTreeMap::new();
     let mut subsections = Vec::new();
     let mut warnings = Vec::new();
     let (mut fixed_at, mut fixed_rows) = (None, 0usize);
@@ -125,6 +135,9 @@ pub(crate) fn read_table_counted(
                     .at(None, first),
                 );
             }
+            if !entries.is_sorted_by_key(|(number, _)| *number) {
+                entries.sort_unstable_by_key(|(number, _)| *number);
+            }
             return Ok(Table {
                 start: offset,
                 end: values.lexer.position(),
@@ -152,6 +165,20 @@ pub(crate) fn read_table_counted(
         *remaining = remaining
             .checked_sub(count as usize)
             .ok_or_else(|| limit("xref chain entry limit exceeded").offset(header))?;
+        ledger.charge(ledger::ROW, count as usize, header)?;
+        entries.reserve(count as usize);
+        let end = u64::from(first) + u64::from(count);
+        let repeated = match listed.range(..=first).next_back() {
+            Some((_, &before)) if before > u64::from(first) => Some(first),
+            _ => listed
+                .range(first..)
+                .next()
+                .map(|(&next, _)| next)
+                .filter(|&next| u64::from(next) < end),
+        };
+        if count > 0 && repeated.is_none() {
+            listed.insert(first, end);
+        }
         subsections.push((first, count));
         cursor = skip_whitespace(source, after);
         for index in 0..count {
@@ -179,6 +206,7 @@ pub(crate) fn read_table_counted(
             // Warnings are by the generation from the file, before clamping: for object 0 the
             // former `pdf.xref_free0` (65536 is also 'not 65535'), for the other free ones above
             // 65535 — `pdf.xref_free_gen`.
+            let noted = warnings.len();
             match raw {
                 Raw::Zero { .. } => warnings.push(
                     Warning::new("pdf.xref_zero", "xref entry n with offset 0")
@@ -194,12 +222,14 @@ pub(crate) fn read_table_counted(
                 ),
                 _ => {}
             }
-            if entries.insert(number, raw).is_some() {
+            ledger.charge(ledger::WARNING, warnings.len() - noted, at)?;
+            if repeated == Some(number) {
                 return Err(malformed(format!(
                     "invalid classic xref table entry: number {number} is repeated"
                 ))
                 .offset(at));
             }
+            entries.push((number, raw));
             cursor = at + width;
         }
     }
@@ -404,20 +434,23 @@ pub(crate) fn stream_layout(
 
 /// Xref stream entries and warnings about them. Type 3 and above is a refusal (case 4: Ghostscript
 /// repairs the xref). A free entry with a generation above 65535 — 65535 and `pdf.xref_free_gen`
-/// for any number, 0 too (R6). No field is checked against `/Size`.
+/// for any number, 0 too (R6). The entries are by ascending number, as the ranges are. No field is
+/// checked against `/Size`.
 pub(crate) fn stream_entries(
+    ledger: &Ledger,
+    at: usize,
     data: &[u8],
     layout: &StreamLayout,
-) -> Result<(BTreeMap<u32, Raw>, Vec<Warning>), Error> {
+) -> Result<(Entries, Vec<Warning>), Error> {
     let mut warnings = Vec::new();
     let row = layout.row;
     let data = if layout.predictor {
-        undo_png(data, row)?
+        Cow::Owned(undo_png(data, row)?)
     } else {
-        data.to_vec()
+        Cow::Borrowed(data)
     };
     let mut records = data.chunks_exact(row.max(1));
-    let mut entries = BTreeMap::new();
+    let mut entries = Vec::with_capacity(layout.count());
     let [kind_width, data_width, gen_width] = layout.widths;
     for &(start, length) in &layout.ranges {
         for number in start..start + length {
@@ -432,6 +465,7 @@ pub(crate) fn stream_entries(
             // type 2 entry are not checked against `/Size`: a free entry is read with its
             // generation, as a classic table's free entry, and a compressed object of a stream
             // above `/Size` is the caller's rule (Table 15).
+            let noted = warnings.len();
             let raw = match kind {
                 0 => {
                     if third > u64::from(u16::MAX) {
@@ -465,7 +499,8 @@ pub(crate) fn stream_entries(
                 }
                 _ => return Err(malformed("invalid xref entry type or fields")),
             };
-            entries.insert(number, raw);
+            ledger.charge(ledger::WARNING, warnings.len() - noted, at)?;
+            entries.push((number, raw));
         }
     }
     Ok((entries, warnings))

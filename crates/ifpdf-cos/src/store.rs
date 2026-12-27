@@ -162,11 +162,11 @@ pub struct Store {
     /// of every number they touch.
     held: Option<Journal>,
     transactions: u64,
-    /// One plus the highest number the source refers to, within `next + limits.entries`: a model
-    /// reads a reference beyond the source's numbers as null, so no new object takes such a
-    /// number. Computed once, at the first [`Store::next_id`], [`Store::add`] or compact save; not
-    /// in the transaction journal, so a rollback keeps it.
-    floor: OnceLock<u32>,
+    /// One plus the highest number the source refers to, within `next` + [`REACH`]: a model reads
+    /// a reference beyond the source's numbers as null, so no new object takes such a number.
+    /// Computed once, at the first [`Store::next_id`], [`Store::add`] or compact save; not in the
+    /// transaction journal, so a rollback keeps it.
+    floor: OnceLock<FloorScan>,
 }
 
 /// Keys that only writing produces (R2, R4): of the trailer (ISO 32000-1 Tables 15 and 19), of the
@@ -460,6 +460,12 @@ impl Store {
             return Err(limit("too many in-use objects"));
         }
         let number = self.next_number();
+        // The number grows by one, so it cannot step over the reference.
+        if self.scanned().beyond.is_some_and(|taken| number >= taken) {
+            return Err(limit(format!(
+                "new object number {number} is the target of a reference of the source"
+            )));
+        }
         // The `/Size` of the output — number + 1 — must fit in u32 and not reach 2³² − 1.
         if number >= u32::MAX - 1 {
             return Err(limit("new object number outside u32"));
@@ -593,8 +599,19 @@ impl Store {
 
     /// `next`, at least the floor of the source references.
     pub(crate) fn next_number(&self) -> u32 {
-        self.next
-            .max(*self.floor.get_or_init(|| referenced_floor(self)))
+        self.next.max(self.scanned().floor)
+    }
+
+    /// The lowest number the source refers to that is beyond the reach of the scan and not below
+    /// the `/Size` of the source: the streams a compact save numbers itself must not take it.
+    ///
+    pub(crate) fn referenced_above(&self) -> Option<u32> {
+        self.scanned().above
+    }
+
+    fn scanned(&self) -> &FloorScan {
+        self.floor
+            .get_or_init(|| floor_scan(self, REACH.min(self.limits.entries)))
     }
 
     /// The number of in-use objects: of the source and new ones, without freed ones and service
@@ -899,37 +916,53 @@ pub(crate) fn checked(body: &Body) -> Checked<'_> {
     }
 }
 
-/// One plus the highest object number referenced by the source: in the trailer dictionary, in the
-/// value of every in-use body, direct or packed (a stream's dictionary without its data), and in
-/// every orphan body. Only `N G R` of integers counts; a body that fails to read is skipped (a
-/// dropped object stream). A number above `next + limits.entries` does not count: `add` could not
-/// reach it. Never fails; no source — 0.
-fn referenced_floor(store: &Store) -> u32 {
-    floor_scan(store).floor
-}
+/// How far above `next` a reference of the source moves the numbers of new objects. Not
+/// `Limits::entries`: a stray reference far above `/Size` would move them in files that save
+/// today.
+const REACH: usize = 100_000;
 
-/// The floor and the bytes the scan read (the test hook of its work).
+/// What the references of the source tell about the numbers of new objects.
+#[derive(Debug, Default)]
 struct FloorScan {
+    /// One plus the highest number referenced within the reach; no source — 0.
     floor: u32,
+    /// The lowest number referenced beyond the reach: [`Store::add`] refuses on arriving at it.
+    beyond: Option<u32>,
+    /// The lowest of those that is not below the `/Size` of the source
+    /// ([`Store::referenced_above`]).
+    above: Option<u32>,
+    /// The bytes the scan read (the test hook of its work).
     #[cfg_attr(not(test), allow(dead_code))]
     read: usize,
 }
 
-/// The scan of [`referenced_floor`], linear in the input (principle 7: broken input gives no
+/// The numbers the source refers to: in the trailer dictionary, in the value of every in-use
+/// body, direct or packed (a stream's dictionary without its data), and in every orphan body.
+/// Only `N G R` of integers counts; a body that fails to read is skipped (a dropped object
+/// stream). A number above `next + reach` does not move the floor. Never fails.
+///
+/// The scan is linear in the input (principle 7: broken input gives no
 /// hang). An orphan body is read only up to the next start the index knows (a body of any
 /// revision, an xref section, another orphan), so the windows of orphans do not overlap. The
 /// whole scan reads at most twice the file plus the bytes decompressed at open
 /// ([`File::structural_used`]), which the bodies, members and orphans of a file whose parts do not
 /// overlap stay within. When that budget runs out, the scan stops there: the floor is the highest
 /// number found so far, and a reference in the part not read may take a number a new object gets.
-fn floor_scan(store: &Store) -> FloorScan {
+fn floor_scan(store: &Store, reach: usize) -> FloorScan {
     let Some(file) = &store.file else {
-        return FloorScan { floor: 0, read: 0 };
+        return FloorScan::default();
     };
-    let cap = u64::from(store.next).saturating_add(store.limits.entries as u64);
+    let cap = u64::from(store.next).saturating_add(reach as u64);
+    let size = u64::from(file.index().size);
     let mut highest: Option<u64> = None;
+    let (mut beyond, mut above) = (u64::MAX, u64::MAX);
     let mut note = |number: u64| {
-        if number <= cap && highest.is_none_or(|known| number > known) {
+        if number > cap {
+            beyond = beyond.min(number);
+            if number >= size {
+                above = above.min(number);
+            }
+        } else if highest.is_none_or(|known| number > known) {
             highest = Some(number);
         }
     };
@@ -1017,6 +1050,9 @@ fn floor_scan(store: &Store) -> FloorScan {
     });
     FloorScan {
         floor,
+        // A number outside `u32` is given to no object.
+        beyond: u32::try_from(beyond).ok(),
+        above: u32::try_from(above).ok(),
         read: budget - left,
     }
 }

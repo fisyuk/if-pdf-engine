@@ -622,6 +622,11 @@ fn sized(five: &[u8], trailer: &str) -> Vec<u8> {
 
 /// [`sized`], with the entry of 5 at offset 0 when `zero` (its body is still in the file).
 fn sized_rows(five: &[u8], trailer: &str, zero: bool) -> Vec<u8> {
+    sized_as(five, &format!("/Size 9 /Root 1 0 R {trailer}"), zero)
+}
+
+/// The same with the whole trailer.
+fn sized_as(five: &[u8], trailer: &str, zero: bool) -> Vec<u8> {
     let mut builder = Builder::new("1.7");
     let mut rows = builder.base(RED);
     for (number, body) in [(5, five), (6, b"null"), (7, b"null"), (8, b"null")] {
@@ -629,7 +634,7 @@ fn sized_rows(five: &[u8], trailer: &str, zero: bool) -> Vec<u8> {
         let at = if zero && number == 5 { 0 } else { at };
         rows.push((number, Row::At(at, 0)));
     }
-    let xref = builder.table(&rows, &format!("/Size 9 /Root 1 0 R {trailer}"));
+    let xref = builder.table(&rows, trailer);
     builder.startxref(xref);
     builder.0
 }
@@ -710,6 +715,59 @@ fn new_numbers_skip_referenced_ones() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A reference beyond the reach moves no number, and no number a new object or a stream of a
+/// compact save gets is the target of one: that object would silently become its value.
+#[test]
+fn no_new_number_is_the_target_of_a_far_reference() {
+    let mut store = Store::from_file(open(sized(b"<< /X 150009 0 R >>", "")));
+    assert_eq!(store.add(Put::Object(Object::Null)).unwrap(), id(9));
+
+    let compact = SaveOptions {
+        layout: crate::Layout::Compact,
+        ..SaveOptions::default()
+    };
+    // The reach of the scan is 3: `next` is 9, so 12 is the last number within it.
+    let within = |five: &[u8], size: u32| {
+        let store = Store::from_file(open(sized_as(
+            five,
+            &format!("/Size {size} /Root 1 0 R"),
+            false,
+        )));
+        store.floor.set(floor_scan(&store, 3)).unwrap();
+        store
+    };
+    let refused = |result: Result<ObjId, Error>, number: u32| {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Limit);
+        assert!(
+            error.message.contains(&format!("number {number} ")),
+            "{error}"
+        );
+    };
+    let add = |store: &mut Store| store.add(Put::Object(Object::Null));
+
+    // The `/Size` is within the reach. The containers and the xref stream take the numbers after
+    // the last object: 13 and 14 for the save before the last `add` that passes, 14 and 15 after.
+    let mut store = within(b"<< /X 15 0 R >>", 9);
+    for number in 9..=12 {
+        assert_eq!(add(&mut store).unwrap(), id(number));
+    }
+    store.save(&compact).unwrap();
+    assert_eq!(add(&mut store).unwrap(), id(13));
+    refused(store.save(&compact).map(|_| id(0)), 15);
+    assert_eq!(add(&mut store).unwrap(), id(14));
+    refused(add(&mut store), 15);
+
+    // The `/Size` is above the reach: the save starts at it and meets the upper reference, `add`
+    // starts below it and meets the lower one.
+    let mut store = within(b"<< /X 14 0 R /Y 20 0 R >>", 20);
+    refused(store.save(&compact).map(|_| id(0)), 20);
+    for number in 9..=13 {
+        assert_eq!(add(&mut store).unwrap(), id(number));
+    }
+    refused(add(&mut store), 14);
+}
+
 /// An unbounded orphan scan runs to the end of the file from each header (orphans × file size);
 /// the bounded one reads each byte of the gap once, and still finds the reference at the end of
 /// the region.
@@ -732,7 +790,7 @@ fn floor_scan_of_many_orphans_is_linear() {
     let length = file.0.len();
     let store = Store::from_file(open(file.0));
     assert_eq!(store.file.as_ref().unwrap().index().orphans.len(), 4_000);
-    let scan = floor_scan(&store);
+    let scan = floor_scan(&store, REACH);
     assert_eq!(scan.floor, 10);
     assert!(
         scan.read <= length,

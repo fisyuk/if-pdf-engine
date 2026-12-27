@@ -138,9 +138,8 @@ fn one_program_of_many_fonts_is_read_once() {
     assert!(judged.count.found.values().all(|count| *count <= fonts));
 }
 
-/// 10⁵ font objects, each shown once: the code sets hold at most 8 MiB. The default
-/// reader holds 10⁵ xref entries (`ifpdf_cos::Limits::entries`), so the file is opened
-/// with twice that.
+/// 10⁵ font objects, each shown once: the code sets hold at most 8 MiB. The file is
+/// opened with a limit of twice as many xref entries (`ifpdf_cos::Limits::entries`).
 #[test]
 fn code_sets_of_many_fonts_stay_small() {
     let fonts = 100_000usize;

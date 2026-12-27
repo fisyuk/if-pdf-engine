@@ -5,7 +5,8 @@ violates the standard: a `cs` that names no colour space is skipped and the fill
 before it, short image data is completed, a show outside a text object is shown. The engine says so
 in a warning, once for the page or the place. `Rendered::repaired` says which objects of the page
 that warning is about, so that a viewer can mark each of them. An object that is left out, wholly or
-in part, has a record of the [other set](omitted.md).
+in part, has a record of the [other set](omitted.md). Two warnings that change nothing give their
+records to the [set of notes](noted.md).
 
 ## What a record is
 

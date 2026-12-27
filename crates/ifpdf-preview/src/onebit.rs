@@ -122,6 +122,9 @@ pub struct ScreenPage {
     /// The records of what the same render drew with a repair
     /// ([`ifpdf_render::Rendered::repaired`]).
     pub repaired: ifpdf_render::RepairedSet,
+    /// The records of what a warning of the same render concerns that skipped and replaced nothing
+    /// ([`ifpdf_render::Rendered::noted`]).
+    pub noted: ifpdf_render::RepairedSet,
 }
 
 impl ScreenPage {

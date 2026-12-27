@@ -622,19 +622,20 @@ fn small_pages() {
     );
 }
 
-/// The two sets of `bytes`, what was left out and what was drawn with a repair, along the axes of
-/// the contract, each `==` the render's at 72 ppi: resolution, threads 1 and 4 with bands of 16
-/// rows, two passes by the memory plan and by a served plan, a kept store put by a render and
-/// served at a second one (`stored`: the store keeps the page), and its whole replay. The window
-/// leaves the axes (a window reports only what it processes); D4: a put without a window serves
-/// renders without one.
+/// The three sets of `bytes`, what was left out, what was drawn with a repair and what a warning
+/// notes, along the axes of the contract, each `==` the render's at 72 ppi: resolution, threads 1
+/// and 4 with bands of 16 rows, two passes by the memory plan and by a served plan, a kept store
+/// put by a render and served at a second one (`stored`: the store keeps the page), and its whole
+/// replay. The window leaves the axes (a window reports only what it processes); D4: a put
+/// without a window serves renders without one.
 fn contract(bytes: Vec<u8>, stored: bool) {
     let doc = Arc::new(Document::open(Bytes::from(bytes), &Limits::default()).expect("open"));
     let page = doc.page(1).expect("page 1").expect("page");
-    let sets = |rendered: Rendered| (rendered.omitted, rendered.repaired);
+    let sets = |rendered: Rendered| (rendered.omitted, rendered.repaired, rendered.noted);
     let at = |options: &Options| sets(render(&doc, &page, options).expect("render"));
     let first = at(&Options::new(72));
-    let check = |axis: &str, set: (Omissions, RepairedSet)| assert_eq!(set, first, "{axis}");
+    let check =
+        |axis: &str, set: (Omissions, RepairedSet, RepairedSet)| assert_eq!(set, first, "{axis}");
     for ppi in [36, 300] {
         check(&format!("{ppi} ppi"), at(&Options::new(ppi)));
     }
@@ -700,28 +701,34 @@ fn one_record(set: &Omissions, kind: Painted, bounds: Option<[f64; 4]>, object: 
 
 /// The repairs page of the contract: drawn whole, each object with a repair: a fill in a space the
 /// page does not have, an image short of its last row, a mesh broken after its first triangle, two
-/// shows in a font whose program does not read, a tiling fill and a Type 3 show that hold the
-/// first two, an annotation whose `/Rect` has no width. The Type 3 show runs down the page by its
-/// `Tm`, four glyphs of 40 pt from y = 190, so that they lie in different passes.
-///
+/// shows in a font whose program does not read, a tiling fill and a Type 3 show that hold the first
+/// two, an annotation whose `/Rect` has no width. The Type 3 show runs down the page by its `Tm`,
+/// four glyphs of 40 pt from y = 190, so that they lie in different passes. The notes: a fill, one
+/// in the cell and one in the glyph, each with the colour of an `sc` in a Separation space, and a
+/// form without area. The ink is `/Black`: a spot would add a fifth plate to the four of the served
+/// plan's budget.
 fn repaired_pdf() -> Vec<u8> {
-    let inner = "/Resources << /XObject << /Is 5 0 R >> >>";
+    let sep = "/ColorSpace << /Sep [/Separation /Black /DeviceCMYK << /FunctionType 2 \
+               /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>] >>";
+    let inner = format!("/Resources << /XObject << /Is 5 0 R >> {sep} >>");
     let mut mesh = b"\x00\x00\x00\x40\x00\xff\x00\x40\x00\x00\xff\x40".to_vec();
     mesh.extend(b"\x03\x0a\x0a\x00");
     let mut objects = vec![
         dict("<< /Type /Catalog /Pages 2 0 R >>"),
         dict("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
-        dict(
+        dict(&format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
-             /Annots [13 0 R] /Resources << /XObject << /Is 5 0 R >> /Shading << /Sh 6 0 R >> \
-             /Font << /F 7 0 R /T3 10 0 R >> /Pattern << /P 12 0 R >> >> >>",
-        ),
+             /Annots [13 0 R] /Resources << /XObject << /Is 5 0 R /Fe 15 0 R >> \
+             /Shading << /Sh 6 0 R >> /Font << /F 7 0 R /T3 10 0 R >> \
+             /Pattern << /P 12 0 R >> {sep} >> >>",
+        )),
         stream(
             "",
             b"q /Nope cs 10 10 20 20 re f Q q 20 0 0 20 40 10 cm /Is Do Q \
               q 70 10 20 20 re W n /Sh sh Q BT /F 20 Tf 10 90 Td (aa) Tj (a) Tj ET \
+              q /Sep cs .5 sc 10 140 10 10 re f Q \
               q /Pattern cs /P scn 10 40 80 40 re f Q \
-              BT /T3 40 Tf 0 -1 1 0 150 190 Tm (aaaa) Tj ET",
+              BT /T3 40 Tf 0 -1 1 0 150 190 Tm (aaaa) Tj ET /Fe Do",
         ),
         stream(
             "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
@@ -755,14 +762,15 @@ fn repaired_pdf() -> Vec<u8> {
         )),
         stream(
             "",
-            b"1000 0 d0 /Nope cs 0 0 1000 1000 re f q 500 0 0 500 0 0 cm /Is Do Q",
+            b"1000 0 d0 /Nope cs 0 0 1000 1000 re f q 500 0 0 500 0 0 cm /Is Do Q \
+              /Sep cs .5 sc 0 500 500 500 re f",
         ),
         stream(
             &format!(
                 "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 \
                  /YStep 10 {inner}"
             ),
-            b"/Nope cs 0 0 5 5 re f q 5 0 0 5 5 5 cm /Is Do Q",
+            b"/Nope cs 0 0 5 5 re f q 5 0 0 5 5 5 cm /Is Do Q /Sep cs .5 sc 5 0 5 5 re f",
         ),
         dict(
             "<< /Type /Annot /Subtype /Square /Rect [100 20 100 40] /F 4 \
@@ -771,6 +779,10 @@ fn repaired_pdf() -> Vec<u8> {
         stream(
             "/Type /XObject /Subtype /Form /BBox [0 0 20 20]",
             b"0 g 0 0 20 20 re f",
+        ),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 50 0]",
+            b"0 g 0 0 50 50 re f",
         ),
     ]);
     pdf(&objects)
@@ -821,6 +833,16 @@ fn contract_holds() {
         (Painted::Annotation, "annotation"),
     ];
     assert_eq!(kinds, want, "{:#?}", out.repaired);
+    let notes: Vec<_> = (out.noted.list.iter())
+        .map(|r| (r.kind, r.reason))
+        .collect();
+    let want = [
+        (Painted::Fill, "colour_operator"),
+        (Painted::Fill, "colour_operator"),
+        (Painted::Text, "colour_operator"),
+        (Painted::Form, "form_empty"),
+    ];
+    assert_eq!(notes, want, "{:#?}", out.noted);
     // The box of the first glyph, the device's record (the image) as the interpreter's.
     for record in &out.repaired.list[7..9] {
         let got = record.bounds.map(|b| [b.left, b.bottom, b.right, b.top]);

@@ -71,6 +71,9 @@ pub struct Preview {
     /// The records of what the same render drew with a repair
     /// ([`ifpdf_render::Rendered::repaired`]).
     pub repaired: ifpdf_render::RepairedSet,
+    /// The records of what a warning of the same render concerns that skipped and replaced nothing
+    /// ([`ifpdf_render::Rendered::noted`]).
+    pub noted: ifpdf_render::RepairedSet,
 }
 
 /// The preview memory beyond the plates on the `w × h` grid, in bytes (R11): the composite and RGB;
@@ -299,6 +302,7 @@ pub fn proof_rows_max_k(
             skipped,
             omitted,
             repaired,
+            noted,
             ..
         } = rendered;
         warnings.extend(repairs);
@@ -312,6 +316,7 @@ pub fn proof_rows_max_k(
             skipped,
             omitted,
             repaired,
+            noted,
         })
     })
 }
@@ -344,6 +349,9 @@ pub struct PageRows {
     /// The records of what the same render drew with a repair
     /// ([`ifpdf_render::Rendered::repaired`]).
     pub repaired: ifpdf_render::RepairedSet,
+    /// The records of what a warning of the same render concerns that skipped and replaced nothing
+    /// ([`ifpdf_render::Rendered::noted`]).
+    pub noted: ifpdf_render::RepairedSet,
 }
 
 impl PageRows {
@@ -355,6 +363,7 @@ impl PageRows {
             skipped: self.skipped,
             omitted: self.omitted,
             repaired: self.repaired,
+            noted: self.noted,
         }
     }
 }
@@ -427,6 +436,9 @@ pub struct DevicePage {
     /// The records of what the same render drew with a repair
     /// ([`ifpdf_render::Rendered::repaired`]).
     pub repaired: ifpdf_render::RepairedSet,
+    /// The records of what a warning of the same render concerns that skipped and replaced nothing
+    /// ([`ifpdf_render::Rendered::noted`]).
+    pub noted: ifpdf_render::RepairedSet,
 }
 
 /// The memory of a device page on top of the render, on the grid `w × h`, in bytes: the image
@@ -552,6 +564,7 @@ pub fn device_rows_max_k(
         skipped,
         omitted,
         repaired,
+        noted,
         ..
     } = rendered;
     warnings.extend(repairs);
@@ -566,6 +579,7 @@ pub fn device_rows_max_k(
             skipped,
             omitted,
             repaired,
+            noted,
         }),
     )
 }
@@ -668,6 +682,7 @@ pub fn screen_page(
         skipped,
         omitted,
         repaired,
+        noted,
         ..
     } = rendered;
     warnings.extend(repairs);
@@ -681,6 +696,7 @@ pub fn screen_page(
             skipped,
             omitted,
             repaired,
+            noted,
         }),
     )
 }
@@ -1124,6 +1140,7 @@ fn finish(
         skipped,
         omitted,
         repaired,
+        noted,
         ..
     } = rendered;
     warnings.extend(repairs);
@@ -1159,6 +1176,7 @@ fn finish(
         skipped,
         omitted,
         repaired,
+        noted,
     })
 }
 
@@ -1194,6 +1212,9 @@ pub struct PreviewPlates {
     /// The records of what the same render drew with a repair
     /// ([`ifpdf_render::Rendered::repaired`]).
     pub repaired: ifpdf_render::RepairedSet,
+    /// The records of what a warning of the same render concerns that skipped and replaced nothing
+    /// ([`ifpdf_render::Rendered::noted`]).
+    pub noted: ifpdf_render::RepairedSet,
     /// What of the plates and of their equivalents depends on the output profile, and the CMYK
     /// profiles of the page, of the same render ([`ifpdf_render::Rendered::output_dependence`]).
     pub output_dependence: ifpdf_render::OutputDependence,
@@ -1267,6 +1288,7 @@ pub fn preview_plates_max_k(
         skipped,
         omitted,
         repaired,
+        noted,
         output_dependence,
         ..
     } = rendered;
@@ -1283,6 +1305,7 @@ pub fn preview_plates_max_k(
             skipped,
             omitted,
             repaired,
+            noted,
             output_dependence,
         }),
     )

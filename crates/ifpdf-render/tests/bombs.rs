@@ -488,7 +488,7 @@ fn distinct_profiles_hit_links() {
     }
     pdf.resources = format!("/ColorSpace << {spaces}>>");
     pdf.content = content.into_bytes();
-    // 10⁵ streams exceed the default limit of xref entries (10⁵ with objects 0…4).
+    // 10⁵ streams and the objects 0…4: a limit of its own, whatever the default is.
     let limits = ifpdf_model::Limits {
         entries: 2 * n,
         ..Default::default()

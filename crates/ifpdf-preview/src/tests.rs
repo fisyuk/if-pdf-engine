@@ -1560,6 +1560,8 @@ fn omitted_of_the_attempt_returned() {
     assert_eq!(got.omitted, want.omitted);
     assert!(!want.repaired.list.is_empty());
     assert_eq!(got.repaired, want.repaired);
+    assert!(!want.noted.list.is_empty());
+    assert_eq!(got.noted, want.noted);
 }
 
 /// `Options::rough_window` acts on a picture asked at k 1 of a window alone. The page strokes a
