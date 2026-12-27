@@ -6,8 +6,9 @@ use ifpdf_cos::{
     Body, Dict, Error, ErrorKind, Name, ObjId, Object, Parsed, Put, StreamData, Version, Warning,
 };
 
-use super::annots::{self, Death, Members};
+use super::annots::{self, Death, Kind, Member, Members};
 use super::{Report, Transfer, argument, unsupported, warning};
+use crate::document::Document;
 use crate::edit::Batch;
 
 /// The value of a synthetic object of the call (a form, a changed copy of an appearance, the
@@ -192,25 +193,28 @@ impl<'t, 's> Session<'t, 's> {
     }
 
     /// Whether a widget or field node has a copy (node, k): in the registry or in the call's plan.
+    /// As in the three methods below, `id` is any link of the chain that leads to the node.
     pub fn form_exists(&self, id: ObjId, k: usize) -> bool {
-        self.tr.field_copies.contains_key(&(id, k)) || self.planned.fields.contains(&(id, k))
+        let key = (self.tr.member_id(id), k);
+        self.tr.field_copies.contains_key(&key) || self.planned.fields.contains(&key)
     }
 
     /// Whether there is a copy (node, k) with a place: in the registry or already in the call.
     pub fn form_copy_exists(&self, id: ObjId, k: usize) -> bool {
-        self.tr.field_copies.contains_key(&(id, k)) || self.copies.fields.contains_key(&(id, k))
+        let key = (self.tr.member_id(id), k);
+        self.tr.field_copies.contains_key(&key) || self.copies.fields.contains_key(&key)
     }
 
     /// The call's plan will have a copy (a widget or field node, k): before the places
     /// ([`super::PagesStep::place`]), so that the walk knows about it (R12).
     pub fn plan_form(&mut self, id: ObjId, k: usize) {
-        self.planned.fields.insert((id, k));
+        self.planned.fields.insert((self.tr.member_id(id), k));
     }
 
     /// The place of a copy (a widget or field node, k) — index `index` ([`Session::reserve`]):
     /// [`Rewriter`] leads references to it, the registry remembers it after the transaction.
     pub fn place_form(&mut self, id: ObjId, k: usize, index: u32) {
-        self.copies.fields.insert((id, k), index);
+        self.copies.fields.insert((self.tr.member_id(id), k), index);
     }
 
     /// A warning of the call.
@@ -266,19 +270,20 @@ impl<'t, 's> Session<'t, 's> {
         Ok(())
     }
 
+    /// The object of the R4 set that a reference in a source value leads to.
+    fn member(&self, id: ObjId) -> Option<Member> {
+        self.members?.referred(self.tr.source, id, &self.tr.map)
+    }
+
     /// An object of the R4 set: `Some(whether (id, k) will have a copy)`; otherwise `None`.
     fn member_planned(&self, id: ObjId, k: usize) -> Option<bool> {
-        let members = self.members?;
-        if members.form.contains(&id) {
-            return Some(self.form_exists(id, k));
-        }
-        if members.annots.contains(&id) {
-            return Some(
-                self.tr.annot_copies.contains_key(&(id, k))
-                    || self.planned.annots.contains(&(id, k)),
-            );
-        }
-        None
+        Some(match self.member(id)? {
+            (Kind::Form, end) => self.form_exists(end, k),
+            (Kind::Annot, end) => {
+                self.tr.annot_copies.contains_key(&(end, k))
+                    || self.planned.annots.contains(&(end, k))
+            }
+        })
     }
 
     /// A reference to a source page, node or catalog that will have no page copy.
@@ -396,7 +401,7 @@ impl<'t, 's> Session<'t, 's> {
                 self.reused.insert(id);
                 continue;
             }
-            if self.tr.pages.contains(&id) || self.members.is_some_and(|m| m.contains(&id)) {
+            if self.tr.pages.contains(&id) || self.members.is_some_and(|m| m.own(id).is_some()) {
                 continue;
             }
             if self.dead.contains(&id) {
@@ -405,6 +410,10 @@ impl<'t, 's> Session<'t, 's> {
             let Some(parsed) = self.tr.source.get(id)? else {
                 continue;
             };
+            // A link to a member leads straight to its copy.
+            if annots::link(&parsed) && self.member(id).is_some() {
+                continue;
+            }
             let mut refs = Vec::new();
             match &parsed.body {
                 Body::Object(object) => {
@@ -491,6 +500,11 @@ impl<'t, 's> Session<'t, 's> {
         }
         batch.require_version(known(self.tr.source.version()));
         batch.foreign_externals(self.tr.source, std::mem::take(&mut self.externals));
+        // Once a registry: it copies each object once; a call taken back takes the room back.
+        //
+        if self.tr.target.is_none() {
+            batch.add_text_room(self.tr.source);
+        }
         let mut rewriter = Rewriter {
             map: &self.tr.map,
             new: &self.new,
@@ -499,6 +513,7 @@ impl<'t, 's> Session<'t, 's> {
             page_refs: 0,
             missing_refs: 0,
             links: Links {
+                source: self.tr.source,
                 members: self.members,
                 page_ids: self.tr.members.as_ref().map(|m| &m.page_ids),
                 reg_pages: &self.tr.page_copies,
@@ -691,6 +706,7 @@ pub struct Rewriter<'r> {
 
 /// The copies of pages, annotations and field nodes: the registry and the call.
 struct Links<'r> {
+    source: &'r Document,
     /// The `pages` mode: the R4 set.
     members: Option<&'r Members>,
     page_ids: Option<&'r BTreeMap<ObjId, usize>>,
@@ -701,6 +717,26 @@ struct Links<'r> {
     reg_fields: &'r BTreeMap<(ObjId, usize), ObjId>,
     new_fields: &'r BTreeMap<(ObjId, usize), u32>,
     dead: &'r BTreeSet<ObjId>,
+}
+
+/// Copies by (object, k): of the registry and of the call.
+type Copies<'r> = (
+    &'r BTreeMap<(ObjId, usize), ObjId>,
+    &'r BTreeMap<(ObjId, usize), u32>,
+);
+
+impl<'r> Links<'r> {
+    fn copies(&self, kind: Kind) -> Copies<'r> {
+        match kind {
+            Kind::Form => (self.reg_fields, self.new_fields),
+            Kind::Annot => (self.reg_annots, self.new_annots),
+        }
+    }
+
+    fn leads_to_member(&self, id: ObjId) -> bool {
+        self.members
+            .is_some_and(|members| members.end(self.source, id).is_some())
+    }
 }
 
 impl Rewriter<'_> {
@@ -767,38 +803,34 @@ impl Rewriter<'_> {
         self.dest_k = k;
     }
 
-    /// The copy of an R4 set object (object, k); none — `None`.
+    /// The copy of an R4 set object (object, k), `id` being any link of the chain that leads to it;
+    /// none — `None`.
     pub fn member_copy(&mut self, id: ObjId, k: usize) -> Option<ObjId> {
-        let members = self.links.members?;
-        let (registry, call) = if members.form.contains(&id) {
-            (self.links.reg_fields, self.links.new_fields)
-        } else if members.annots.contains(&id) {
-            (self.links.reg_annots, self.links.new_annots)
-        } else {
-            return None;
-        };
-        if let Some(copy) = registry.get(&(id, k)) {
+        let (kind, end) = self.links.members?.end(self.links.source, id)?;
+        let (registry, call) = self.links.copies(kind);
+        if let Some(copy) = registry.get(&(end, k)) {
             self.used.insert(*copy);
             return Some(*copy);
         }
-        call.get(&(id, k)).map(|index| self.at(*index))
+        call.get(&(end, k)).map(|index| self.at(*index))
     }
 
     fn member_exists(&self, id: ObjId, k: usize) -> Option<bool> {
         let members = self.links.members?;
-        if members.form.contains(&id) {
-            return Some(
-                self.links.reg_fields.contains_key(&(id, k))
-                    || self.links.new_fields.contains_key(&(id, k)),
-            );
+        let (kind, end) = members.referred(self.links.source, id, self.map)?;
+        let (registry, call) = self.links.copies(kind);
+        Some(registry.contains_key(&(end, k)) || call.contains_key(&(end, k)))
+    }
+
+    /// A reference to an object of the R4 set: its copy, or `null` and the count.
+    fn member_ref(&mut self, id: ObjId) -> Object {
+        match self.member_copy(id, self.k) {
+            Some(copy) => Object::Ref(copy),
+            None => {
+                self.annot_refs += 1;
+                Object::Null
+            }
         }
-        if members.annots.contains(&id) {
-            return Some(
-                self.links.reg_annots.contains_key(&(id, k))
-                    || self.links.new_annots.contains_key(&(id, k)),
-            );
-        }
-        None
     }
 
     /// The value is dropped: a reference to a dropped indirect action or a direct action that is
@@ -886,14 +918,8 @@ impl Rewriter<'_> {
     /// A value with references replaced; a reference outside the copy — `null` (R4).
     pub fn object(&mut self, object: &Object) -> Result<Object, Error> {
         Ok(match object {
-            Object::Ref(id) if self.links.members.is_some_and(|m| m.contains(id)) => {
-                match self.member_copy(*id, self.k) {
-                    Some(copy) => Object::Ref(copy),
-                    None => {
-                        self.annot_refs += 1;
-                        Object::Null
-                    }
-                }
+            Object::Ref(id) if self.links.members.is_some_and(|m| m.own(*id).is_some()) => {
+                self.member_ref(*id)
             }
             Object::Ref(id) => match self.target(*id) {
                 Some(copy) => Object::Ref(copy),
@@ -904,6 +930,7 @@ impl Rewriter<'_> {
                         self.page_refs += 1;
                         Object::Null
                     }
+                    None if self.links.leads_to_member(*id) => self.member_ref(*id),
                     None => {
                         self.missing_refs += 1;
                         Object::Null

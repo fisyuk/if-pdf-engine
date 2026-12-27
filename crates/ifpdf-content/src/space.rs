@@ -3,14 +3,15 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ifpdf_model::{Category, Error, Name, Object, Value};
+use ifpdf_model::{Category, Dict, Error, Name, Object, Value};
 
 use crate::census::Feature;
 use crate::cie::{CalFault, IccHeader};
-use crate::color::{ColorSpace, Derived, Src, cmyk_process_space, ink_name};
+use crate::color::{ColorSpace, Derived, Src, ink_name};
+use crate::colorants::{cmyk_space, colorant, components, nchannel};
 use crate::font::Refusal;
 use crate::image::{DictNote, NoteKind};
-use crate::read::{Reads, number, resolve};
+use crate::read::{Bridge, Reads, number, resolve};
 use crate::run::{Level, Run};
 use crate::state::Group;
 
@@ -157,6 +158,22 @@ impl Node {
 
     fn inline(&self) -> bool {
         matches!(self, Node::Inline(_))
+    }
+
+    /// A dictionary or a stream dictionary.
+    fn dict(&self) -> Option<&Dict> {
+        match self {
+            Node::File(value) => value.dict(),
+            Node::Inline(object) => object.as_dict(),
+        }
+    }
+
+    /// An array element as it stands.
+    fn raw(&self, index: usize) -> Option<&Object> {
+        match self.object() {
+            Some(Object::Array(items)) => items.get(index),
+            _ => None,
+        }
     }
 
     /// An array element after dereferencing.
@@ -748,11 +765,15 @@ fn parse_in(
             }
         }
         b"Separation" => {
-            let Some(name) = item(reads, 1)?.and_then(|name| name.name()) else {
+            let name = match node.raw(1) {
+                Some(name) => colorant(name, &mut Bridge(reads))?,
+                None => None,
+            };
+            let Some(name) = name else {
                 return Ok(Err("Separation colourant name is not a name".into()));
             };
-            let (name, cut) = colorant(&name);
-            let cut = matches!(name.as_bytes(), b"All" | b"None") && cut;
+            let cut = matches!(name.ink.as_bytes(), b"All" | b"None") && name.cut();
+            let name = name.ink;
             //
             let inner = d1 && depth == 0 && !matches!(name.as_bytes(), b"All" | b"None");
             let (alternate, tint) =
@@ -774,20 +795,19 @@ fn parse_in(
             let Some(names) = item(reads, 1)? else {
                 return Ok(Err("DeviceN has no names".into()));
             };
-            let count = names.len();
-            if count == 0 || !matches!(names.object(), Some(Object::Array(_))) {
-                return Ok(Err("DeviceN names are not a non-empty array".into()));
-            }
-            let mut list = Vec::with_capacity(count);
-            let mut cuts = Vec::with_capacity(count);
-            for index in 0..count {
-                match names.item(reads, index)?.and_then(|name| name.name()) {
+            let items = match names.object() {
+                Some(Object::Array(items)) if !items.is_empty() => items,
+                _ => return Ok(Err("DeviceN names are not a non-empty array".into())),
+            };
+            let mut list = Vec::with_capacity(items.len());
+            let mut cuts = Vec::with_capacity(items.len());
+            for item in items {
+                match colorant(item, &mut Bridge(reads))? {
                     Some(name) => {
                         // A DeviceN name cut to `None` is `None`; one cut to `All` is a spot
                         // colourant `All`.
-                        let (name, cut) = colorant(&name);
-                        cuts.push(cut && name.as_bytes() == b"All");
-                        list.push(name);
+                        cuts.push(name.cut() && name.ink.as_bytes() == b"All");
+                        list.push(name.ink);
                     }
                     None => return Ok(Err("DeviceN colourant name is not a name".into())),
                 }
@@ -1061,17 +1081,6 @@ fn lab_range_broken(reads: &mut dyn Reads, dict: &Node) -> Result<bool, Error> {
         }
     }
     Ok(false)
-}
-
-/// The ink of a Separation or DeviceN colourant name ([`ink_name`]) and whether byte 0 cut it.
-/// gs draws a Separation or DeviceN `/All#00X` on a spot plate `All` and a Separation `/None#00X`
-/// through the alternate, silently: the parse marks such a name ([`ColorSpace::cut_name`]), the
-/// warning is the parser's `pdf.name_nul`.
-///
-fn colorant(name: &Name) -> (Name, bool) {
-    let ink = ink_name(name);
-    let cut = ink.as_bytes().len() != name.as_bytes().len();
-    (ink, cut)
 }
 
 /// The parse refusal `refusal` of a member `index` of an array space that is missing, with the
@@ -1449,9 +1458,10 @@ fn attributes(
     reading: &mut Option<Reading>,
 ) -> Result<Result<(Vec<Name>, bool, Vec<Name>, bool, Vec<(Name, Value)>), Refusal>, Error> {
     let get = dict_get;
-    let nchannel = get(reads, node, b"Subtype")?
-        .and_then(|subtype| subtype.name())
-        .is_some_and(|name| name.as_bytes() == b"NChannel");
+    let nchannel = match node.dict() {
+        Some(attributes) => nchannel(attributes, &mut Bridge(reads))?,
+        None => false,
+    };
     let mut held = Vec::new();
     let colorants = match get(reads, node, b"Colorants")? {
         Some(found) => match found.object() {
@@ -1494,28 +1504,24 @@ fn attributes(
                 return Ok(Err(text));
             }
             process_space_note(reads, &space, reading)?;
-            cmyk = match space.name() {
-                Some(family) => cmyk_process_space(family.as_bytes(), None),
-                None => {
-                    let family = space.item(reads, 0)?.and_then(|family| family.name());
-                    let n = match space.item(reads, 1)? {
-                        Some(Node::File(profile)) => match profile.key(b"N") {
-                            Some(child) => resolve(reads, child)?
-                                .and_then(|found| found.object().and_then(number)),
-                            None => None,
-                        },
-                        _ => None,
-                    };
-                    family.is_some_and(|family| cmyk_process_space(family.as_bytes(), n))
+            cmyk = match &space {
+                Node::File(value) => match value.object() {
+                    Some(space) => cmyk_space(space, &mut Bridge(reads))?.is_some(),
+                    None => false,
+                },
+                // The `/N` of a profile written in the content is not read.
+                Node::Inline(Object::Array(items)) => {
+                    let family = items.iter().take(1).cloned().collect();
+                    cmyk_space(&Object::Array(family), &mut Bridge(reads))?.is_some()
                 }
+                Node::Inline(space) => cmyk_space(space, &mut Bridge(reads))?.is_some(),
             };
         }
-        if let Some(components) = get(reads, &found, b"Components")? {
-            for index in 0..components.len() {
-                if let Some(name) = components.item(reads, index)?.and_then(|name| name.name()) {
-                    process.push(ink_name(&name));
-                }
-            }
+        if let Some(found) = found.dict() {
+            process = components(found, &mut Bridge(reads))?
+                .into_iter()
+                .map(|component| component.ink)
+                .collect();
         }
     }
     Ok(Ok((colorants, nchannel, process, cmyk, held)))

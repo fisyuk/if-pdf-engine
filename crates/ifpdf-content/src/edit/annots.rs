@@ -1136,11 +1136,12 @@ fn prepare_within(
     for number in 1..=doc.page_count() {
         // The page dictionary without the page model: the operation needs only `/Annots`
         // here; a page with a flattening candidate is read by the model in `choose`.
-        let (dict, id, holder) = page_dict_of(doc, number)?;
+        let page = page_value_of(doc, number)?;
+        let (id, holder) = (page.id(), page.holder());
         if let Some(id) = id {
             *occurrences.entry(id).or_default() += 1;
         }
-        let annots = dict.get(b"Annots");
+        let annots = page.dict().and_then(|page| page.get(b"Annots"));
         let items = arrays.raw_items(doc, annots, (number, id, holder), &mut held)?;
         for item in items.iter() {
             match (&item.entry, item.id) {
@@ -1605,7 +1606,9 @@ fn flatten_within<F>(
             names,
         };
         for number in 1..=doc.page_count() {
-            if let Ok((_, Some(id), _)) = page_dict_of(doc, number) {
+            if let Ok(page) = page_value_of(doc, number)
+                && let Some(id) = page.id()
+            {
                 *run.occurrences.entry(id).or_default() += 1;
             }
         }
@@ -1690,11 +1693,13 @@ fn page_for_drawing<'g>(
             format!("page {number}: {why}"),
         )
     };
-    let (dict, id, holder) = page_dict_of(doc, number)?;
+    let page = page_value_of(doc, number)?;
+    let (id, holder) = (page.id(), page.holder());
     if id.is_none_or(|id| run.occurrences.get(&id).copied().unwrap_or(0) > 1) {
         return Err(left("a direct dictionary in /Kids or repeated in the tree"));
     }
-    let (annots, held) = (dict.get(b"Annots"), run.names.held());
+    let annots = page.dict().and_then(|page| page.get(b"Annots"));
+    let held = run.names.held();
     let items = run
         .arrays
         .raw_items(doc, annots, (number, id, holder), held)?;
@@ -1762,10 +1767,10 @@ fn page_for_drawing<'g>(
     })
 }
 
-/// The dictionary, object number and holder of the page `number`, without the page model
-/// ([`Document::page_dict`]); an error carries the page number.
-fn page_dict_of(doc: &Document, number: usize) -> Result<ifpdf_model::PageDict, Error> {
-    match doc.page_dict(number) {
+/// The page `number` without the page model and without a copy of its dictionary
+/// ([`Document::page_value`]); an error carries the page number.
+fn page_value_of(doc: &Document, number: usize) -> Result<ifpdf_model::Value, Error> {
+    match doc.page_value(number) {
         Some(Ok(page)) => Ok(page),
         Some(Err(failure)) => Err(on_page(failure, number)),
         None => Err(error(
@@ -2924,7 +2929,7 @@ mod tests {
     };
     use super::{
         Arrays, Context, Drawn, Fate, PageItems, Purpose, Refusals, choose, intersects,
-        page_dict_of,
+        page_value_of,
     };
     use ifpdf_model::{Bytes, Dict, Document, ErrorKind, Limits, Name, ObjId, Object, Rect};
     use std::sync::Arc;
@@ -2938,10 +2943,11 @@ mod tests {
         number: usize,
         budget: Option<usize>,
     ) -> Result<Vec<String>, Error> {
-        let (dict, id, holder) = page_dict_of(doc, number)?;
+        let page = page_value_of(doc, number)?;
         let mut held = Held::new(super::super::limits(doc).held);
-        let place = (number, id, holder);
-        let items = Arrays::default().raw_items(doc, dict.get(b"Annots"), place, &mut held)?;
+        let (id, place) = (page.id(), (number, page.id(), page.holder()));
+        let annots = page.dict().and_then(|page| page.get(b"Annots"));
+        let items = Arrays::default().raw_items(doc, annots, place, &mut held)?;
         let page = PageItems { number, id, items };
         let mut row = vec![Fate::Candidate; page.items.len()];
         let mut budget = Budget::new(budget.unwrap_or(super::super::limits(doc).decoded));
@@ -3225,9 +3231,11 @@ mod tests {
         let lists = |doc: &Document| {
             let (mut arrays, mut held) = (Arrays::default(), Held::new(0));
             [1, 2, 3, 4].map(|number| {
-                let (dict, id, holder) = page_dict_of(doc, number).expect("the page");
+                let page = page_value_of(doc, number).expect("the page");
+                let annots = page.dict().and_then(|page| page.get(b"Annots"));
+                let place = (number, page.id(), page.holder());
                 arrays
-                    .raw_items(doc, dict.get(b"Annots"), (number, id, holder), &mut held)
+                    .raw_items(doc, annots, place, &mut held)
                     .expect("the list")
             })
         };
@@ -3243,8 +3251,9 @@ mod tests {
         let written = |mut doc: Document| {
             super::apply(&mut doc, &plan, &EditOptions::default()).expect("the edit");
             [1, 2].map(|number| {
-                let (dict, ..) = page_dict_of(&doc, number).expect("the page");
-                let annots = dict.get(b"Annots").expect("/Annots");
+                let page = page_value_of(&doc, number).expect("the page");
+                let annots = page.dict().and_then(|page| page.get(b"Annots"));
+                let annots = annots.expect("/Annots");
                 super::super::resolve(&doc, annots).expect("the array")
             })
         };

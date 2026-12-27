@@ -401,3 +401,34 @@ fn an_occurrence_of_an_equal_repeat_is_removed() {
         );
     }
 }
+
+/// Each occurrence is made from the page as read before the edit: page 3 of the root turns 90, 180
+/// and 270 on its paths, its `/Parent` is the second node, the run is pages 1 and 2. The occurrence
+/// that keeps the object gets the 90 of the run, and a copy made from it later would carry that 90
+/// in place of its own 270.
+#[test]
+fn a_copy_does_not_take_the_values_of_the_kept_page() {
+    let node = |turn: u16| {
+        format!("<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 /Rotate {turn} >>")
+    };
+    let list = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+        (
+            2,
+            "<< /Type /Pages /Kids [10 0 R 11 0 R 12 0 R] /Count 3 >>".to_owned(),
+        ),
+        (
+            3,
+            "<< /Type /Page /Parent 11 0 R /MediaBox [0 0 9 9] /Resources << >> >>".to_owned(),
+        ),
+        (10, node(90)),
+        (11, node(180)),
+        (12, node(270)),
+    ];
+    let mut doc = open(build("1.7", &list, "", &[]));
+    doc.set_run(&[1, 2]);
+    let turns = |doc: &Document| [1, 2, 3].map(|n| doc.page(n).unwrap().unwrap().rotate());
+    let before = turns(&doc);
+    assert_eq!(turns(&split(doc)), before);
+    assert_eq!(before, [90, 90, 270]);
+}

@@ -212,9 +212,26 @@ fn gs_real(lexeme: &[u8]) -> Option<(f32, bool)> {
 /// A name after expanding `#xx`. The bytes are behind an `Arc`: a clone does not copy the name,
 /// however many times call results hand out one shared name.
 ///
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Name {
+    // Equality of an `Arc` over an `Eq` type takes one shared copy as equal without the bytes.
     bytes: Arc<[u8]>,
+}
+
+/// By the bytes; two names with one shared copy without reading it.
+impl Ord for Name {
+    fn cmp(&self, other: &Name) -> std::cmp::Ordering {
+        match self.shares(other) {
+            true => std::cmp::Ordering::Equal,
+            false => self.bytes.cmp(&other.bytes),
+        }
+    }
+}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Name) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Name {
@@ -231,6 +248,11 @@ impl Name {
 
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The shared copy of the bytes.
+    pub fn shared(&self) -> Arc<[u8]> {
+        self.bytes.clone()
     }
 }
 
@@ -283,19 +305,14 @@ impl Dict {
     }
 
     pub fn get(&self, key: &[u8]) -> Option<&Object> {
-        if self.index.is_empty() {
-            return self
-                .entries
-                .iter()
-                .find(|(name, _)| name.as_bytes() == key)
-                .map(|(_, value)| value);
-        }
-        let found = self
-            .index
-            .binary_search_by(|position| Self::key_at(&self.entries, *position).cmp(key))
-            .ok()?;
-        let position = *self.index.get(found)?;
-        self.entries.get(position as usize).map(|(_, value)| value)
+        self.pair(self.position(key)?).map(|(_, value)| value)
+    }
+
+    /// The pair number `position` in dictionary order.
+    pub fn pair(&self, position: usize) -> Option<(&Name, &Object)> {
+        self.entries
+            .get(position)
+            .map(|(name, value)| (name, value))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&Name, &Object)> {
@@ -365,8 +382,8 @@ impl Dict {
         Some(value)
     }
 
-    /// The number of the pair with key `key`.
-    fn position(&self, key: &[u8]) -> Option<usize> {
+    /// The number of the pair with key `key` in dictionary order ([`Dict::pair`]).
+    pub fn position(&self, key: &[u8]) -> Option<usize> {
         if self.index.is_empty() {
             return self
                 .entries

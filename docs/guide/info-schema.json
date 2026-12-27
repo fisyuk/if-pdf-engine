@@ -126,7 +126,7 @@
       "type": "array"
     },
     "color_spaces": {
-      "description": "The colour spaces of visible drawing, except Separation and DeviceN (their names are in\n`inks`): by family and component count.",
+      "description": "The colour spaces of visible drawing, except Separation and DeviceN (their names are in\n`inks`): by family and component count. A JPEG 2000 image without `/ColorSpace` gives the\nspace of its data (ISO 32000-2 §7.4.9): `DeviceGray`, `DeviceRGB` or `DeviceCMYK` or the\n`/Default*` in place of it, `Lab`, else `ICCBased`; `images` gives such an image no space.\nAn image whose data are refused has no space and no ink, with a note.",
       "items": {
         "additionalProperties": false,
         "description": "A colour space of visible drawing.",
@@ -1806,7 +1806,7 @@
       "type": "array"
     },
     "profiles": {
-      "description": "The embedded ICC profiles of the `ICCBased` spaces of `color_spaces`: of a fill, stroke,\nshading, image or inline image, Indexed and Pattern expanded to the base, a `/DefaultGray`,\n`/DefaultRGB` or `/DefaultCMYK` that replaces a device colour included; not the alternates\nof Separation, DeviceN and `ICCBased`, nor the `/CS` of a transparency group. One entry per\nprofile bytes (`profile.sha256`) and component count, whatever the objects; by\n`profile.description` (`null` first), then `profile.sha256`, then `components`. A profile\nthat is not read (a decode error, an image filter) has no entry and a note. The list is\ncomplete when `unread` is empty and no `info.limit` note names the profiles of drawing.",
+      "description": "The embedded ICC profiles of the `ICCBased` spaces of `color_spaces`: of a fill, stroke,\nshading, image or inline image, Indexed and Pattern expanded to the base, a `/DefaultGray`,\n`/DefaultRGB` or `/DefaultCMYK` that replaces a device colour included; not the alternates\nof Separation, DeviceN and `ICCBased`, nor the `/CS` of a transparency group, nor a profile\ninside the data of a JPEG 2000 image, which is no object of the file. One entry per\nprofile bytes (`profile.sha256`) and component count, whatever the objects; by\n`profile.description` (`null` first), then `profile.sha256`, then `components`. A profile\nthat is not read (a decode error, an image filter) has no entry and a note. The list is\ncomplete when `unread` is empty and no `info.limit` note names the profiles of drawing.",
       "items": {
         "additionalProperties": false,
         "description": "An embedded ICC profile of an `ICCBased` colour space of visible drawing.",

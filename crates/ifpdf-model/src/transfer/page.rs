@@ -6,20 +6,28 @@
 //! entry — without indices, so that the walk knows which objects of the R4 set and which pages will
 //! have a copy. The places: indices in the order of R12 and the value walk. The write
 //! (`Session::finish`), then the tree nodes.
-use std::collections::BTreeMap;
+//!
+//! The plan holds each source dictionary once, by an `Arc`, whatever the number of its places; a
+//! copy comes into being at its write, so the target refuses with one in hand. The work of the
+//! places that repeat is counted before the lists of places are made (D6).
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
-use ifpdf_cos::{Dict, Error, Name, ObjId, Object, Put};
+use ifpdf_cos::{Dict, Error, ErrorKind, Name, ObjId, Object, Put};
 
-use super::annots::is_widget;
+use super::annots::WIDGET;
 use super::walk::{Rewriter, Session};
 use super::{Report, argument, unsupported};
+use crate::document::{Chain, Document};
 use crate::edit::Batch;
-use crate::tree::{ATTRIBUTES, CROP, MEDIA, RESOURCES, ROTATE};
+use crate::page::Page;
+use crate::tree::{ATTRIBUTES, CROP, MEDIA, PageEntry, RESOURCES, ROTATE};
+use crate::value::Step;
 
 /// A copy of an annotation dictionary (R4).
 #[derive(Clone, Debug)]
 struct AnnotCopy {
-    dict: Dict,
+    dict: Arc<Dict>,
     k: usize,
     /// A new page for `/P`.
     page: ObjId,
@@ -77,7 +85,7 @@ enum Entry {
 #[derive(Clone, Debug)]
 enum Inherit {
     /// A value in source terms.
-    Value(Object),
+    Value(Arc<Object>),
     /// A shared new object of the holder's direct `/Resources`.
     Shared(ObjId),
 }
@@ -85,10 +93,10 @@ enum Inherit {
 /// A copy of a page dictionary (R2).
 #[derive(Clone, Debug)]
 struct PageCopy {
-    dict: Dict,
+    source: Arc<PageSource>,
     k: usize,
     node: ObjId,
-    annots: Option<Vec<Entry>>,
+    annots: Vec<Entry>,
     inherited: Vec<(Name, Inherit)>,
 }
 
@@ -101,13 +109,14 @@ impl PageCopy {
     }
 
     fn pairs(&self, rw: &mut Rewriter<'_>) -> Result<Vec<(Name, Object)>, Error> {
-        let mut pairs = Vec::with_capacity(self.dict.len() + self.inherited.len());
-        for (key, value) in self.dict.iter() {
+        let dict = &self.source.dict;
+        let mut pairs = Vec::with_capacity(dict.len() + self.inherited.len());
+        for (key, value) in self.source.entries() {
             let value = match key.as_bytes() {
                 b"Parent" => Some(Object::Ref(self.node)),
                 b"Annots" => {
-                    let mut items = Vec::new();
-                    for entry in self.annots.as_deref().unwrap_or(&[]) {
+                    let mut items = Vec::with_capacity(self.annots.len());
+                    for entry in &self.annots {
                         items.push(match entry {
                             Entry::Indirect(id) => Object::Ref(*id),
                             Entry::Direct(copy) => Object::Dict(copy.build(rw)?),
@@ -116,7 +125,7 @@ impl PageCopy {
                     Some(Object::Array(items))
                 }
                 b"StructParents" | b"B" | b"DPart" => None,
-                _ => rw.entry(&self.dict, key, value)?,
+                _ => rw.entry(dict, key, value)?,
             };
             if let Some(value) = value {
                 pairs.push((key.clone(), value));
@@ -135,25 +144,74 @@ impl PageCopy {
     }
 }
 
-/// The fate of an `/Annots` entry in the plan.
+/// An entry of `/Annots` in the plan.
 #[derive(Clone, Debug)]
-enum Fate {
+pub(super) struct Note {
+    id: Option<ObjId>,
+    pub(super) dict: Arc<Dict>,
+    /// `None` for a field widget.
+    subtype: Option<Box<Name>>,
+    /// The number of the dictionary in the call.
+    own: u32,
+    /// What a place of the dictionary after the first weighs (D6).
+    again: u32,
+}
+
+impl Note {
     /// A field widget: the engine transfer does not transfer it, there is no entry.
-    Widget,
-    /// An annotation copy.
-    Copy { id: Option<ObjId>, dict: Dict },
+    fn is_widget(&self) -> bool {
+        self.subtype.is_none()
+    }
+}
+
+/// The `/Annots` of pages: one for an array, whatever the number of pages that share it.
+#[derive(Debug, Default)]
+pub(super) struct List {
+    notes: Vec<Note>,
+    widgets: usize,
+    /// The number of the list in the call.
+    own: usize,
+    /// What a place of the list after the first weighs: every dictionary of it has a place then.
+    again: usize,
+}
+
+/// An inherited attribute of the plan: its number, the value, the holder of the direct
+/// `/Resources`.
+type Inherited = (usize, Arc<Object>, Option<usize>);
+
+/// What the plan takes from a page object.
+#[derive(Debug)]
+pub(super) struct PageSource {
+    record: usize,
+    pub(super) dict: Arc<Dict>,
+    /// The attributes whose own entry the page passes: the inherited value replaces it, and a
+    /// reference to a missing object is never copied.
+    passed: [bool; 4],
+    pub(super) list: Arc<List>,
+    pub(super) inherited: Vec<Inherited>,
+    /// What a place of the page after the first weighs (D6), without its annotations and without
+    /// what `over` has.
+    again: usize,
+    /// The inherited values that every page under the holder walks and copies: the holder, the
+    /// attribute and the items over those of a rectangle.
+    over: Vec<(usize, usize, usize)>,
+}
+
+impl PageSource {
+    /// The entries of the page dictionary that the copy has or replaces.
+    fn entries(&self) -> impl Iterator<Item = (&Name, &Object)> {
+        self.dict.iter().filter(|(key, _)| {
+            !(0..ATTRIBUTES.len()).any(|at| {
+                self.passed.get(at) == Some(&true) && attribute(at).as_bytes() == key.as_bytes()
+            })
+        })
+    }
 }
 
 /// The page plan of a call.
 pub(crate) struct PagePlan {
-    record: usize,
+    pub(super) source: Arc<PageSource>,
     k: usize,
-    dict: Dict,
-    fates: Vec<Fate>,
-    /// Inherited attributes: the key, the value, the holder of the direct `/Resources`.
-    inherited: Vec<(usize, Object, Option<usize>)>,
-    /// The `/Annots` key is in the source.
-    has_annots: bool,
 }
 
 /// A field widget of a page of the call that the engine's transfer does not transfer (as gs
@@ -169,8 +227,8 @@ pub struct PageWidget {
     pub place: usize,
     /// The widget number in the source; `None` — a direct dictionary in `/Annots`.
     pub id: Option<ObjId>,
-    /// The widget dictionary.
-    pub dict: Dict,
+    /// The widget dictionary: one for all places of the widget in the call.
+    pub dict: Arc<Dict>,
 }
 
 /// The copy number of the page entry `record`: the copies in the registry and in the call plus one.
@@ -180,11 +238,295 @@ fn next_k(session: &Session<'_, '_>, counts: &BTreeMap<usize, usize>, record: us
         + 1
 }
 
-/// Pass 1 of the `pages` call (R2–R4): the plan without indices and the widgets of the pages.
+/// The value of an attribute in an entry of the page tree, and its items.
+type Holding = (Option<Arc<Object>>, usize);
+
+/// An annotation dictionary in [`Sources`]: its number, its items and the dictionary.
+type Known = (u32, u32, Arc<Dict>);
+
+/// What the pages of a call share, read once (D5).
+struct Sources<'s> {
+    source: &'s Document,
+    /// Whether a page gets the default `/CropBox` and `/Rotate` ([`crate::edit::InsertPlan`]).
+    gives: (bool, bool),
+    /// By the page record and the holders of its inheritable attributes.
+    pages: BTreeMap<(usize, [Option<usize>; 4]), Arc<PageSource>>,
+    /// The page dictionary by its record.
+    dicts: BTreeMap<usize, Arc<Dict>>,
+    /// By the end of the array's chain or, for a direct one, by its page record; and whether the
+    /// page is rotated: the read of an annotation looks at that too.
+    lists: BTreeMap<(Result<ObjId, usize>, bool), Arc<List>>,
+    /// Annotation dictionaries by their object; a hash table is one block of memory, which goes
+    /// back whole before the widgets are listed, and it is only asked, never walked.
+    notes: HashMap<ObjId, Known>,
+    /// Direct ones by the holder and the path.
+    direct: BTreeMap<(ObjId, Vec<Step>), Known>,
+    /// Inherited values by the holder and the attribute, with their items.
+    values: BTreeMap<(usize, usize), Holding>,
+}
+
+impl<'s> Sources<'s> {
+    fn new(source: &'s Document, gives: (bool, bool)) -> Sources<'s> {
+        Sources {
+            source,
+            gives,
+            pages: BTreeMap::new(),
+            dicts: BTreeMap::new(),
+            lists: BTreeMap::new(),
+            notes: HashMap::new(),
+            direct: BTreeMap::new(),
+            values: BTreeMap::new(),
+        }
+    }
+
+    /// The page `number` (from 1) of the tree entry `entry`.
+    fn page(&mut self, number: usize, entry: &PageEntry) -> Result<Arc<PageSource>, Error> {
+        let record = entry.record;
+        // The entry the page takes, past passed entries, as `Page` does.
+        let holders: [Option<usize>; 4] =
+            std::array::from_fn(|key| self.source.tree.taken(entry, key, &self.source.store));
+        if let Some(known) = self.pages.get(&(record, holders)) {
+            return Ok(known.clone());
+        }
+        let page = self
+            .source
+            .page(number)
+            .ok_or_else(|| argument(format!("no page {number}")))??;
+        let list = self.list(&page, record)?;
+        let mut passed = [false; 4];
+        let mut inherited = Vec::new();
+        let mut over = Vec::new();
+        for key in [RESOURCES, MEDIA, CROP, ROTATE] {
+            let holder = holders.get(key).copied().flatten();
+            if holder == Some(record) {
+                continue;
+            }
+            if let Some(passed) = passed.get_mut(key) {
+                *passed = true;
+            }
+            let (raw, items) = match holder {
+                Some(holder) => self.value(holder, key)?,
+                None => (None, 0),
+            };
+            let shared = match (raw.as_deref(), holder) {
+                (Some(Object::Dict(_)), Some(holder)) if key == RESOURCES => Some(holder),
+                _ => None,
+            };
+            if let Some(holder) = holder
+                && key != ROTATE
+                && shared.is_none()
+                && items > BOX_ITEMS
+            {
+                over.push((holder, key, items - BOX_ITEMS));
+            }
+            let value = match (key, raw) {
+                (ROTATE, Some(_)) => Some(Object::Int(i64::from(page.rotate())).into()),
+                (ROTATE, None) if self.gives.1 => Some(Object::Int(0).into()),
+                (CROP, None) if self.gives.0 => {
+                    Some(crate::edit::rect_object(&page.media_box())?.into())
+                }
+                (MEDIA, None) => Some(crate::edit::rect_object(&page.media_box())?.into()),
+                (RESOURCES, None) => Some(Object::Dict(Dict::default()).into()),
+                (_, value) => value,
+            };
+            if let Some(value) = value {
+                inherited.push((key, value, shared));
+            }
+        }
+        let dict = self
+            .dicts
+            .entry(record)
+            .or_insert_with(|| Arc::new(page.dict().clone()))
+            .clone();
+        // The entries of `/Annots` weigh by themselves.
+        let own = dict.iter().filter(|(key, _)| key.as_bytes() != b"Annots");
+        let from = inherited.iter().filter(|(.., shared)| shared.is_none());
+        let items = dict.len()
+            + inherited.len()
+            + own.map(|(_, value)| items(value)).sum::<usize>()
+            + from
+                .map(|(_, value, _)| items(value).min(BOX_ITEMS))
+                .sum::<usize>();
+        let made = Arc::new(PageSource {
+            record,
+            dict,
+            passed,
+            list,
+            inherited,
+            again: items.max(LEAST as usize),
+            over,
+        });
+        self.pages.insert((record, holders), made.clone());
+        Ok(made)
+    }
+
+    /// The `/Annots` list of a page.
+    fn list(&mut self, page: &Page<'_>, record: usize) -> Result<Arc<List>, Error> {
+        let array = match page.dict().get(b"Annots") {
+            Some(Object::Ref(id)) => match self.source.follow(*id) {
+                Ok(Chain::End(end)) => Ok(end),
+                _ => Err(record),
+            },
+            _ => Err(record),
+        };
+        let key = (array, page.rotate() != 0);
+        if let Some(known) = self.lists.get(&key) {
+            return Ok(known.clone());
+        }
+        let mut list = List {
+            own: self.lists.len(),
+            ..List::default()
+        };
+        for annotation in page.annotations()?.value {
+            let next = count(self.notes.len() + self.direct.len());
+            let read = || {
+                let dict = annotation.dict();
+                (next, count(dict_items(dict)), Arc::new(dict.clone()))
+            };
+            let (own, items, dict) = match annotation.value.id() {
+                Some(id) => self.notes.entry(id).or_insert_with(read),
+                None => {
+                    let place = (annotation.value.holder(), annotation.value.path().to_vec());
+                    self.direct.entry(place).or_insert_with(read)
+                }
+            }
+            .clone();
+            // `/Subtype` is read through references.
+            let widget = annotation.subtype.as_bytes() == WIDGET;
+            let again = if widget {
+                WIDGET_PLACE
+            } else {
+                items.max(LEAST)
+            };
+            list.widgets += usize::from(widget);
+            list.again = list.again.saturating_add(again as usize);
+            list.notes.push(Note {
+                id: annotation.id,
+                dict,
+                subtype: (!widget).then(|| Box::new(annotation.subtype)),
+                own,
+                again,
+            });
+        }
+        let list = Arc::new(list);
+        self.lists.insert(key, list.clone());
+        Ok(list)
+    }
+
+    /// The value of the attribute `key` in the entry `holder`, as it lies there, and its items.
+    fn value(&mut self, holder: usize, key: usize) -> Result<Holding, Error> {
+        if let Some(known) = self.values.get(&(holder, key)) {
+            return Ok(known.clone());
+        }
+        let name = attribute(key).as_bytes();
+        let value = crate::edit::record_value(self.source, holder, name)?.map(Arc::new);
+        let value = (value.clone(), value.as_deref().map_or(0, items));
+        self.values.insert((holder, key), value.clone());
+        Ok(value)
+    }
+}
+
+/// What a place of a repeated page or annotation weighs at least, in items (D6): the bookkeeping of
+/// a place.
+const LEAST: u32 = 8;
+/// The items of a rectangle: an inherited one weighs nothing on a page of its own.
+const BOX_ITEMS: usize = 4;
+/// What a place of a repeated widget weighs: the engine makes no copy of it.
+const WIDGET_PLACE: u32 = 2;
+
+/// A number of a call in the four bytes of a [`Note`].
+fn count(number: usize) -> u32 {
+    u32::try_from(number).unwrap_or(u32::MAX)
+}
+
+/// The array items and dictionary pairs of a value, as the store counts them.
+fn items(value: &Object) -> usize {
+    let mut total = 0;
+    let mut stack = vec![value];
+    while let Some(value) = stack.pop() {
+        match value {
+            Object::Array(items) => {
+                total += items.len();
+                stack.extend(items);
+            }
+            Object::Dict(dict) => {
+                total += dict.len();
+                stack.extend(dict.iter().map(|(_, value)| value));
+            }
+            _ => {}
+        }
+    }
+    total
+}
+
+fn dict_items(dict: &Dict) -> usize {
+    dict.len() + dict.iter().map(|(_, value)| items(value)).sum::<usize>()
+}
+
+/// The work of the places that repeat in a call (D6): a place counts when its dictionary already
+/// has one in this call. A long inherited value counts for each page after the first one under its
+/// holder: a `/CropBox` that is a dictionary is walked and copied for each of them.
+struct Repeats {
+    pages: BTreeSet<usize>,
+    values: BTreeSet<(usize, usize)>,
+    lists: BTreeSet<usize>,
+    /// By the number of the dictionary.
+    notes: Vec<bool>,
+    items: usize,
+    bound: usize,
+}
+
+impl Repeats {
+    fn add(&mut self, items: usize) -> Result<(), Error> {
+        self.items = self.items.saturating_add(items);
+        if self.items > self.bound {
+            return Err(Error::new(
+                ErrorKind::Limit,
+                format!(
+                    "transfer: pages and annotations that repeat in the call take {} items, the \
+                     limit is {}",
+                    self.items, self.bound
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// One more place of a page.
+    fn place(&mut self, page: &PageSource) -> Result<(), Error> {
+        if !self.pages.insert(page.record) {
+            self.add(page.again)?;
+        }
+        for &(holder, key, items) in &page.over {
+            if !self.values.insert((holder, key)) {
+                self.add(items)?;
+            }
+        }
+        if !self.lists.insert(page.list.own) {
+            return self.add(page.list.again);
+        }
+        for note in &page.list.notes {
+            let own = note.own as usize;
+            if self.notes.len() <= own {
+                self.notes.resize(own + 1, false);
+            }
+            if let Some(known) = self.notes.get_mut(own)
+                && std::mem::replace(known, true)
+            {
+                self.add(note.again as usize)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Pass 1 of the `pages` call (R2–R4): the plan without indices and the widgets of the pages. The
+/// places that repeat take at most `bound` items (D6).
 pub(crate) fn plan(
     session: &mut Session<'_, '_>,
     numbers: &[usize],
     gives: (bool, bool),
+    bound: usize,
 ) -> Result<(Vec<PagePlan>, Vec<PageWidget>), Error> {
     let source = session.tr.source;
     if session.members.is_none() {
@@ -192,18 +534,24 @@ pub(crate) fn plan(
             "page transfer without the source's annotation and form field set",
         ));
     }
-    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
-    let mut plans = Vec::with_capacity(numbers.len());
-    let mut widgets = Vec::new();
-    for (call_page, &number) in numbers.iter().enumerate() {
+    let mut sources = Sources::new(source, gives);
+    let mut repeats = Repeats {
+        pages: BTreeSet::new(),
+        values: BTreeSet::new(),
+        lists: BTreeSet::new(),
+        notes: Vec::new(),
+        items: 0,
+        bound,
+    };
+    let mut pages = Vec::with_capacity(numbers.len());
+    for &number in numbers {
         let entry = source
             .tree
             .pages
             .get(number - 1)
-            .ok_or_else(|| argument(format!("no page {number}")))?
-            .clone();
+            .ok_or_else(|| argument(format!("no page {number}")))?;
         let record = entry.record;
-        // The holders below are taken over the occurrence's own path, not the run's.
+        // The holders are taken over the occurrence's own path, not the run's.
         if let Some(repeat) = source.tree.repeats.get(&record)
             && let Some(key) = repeat.keys.iter().position(|differs| *differs)
         {
@@ -216,74 +564,34 @@ pub(crate) fn plan(
                 ),
             ));
         }
-        let k = next_k(session, &counts, record);
-        *counts.entry(record).or_default() += 1;
-        session.planned.pages.insert(record);
-        let page = source
-            .page(number)
-            .ok_or_else(|| argument(format!("no page {number}")))??;
-        let annotations = page.annotations()?.value;
-        let mut fates = Vec::with_capacity(annotations.len());
-        for (place, annotation) in annotations.into_iter().enumerate() {
-            let dict = annotation.dict().clone();
-            let id = annotation.id;
-            if is_widget(&dict) {
+        let page = sources.page(number, entry)?;
+        repeats.place(&page)?;
+        pages.push(page);
+    }
+    // The plan holds what it needs of these.
+    drop((sources, repeats));
+    // Every list below has the length counted above.
+    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut plans = Vec::with_capacity(pages.len());
+    let mut widgets = Vec::with_capacity(pages.iter().map(|page| page.list.widgets).sum());
+    for (call_page, page) in pages.into_iter().enumerate() {
+        let k = next_k(session, &counts, page.record);
+        *counts.entry(page.record).or_default() += 1;
+        session.planned.pages.insert(page.record);
+        for (place, note) in page.list.notes.iter().enumerate() {
+            if note.is_widget() {
                 widgets.push(PageWidget {
                     page: call_page,
                     k,
                     place,
-                    id,
-                    dict,
+                    id: note.id,
+                    dict: note.dict.clone(),
                 });
-                fates.push(Fate::Widget);
-                continue;
-            }
-            if let Some(id) = id {
+            } else if let Some(id) = note.id {
                 session.planned.annots.insert((id, k));
             }
-            fates.push(Fate::Copy { id, dict });
         }
-        let mut dict = page.dict().clone();
-        let mut inherited = Vec::new();
-        for key in [RESOURCES, MEDIA, CROP, ROTATE] {
-            // The entry the page takes, past passed entries, as `Page` does.
-            let holder = source.tree.taken(&entry, key, &source.store);
-            if holder == Some(record) {
-                continue;
-            }
-            // The page's own passed entry is not held: the inherited value replaces it, and a
-            // reference to a missing object is never copied.
-            dict.remove(attribute(key).as_bytes());
-            let raw = match holder {
-                Some(holder) => {
-                    crate::edit::record_value(source, holder, attribute(key).as_bytes())?
-                }
-                None => None,
-            };
-            let shared = match (&raw, holder) {
-                (Some(Object::Dict(_)), Some(holder)) if key == RESOURCES => Some(holder),
-                _ => None,
-            };
-            let value = match (key, raw) {
-                (ROTATE, Some(_)) => Some(Object::Int(i64::from(page.rotate()))),
-                (ROTATE, None) if gives.1 => Some(Object::Int(0)),
-                (CROP, None) if gives.0 => Some(crate::edit::rect_object(&page.media_box())?),
-                (MEDIA, None) => Some(crate::edit::rect_object(&page.media_box())?),
-                (RESOURCES, None) => Some(Object::Dict(Dict::default())),
-                (_, value) => value,
-            };
-            if let Some(value) = value {
-                inherited.push((key, value, shared));
-            }
-        }
-        plans.push(PagePlan {
-            record,
-            k,
-            dict,
-            fates,
-            inherited,
-            has_annots: page.dict().contains_key(b"Annots"),
-        });
+        plans.push(PagePlan { source: page, k });
     }
     Ok((plans, widgets))
 }
@@ -304,7 +612,7 @@ pub(crate) fn place(
         session
             .copies
             .pages
-            .entry(plan.record)
+            .entry(plan.source.record)
             .or_default()
             .push(index);
         slots.push(index);
@@ -315,7 +623,7 @@ pub(crate) fn place(
     for (plan, (&slot, &page_id)) in plans.iter().zip(slots.iter().zip(&page_ids)) {
         let k = plan.k;
         // The values of the page dictionary.
-        for (key, value) in plan.dict.iter() {
+        for (key, value) in plan.source.entries() {
             match key.as_bytes() {
                 b"Parent" | b"Annots" | b"StructParents" => {}
                 b"B" => {
@@ -329,7 +637,7 @@ pub(crate) fn place(
             }
         }
         let mut inherited = Vec::new();
-        for (key, value, holder) in &plan.inherited {
+        for (key, value, holder) in &plan.source.inherited {
             let name = Name::new(attribute(*key));
             if let Some(holder) = holder {
                 let id = match shared.get(holder) {
@@ -356,26 +664,22 @@ pub(crate) fn place(
             inherited.push((name, Inherit::Value(value.clone())));
         }
         // Annotations in `/Annots` order; widgets — the caller's step.
-        let mut entries = Vec::with_capacity(plan.fates.len());
-        for fate in &plan.fates {
-            let Fate::Copy { id, dict } = fate else {
+        let list = &plan.source.list;
+        let mut entries = Vec::with_capacity(list.notes.len() - list.widgets);
+        for note in &list.notes {
+            let Some(subtype) = &note.subtype else {
                 continue;
             };
-            let subtype = dict
-                .get(b"Subtype")
-                .and_then(Object::as_name)
-                .map(|name| Name::new(name.to_vec()))
-                .unwrap_or_else(|| Name::new(""));
-            *report.carried.entry(subtype).or_default() += 1;
+            *report.carried.entry((**subtype).clone()).or_default() += 1;
             let copy = AnnotCopy {
-                dict: dict.clone(),
+                dict: note.dict.clone(),
                 k,
                 page: page_id,
             };
-            let index = match id {
+            let index = match note.id {
                 Some(id) => {
                     let index = session.reserve()?;
-                    session.copies.annots.entry((*id, k)).or_insert(index);
+                    session.copies.annots.entry((id, k)).or_insert(index);
                     Some(index)
                 }
                 None => None,
@@ -396,10 +700,10 @@ pub(crate) fn place(
             }
         }
         let copy = PageCopy {
-            dict: plan.dict.clone(),
+            source: plan.source.clone(),
             k,
             node,
-            annots: plan.has_annots.then_some(entries),
+            annots: entries,
             inherited,
         };
         session.fill(slot, Box::new(move |rw: &mut Rewriter<'_>| copy.build(rw)));

@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 
 use ifpdf_cos::{Body, Dict, Error, Name, ObjId, Object, Put};
 
-use super::pages::{Edited, dict_of, kids_of, malformed, unsupported};
+use super::pages::{Edited, dict_value, entry_value, items_of, kids_value, malformed, unsupported};
 use crate::document::Document;
 use crate::read::number;
 use crate::tree::{ATTRIBUTES, Pass, Tree, pass};
+use crate::value::Value;
 
 /// A visit of a node in the walk of the tree: the node, the visit of the node whose `/Kids` holds
 /// it and its slot there (the root has none).
@@ -82,8 +83,8 @@ fn walk(tree: &Tree) -> Result<(Vec<Visit>, Vec<Leaf>), Error> {
 
 /// Whether the key `key` of a page dictionary holds something other objects name the page by: an
 /// `/Annots` with an item, `/StructParents`, `/B`.
-fn named_by(doc: &Document, dict: &Dict, key: &str) -> Result<bool, Error> {
-    let Some(value) = dict.get(key.as_bytes()) else {
+fn named_by(doc: &Document, dict: Option<&Dict>, key: &str) -> Result<bool, Error> {
+    let Some(value) = dict.and_then(|dict| dict.get(key.as_bytes())) else {
         return Ok(false);
     };
     if key != "Annots" {
@@ -151,20 +152,7 @@ impl Document {
                     .ok_or_else(|| malformed(None, "no object for a split page")),
             };
             for put in &plan.puts {
-                let mut dict = put.dict.clone();
-                if let Some(parent) = &put.parent {
-                    dict.insert(Name::new("Parent"), Object::Ref(id_of(parent)?));
-                }
-                if let Some(kids) = &put.kids {
-                    let items = kids
-                        .iter()
-                        .map(|item| match item {
-                            Item::Raw(object) => Ok(object.clone()),
-                            Item::To(fresh) => id_of(&Target::New(*fresh)).map(Object::Ref),
-                        })
-                        .collect::<Result<Vec<_>, Error>>()?;
-                    dict.insert(Name::new("Kids"), Object::Array(items));
-                }
+                let dict = plan.dict(put, &id_of)?;
                 batch.put(id_of(&put.target)?, Put::Object(Object::Dict(dict)))?;
             }
             Ok(())
@@ -189,8 +177,9 @@ impl Document {
                 )
             })
         };
-        // The page dictionaries, with the refusals.
-        let mut pages: BTreeMap<usize, (ObjId, Dict)> = BTreeMap::new();
+        // The page dictionaries, with the refusals. Every value of the plan is read here, before
+        // the edit: the put of an occurrence that keeps its object changes what a copy starts from.
+        let mut pages: BTreeMap<usize, (ObjId, Value)> = BTreeMap::new();
         for (index, leaf) in leaves.iter().enumerate() {
             if !split(leaf.record) || pages.contains_key(&leaf.record) {
                 continue;
@@ -208,9 +197,9 @@ impl Document {
                     ),
                 ));
             };
-            let dict = dict_of(self, id)?;
+            let page = dict_value(self, id)?;
             for key in ["Annots", "StructParents", "B"] {
-                if named_by(self, &dict, key)? {
+                if named_by(self, page.dict(), key)? {
                     return Err(unsupported(
                         Some(id),
                         format!(
@@ -221,7 +210,7 @@ impl Document {
                     ));
                 }
             }
-            pages.insert(leaf.record, (id, dict));
+            pages.insert(leaf.record, (id, page));
         }
         // The first visit of each node; a later visit with an occurrence of a split page below it
         // is copied. The first occurrence of a page lies under first visits only: an earlier visit
@@ -271,7 +260,7 @@ impl Document {
                 .ok_or_else(|| malformed(None, "no node visit"))?;
             let parent = pages
                 .get(&leaf.record)
-                .and_then(|(_, dict)| dict.get(b"Parent"))
+                .and_then(|(_, page)| page.dict()?.get(b"Parent"))
                 .and_then(Object::as_ref_id);
             let at_parent = parent.is_some() && parent == node_id(node).ok();
             match keepers.get(&leaf.record) {
@@ -294,8 +283,9 @@ impl Document {
             }
         }
         let mut puts = Vec::new();
+        let mut holders = BTreeMap::new();
         for (index, leaf) in leaves.iter().enumerate() {
-            let Some((id, dict)) = pages.get(&leaf.record) else {
+            let Some((id, page)) = pages.get(&leaf.record) else {
                 continue;
             };
             let keeper = keepers.get(&leaf.record).copied();
@@ -310,20 +300,21 @@ impl Document {
                     (Target::New(Fresh::Leaf(index)), Some(parent))
                 }
             };
-            let mut dict = dict.clone();
-            let changed = self.run_values(index, &mut dict)?;
-            if matches!(target, Target::Old(_)) && parent.is_none() && !changed {
+            let attributes = self.run_values(index, &mut holders)?;
+            if matches!(target, Target::Old(_)) && parent.is_none() && attributes.is_empty() {
                 continue;
             }
             puts.push(Put1 {
                 target,
-                dict,
+                source: page.clone(),
+                attributes,
                 parent,
                 kids: None,
             });
         }
         // The nodes: a copied visit gets its copy; a first visit whose `/Kids` name a copy is
         // edited.
+        let mut nodes: BTreeMap<usize, (Value, Option<Value>)> = BTreeMap::new();
         for (index, visit) in visits.iter().enumerate() {
             let is_copy = copied.get(index).copied().unwrap_or(false);
             let names_copy = slots
@@ -334,27 +325,26 @@ impl Document {
                 continue;
             }
             let id = node_id(visit.record)?;
-            let dict = dict_of(self, id)?;
-            let raw = kids_of(self, id, &dict)?;
+            let (node, kids) = match nodes.get(&visit.record) {
+                Some(known) => known.clone(),
+                None => {
+                    let node = dict_value(self, id)?;
+                    let kids = kids_value(self, id, &node)?;
+                    nodes.insert(visit.record, (node.clone(), kids.clone()));
+                    (node, kids)
+                }
+            };
             let count = tree
                 .kids
                 .get(visit.record)
                 .and_then(Option::as_ref)
                 .map_or(0, Vec::len);
-            if raw.len() != count {
+            if kids.as_ref().map_or(0, |kids| items_of(kids).len()) != count {
                 return Err(malformed(
                     Some(id),
                     "/Kids of the node do not match the page tree",
                 ));
             }
-            let kids = raw
-                .into_iter()
-                .enumerate()
-                .map(|(slot, item)| match slots.get(&(index, slot)) {
-                    Some(fresh) => Item::To(*fresh),
-                    None => Item::Raw(item),
-                })
-                .collect();
             let (target, parent) = if is_copy {
                 let up = visit
                     .up
@@ -369,12 +359,16 @@ impl Document {
             };
             puts.push(Put1 {
                 target,
-                dict,
+                source: node,
+                attributes: Vec::new(),
                 parent,
-                kids: Some(kids),
+                kids: kids.map(|array| Kids {
+                    array,
+                    visit: index,
+                }),
             });
         }
-        Ok(Plan { puts })
+        Ok(Plan { puts, slots })
     }
 
     /// The object that stands for the node visit `visit` after the split: its copy or the node.
@@ -406,16 +400,20 @@ impl Document {
 
     /// The own entries of the occurrence `index` for the attributes that differ on its object's
     /// paths: the raw value of the entry it reads in the run, where it reads another occurrence's
-    /// path or its own entry is passed. Whether `dict` changed.
-    fn run_values(&self, index: usize, dict: &mut Dict) -> Result<bool, Error> {
+    /// path or its own entry is passed. `holders` are the entries read before, by their record.
+    fn run_values(
+        &self,
+        index: usize,
+        holders: &mut BTreeMap<usize, Option<Value>>,
+    ) -> Result<Vec<(&'static str, Value)>, Error> {
         let tree = &self.tree;
         let Some(entry) = tree.pages.get(index) else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         let Some(repeat) = tree.repeats.get(&entry.record) else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
-        let mut changed = false;
+        let mut values = Vec::new();
         for (key, name) in ATTRIBUTES.iter().enumerate() {
             if !repeat.keys.get(key).copied().unwrap_or(false) {
                 continue;
@@ -435,12 +433,19 @@ impl Document {
             if holder == entry.record {
                 continue;
             }
-            if let Some(value) = super::record_value(self, holder, name.as_bytes())? {
-                dict.insert(Name::new(*name), value);
-                changed = true;
+            let entry = match holders.get(&holder) {
+                Some(known) => known.clone(),
+                None => {
+                    let entry = entry_value(self, holder)?;
+                    holders.insert(holder, entry.clone());
+                    entry
+                }
+            };
+            if let Some(value) = entry.and_then(|entry| entry.key(name.as_bytes())) {
+                values.push((*name, value));
             }
         }
-        Ok(changed)
+        Ok(values)
     }
 }
 
@@ -451,26 +456,64 @@ enum Target {
     New(Fresh),
 }
 
-/// A `/Kids` item after the split: as written, or a new object.
-enum Item {
-    Raw(Object),
-    To(Fresh),
+/// The `/Kids` of a node to put: the array read and the visit whose slots get new objects.
+struct Kids {
+    array: Value,
+    visit: usize,
 }
 
-/// One dictionary to put: the dictionary read, its new `/Parent` and `/Kids`.
+/// One dictionary to put, not built yet: the page or node read, the attributes it gets, its new
+/// `/Parent` and `/Kids`.
 struct Put1 {
     target: Target,
-    dict: Dict,
+    source: Value,
+    attributes: Vec<(&'static str, Value)>,
     parent: Option<Target>,
-    kids: Option<Vec<Item>>,
+    kids: Option<Kids>,
 }
 
 /// Every dictionary the split puts.
 struct Plan {
     puts: Vec<Put1>,
+    /// The new object in a slot of `/Kids`, by the node visit and the slot; the others stay as
+    /// written.
+    slots: BTreeMap<(usize, usize), Fresh>,
 }
 
 impl Plan {
+    /// The dictionary of `put`: one is in hand at a time.
+    fn dict(
+        &self,
+        put: &Put1,
+        id_of: &dyn Fn(&Target) -> Result<ObjId, Error>,
+    ) -> Result<Dict, Error> {
+        let mut dict = Dict::default();
+        for (key, value) in put.source.dict().into_iter().flat_map(Dict::iter) {
+            let value = match &put.kids {
+                Some(kids) if key.as_bytes() == b"Kids" => {
+                    let items = items_of(&kids.array).iter().enumerate();
+                    let items =
+                        items.map(|(slot, item)| match self.slots.get(&(kids.visit, slot)) {
+                            Some(fresh) => id_of(&Target::New(*fresh)).map(Object::Ref),
+                            None => Ok(item.clone()),
+                        });
+                    Object::Array(items.collect::<Result<_, Error>>()?)
+                }
+                _ => value.clone(),
+            };
+            dict.insert(key.clone(), value);
+        }
+        for (name, value) in &put.attributes {
+            if let Some(value) = value.object() {
+                dict.insert(Name::new(*name), value.clone());
+            }
+        }
+        if let Some(parent) = &put.parent {
+            dict.insert(Name::new("Parent"), Object::Ref(id_of(parent)?));
+        }
+        Ok(dict)
+    }
+
     /// The new objects, in plan order.
     fn fresh(&self) -> Vec<Fresh> {
         let mut fresh: Vec<Fresh> = self

@@ -38,6 +38,7 @@ mod cie;
 #[doc(hidden)]
 pub mod cmap;
 mod color;
+pub mod colorants;
 pub mod compositor;
 mod content;
 pub mod edit;

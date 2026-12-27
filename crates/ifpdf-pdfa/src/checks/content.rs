@@ -73,7 +73,7 @@ impl Key {
         }
         let way = value.path();
         let name = match way.last() {
-            Some(Step::Key(name)) => name.clone(),
+            Some(Step::Key(key)) => key.name().shared(),
             _ => Arc::default(),
         };
         Key::Direct(value.holder(), name, way.into())

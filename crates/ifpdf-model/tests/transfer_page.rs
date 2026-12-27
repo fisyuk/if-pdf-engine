@@ -1,9 +1,9 @@
 //! Page transfer: dictionary, tree, annotations, the R4 set, references, destinations,
 //! structure, determinism.
-use ifpdf_cos::testing::flat;
+use ifpdf_cos::testing::{Builder, Row, flat, stream_object, zlib};
 use ifpdf_model::{
-    Body, Bytes, Dict, Document, ErrorKind, Limits, Name, ObjId, Object, SaveOptions, Transfer,
-    Version,
+    Body, Bytes, Dict, Document, ErrorKind, Limits, Name, ObjId, Object, Put, SaveOptions,
+    Transfer, Version,
 };
 
 const V17: Version = Version { major: 1, minor: 7 };
@@ -874,4 +874,337 @@ fn freed_page_copy_refuses_objects() {
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Argument);
     assert_eq!(saved(&target), before);
+}
+
+/// Four pages, each with a note of 20,000 bytes, in one compressed object stream: the text is
+/// twice the `file_bytes` of the test.
+fn packed_notes(limits: &Limits) -> Document {
+    let mut members = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>".to_owned(),
+        ),
+    ];
+    for number in 3..7 {
+        members.push((
+            number,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << >> \
+                 /Annots [{} 0 R] >>",
+                number + 4
+            ),
+        ));
+    }
+    for number in 7..11 {
+        let text = "x".repeat(NOTE);
+        members.push((
+            number,
+            format!("<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Contents ({text}) >>"),
+        ));
+    }
+    let (mut directory, mut body) = (String::new(), String::new());
+    let mut rows = vec![(0, Row::Free(65535))];
+    for (index, (number, member)) in members.iter().enumerate() {
+        directory.push_str(&format!("{number} {} ", body.len()));
+        body.push_str(member);
+        body.push('\n');
+        rows.push((*number, Row::Packed(11, index as u16)));
+    }
+    let entries = format!(
+        "/Type /ObjStm /N {} /First {} /Filter /FlateDecode",
+        members.len(),
+        directory.len()
+    );
+    let mut file = Builder::new("1.7");
+    let data = zlib((directory + &body).as_bytes());
+    rows.push((
+        11,
+        Row::At(file.obj(11, 0, &stream_object(&data, &entries)), 0),
+    ));
+    let xref = file.stream(12, &rows, "/Size 13 /Root 1 0 R", true);
+    file.startxref(xref);
+    Document::open(Bytes::from(file.0), limits).unwrap()
+}
+
+const NOTE: usize = 20_000;
+
+/// The text of a source has room in the target once a registry: a file whose text in object
+/// streams is over `file_bytes` moves, in one call and page by page; what repeats beyond
+/// `file_bytes` is refused, and the target stays.
+#[test]
+fn text_of_the_source_has_room_once() {
+    let limits = Limits {
+        file_bytes: 2 * NOTE,
+        by_length: false,
+        ..Limits::default()
+    };
+    let source = packed_notes(&limits);
+    for calls in [
+        vec![vec![1, 2, 3, 4]],
+        vec![vec![1], vec![2], vec![3], vec![4]],
+    ] {
+        let mut target = Document::new(V17, &limits).unwrap();
+        let mut transfer = Transfer::new(&source);
+        for pages in &calls {
+            transfer.pages(&mut target, pages, 1).unwrap();
+        }
+        assert_eq!(target.page_count(), 4);
+        // The free `file_bytes` hold fewer than two notes more: their keys take text too.
+        let mut before: Vec<ObjId> = target.store().changed().collect();
+        let refused = (1..=4).find_map(|time| match transfer.pages(&mut target, &[1], 1) {
+            Ok(_) => {
+                before = target.store().changed().collect();
+                None
+            }
+            Err(error) => Some((time, error.kind)),
+        });
+        let (time, kind) = refused.expect("the repeats end");
+        assert!(time <= 1 + limits.file_bytes / NOTE, "refused at {time}");
+        assert_eq!(kind, ErrorKind::Limit);
+        assert_eq!(target.store().changed().collect::<Vec<_>>(), before);
+        assert_eq!(target.page_count(), 3 + time);
+    }
+    // The same in the first call.
+    let mut target = Document::new(V17, &limits).unwrap();
+    let error = Transfer::new(&source)
+        .pages(&mut target, &[1, 2, 3, 4, 1, 2, 3], 1)
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit);
+    assert_eq!((target.page_count(), target.store().changed().count()), {
+        let fresh = Document::new(V17, &limits).unwrap();
+        (0, fresh.store().changed().count())
+    });
+}
+
+fn id(number: u32) -> ObjId {
+    ObjId::new(number, 0)
+}
+
+/// A page 3 with `annots` and a page 9 with `other`; note 4, the chain 6 → 5 → 4 and a link 8 → 4 of
+/// its own.
+fn chained(annots: &str, other: &str, more: &[(u32, &str)]) -> Document {
+    let first = format!("<< /Type /Page /Parent 2 0 R /Annots [{annots}] >>");
+    let second = format!("<< /Type /Page /Parent 2 0 R /Annots [{other}] >>");
+    let mut objects = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 /MediaBox [0 0 9 9] >>",
+        ),
+        (3, first.as_str()),
+        (
+            4,
+            "<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Contents (a) >>",
+        ),
+        (5, "4 0 R"),
+        (6, "5 0 R"),
+        (8, "4 0 R"),
+        (9, second.as_str()),
+    ];
+    objects.extend(more);
+    objects.sort_by_key(|(number, _)| *number);
+    doc(&objects)
+}
+
+/// A member is known by the end of its chain (ISO 32000-2 §7.3.10): whichever link names an
+/// annotation or a field, the reference leads to its one copy of the same k, and where there is no
+/// copy the rule of a direct reference holds. Every row is checked, the failed ones are named.
+#[test]
+fn chains_lead_to_the_one_copy() {
+    let link = |target: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /IRT {target} \
+             /A << /S /Hide /T {target} >> /More 10 0 R >>"
+        )
+    };
+    let mut failed = Vec::new();
+    // The note stands on the page: `/Annots` names it by a chain or directly.
+    for (row, annots, by) in [
+        ("the start, as /Annots", "6 0 R 7 0 R", "6 0 R"),
+        ("the middle", "6 0 R 7 0 R", "5 0 R"),
+        ("the end", "6 0 R 7 0 R", "4 0 R"),
+        ("a link of its own", "4 0 R 7 0 R", "8 0 R"),
+        ("no chain", "4 0 R 7 0 R", "4 0 R"),
+    ] {
+        let more = format!("<< /Note {by} >>");
+        let source = chained(annots, "", &[(7, &link(by)), (10, &more)]);
+        let mut target = empty();
+        let moved = Transfer::new(&source)
+            .pages(&mut target, &[1, 1], 1)
+            .unwrap();
+        let notes: Vec<Object> = moved
+            .value
+            .iter()
+            .map(|page| self::annots(&target, *page)[0].clone())
+            .collect();
+        for (page, note) in moved.value.iter().zip(&notes) {
+            let hide = dict(
+                &target,
+                self::annots(&target, *page)[1].as_ref_id().unwrap(),
+            );
+            let shown = |dict: &Dict, key: &str| dict.get(key.as_bytes()) == Some(note);
+            let act = hide.get(b"A").and_then(Object::as_dict);
+            if !act.is_some_and(|act| shown(act, "T")) {
+                failed.push(format!("{row}: /T {act:?}, not {note:?}"));
+            }
+            if !shown(&hide, "IRT") {
+                failed.push(format!("{row}: /IRT {:?}", hide.get(b"IRT")));
+            }
+        }
+        // An indirect object has one copy, of the first k.
+        let hide = dict(
+            &target,
+            self::annots(&target, moved.value[1])[1]
+                .as_ref_id()
+                .unwrap(),
+        );
+        let more = dict(&target, reference(&hide, "More"));
+        if more.get(b"Note") != Some(&notes[0]) {
+            failed.push(format!("{row}: an indirect object {more:?}"));
+        }
+        // Two pages, two notes, two links and object 10; no link is copied.
+        if moved.report.copied != 7 || !moved.warnings.is_empty() {
+            failed.push(format!("{row}: {:?} {:?}", moved.report, moved.warnings));
+        }
+    }
+    // The note stands on a page outside the call: the action goes.
+    for (row, other, by) in [
+        ("no copy, a link of its own", "4 0 R", "8 0 R"),
+        ("no copy, as /Annots", "6 0 R", "6 0 R"),
+        ("no copy, no chain", "4 0 R", "4 0 R"),
+    ] {
+        let source = chained("7 0 R", other, &[(7, &link(by)), (10, "<< >>")]);
+        let mut target = empty();
+        let moved = Transfer::new(&source).pages(&mut target, &[1], 1).unwrap();
+        let act = action(&target, &self::annots(&target, moved.value[0])[0]);
+        if act.is_some()
+            || codes(&moved.warnings) != ["transfer.annot_ref"]
+            || (moved.report.annot_refs, moved.report.copied) != (2, 3)
+        {
+            failed.push(format!("{row}: {act:?} {:?}", moved.report));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The same for the fields a caller transfers in the session: `/Fields`, `/Kids`, `/Parent`
+/// and the caller itself name node 20 and widget 10 by links.
+#[test]
+fn chains_lead_to_the_one_field() {
+    let source = doc(&[
+        (
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [21 0 R] >> >>",
+        ),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] >>",
+        ),
+        (3, "<< /Type /Page /Parent 2 0 R /Annots [10 0 R] >>"),
+        (
+            10,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [0 0 1 1] /Parent 22 0 R \
+             /A << /S /ResetForm /Fields [23 0 R] >> >>",
+        ),
+        (11, "10 0 R"),
+        (12, "10 0 R"),
+        (20, "<< /T (g) /Kids [11 0 R] >>"),
+        (21, "20 0 R"),
+        (22, "20 0 R"),
+        (23, "20 0 R"),
+        (24, "20 0 R"),
+    ]);
+    let widget = [10, 11, 12];
+    let node = [20, 21, 22, 23, 24];
+    let mut target = empty();
+    let mut transfer = Transfer::new(&source);
+    let mut failed = Vec::new();
+    let call = transfer.prepare_pages(&target, &[1], 1).unwrap().unwrap();
+    let (value, done) = target
+        .batch(|batch| {
+            let mut step = transfer.plan_pages(batch, call)?;
+            let session = step.session();
+            for (planned, numbers) in [(12, &widget[..]), (24, &node[..])] {
+                session.plan_form(id(planned), 1);
+                for number in numbers {
+                    if !session.form_exists(id(*number), 1) {
+                        failed.push(format!("form_exists {number}"));
+                    }
+                }
+            }
+            step.place(batch)?;
+            let session = step.session();
+            for (placed, end, numbers) in [(12, 10, &widget[..]), (24, 20, &node[..])] {
+                let index = session.reserve()?;
+                session.place_form(id(placed), 1, index);
+                for number in numbers {
+                    if !session.form_copy_exists(id(*number), 1) {
+                        failed.push(format!("form_copy_exists {number}"));
+                    }
+                }
+                let value = Object::Dict(dict(&source, id(end)));
+                session.walk_live(batch, &value, 1)?;
+                session.fill(
+                    index,
+                    Box::new(move |rw| Ok(Put::Object(rw.object(&value)?))),
+                );
+            }
+            step.finish(batch)
+        })
+        .unwrap();
+    let moved = transfer.absorb_pages(&target, value, done);
+    let copies = |number: u32| transfer.field_copy(id(number), 1);
+    for (numbers, end) in [(&widget[..], 10), (&node[..], 20)] {
+        for number in numbers {
+            if copies(*number).is_none() || copies(*number) != copies(end) {
+                failed.push(format!("field_copy {number}: {:?}", copies(*number)));
+            }
+        }
+    }
+    let (Some(widget), Some(node)) = (copies(12), copies(24)) else {
+        panic!("no copies: {failed:?}");
+    };
+    let copy = dict(&target, widget);
+    if copy.get(b"Parent") != Some(&Object::Ref(node)) {
+        failed.push(format!("/Parent {copy:?}"));
+    }
+    let reset = copy.get(b"A").and_then(Object::as_dict);
+    if reset.and_then(|act| act.get(b"Fields")) != Some(&Object::Array(vec![Object::Ref(node)])) {
+        failed.push(format!("/Fields {reset:?}"));
+    }
+    let copy = dict(&target, node);
+    if copy.get(b"Kids") != Some(&Object::Array(vec![Object::Ref(widget)])) {
+        failed.push(format!("/Kids {copy:?}"));
+    }
+    assert_eq!(moved.report.copied, 3, "a page, a widget and a node");
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A `/Subtype` by reference is the name: the widget is dropped, a note is counted under its name.
+///
+#[test]
+fn subtype_by_reference() {
+    let source = chained(
+        "7 0 R 10 0 R",
+        "",
+        &[
+            (7, "<< /Type /Annot /Subtype 11 0 R /Rect [0 0 1 1] >>"),
+            (10, "<< /Type /Annot /Subtype 13 0 R /Rect [0 0 1 1] >>"),
+            (11, "12 0 R"),
+            (12, "/Widget"),
+            (13, "/Text"),
+        ],
+    );
+    let mut target = empty();
+    let mut transfer = Transfer::new(&source);
+    let moved = transfer.pages(&mut target, &[1], 1).unwrap();
+    assert_eq!(moved.report.widgets_dropped, 1);
+    assert_eq!(codes(&moved.warnings), ["transfer.widget_dropped"]);
+    let text = Name::new("Text");
+    assert_eq!(
+        moved.report.carried.into_iter().collect::<Vec<_>>(),
+        [(text, 1)]
+    );
 }

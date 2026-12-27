@@ -883,8 +883,8 @@ fn add(
 /// read; a page object that also stands on a kept page stays referred to (D3).
 fn page_ids(doc: &Document, numbers: &[usize]) -> Result<BTreeSet<ObjId>, ifpdf_model::Error> {
     let id = |n: usize| -> Result<Option<ObjId>, ifpdf_model::Error> {
-        Ok(match doc.page_dict(n) {
-            Some(page) => page?.1,
+        Ok(match doc.page_value(n) {
+            Some(page) => page?.id(),
             None => None,
         })
     };

@@ -189,8 +189,8 @@ impl Default for Limits {
 pub struct Applied {
     /// The warnings of the plan and of the edit (`edit.piece_info`).
     pub warnings: Vec<Warning>,
-    /// The objects that the edit rewrote or added (the resource entries, the streams,
-    /// `/LastModified`).
+    /// The objects that the edit rewrote or added, the resource entries and the streams among
+    /// them. A page or a form of which only `/LastModified` changed is not in the list.
     pub objects: Vec<ObjId>,
     /// The pages and forms that need `/LastModified`, for [`apply_untouched`]; for [`apply()`] it
     /// is empty (it sets the date itself).

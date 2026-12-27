@@ -673,6 +673,7 @@ dependencies = [
  "ifpdf-content",
  "ifpdf-cos",
  "ifpdf-host",
+ "ifpdf-image",
  "ifpdf-model",
  "ifpdf-xmp",
  "libc",

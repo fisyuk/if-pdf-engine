@@ -7,8 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ifpdf_content::colorants::{Colorant, Follow, ProcessInks, colorant, nchannel};
+use ifpdf_content::ink_name;
 use ifpdf_cos::Entry;
-use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Parsed};
+use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Parsed, Value};
 
 use crate::plan::Budget;
 use crate::{Error, Warning};
@@ -36,21 +38,24 @@ pub enum Role {
     Keys(&'static [&'static [u8]]),
     /// `/PrintingOrder`: the elements are inks, a repeat after the replacement is removed.
     Order,
-    /// `/Process /Components` of an NChannel: only the names `names` change (the spot inks of the
-    /// array of names of the same NChannel), the process ones never. The set is a membership check
-    /// without a pass over the list.
-    Components { names: BTreeSet<Vec<u8>> },
+    /// `/Process /Components` of an NChannel: only the names of the inks `names`
+    /// ([`ifpdf_content::ink_name`]) change (the spot inks of the array of names of the same
+    /// NChannel), the process ones never. The set is a membership check without a pass over the
+    /// list.
+    Components { names: BTreeSet<Name> },
     /// The `/SeparationInfo` dictionary: the value of `/DeviceColorant` is a name or a string.
     DeviceColorant,
 }
 
-/// A name place: the holder object, the path in it, the role, the names found (bytes).
+/// A name place: the holder object, the path in it, the role, the names found as they are in the
+/// file, those by reference included ([`Walk::name_of`] gives the name of an element). The ink of
+/// a name is [`ifpdf_content::ink_name`].
 #[derive(Clone, Debug)]
 pub struct Container {
     pub id: ObjId,
     pub path: Vec<Step>,
     pub role: Role,
-    pub names: Vec<Vec<u8>>,
+    pub names: Vec<Name>,
     /// The order of the walk: the object number, then the order inside the object.
     pub order: (u32, usize),
     /// For a Separation, the alternate and the function (elements 2 and 3), as in the file: one
@@ -69,13 +74,16 @@ pub struct PieceForm {
 }
 
 /// A DeviceN space: the holder of the array and the path to it; an array of names by reference is
-/// its object. The elements are not copied (the memory of the walk): the plan reads them at the
-/// holder, only for the spaces with names to remove.
+/// the object at the end of the reference. The elements are not copied (the memory of the walk):
+/// the plan reads them at the holder, only for the spaces with names to remove.
 #[derive(Clone, Debug)]
 pub struct Space {
     pub id: ObjId,
     pub path: Vec<Step>,
     pub names: Option<ObjId>,
+    /// The process components of this space: in a names array shared by several spaces a name can
+    /// be an ink in one and a component in another.
+    pub components: ProcessInks,
 }
 
 /// The result of the walk.
@@ -92,6 +100,342 @@ pub struct Walk {
     pub piece_forms: Vec<PieceForm>,
     /// The objects reachable only through `/PieceInfo`.
     pub private: BTreeSet<ObjId>,
+    pub(crate) links: Links,
+    /// The objects with a warning `inks.malformed`.
+    pub(crate) seen: BTreeSet<ObjId>,
+}
+
+impl Walk {
+    /// The name of an element `item` of a container of names, of an order, or of a Separation:
+    /// direct, or at the end of a reference.
+    pub fn name_of<'a>(&'a self, item: &'a Object) -> Option<&'a Name> {
+        self.links.name(item)
+    }
+}
+
+/// The objects that are a bare name or a bare reference (ISO 32000-2 §7.3.10): from them a
+/// reference is read without a fetch.
+#[derive(Debug, Default)]
+pub(crate) struct Links {
+    /// The objects that are a name, and the references that end at one.
+    names: BTreeMap<ObjId, Value>,
+    /// The inks of the objects that are a name, made once: every reference shares the bytes.
+    inks: BTreeMap<ObjId, Name>,
+    /// The objects that are a reference: the object at the end of the chain; `None`: it loops.
+    ends: BTreeMap<ObjId, Option<ObjId>>,
+}
+
+impl Links {
+    /// From the objects that are a name and the ones that are a reference with its target.
+    fn new(names: BTreeMap<ObjId, Value>, references: &[(ObjId, ObjId)]) -> Links {
+        let ink = |value: &Value| match value.object() {
+            Some(Object::Name(name)) => Some(ink_name(name)),
+            _ => None,
+        };
+        let inks = names.iter();
+        let mut links = Links {
+            inks: inks.filter_map(|(id, v)| Some((*id, ink(v)?))).collect(),
+            names,
+            ends: references.iter().map(|(id, _)| (*id, None)).collect(),
+        };
+        let mut back: BTreeMap<ObjId, Vec<ObjId>> = BTreeMap::new();
+        let mut settled: Vec<(ObjId, ObjId)> = Vec::new();
+        for &(id, target) in references {
+            match links.ends.contains_key(&target) {
+                true => back.entry(target).or_default().push(id),
+                false => settled.push((id, target)),
+            }
+        }
+        while let Some((id, end)) = settled.pop() {
+            links.ends.insert(id, Some(end));
+            if let Some(name) = links.names.get(&end).cloned() {
+                links.names.insert(id, name);
+            }
+            settled.extend(back.remove(&id).into_iter().flatten().map(|id| (id, end)));
+        }
+        links
+    }
+
+    /// The object at the end of the reference `id`; `None`: the chain loops.
+    pub(crate) fn end(&self, id: ObjId) -> Option<ObjId> {
+        self.ends.get(&id).copied().unwrap_or(Some(id))
+    }
+
+    /// The name `item`, direct or by reference.
+    pub(crate) fn name<'a>(&'a self, item: &'a Object) -> Option<&'a Name> {
+        let object = match item {
+            Object::Ref(id) => self.names.get(id)?.object()?,
+            direct => direct,
+        };
+        match object {
+            Object::Name(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The colorant name `item`; the bytes read and copied go to `budget` ([`Links::ink`]).
+    pub(crate) fn colorant(
+        &self,
+        item: &Object,
+        budget: &mut Budget,
+    ) -> Result<Option<Colorant>, Error> {
+        colorant(
+            item,
+            &mut Names {
+                links: self,
+                budget,
+            },
+        )
+    }
+
+    /// [`Follow::ink`]: the kept ink of a name object, else one made here. The name is charged by
+    /// its length ([`Budget::name`]): the sets and the places compare it; the bytes of an ink made
+    /// here, that is, of a direct name that byte 0 cuts, are charged in full.
+    fn ink(
+        &self,
+        name: &Name,
+        reference: Option<ObjId>,
+        budget: &mut Budget,
+    ) -> Result<Name, Error> {
+        budget.name(name.as_bytes())?;
+        let kept = reference
+            .and_then(|id| self.end(id))
+            .and_then(|end| self.inks.get(&end));
+        if let Some(ink) = kept {
+            return Ok(ink.clone());
+        }
+        let ink = ink_name(name);
+        if !ink.shares(name) {
+            budget.spend(ink.as_bytes().len())?;
+        }
+        Ok(ink)
+    }
+}
+
+/// The reading of a colorant name: a reference that ends at no name gives nothing.
+struct Names<'a> {
+    links: &'a Links,
+    budget: &'a mut Budget,
+}
+
+impl Follow for Names<'_> {
+    type Error = Error;
+
+    fn end(&mut self, id: ObjId) -> Result<Option<Value>, Error> {
+        Ok(self.links.names.get(&id).cloned())
+    }
+
+    fn ink(&mut self, name: &Name, reference: Option<ObjId>) -> Result<Name, Error> {
+        self.links.ink(name, reference, self.budget)
+    }
+}
+
+/// The warnings `inks.malformed`, one per object.
+#[derive(Default)]
+pub(crate) struct Faults {
+    pub(crate) seen: BTreeSet<ObjId>,
+    pub(crate) warnings: Vec<Warning>,
+}
+
+impl Faults {
+    fn add(&mut self, id: ObjId, what: &str) {
+        if self.seen.insert(id) {
+            self.warnings.push(Warning {
+                object: None,
+                code: "inks.malformed",
+                text: format!("object {} {}: {what}", id.num, id.r#gen),
+            });
+        }
+    }
+
+    fn unreadable(&mut self, id: ObjId, error: &ifpdf_model::Error) {
+        let what = format!("object is unreadable ({}) is not edited", error.code());
+        self.add(id, &what);
+    }
+
+    fn looped(&mut self, id: ObjId) {
+        self.add(id, "a reference chain that loops is not edited");
+    }
+}
+
+/// The objects read by reference, with the sum of their items: at most `Limits::cache_items` of
+/// the document, as its own cache. What does not fit beside the objects held lets them go; an
+/// object let go is read and charged again.
+#[derive(Default)]
+pub(crate) struct Values {
+    held: BTreeMap<ObjId, Option<Value>>,
+    items: usize,
+}
+
+impl Values {
+    fn keep(&mut self, id: ObjId, value: &Option<Value>, items: usize, most: usize) {
+        // As the document's cache weighs a value without items.
+        let items = items.max(1);
+        if items > most {
+            return;
+        }
+        if items > most.saturating_sub(self.items) {
+            *self = Values::default();
+        }
+        self.items += items;
+        self.held.insert(id, value.clone());
+    }
+}
+
+/// The reading of references by the walk and by the conversion, once per object held ([`Values`]):
+/// the elements of an object go to the work budget; a loop or an unreadable object is the warning
+/// `inks.malformed` and no value.
+pub(crate) struct Source<'a> {
+    pub(crate) doc: &'a Document,
+    pub(crate) links: &'a Links,
+    pub(crate) budget: &'a mut Budget,
+    pub(crate) faults: &'a mut Faults,
+    pub(crate) values: &'a mut Values,
+}
+
+impl Source<'_> {
+    /// [`Links::end`]; a loop is a warning.
+    pub(crate) fn at(&mut self, id: ObjId) -> Option<ObjId> {
+        let end = self.links.end(id);
+        if end.is_none() {
+            self.faults.looped(id);
+        }
+        end
+    }
+}
+
+impl Follow for Source<'_> {
+    type Error = Error;
+
+    fn end(&mut self, id: ObjId) -> Result<Option<Value>, Error> {
+        if let Some(name) = self.links.names.get(&id) {
+            return Ok(Some(name.clone()));
+        }
+        let Some(end) = self.at(id) else {
+            return Ok(None);
+        };
+        if let Some(known) = self.values.held.get(&end) {
+            self.budget.spend(1)?;
+            return Ok(known.clone());
+        }
+        let found = self.doc.get(end).and_then(|parsed| match parsed {
+            Some(parsed) => Ok(self.doc.value(end)?.map(|value| (parsed.items, value))),
+            None => Ok(None),
+        });
+        let (items, found) = match found {
+            Ok(Some((items, value))) => {
+                self.budget.spend(items)?;
+                (items, Some(value))
+            }
+            Ok(None) => (0, None),
+            Err(error) => {
+                self.faults.unreadable(end, &error);
+                (0, None)
+            }
+        };
+        let most = self.doc.store().limits().cache_items;
+        self.values.keep(end, &found, items, most);
+        Ok(found)
+    }
+
+    fn ink(&mut self, name: &Name, reference: Option<ObjId>) -> Result<Name, Error> {
+        self.links.ink(name, reference, self.budget)
+    }
+}
+
+/// The [`ProcessInks`] of DeviceN attributes, read once per object of the attributes, of their
+/// `/Process` and of its `/Components`.
+#[derive(Default)]
+pub(crate) struct Components {
+    attributes: BTreeMap<ObjId, ProcessInks>,
+    process: BTreeMap<ObjId, ProcessInks>,
+    lists: BTreeMap<ObjId, ProcessInks>,
+}
+
+impl Components {
+    /// The components of the attributes `attributes` as they stand (element 4 of a DeviceN); their
+    /// names are charged ([`Budget::name`]) each time, as every reader compares them.
+    pub(crate) fn of(
+        &mut self,
+        attributes: &Object,
+        source: &mut Source<'_>,
+    ) -> Result<ProcessInks, Error> {
+        source.budget.spend(1)?;
+        let found = self.read(attributes, source)?;
+        charged(found, source)
+    }
+
+    /// [`Components::of`] of the attributes dictionary `dict`.
+    fn of_dict(&mut self, dict: &Dict, source: &mut Source<'_>) -> Result<ProcessInks, Error> {
+        let found = self.read_dict(dict, source)?;
+        charged(found, source)
+    }
+
+    fn read(&mut self, attributes: &Object, source: &mut Source<'_>) -> Result<ProcessInks, Error> {
+        match attributes {
+            Object::Dict(dict) => self.read_dict(dict, source),
+            Object::Ref(id) => {
+                let Some(end) = source.at(*id) else {
+                    return Ok(ProcessInks::default());
+                };
+                if let Some(known) = self.attributes.get(&end) {
+                    return Ok(known.clone());
+                }
+                let found = match source.end(end)?.as_ref().and_then(Value::dict) {
+                    Some(dict) => self.read_dict(dict, source)?,
+                    None => ProcessInks::default(),
+                };
+                self.attributes.insert(end, found.clone());
+                Ok(found)
+            }
+            _ => Ok(ProcessInks::default()),
+        }
+    }
+
+    fn read_dict(&mut self, dict: &Dict, source: &mut Source<'_>) -> Result<ProcessInks, Error> {
+        let Some(process) = dict.get(b"Process") else {
+            return Ok(ProcessInks::default());
+        };
+        if !nchannel(dict, source)? {
+            return Ok(ProcessInks::default());
+        }
+        let lists = &mut self.lists;
+        once(&mut self.process, process, source, |process, source| {
+            ProcessInks::of_process(process, source, |list, source| {
+                once(lists, list, source, ProcessInks::of_components)
+            })
+        })
+    }
+}
+
+/// The components `found`, their names charged ([`Budget::name`]).
+fn charged(found: ProcessInks, source: &mut Source<'_>) -> Result<ProcessInks, Error> {
+    for ink in found.inks() {
+        source.budget.name(ink.as_bytes())?;
+    }
+    Ok(found)
+}
+
+/// What `read` gives for `value`, once per object at the end of its reference.
+fn once<'a>(
+    kept: &mut BTreeMap<ObjId, ProcessInks>,
+    value: &Object,
+    source: &mut Source<'a>,
+    read: impl FnOnce(&Object, &mut Source<'a>) -> Result<ProcessInks, Error>,
+) -> Result<ProcessInks, Error> {
+    let Object::Ref(id) = value else {
+        return read(value, source);
+    };
+    let Some(end) = source.at(*id) else {
+        return Ok(ProcessInks::default());
+    };
+    if let Some(known) = kept.get(&end) {
+        source.budget.spend(1)?;
+        return Ok(known.clone());
+    }
+    let found = read(value, source)?;
+    kept.insert(end, found.clone());
+    Ok(found)
 }
 
 /// Live objects of the document by number: records of the source (direct and members of `/ObjStm`)
@@ -151,16 +495,22 @@ fn dict_references(dict: &Dict, inside: bool, out: &mut Vec<ObjId>, piece: &mut 
 /// Private data (like `piece_private` of `census.py`): C — the closure over all references from the
 /// values of `/PieceInfo`; L — the closure over references outside `/PieceInfo` from objects not in
 /// C and from `/Root` and `/Info` of the trailer; private — C − L. An unreadable object — without
-/// references (the walk gives the warning).
-fn private(doc: &Document, ids: &[ObjId]) -> Result<BTreeSet<ObjId>, Error> {
+/// references (the walk gives the warning). The same pass collects the [`Links`].
+fn private(doc: &Document, ids: &[ObjId]) -> Result<(BTreeSet<ObjId>, Links), Error> {
     let known: BTreeMap<u32, ObjId> = ids.iter().map(|id| (id.num, *id)).collect();
     let mut outside: BTreeMap<ObjId, Vec<ObjId>> = BTreeMap::new();
     let mut all: BTreeMap<ObjId, Vec<ObjId>> = BTreeMap::new();
     let mut start = Vec::new();
+    let (mut names, mut bare) = (BTreeMap::new(), Vec::new());
     for &id in ids {
         let Ok(Some(parsed)) = doc.get(id) else {
             continue;
         };
+        match &parsed.body {
+            Body::Object(Object::Name(_)) => names.extend(doc.value(id)?.map(|name| (id, name))),
+            Body::Object(Object::Ref(target)) => bare.push((id, *target)),
+            _ => {}
+        }
         let (mut out, mut piece) = (Vec::new(), Vec::new());
         match &parsed.body {
             Body::Object(object) => references(object, false, &mut out, &mut piece),
@@ -172,8 +522,9 @@ fn private(doc: &Document, ids: &[ObjId]) -> Result<BTreeSet<ObjId>, Error> {
         outside.insert(id, out);
         all.insert(id, every);
     }
+    let links = Links::new(names, &bare);
     if start.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok((BTreeSet::new(), links));
     }
     let live = |id: &ObjId| known.get(&id.num) == Some(id);
     let closure = |from: Vec<ObjId>, edges: &BTreeMap<ObjId, Vec<ObjId>>| {
@@ -204,7 +555,7 @@ fn private(doc: &Document, ids: &[ObjId]) -> Result<BTreeSet<ObjId>, Error> {
             .filter_map(|key| trailer.get(key).and_then(Object::as_ref_id)),
     );
     let public = closure(roots, &outside);
-    Ok(reached.difference(&public).copied().collect())
+    Ok((reached.difference(&public).copied().collect(), links))
 }
 
 /// The walk: the name containers of all live objects, except the private ones. The reference
@@ -213,22 +564,26 @@ fn private(doc: &Document, ids: &[ObjId]) -> Result<BTreeSet<ObjId>, Error> {
 /// shared work budget `budget`.
 pub fn walk(doc: &Document, budget: &mut Budget) -> Result<Walk, Error> {
     let ids = live(doc)?;
-    let private = private(doc, &ids)?;
+    let (private, links) = private(doc, &ids)?;
     let mut walker = Walker {
         doc,
         walk: Walk::default(),
+        links,
         pending: Vec::new(),
         sequence: 0,
-        malformed: BTreeSet::new(),
+        faults: Faults::default(),
+        values: Values::default(),
         budget,
         nchannel: BTreeMap::new(),
         names: BTreeMap::new(),
         located: BTreeMap::new(),
         components: BTreeMap::new(),
         spots: BTreeSet::new(),
-        hints: BTreeSet::new(),
-        process: BTreeMap::new(),
-        cmyk: BTreeMap::new(),
+        inks: Components::default(),
+        hints: BTreeMap::new(),
+        readers: BTreeMap::new(),
+        entries: BTreeMap::new(),
+        dropped: BTreeMap::new(),
     };
     for &id in &ids {
         if private.contains(&id) {
@@ -258,6 +613,17 @@ pub fn walk(doc: &Document, budget: &mut Budget) -> Result<Walk, Error> {
             }
         }
     }
+    // The places by reference, when all their readers are known: the hints dictionaries first,
+    // their members take what the dictionary settled on.
+    for (id, inks) in std::mem::take(&mut walker.hints) {
+        let Some(parsed) = walker.fetch(id)? else {
+            continue;
+        };
+        walker.sequence = 0;
+        if let Body::Object(Object::Dict(hints)) = &parsed.body {
+            walker.hint_places(id, &[], hints, &inks)?;
+        }
+    }
     // Roles of objects by reference: an array of names, a `/Colorants` dictionary, etc.
     let pending = std::mem::take(&mut walker.pending);
     let mut done = BTreeSet::new();
@@ -273,36 +639,15 @@ pub fn walk(doc: &Document, budget: &mut Budget) -> Result<Walk, Error> {
             continue;
         };
         walker.sequence = 0;
-        walker.place(id, Vec::new(), object, role);
+        let inks = walker.readers.get(&id).cloned().unwrap_or_default();
+        walker.place(id, Vec::new(), object, role, &inks)?;
     }
-    // `/Components` names leave their containers: one pass over the containers, each looks
-    // up its own place and its parent's (no pass per entry).
-    let process = std::mem::take(&mut walker.process);
-    if !process.is_empty() {
-        walker.budget.spend(walker.walk.containers.len())?;
-    }
+    walker.push_components()?;
+    walker.drop_entries(&ids)?;
     let mut walk = walker.walk;
-    if !process.is_empty() {
-        walk.containers.retain_mut(|container| {
-            let Some(places) = process.get(&container.id) else {
-                return true;
-            };
-            if matches!(container.role, Role::Names { .. } | Role::Keys(_))
-                && let Some(dropped) = places.get(container.path.as_slice())
-            {
-                container.names.retain(|name| !dropped.names.contains(name));
-            }
-            // The `/Colorants` entry of a component is ignored (§8.6.6.5): its Separation
-            // is no place of an ink.
-            let entry = match container.path.split_last() {
-                Some((Step::Key(key), parent)) => places
-                    .get(parent)
-                    .is_some_and(|dropped| dropped.entries.contains(key.as_bytes())),
-                _ => false,
-            };
-            !(container.role == Role::Separation && entry)
-        });
-    }
+    walk.warnings = walker.faults.warnings;
+    walk.seen = walker.faults.seen;
+    walk.links = walker.links;
     // One place — one container (a place can be found by the walk, by a reference and in two
     // roles): an edit by the final name map goes once.
     walk.containers
@@ -341,12 +686,13 @@ fn collapse(containers: Vec<Container>) -> Vec<Container> {
 }
 
 /// The `/Process /Components` array of an NChannel: the holder, the path in it, the names of the
-/// array.
+/// array and their inks.
 #[derive(Debug)]
 struct Located {
     holder: ObjId,
     at: Vec<Step>,
-    set: BTreeSet<Vec<u8>>,
+    list: Vec<Colorant>,
+    set: BTreeSet<Name>,
 }
 
 /// Path keys from the NChannel attributes to the array of process components.
@@ -355,221 +701,55 @@ const COMPONENTS: &[&[u8]] = &[b"Process", b"Components"];
 /// Place of a container: holder object and path in it.
 type Place = (ObjId, Vec<Step>);
 
-/// `/Components` names to drop at one place.
-#[derive(Default)]
-struct Dropped {
-    /// Names leaving the names array or `/Colorants` container at the place.
-    names: BTreeSet<Vec<u8>>,
-    /// `/Colorants` entries (the place is a `/Colorants` dictionary) whose Separation is no
-    /// place of an ink.
-    entries: BTreeSet<Vec<u8>>,
-}
-
-/// Reader of an object by reference: [`Walker::fetch`] (charged) or [`Document::get`].
-type Fetch<'f> = dyn FnMut(ObjId) -> Result<Option<Arc<Parsed>>, Error> + 'f;
-
-/// A value read through references, borrowed: inline, or the body of a fetched object.
-enum Held<'a> {
-    Inline(&'a Object),
-    Fetched(Arc<Parsed>),
-}
-
-impl Held<'_> {
-    /// The value; a stream has none.
-    fn object(&self) -> Option<&Object> {
-        match self {
-            Held::Inline(object) => Some(object),
-            Held::Fetched(parsed) => match &parsed.body {
-                Body::Object(object) => Some(object),
-                Body::Stream(_) => None,
-            },
-        }
-    }
-
-    /// The dictionary of the value; of a stream, its dictionary.
-    fn dict(&self) -> Option<&Dict> {
-        match self {
-            Held::Inline(object) => object.as_dict(),
-            Held::Fetched(parsed) => match &parsed.body {
-                Body::Object(object) => object.as_dict(),
-                Body::Stream(stream) => Some(&stream.dict),
-            },
-        }
-    }
-}
-
-/// `object` through at most 8 references, without a copy; `None` for a missing object or a
-/// longer chain.
-fn hold<'a>(fetch: &mut Fetch<'_>, object: &'a Object) -> Result<Option<Held<'a>>, Error> {
-    let Object::Ref(first) = object else {
-        return Ok(Some(Held::Inline(object)));
-    };
-    let mut id = *first;
-    for _ in 0..8 {
-        let Some(parsed) = fetch(id)? else {
-            return Ok(None);
-        };
-        let next = match &parsed.body {
-            Body::Object(Object::Ref(next)) => Some(*next),
-            _ => None,
-        };
-        match next {
-            Some(next) => id = next,
-            None => return Ok(Some(Held::Fetched(parsed))),
-        }
-    }
-    Ok(None)
+/// A `/Process /Components` place shared by several NChannels: the union of their spot inks.
+struct Spots {
+    found: Arc<Located>,
+    inks: BTreeSet<Name>,
+    order: (u32, usize),
 }
 
 struct Walker<'d, 'b> {
     doc: &'d Document,
     walk: Walk,
+    links: Links,
     /// Objects by reference and their role: parsed after the walk.
     pending: Vec<(ObjId, Role)>,
     /// Order inside an object.
     sequence: usize,
-    malformed: BTreeSet<ObjId>,
+    faults: Faults,
+    /// The objects read by reference.
+    values: Values,
     /// The common work budget of the plan: elements of the resolved objects and cache hits.
     budget: &'b mut Budget,
     /// NChannel flag of an attributes dictionary by `ObjId`.
     nchannel: BTreeMap<ObjId, bool>,
-    /// Names of a DeviceN array by `ObjId` (read for NChannel only).
-    names: BTreeMap<ObjId, Arc<BTreeSet<Vec<u8>>>>,
+    /// Inks of a DeviceN names array by `ObjId` (read for NChannel only).
+    names: BTreeMap<ObjId, Arc<BTreeSet<Name>>>,
     /// `/Process /Components` array by (`ObjId`, number of remaining path keys).
     located: BTreeMap<(ObjId, usize), Option<Arc<Located>>>,
-    /// `/Process /Components` container by place — a number in `walk.containers`: a place shared by
-    /// several NChannel is one container with the union of their spot inks.
-    components: BTreeMap<(ObjId, Vec<Step>), usize>,
-    /// Accounted pairs (the `/Components` place, the names array by reference).
-    spots: BTreeSet<(ObjId, Vec<Step>, ObjId)>,
-    /// Places (names array, `/Colorants`) of NChannels with a CMYK `/Process` and the
-    /// `/Components` names to drop from their containers, by holder and path; several
-    /// NChannels at one place merge.
-    process: BTreeMap<ObjId, BTreeMap<Vec<Step>, Dropped>>,
-    /// [`cmyk_components`] by reference: (`ObjId`, level), level 2 — the attributes, 1 —
-    /// the `/Process` of inline attributes.
-    cmyk: BTreeMap<(ObjId, u8), Arc<Vec<Vec<u8>>>>,
-    /// `/MixingHints` by reference — already parsed.
-    hints: BTreeSet<ObjId>,
+    components: BTreeMap<Place, Spots>,
+    /// Accounted readers of a `/Components` place: the names array by reference, and whether the
+    /// first four components are process inks.
+    spots: BTreeSet<(ObjId, Vec<Step>, ObjId, bool)>,
+    inks: Components,
+    /// `/MixingHints` by reference and the components of all the dictionaries that hold it.
+    hints: BTreeMap<ObjId, ProcessInks>,
+    /// The components all the readers of a place by reference have (ISO 32000-2 §8.6.6.5: a
+    /// colorant outside the process dictionary is spot).
+    readers: BTreeMap<ObjId, ProcessInks>,
+    /// The direct `/Colorants` entries of components: "shall be ignored" (§8.6.6.5), so their
+    /// Separation is no place of an ink.
+    entries: BTreeMap<ObjId, BTreeSet<Vec<Step>>>,
+    /// The same by reference: the object and the number of such entries.
+    dropped: BTreeMap<ObjId, usize>,
 }
 
-fn name_of(object: &Object) -> Option<&[u8]> {
-    object.as_name()
-}
-
-/// A DeviceN attributes dictionary is an NChannel.
-fn is_nchannel(object: &Object) -> bool {
-    object
-        .as_dict()
-        .and_then(|dict| dict.get(b"Subtype"))
-        .and_then(Object::as_name)
-        == Some(b"NChannel")
-}
-
-/// Names of the array elements.
-/// First four `/Process /Components` names of DeviceN attributes whose `/Process /ColorSpace` is
-/// CMYK ([`ifpdf_content::cmyk_process_space`]), in order; else empty. These names are process
-/// components by place, never plan inks (ISO 32000-2 §8.6.6.5).
-pub(crate) fn cmyk_components(doc: &Document, attributes: &Object) -> Result<Vec<Vec<u8>>, Error> {
-    let mut fetch = |id: ObjId| doc.get(id).map_err(Error::from);
-    attributes_components(&mut fetch, attributes)
-}
-
-/// [`cmyk_components`] with the reader `fetch`.
-fn attributes_components(
-    fetch: &mut Fetch<'_>,
-    attributes: &Object,
-) -> Result<Vec<Vec<u8>>, Error> {
-    let Some(attributes) = hold(fetch, attributes)? else {
-        return Ok(Vec::new());
-    };
-    let Some(process) = attributes
-        .object()
-        .and_then(Object::as_dict)
-        .and_then(|dict| dict.get(b"Process"))
-    else {
-        return Ok(Vec::new());
-    };
-    process_components(fetch, process)
-}
-
-/// First four `/Components` names of a `/Process` dictionary whose `/ColorSpace` is CMYK;
-/// else empty.
-fn process_components(fetch: &mut Fetch<'_>, process: &Object) -> Result<Vec<Vec<u8>>, Error> {
-    let Some(process) = hold(fetch, process)? else {
-        return Ok(Vec::new());
-    };
-    let Some(process) = process.object().and_then(Object::as_dict) else {
-        return Ok(Vec::new());
-    };
-    let Some(space) = process.get(b"ColorSpace") else {
-        return Ok(Vec::new());
-    };
-    let Some(space) = hold(fetch, space)? else {
-        return Ok(Vec::new());
-    };
-    let cmyk = match space.object() {
-        Some(Object::Name(family)) => ifpdf_content::cmyk_process_space(family.as_bytes(), None),
-        Some(Object::Array(items)) => {
-            let family = match items.first() {
-                Some(family) => hold(fetch, family)?,
-                None => None,
-            };
-            let n = match items.get(1) {
-                Some(stream @ Object::Ref(_)) => match hold(fetch, stream)? {
-                    Some(stream) => match stream.dict().and_then(|dict| dict.get(b"N")) {
-                        // A number as parsing reads it (`ifpdf-content` `attributes`): Int
-                        // or Real, so `/N 4.0` is CMYK.
-                        Some(n) => hold(fetch, n)?.and_then(|n| match n.object() {
-                            Some(Object::Int(n)) => Some(*n as f64),
-                            Some(Object::Real(n)) => Some(n.value()),
-                            _ => None,
-                        }),
-                        None => None,
-                    },
-                    None => None,
-                },
-                _ => None,
-            };
-            family
-                .as_ref()
-                .and_then(Held::object)
-                .and_then(Object::as_name)
-                .is_some_and(|family| ifpdf_content::cmyk_process_space(family, n))
-        }
-        _ => false,
-    };
-    if !cmyk {
-        return Ok(Vec::new());
-    }
-    let Some(components) = process.get(b"Components") else {
-        return Ok(Vec::new());
-    };
-    // As parsing reads them (`ifpdf-content` `attributes`, `process_place`): elements
-    // resolved, non-names skipped, then the first four names.
-    let mut names = Vec::new();
-    if let Some(held) = hold(fetch, components)?
-        && let Some(Object::Array(list)) = held.object()
-    {
-        for item in list {
-            if names.len() == 4 {
-                break;
-            }
-            if let Some(item) = hold(fetch, item)?
-                && let Some(name) = item.object().and_then(name_of)
-            {
-                names.push(name.to_vec());
-            }
-        }
-    }
-    Ok(names)
-}
-
-fn names_in(list: &[Object]) -> Vec<Vec<u8>> {
-    list.iter()
-        .filter_map(name_of)
-        .map(<[u8]>::to_vec)
-        .collect()
+/// Adds a reader with the components `inks` to the place `id`.
+fn read_by(readers: &mut BTreeMap<ObjId, ProcessInks>, id: ObjId, inks: &ProcessInks) {
+    readers
+        .entry(id)
+        .and_modify(|all| *all = all.both(inks))
+        .or_insert_with(|| inks.clone());
 }
 
 impl Walker<'_, '_> {
@@ -590,12 +770,16 @@ impl Walker<'_, '_> {
     }
 
     fn malformed(&mut self, id: ObjId, what: &str) {
-        if self.malformed.insert(id) {
-            self.walk.warnings.push(Warning {
-                object: None,
-                code: "inks.malformed",
-                text: format!("object {} {}: {what} is not edited", id.num, id.r#gen),
-            });
+        self.faults.add(id, &format!("{what} is not edited"));
+    }
+
+    fn source(&mut self) -> Source<'_> {
+        Source {
+            doc: self.doc,
+            links: &self.links,
+            budget: self.budget,
+            faults: &mut self.faults,
+            values: &mut self.values,
         }
     }
 
@@ -610,7 +794,7 @@ impl Walker<'_, '_> {
         let parsed = match self.doc.get(id) {
             Ok(parsed) => parsed,
             Err(error) => {
-                self.unreadable(id, &error);
+                self.faults.unreadable(id, &error);
                 return Ok(None);
             }
         };
@@ -625,82 +809,80 @@ impl Walker<'_, '_> {
         match self.doc.get(id) {
             Ok(parsed) => parsed,
             Err(error) => {
-                self.unreadable(id, &error);
+                self.faults.unreadable(id, &error);
                 None
             }
         }
     }
 
-    fn unreadable(&mut self, id: ObjId, error: &ifpdf_model::Error) {
-        self.malformed(id, &format!("object is unreadable ({})", error.code()));
-    }
-
-    /// An array: Separation or DeviceN.
+    /// An array: Separation or DeviceN. The parse reads a space by index, so what follows the last
+    /// element it needs is ignored.
     fn array(&mut self, id: ObjId, path: &[Step], items: &[Object]) -> Result<(), Error> {
-        match items.first().and_then(name_of) {
-            Some(b"Separation") => match (items.len(), items.get(1).and_then(name_of)) {
-                (4, Some(name)) => {
-                    let order = (id.num, self.next());
-                    let definition = match (items.get(2), items.get(3)) {
-                        (Some(alt), Some(tint)) => Some(Arc::new((alt.clone(), tint.clone()))),
-                        _ => None,
-                    };
-                    self.walk.containers.push(Container {
-                        id,
-                        path: path.to_vec(),
-                        role: Role::Separation,
-                        names: vec![name.to_vec()],
-                        order,
-                        definition,
-                        utf16: None,
-                    });
+        let family = items.first().and_then(|family| self.links.name(family));
+        match family.map(Name::as_bytes) {
+            Some(b"Separation") => {
+                let name = match items.get(1) {
+                    Some(name) => self.links.colorant(name, self.budget)?,
+                    None => None,
+                };
+                let (Some(name), [_, _, alternate, tint, rest @ ..]) = (name, items) else {
+                    self.malformed(id, "/Separation array is not of four elements with a name");
+                    return Ok(());
+                };
+                if !rest.is_empty() {
+                    let what =
+                        "/Separation array is longer than four elements: the rest is ignored";
+                    self.faults.add(id, what);
                 }
-                _ => self.malformed(id, "/Separation array is not of four elements with a name"),
-            },
+                let order = (id.num, self.next());
+                self.walk.containers.push(Container {
+                    id,
+                    path: path.to_vec(),
+                    role: Role::Separation,
+                    names: vec![name.written],
+                    order,
+                    definition: Some(Arc::new((alternate.clone(), tint.clone()))),
+                    utf16: None,
+                });
+            }
             Some(b"DeviceN") => {
-                if !(4..=5).contains(&items.len()) {
+                let [_, names, _, _, rest @ ..] = items else {
                     self.malformed(id, "/DeviceN array is not of four to five elements");
                     return Ok(());
+                };
+                if rest.len() > 1 {
+                    let what = "/DeviceN array is longer than five elements: the rest is ignored";
+                    self.faults.add(id, what);
                 }
-                let nchannel = match items.get(4) {
+                let attributes = rest.first();
+                let nchannel = match attributes {
                     Some(attributes) => self.nchannel(attributes)?,
                     None => false,
                 };
-                let Some(object) = items.get(1) else {
-                    return Ok(());
+                // Names at a `/Components` place of a CMYK `/Process` are process components, not
+                // inks (ISO 32000-2 §8.6.6.5).
+                let components = match attributes {
+                    Some(attributes) if nchannel => self.process_inks(attributes)?,
+                    _ => ProcessInks::default(),
                 };
                 self.walk.spaces.push(Space {
                     id,
                     path: path.to_vec(),
-                    names: match object {
-                        Object::Ref(target) => Some(*target),
+                    names: match names {
+                        Object::Ref(target) => Some(self.links.end(*target).unwrap_or(*target)),
                         _ => None,
                     },
+                    components: components.clone(),
                 });
                 let mut names_path = path.to_vec();
                 names_path.push(Step::Index(1));
-                self.assign(id, names_path.clone(), object, Role::Names { nchannel })?;
+                self.assign(id, names_path, names, Role::Names { nchannel }, &components)?;
                 // Names and `/Process /Components` are needed only for an NChannel.
-                if nchannel && let Some(attributes) = items.get(4) {
+                if nchannel && let Some(attributes) = attributes {
                     let mut at = path.to_vec();
                     at.push(Step::Index(4));
-                    // Names at a `/Components` place of a CMYK `/Process` are process
-                    // components, not inks: they leave the names array and `/Colorants`
-                    // containers of this NChannel (ISO 32000-2 §8.6.6.5).
-                    self.budget.spend(1)?;
-                    let cmyk = self.cmyk_components(attributes)?;
-                    if !cmyk.is_empty() {
-                        let names_at = match object {
-                            Object::Ref(target) => (*target, Vec::new()),
-                            _ => (id, names_path),
-                        };
-                        self.drop_components(names_at, &cmyk, false)?;
-                        if let Some(colorants_at) = self.colorants_at(id, at.clone(), attributes)? {
-                            self.drop_components(colorants_at, &cmyk, true)?;
-                        }
-                    }
                     if let Some(found) = self.locate(id, at, attributes, COMPONENTS)? {
-                        self.components(&found, object, &cmyk)?;
+                        self.components(&found, names, &components)?;
                     }
                 }
             }
@@ -709,118 +891,74 @@ impl Walker<'_, '_> {
         Ok(())
     }
 
-    /// Place of the `/Colorants` dictionary of DeviceN attributes `attributes` (at `at` in
-    /// `holder`), as the walk records containers.
-    fn colorants_at(
-        &mut self,
-        holder: ObjId,
-        at: Vec<Step>,
-        attributes: &Object,
-    ) -> Result<Option<(ObjId, Vec<Step>)>, Error> {
-        let (holder, mut at, attributes) = match attributes {
-            Object::Ref(target) => match self.fetch(*target)? {
-                Some(parsed) => match &parsed.body {
-                    Body::Object(object) => (*target, Vec::new(), object.clone()),
-                    Body::Stream(_) => return Ok(None),
-                },
-                None => return Ok(None),
-            },
-            other => (holder, at, other.clone()),
+    fn process_inks(&mut self, attributes: &Object) -> Result<ProcessInks, Error> {
+        let mut source = Source {
+            doc: self.doc,
+            links: &self.links,
+            budget: self.budget,
+            faults: &mut self.faults,
+            values: &mut self.values,
         };
-        match attributes.as_dict().and_then(|dict| dict.get(b"Colorants")) {
-            Some(Object::Ref(target)) => Ok(Some((*target, Vec::new()))),
-            Some(_) => {
-                at.push(Step::Key(Name::new(b"Colorants")));
-                Ok(Some((holder, at)))
-            }
-            None => Ok(None),
-        }
-    }
-
-    /// [`cmyk_components`] of DeviceN attributes through [`Walker::fetch`]; by reference —
-    /// once per `ObjId` of the attributes, or of the `/Process` of inline attributes.
-    fn cmyk_components(&mut self, attributes: &Object) -> Result<Arc<Vec<Vec<u8>>>, Error> {
-        let key = match attributes {
-            Object::Ref(id) => Some((*id, 2)),
-            Object::Dict(dict) => match dict.get(b"Process") {
-                Some(Object::Ref(id)) => Some((*id, 1)),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(key) = key
-            && let Some(known) = self.cmyk.get(&key)
-        {
-            self.budget.spend(1)?;
-            return Ok(Arc::clone(known));
-        }
-        let mut fetch = |id: ObjId| self.fetch(id);
-        let found = Arc::new(attributes_components(&mut fetch, attributes)?);
-        if let Some(key) = key {
-            self.cmyk.insert(key, Arc::clone(&found));
-        }
-        Ok(found)
-    }
-
-    /// Names `cmyk` leave the containers at `place` (`colorants`: a `/Colorants` place, its
-    /// entries of these names too); several NChannels at one place merge.
-    fn drop_components(
-        &mut self,
-        (id, path): Place,
-        cmyk: &[Vec<u8>],
-        colorants: bool,
-    ) -> Result<(), Error> {
-        self.budget.spend(cmyk.len())?;
-        let dropped = self.process.entry(id).or_default().entry(path).or_default();
-        dropped.names.extend(cmyk.iter().cloned());
-        if colorants {
-            dropped.entries.extend(cmyk.iter().cloned());
-        }
-        Ok(())
+        self.inks.of(attributes, &mut source)
     }
 
     /// NChannel flag of the attributes; by reference — once per `ObjId`.
     fn nchannel(&mut self, attributes: &Object) -> Result<bool, Error> {
-        let Object::Ref(target) = attributes else {
-            return Ok(is_nchannel(attributes));
+        let target = match attributes {
+            Object::Ref(target) => *target,
+            Object::Dict(dict) => return nchannel(dict, &mut self.source()),
+            _ => return Ok(false),
         };
-        if let Some(&known) = self.nchannel.get(target) {
+        let Some(end) = self.source().at(target) else {
+            return Ok(false);
+        };
+        if let Some(&known) = self.nchannel.get(&end) {
             self.budget.spend(1)?;
             return Ok(known);
         }
-        let found = match self.fetch(*target)? {
-            Some(parsed) => matches!(&parsed.body, Body::Object(object) if is_nchannel(object)),
+        let mut source = self.source();
+        let found = match source.end(end)?.as_ref().and_then(Value::dict) {
+            Some(dict) => nchannel(dict, &mut source)?,
             None => false,
         };
-        self.nchannel.insert(*target, found);
+        self.nchannel.insert(end, found);
         Ok(found)
     }
 
-    /// Names of a DeviceN array; by reference — once per `ObjId`.
-    fn names(&mut self, object: &Object) -> Result<Arc<BTreeSet<Vec<u8>>>, Error> {
-        let Object::Ref(target) = object else {
-            let list = match object {
-                Object::Array(list) => {
-                    self.budget.spend(list.len())?;
-                    names_in(list)
-                }
-                _ => Vec::new(),
-            };
-            return Ok(Arc::new(list.into_iter().collect()));
+    /// The colorant names among the elements `list`.
+    fn colorants(&mut self, list: &[Object]) -> Result<Vec<Colorant>, Error> {
+        let names = list.iter();
+        names
+            .filter_map(|item| self.links.colorant(item, self.budget).transpose())
+            .collect()
+    }
+
+    /// Inks of a DeviceN names array; by reference — once per `ObjId`.
+    fn names(&mut self, object: &Object) -> Result<Arc<BTreeSet<Name>>, Error> {
+        let inks = |walker: &mut Self, list: &[Object]| -> Result<Arc<BTreeSet<Name>>, Error> {
+            let names = walker.colorants(list)?.into_iter();
+            Ok(Arc::new(names.map(|name| name.ink).collect()))
         };
-        if let Some(known) = self.names.get(target) {
+        let target = match object {
+            Object::Ref(target) => *target,
+            Object::Array(list) => {
+                self.budget.spend(list.len())?;
+                return inks(self, list);
+            }
+            _ => return Ok(Arc::default()),
+        };
+        let Some(end) = self.source().at(target) else {
+            return Ok(Arc::default());
+        };
+        if let Some(known) = self.names.get(&end) {
             self.budget.spend(1)?;
             return Ok(Arc::clone(known));
         }
-        let found: BTreeSet<Vec<u8>> = match self.fetch(*target)? {
-            Some(parsed) => match &parsed.body {
-                Body::Object(Object::Array(list)) => names_in(list).into_iter().collect(),
-                _ => BTreeSet::new(),
-            },
-            None => BTreeSet::new(),
+        let found = match self.source().end(end)?.as_ref().and_then(Value::object) {
+            Some(Object::Array(list)) => inks(self, list)?,
+            _ => Arc::default(),
         };
-        let found = Arc::new(found);
-        self.names.insert(*target, Arc::clone(&found));
+        self.names.insert(end, Arc::clone(&found));
         Ok(found)
     }
 
@@ -836,15 +974,19 @@ impl Walker<'_, '_> {
         let Object::Ref(target) = value else {
             return self.locate_in(holder, at, value, keys);
         };
-        let key = (*target, keys.len());
+        let Some(end) = self.source().at(*target) else {
+            return Ok(None);
+        };
+        let key = (end, keys.len());
         if let Some(known) = self.located.get(&key) {
             self.budget.spend(1)?;
             return Ok(known.clone());
         }
-        let found = match self.fetch(*target)? {
-            Some(parsed) => match &parsed.body {
-                Body::Object(object) => self.locate_in(*target, Vec::new(), object, keys)?,
-                Body::Stream(_) => None,
+        let found = match self.source().end(end)? {
+            Some(value) => match (value.object(), value.dict()) {
+                (Some(object), _) => self.locate_in(end, Vec::new(), object, keys)?,
+                (None, Some(dict)) => self.locate_key(end, Vec::new(), dict, keys)?,
+                (None, None) => None,
             },
             None => None,
         };
@@ -855,30 +997,43 @@ impl Walker<'_, '_> {
     fn locate_in(
         &mut self,
         holder: ObjId,
-        mut at: Vec<Step>,
+        at: Vec<Step>,
         object: &Object,
         keys: &[&[u8]],
     ) -> Result<Option<Arc<Located>>, Error> {
+        match object {
+            Object::Dict(dict) => self.locate_key(holder, at, dict, keys),
+            Object::Array(list) if keys.is_empty() => {
+                self.budget.spend(list.len())?;
+                let list = self.colorants(list)?;
+                Ok(Some(Arc::new(Located {
+                    holder,
+                    at,
+                    set: list.iter().map(|name| name.ink.clone()).collect(),
+                    list,
+                })))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn locate_key(
+        &mut self,
+        holder: ObjId,
+        mut at: Vec<Step>,
+        dict: &Dict,
+        keys: &[&[u8]],
+    ) -> Result<Option<Arc<Located>>, Error> {
         let Some((key, rest)) = keys.split_first() else {
-            let Object::Array(list) = object else {
-                return Ok(None);
-            };
-            self.budget.spend(list.len())?;
-            return Ok(Some(Arc::new(Located {
-                holder,
-                at,
-                set: names_in(list).into_iter().collect(),
-            })));
-        };
-        let Some(child) = object.as_dict().and_then(|dict| dict.get(key)) else {
             return Ok(None);
         };
-        match child {
-            Object::Ref(_) => self.locate(holder, at, child, rest),
-            _ => {
+        match dict.get(key) {
+            Some(child @ Object::Ref(_)) => self.locate(holder, at, child, rest),
+            Some(child) => {
                 at.push(Step::Key(Name::new(*key)));
                 self.locate_in(holder, at, child, rest)
             }
+            None => Ok(None),
         }
     }
 
@@ -886,16 +1041,18 @@ impl Walker<'_, '_> {
     /// NChannel are changed. A place shared by several NChannel is one container with the union.
     fn components(
         &mut self,
-        found: &Located,
+        found: &Arc<Located>,
         names: &Object,
-        cmyk: &[Vec<u8>],
+        process: &ProcessInks,
     ) -> Result<(), Error> {
         let place = (found.holder, found.at.clone());
-        if let Object::Ref(list) = names
-            && !self.spots.insert((found.holder, found.at.clone(), *list))
-        {
-            self.budget.spend(1)?;
-            return Ok(());
+        if let Object::Ref(list) = names {
+            let list = self.links.end(*list).unwrap_or(*list);
+            let reader = (found.holder, found.at.clone(), list, process.is_empty());
+            if !self.spots.insert(reader) {
+                self.budget.spend(1)?;
+                return Ok(());
+            }
         }
         let names = self.names(names)?;
         // Intersection — by walking the smaller set.
@@ -904,41 +1061,80 @@ impl Walker<'_, '_> {
             false => (&found.set, &*names),
         };
         self.budget.spend(small.len())?;
-        let spots: Vec<Vec<u8>> = small
-            .iter()
-            .filter(|name| {
-                !ifpdf_content::process(name) && !cmyk.contains(*name) && large.contains(*name)
-            })
-            .cloned()
-            .collect();
-        if let Some(&index) = self.components.get(&place) {
-            // Membership — by the role set, not by walking the list.
-            if let Some(Container {
-                role: Role::Components { names: set },
-                names: list,
-                ..
-            }) = self.walk.containers.get_mut(index)
-            {
-                for spot in spots {
-                    if set.insert(spot.clone()) {
-                        list.push(spot);
+        for ink in small {
+            self.budget.name(ink.as_bytes())?;
+        }
+        let spots = small.iter().filter(|ink| {
+            !ifpdf_content::process(ink.as_bytes())
+                && process.plane(ink).is_none()
+                && large.contains(*ink)
+        });
+        let order = match self.components.contains_key(&place) {
+            true => (0, 0),
+            false => (found.holder.num, self.next()),
+        };
+        let shared = self.components.entry(place).or_insert_with(|| Spots {
+            found: Arc::clone(found),
+            inks: BTreeSet::new(),
+            order,
+        });
+        shared.inks.extend(spots.cloned());
+        Ok(())
+    }
+
+    /// The containers of the `/Process /Components` places.
+    fn push_components(&mut self) -> Result<(), Error> {
+        for ((id, path), Spots { found, inks, order }) in std::mem::take(&mut self.components) {
+            self.budget.spend(found.list.len())?;
+            let names = found.list.iter().filter(|name| inks.contains(&name.ink));
+            self.walk.containers.push(Container {
+                id,
+                path,
+                names: names.map(|name| name.written.clone()).collect(),
+                role: Role::Components { names: inks },
+                order,
+                definition: None,
+                utf16: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// The Separation of the ignored `/Colorants` entries is no place of an ink. An object by
+    /// reference may also be a resource: it leaves only if every reference to it is such an entry.
+    fn drop_entries(&mut self, ids: &[ObjId]) -> Result<(), Error> {
+        let (entries, mut dropped) = (&self.entries, std::mem::take(&mut self.dropped));
+        if !dropped.is_empty() {
+            for &id in ids {
+                let Ok(Some(parsed)) = self.doc.get(id) else {
+                    continue;
+                };
+                self.budget.spend(1)?;
+                let (mut out, mut piece) = (Vec::new(), Vec::new());
+                match &parsed.body {
+                    Body::Object(object) => references(object, false, &mut out, &mut piece),
+                    Body::Stream(stream) => {
+                        dict_references(&stream.dict, false, &mut out, &mut piece);
+                    }
+                }
+                // Down to 0 where the entries are all; below, `usize::MAX` marks another one.
+                for id in out.iter().chain(&piece) {
+                    if let Some(left) = dropped.get_mut(id) {
+                        *left = left.checked_sub(1).unwrap_or(usize::MAX);
                     }
                 }
             }
+        }
+        if entries.is_empty() && dropped.is_empty() {
             return Ok(());
         }
-        let order = (found.holder.num, self.next());
-        self.components.insert(place, self.walk.containers.len());
-        self.walk.containers.push(Container {
-            id: found.holder,
-            path: found.at.clone(),
-            role: Role::Components {
-                names: spots.iter().cloned().collect(),
-            },
-            names: spots,
-            order,
-            definition: None,
-            utf16: None,
+        self.budget.spend(self.walk.containers.len())?;
+        self.walk.containers.retain(|container| {
+            let direct = entries
+                .get(&container.id)
+                .is_some_and(|places| places.contains(container.path.as_slice()));
+            let alone = container.path.is_empty() && dropped.get(&container.id) == Some(&0);
+            container.role != Role::Separation || !(direct || alone)
         });
         Ok(())
     }
@@ -950,13 +1146,22 @@ impl Walker<'_, '_> {
             let names = keys_of(dict, HALFTONE_KEYS);
             self.push(id, path.clone(), Role::Keys(HALFTONE_KEYS), names, None);
         }
+        // The readers of the two places are the dictionaries that hold the key, each with its own
+        // components.
+        let inks = match dict.contains_key(b"Colorants") || dict.contains_key(b"MixingHints") {
+            true => self.dict_inks(id, path, dict)?,
+            false => ProcessInks::default(),
+        };
         for (key, value) in dict.iter() {
             let mut child = path.clone();
             child.push(Step::Key(key.clone()));
             match key.as_bytes() {
-                b"Colorants" => self.assign(id, child.clone(), value, Role::Keys(&[]))?,
-                b"SeparationInfo" => self.assign(id, child.clone(), value, Role::DeviceColorant)?,
-                b"MixingHints" => self.hints(id, child.clone(), value)?,
+                b"Colorants" => self.assign(id, child, value, Role::Keys(&[]), &inks)?,
+                b"SeparationInfo" => {
+                    let none = ProcessInks::default();
+                    self.assign(id, child, value, Role::DeviceColorant, &none)?;
+                }
+                b"MixingHints" => self.hints(id, &child, value, &inks)?,
                 _ => {}
             }
         }
@@ -971,84 +1176,169 @@ impl Walker<'_, '_> {
         Ok(())
     }
 
-    /// `/MixingHints`: `/Solidities` and `/DotGain` — keys, `/PrintingOrder` — elements. By
-    /// reference — once per `ObjId` (the places are from it).
-    fn hints(&mut self, id: ObjId, path: Vec<Step>, value: &Object) -> Result<(), Error> {
-        match value {
-            Object::Ref(target) => {
-                if !self.hints.insert(*target) {
-                    self.budget.spend(1)?;
-                    return Ok(());
-                }
-                let Some(parsed) = self.fetch(*target)? else {
-                    return Ok(());
-                };
-                if let Body::Object(Object::Dict(hints)) = &parsed.body {
-                    self.hint_places(*target, Vec::new(), hints)?;
-                }
-                Ok(())
-            }
-            Object::Dict(hints) => self.hint_places(id, path, hints),
-            _ => Ok(()),
+    /// [`Components::of`] of the attributes dictionary `dict` at `path` of the object `id`.
+    fn dict_inks(&mut self, id: ObjId, path: &[Step], dict: &Dict) -> Result<ProcessInks, Error> {
+        if path.is_empty() {
+            return self.process_inks(&Object::Ref(id));
         }
+        let mut source = Source {
+            doc: self.doc,
+            links: &self.links,
+            budget: self.budget,
+            faults: &mut self.faults,
+            values: &mut self.values,
+        };
+        self.inks.of_dict(dict, &mut source)
     }
 
-    fn hint_places(&mut self, holder: ObjId, at: Vec<Step>, hints: &Dict) -> Result<(), Error> {
+    /// `/MixingHints`: `/Solidities` and `/DotGain` — keys, `/PrintingOrder` — elements. By
+    /// reference — once per `ObjId`, after the walk (the places are from it).
+    fn hints(
+        &mut self,
+        id: ObjId,
+        path: &[Step],
+        value: &Object,
+        inks: &ProcessInks,
+    ) -> Result<(), Error> {
+        match value {
+            Object::Ref(target) => {
+                self.budget.spend(1)?;
+                if let Some(end) = self.source().at(*target) {
+                    read_by(&mut self.hints, end, inks);
+                }
+            }
+            Object::Dict(hints) => self.hint_places(id, path, hints, inks)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn hint_places(
+        &mut self,
+        holder: ObjId,
+        at: &[Step],
+        hints: &Dict,
+        inks: &ProcessInks,
+    ) -> Result<(), Error> {
         for (key, role) in [
             (&b"Solidities"[..], Role::Keys(DEFAULT_KEY)),
             (b"DotGain", Role::Keys(DEFAULT_KEY)),
             (b"PrintingOrder", Role::Order),
         ] {
             if let Some(child) = hints.get(key) {
-                let mut child_path = at.clone();
+                let mut child_path = at.to_vec();
                 child_path.push(Step::Key(Name::new(key)));
-                self.assign(holder, child_path, child, role)?;
+                self.assign(holder, child_path, child, role, inks)?;
             }
         }
         Ok(())
     }
 
-    /// Role of a value: by reference — of the object (after the walk), direct — at once.
+    /// Role of a value for a reader with the components `inks`: by reference — of the object at
+    /// its end (after the walk), direct — at once.
     fn assign(
         &mut self,
         id: ObjId,
         path: Vec<Step>,
         value: &Object,
         role: Role,
+        inks: &ProcessInks,
     ) -> Result<(), Error> {
         match value {
-            Object::Ref(target) => self.pending.push((*target, role)),
-            other => self.place(id, path, other, role),
+            Object::Ref(target) => {
+                if let Some(end) = self.source().at(*target) {
+                    read_by(&mut self.readers, end, inks);
+                    self.pending.push((end, role));
+                }
+            }
+            other => self.place(id, path, other, role, inks)?,
         }
         Ok(())
     }
 
-    /// A container by role, if the value is of a suitable kind.
-    fn place(&mut self, id: ObjId, path: Vec<Step>, value: &Object, role: Role) {
+    /// A container by role, if the value is of a suitable kind; the names of the components `inks`
+    /// are no inks there.
+    fn place(
+        &mut self,
+        id: ObjId,
+        path: Vec<Step>,
+        value: &Object,
+        role: Role,
+        inks: &ProcessInks,
+    ) -> Result<(), Error> {
         if let (Role::DeviceColorant, Object::Dict(dict)) = (&role, value)
             && let Some(Object::Ref(space)) = dict.get(b"ColorSpace")
         {
-            self.walk.separation_spaces.insert(*space);
+            let end = self.links.end(*space).unwrap_or(*space);
+            self.walk.separation_spaces.insert(end);
         }
         let mut utf16 = None;
-        let names: Vec<Vec<u8>> = match (&role, value) {
-            (Role::Names { .. } | Role::Order, Object::Array(list)) => names_in(list),
-            (Role::Keys(protect), Object::Dict(dict)) => keys_of(dict, protect),
-            (Role::DeviceColorant, Object::Dict(dict)) => match dict.get(b"DeviceColorant") {
-                Some(Object::Name(name)) => vec![name.as_bytes().to_vec()],
-                Some(Object::Str(bytes)) => {
-                    utf16 = Some(bytes.starts_with(&[0xFE, 0xFF]));
-                    let text = ifpdf_info::text(bytes);
-                    match ifpdf_info::name_bytes(&text) {
-                        Ok(name) if ifpdf_info::name(&name) == text => vec![name],
-                        _ => return,
+        let names: Vec<Name> = match (&role, value) {
+            (Role::Names { .. } | Role::Order, Object::Array(list)) => {
+                let mut names = Vec::with_capacity(list.len());
+                let mut found = 0;
+                for item in list {
+                    let Some(name) = self.links.colorant(item, self.budget)? else {
+                        continue;
+                    };
+                    found += 1;
+                    if inks.plane(&name.ink).is_none() {
+                        names.push(name.written);
                     }
                 }
-                _ => return,
-            },
-            _ => return,
+                if matches!(role, Role::Names { .. }) && found < list.len() {
+                    let what = "names array of a DeviceN has an element that is no name: the space \
+                                is not painted and";
+                    self.malformed(id, what);
+                }
+                names
+            }
+            (Role::Keys(protect), Object::Dict(dict)) => {
+                if protect.is_empty() && !inks.is_empty() {
+                    self.ignored(id, &path, dict, inks);
+                }
+                let mut names = keys_of(dict, protect);
+                names.retain(|name| inks.is_empty() || inks.plane(&ink_name(name)).is_none());
+                names
+            }
+            (Role::DeviceColorant, Object::Dict(dict)) => {
+                let Some(value) = dict.get(b"DeviceColorant") else {
+                    return Ok(());
+                };
+                match (self.links.name(value), value) {
+                    (Some(name), _) => vec![name.clone()],
+                    (None, Object::Str(bytes)) => {
+                        utf16 = Some(bytes.starts_with(&[0xFE, 0xFF]));
+                        let text = ifpdf_info::text(bytes);
+                        match ifpdf_info::name_bytes(&text) {
+                            Ok(name) if ifpdf_info::name(&name) == text => vec![Name::new(name)],
+                            _ => return Ok(()),
+                        }
+                    }
+                    _ => return Ok(()),
+                }
+            }
+            _ => return Ok(()),
         };
         self.push(id, path, role, names, utf16);
+        Ok(())
+    }
+
+    /// The entries of the `/Colorants` dictionary `dict` that are of the components `inks`.
+    fn ignored(&mut self, id: ObjId, path: &[Step], dict: &Dict, inks: &ProcessInks) {
+        for (key, value) in dict.iter() {
+            if inks.plane(&ink_name(key)).is_none() {
+                continue;
+            }
+            match value {
+                Object::Ref(target) => *self.dropped.entry(*target).or_default() += 1,
+                _ => {
+                    let mut entry = path.to_vec();
+                    entry.push(Step::Key(key.clone()));
+                    self.entries.entry(id).or_default().insert(entry);
+                }
+            }
+        }
     }
 
     fn push(
@@ -1056,7 +1346,7 @@ impl Walker<'_, '_> {
         id: ObjId,
         path: Vec<Step>,
         role: Role,
-        names: Vec<Vec<u8>>,
+        names: Vec<Name>,
         utf16: Option<bool>,
     ) {
         let order = (id.num, self.next());
@@ -1073,10 +1363,98 @@ impl Walker<'_, '_> {
 }
 
 /// Dictionary keys, except `protect`.
-fn keys_of(dict: &Dict, protect: &[&[u8]]) -> Vec<Vec<u8>> {
+fn keys_of(dict: &Dict, protect: &[&[u8]]) -> Vec<Name> {
     dict.iter()
-        .map(|(key, _)| key.as_bytes())
-        .filter(|key| !protect.contains(key))
-        .map(<[u8]>::to_vec)
+        .map(|(key, _)| key)
+        .filter(|key| !protect.contains(&key.as_bytes()))
+        .cloned()
         .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use ifpdf_model::{Bytes, Limits};
+
+    /// A document of one empty page and the objects `bodies`, from number 4 on.
+    pub(crate) fn document(bodies: &[String], limits: &Limits) -> Document {
+        let fixed = [
+            "<</Type /Catalog /Pages 2 0 R>>",
+            "<</Type /Pages /Kids [3 0 R] /Count 1>>",
+            "<</Type /Page /Parent 2 0 R /MediaBox [0 0 9 9]>>",
+        ];
+        let bodies = fixed.into_iter().chain(bodies.iter().map(String::as_str));
+        let (mut out, mut table) = ("%PDF-1.7\n".to_string(), String::new());
+        let mut size = 1;
+        for body in bodies {
+            table += &format!("{:010} 00000 n \n", out.len());
+            out += &format!("{size} 0 obj\n{body}\nendobj\n");
+            size += 1;
+        }
+        let at = out.len();
+        out += &format!(
+            "xref\n0 {size}\n0000000000 65535 f \n{table}trailer\n\
+             <</Size {size} /Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n"
+        );
+        Document::open(Bytes::from(out.into_bytes()), limits).expect("the file opens")
+    }
+
+    /// The ink of a name object that byte 0 cuts is one copy for all the references to it; the ink
+    /// of a direct name is charged by its bytes at every reading.
+    #[test]
+    fn ink_of_a_name_object_is_made_once() {
+        let long = format!("/{}#00X", "A".repeat(1 << 20));
+        let bodies = [long.clone(), "4 0 R".to_string(), format!("[{long}]")];
+        let doc = document(&bodies, &Limits::default());
+        let links = private(&doc, &live(&doc).expect("live")).expect("links").1;
+        let mut budget = Budget::default();
+        let mut read = |item: &Object| links.colorant(item, &mut budget);
+        let [first, again, chain] = [4, 4, 5].map(|number| {
+            let found = read(&Object::Ref(ObjId::new(number, 0)));
+            found.expect("within the budget").expect("a name")
+        });
+        assert!(first.cut() && first.ink.as_bytes().len() == 1 << 20);
+        assert!(first.ink.shares(&again.ink) && first.ink.shares(&chain.ink));
+        let list = doc.value(ObjId::new(6, 0)).expect("object").expect("list");
+        let Some(Object::Array(items)) = list.object() else {
+            panic!("an array");
+        };
+        // The budget is 2^25; each reading makes 2^20 bytes and the name's own charge.
+        let refused = (0..64).position(|_| read(&items[0]).is_err());
+        assert_eq!(refused, Some(31));
+    }
+
+    /// The objects held stay within `Limits::cache_items` of the document, by the items they
+    /// hold; one let go is read and charged again.
+    #[test]
+    fn values_held_are_bounded() {
+        let bodies: Vec<String> = [400, 400, 400, 2_000]
+            .map(|count| format!("[{}]", "0 ".repeat(count)))
+            .to_vec();
+        let limits = Limits {
+            cache_items: 1_000,
+            ..Limits::default()
+        };
+        let doc = document(&bodies, &limits);
+        let (links, mut budget) = (Links::default(), Budget::default());
+        let (mut faults, mut values) = (Faults::default(), Values::default());
+        for number in [4, 5, 4, 6, 7, 4, 9] {
+            let mut source = Source {
+                doc: &doc,
+                links: &links,
+                budget: &mut budget,
+                faults: &mut faults,
+                values: &mut values,
+            };
+            let found = source.end(ObjId::new(number, 0)).expect("read");
+            assert_eq!(found.is_some(), number != 9);
+            let held: usize = values
+                .held
+                .keys()
+                .map(|id| doc.get(*id).expect("object").map_or(1, |p| p.items))
+                .sum();
+            assert_eq!(held, values.items);
+            assert!(held <= 1_000, "object {number}: {held} items");
+        }
+    }
 }

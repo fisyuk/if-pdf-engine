@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use ifpdf_content::edit::Scope;
-use ifpdf_content::{Span, no_ink, process};
+use ifpdf_content::{Span, ink_name, no_ink, process};
 use ifpdf_info::InkData;
-use ifpdf_model::{Document, ObjId, Object};
+use ifpdf_model::{Document, Name, ObjId, Object};
 
 use crate::convert::ImageSpace;
 use crate::walk::{Step, walk};
@@ -20,7 +20,8 @@ const RULES_WORK: u64 = 1 << 25;
 /// The edit plan: what to change and where; the document is untouched.
 #[derive(Clone, Debug)]
 pub struct Plan {
-    /// The inks of R3 before the edit (all places, without the reserved ones).
+    /// The inks of R3 before the edit (all places and the inks of the census, without the reserved
+    /// ones), as [`key`].
     pub(crate) universe: BTreeSet<Vec<u8>>,
     pub warnings: Vec<Warning>,
     /// The inks of `info` before the edit (`ifpdf_info::inks_with` with [`crate::equivalent`]).
@@ -110,7 +111,7 @@ impl Plan {
         let listed: BTreeSet<&str> = inks.iter().map(|ink| ink.name.as_str()).collect();
         self.universe
             .iter()
-            .map(|name| ifpdf_info::name(name))
+            .map(|name| ifpdf_info::name(name.strip_suffix(&[0]).unwrap_or(name)))
             .filter(|name| !listed.contains(name.as_str()))
             .collect()
     }
@@ -127,6 +128,42 @@ pub fn limit_notes(notes: &[ifpdf_info::Note]) -> Vec<Warning> {
             text: note.text.clone(),
         })
         .collect()
+}
+
+/// The key of the ink `ink` ([`ink_name`]) in the plan. `cut`: byte 0 cut its name; one cut to
+/// `All` is a spot plate `All`, not the colorant All: its key is `All` and one byte 0, whatever
+/// followed.
+pub(crate) fn key(ink: &Name, cut: bool) -> &[u8] {
+    match cut && ink.as_bytes() == b"All" {
+        true => b"All\0",
+        false => ink.as_bytes(),
+    }
+}
+
+/// [`key`] as a name that shares the bytes of `ink`: a kept key of a name object costs a pointer.
+pub(crate) fn shared_key(ink: &Name, cut: bool) -> Name {
+    let key = key(ink, cut);
+    match key.len() == ink.as_bytes().len() {
+        true => ink.clone(),
+        false => Name::new(key),
+    }
+}
+
+/// [`key`] of a name as it is written.
+fn written_key(name: &Name) -> Vec<u8> {
+    let ink = ink_name(name);
+    let cut = ink.as_bytes().len() != name.as_bytes().len();
+    key(&ink, cut).to_vec()
+}
+
+/// The names `names`, each an ink and whether byte 0 cut it, without the repeats of one copy of the
+/// bytes: a name read by reference shares them, so n references to it give it once, and what copies
+/// a name copies it once.
+pub(crate) fn distinct<'a>(
+    names: impl Iterator<Item = (&'a Name, bool)>,
+) -> impl Iterator<Item = (&'a Name, bool)> {
+    let mut seen = BTreeSet::new();
+    names.filter(move |(name, _)| seen.insert(name.as_bytes().as_ptr()))
 }
 
 /// A name is an ink of the plan if it is not process, not `All`, not `Default`, not `None`
@@ -176,6 +213,7 @@ fn targets(
         match selector(text)? {
             None => out.extend(universe.iter().cloned()),
             Some(name) => {
+                let name = written_key(&Name::new(name));
                 if process(&name) || name == b"All" || no_ink(&name) {
                     return Err(Error::new(
                         "inks.reserved",
@@ -444,18 +482,30 @@ pub fn plan_composed(
     // edit: the list of inks may be incomplete.
     let mut warnings = limit_notes(&notes);
     warnings.extend(walked.warnings);
-    let universe: BTreeSet<Vec<u8>> = walked
-        .containers
-        .iter()
-        .flat_map(|container| container.names.iter())
+    // As in [`distinct`]; here the order is of no use.
+    let names = walked.containers.iter().flat_map(|c| c.names.iter());
+    let mut names: Vec<&Name> = names.collect();
+    names.sort_unstable_by_key(|name| name.as_bytes().as_ptr());
+    names.dedup_by(|name, last| name.shares(last));
+    for name in &names {
+        budget.name(name.as_bytes())?;
+    }
+    let universe: BTreeSet<Vec<u8>> = names
+        .into_iter()
+        .map(written_key)
+        // An ink painted only from an inline image stands in no object (D6).
+        .chain(
+            inks.iter()
+                .filter_map(|ink| ifpdf_info::name_bytes(&ink.name).ok()),
+        )
         .filter(|name| ink(name))
-        .cloned()
         .collect();
     let convert = match &ticket.convert {
         Some(convert) => {
             let targets = targets(convert, &universe)?;
             let conversion = crate::convert::prepare(
                 doc,
+                (&walked.links, walked.seen),
                 targets,
                 limits,
                 convert.overprint_zero,
@@ -497,5 +547,11 @@ impl Budget {
             )),
             false => Ok(()),
         }
+    }
+
+    /// Spends the reading of the name `name`, its comparison or its copy: one for each
+    /// [`MAX_NAME`] + 1 bytes, so a name of a usual length costs only its element.
+    pub(crate) fn name(&mut self, name: &[u8]) -> Result<(), Error> {
+        self.spend(name.len() / (MAX_NAME + 1))
     }
 }

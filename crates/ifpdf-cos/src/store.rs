@@ -60,8 +60,27 @@ pub struct Value {
     pub parsed: Arc<Parsed>,
     /// Stream data: encoded or decoded.
     pub data: Option<StreamData>,
+    weight: Weight,
+}
+
+/// What a changed value weighs, and the sum of it over the changes of a store.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Weight {
     /// An estimate of the edit's memory in bytes (R13).
-    weight: usize,
+    memory: usize,
+    /// The bytes of its strings, names and dictionary keys: the output writes them, however
+    /// often the values share them in memory.
+    text: usize,
+}
+
+impl Weight {
+    /// This sum with a value of weight `old` replaced by one of weight `new`.
+    fn replaced(self, old: Weight, new: Weight) -> Weight {
+        Weight {
+            memory: (self.memory - old.memory).saturating_add(new.memory),
+            text: (self.text - old.text).saturating_add(new.text),
+        }
+    }
 }
 
 /// An edit of a number.
@@ -75,10 +94,10 @@ pub enum Change {
 }
 
 impl Change {
-    fn weight(&self) -> usize {
+    fn weight(&self) -> Weight {
         match self {
             Self::Value(value) => value.weight,
-            Self::Freed { .. } => 0,
+            Self::Freed { .. } => Weight::default(),
         }
     }
 }
@@ -101,7 +120,8 @@ struct Journal {
     version: Version,
     cap: Option<Version>,
     live: usize,
-    memory: usize,
+    weight: Weight,
+    rooms: usize,
 }
 
 /// What the transaction touched: numbers with their previous values and the flag of a trailer edit.
@@ -156,7 +176,9 @@ pub struct Store {
     /// Service streams of the source: containers of in-use `/ObjStm` and xref stream sections.
     services: BTreeSet<u32>,
     live: usize,
-    memory: usize,
+    weight: Weight,
+    /// The text rooms of the sources that transfers copied from ([`Store::add_text_room`]).
+    rooms: usize,
     journal: Option<Journal>,
     /// The journal held over the transactions between [`Store::hold`] and its end: the first value
     /// of every number they touch.
@@ -235,7 +257,8 @@ impl Store {
             cap: None,
             services,
             live,
-            memory: 0,
+            weight: Weight::default(),
+            rooms: 0,
             journal: None,
             held: None,
             transactions: 0,
@@ -256,7 +279,8 @@ impl Store {
             cap: None,
             services: BTreeSet::new(),
             live: 0,
-            memory: 0,
+            weight: Weight::default(),
+            rooms: 0,
             journal: None,
             held: None,
             transactions: 0,
@@ -500,9 +524,9 @@ impl Store {
         if number >= u32::MAX - 1 {
             return Err(limit("new object number outside u32"));
         }
-        let value = self.prepare(value, 0, 0)?;
+        let value = self.prepare(value, 0, Weight::default())?;
         self.touch(number);
-        self.memory += value.weight;
+        self.weight = self.weight.replaced(Weight::default(), value.weight);
         self.changes.insert(number, Change::Value(value));
         self.next = number + 1;
         self.live += 1;
@@ -512,7 +536,7 @@ impl Store {
     /// Replace the value of an in-use object.
     pub fn put(&mut self, id: ObjId, value: Put) -> Result<(), Error> {
         self.editable(id)?;
-        let old = self.changes.get(&id.num).map_or(0, Change::weight);
+        let old = self.weight_of(id.num);
         let value = self.prepare(value, id.r#gen, old)?;
         self.store_value(id.num, value, old);
         Ok(())
@@ -554,7 +578,7 @@ impl Store {
                 "editing /Filter or /DecodeParms of an encoded stream: the data are encoded with the previous filters",
             ));
         }
-        let old = self.changes.get(&id.num).map_or(0, Change::weight);
+        let old = self.weight_of(id.num);
         let value = self.prepare(put, id.r#gen, old)?;
         self.store_value(id.num, value, old);
         Ok(())
@@ -563,9 +587,9 @@ impl Store {
     /// Free an in-use object: `get` gives `None`, the write gives `f` with generation + 1.
     pub fn free(&mut self, id: ObjId) -> Result<(), Error> {
         self.editable(id)?;
-        let old = self.changes.get(&id.num).map_or(0, Change::weight);
+        let old = self.weight_of(id.num);
         self.touch(id.num);
-        self.memory -= old;
+        self.weight = self.weight.replaced(old, Weight::default());
         self.changes
             .insert(id.num, Change::Freed { r#gen: id.r#gen });
         self.live -= 1;
@@ -650,6 +674,28 @@ impl Store {
         self.live
     }
 
+    /// What the bodies and object stream members of the source file can hold of strings, names and
+    /// keys: none of them is longer decoded than written (ISO 32000-2 §7.3.4, §7.3.5).
+    fn text_base(&self) -> usize {
+        self.file.as_ref().map_or(0, |file| {
+            file.bytes().len().saturating_add(file.structural_used())
+        })
+    }
+
+    /// The room that a target gives to the strings, names and keys of one copy of everything in this
+    /// store ([`Store::add_text_room`]): what its file can hold and the text of its changes.
+    pub fn text_room(&self) -> usize {
+        self.text_base().saturating_add(self.weight.text)
+    }
+
+    /// Let the strings, names and keys of the changes take `room` bytes more: for a transfer, once
+    /// for each source whose objects it copies ([`Store::text_room`] of the source). Without it they
+    /// take up to `file_bytes` and what the store's own file can hold; more is `Limit`. Rolled back
+    /// with the transaction.
+    pub fn add_text_room(&mut self, room: usize) {
+        self.rooms = self.rooms.saturating_add(room);
+    }
+
     /// Edits by number: values and freed ones (the update section of the product).
     pub fn changes(&self) -> &BTreeMap<u32, Change> {
         &self.changes
@@ -711,7 +757,8 @@ impl Store {
             version: self.version,
             cap: self.cap,
             live: self.live,
-            memory: self.memory,
+            weight: self.weight,
+            rooms: self.rooms,
         }
     }
 
@@ -764,7 +811,8 @@ impl Store {
         self.version = journal.version;
         self.cap = journal.cap;
         self.live = journal.live;
-        self.memory = journal.memory;
+        self.weight = journal.weight;
+        self.rooms = journal.rooms;
     }
 
     /// Write the document as a full save (R4) with an output check (R14); appending is done by the
@@ -840,15 +888,22 @@ impl Store {
         }
     }
 
-    fn store_value(&mut self, number: u32, value: Value, old: usize) {
+    /// The weight of the change of a number.
+    fn weight_of(&self, number: u32) -> Weight {
+        self.changes
+            .get(&number)
+            .map_or(Weight::default(), Change::weight)
+    }
+
+    fn store_value(&mut self, number: u32, value: Value, old: Weight) {
         self.touch(number);
-        self.memory = self.memory - old + value.weight;
+        self.weight = self.weight.replaced(old, value.weight);
         self.changes.insert(number, Change::Value(value));
     }
 
     /// Value check (R2, R13) and its in-memory form; `old` is the weight of the edit being
     /// replaced.
-    fn prepare(&self, put: Put, r#gen: u16, old: usize) -> Result<Value, Error> {
+    fn prepare(&self, put: Put, r#gen: u16, old: Weight) -> Result<Value, Error> {
         let (body, data) = match put {
             Put::Object(object) => (Body::Object(object), None),
             Put::Stream { mut dict, data } => {
@@ -871,7 +926,7 @@ impl Store {
                 )
             }
         };
-        let items = check_value(checked(&body), &self.limits)?;
+        let (items, text) = check_value(checked(&body), &self.limits)?;
         let outside = match &data {
             Some(StreamData::Plain(bytes)) => bytes.len(),
             Some(StreamData::Encoded(slice)) => match &self.file {
@@ -880,9 +935,25 @@ impl Store {
             },
             None => 0,
         };
-        let weight = items.saturating_mul(ITEM_BYTES).saturating_add(outside);
-        if self.memory - old + weight > self.limits.file_bytes {
+        let weight = Weight {
+            memory: items.saturating_mul(ITEM_BYTES).saturating_add(outside),
+            text,
+        };
+        let sum = self.weight.replaced(old, weight);
+        if sum.memory > self.limits.file_bytes {
             return Err(limit("edit memory exceeds the file size limit"));
+        }
+        let bound = self
+            .limits
+            .file_bytes
+            .saturating_add(self.text_base())
+            .saturating_add(self.rooms);
+        if sum.text > bound {
+            return Err(limit(format!(
+                "strings and names of the changed objects take {} bytes, the limit is {bound}: \
+                 the file size limit and the size of the sources",
+                sum.text
+            )));
         }
         Ok(Value {
             r#gen,
@@ -898,7 +969,7 @@ impl Store {
 }
 
 /// The memory estimate of an item of a changed value (R13).
-const ITEM_BYTES: usize = 64;
+pub(crate) const ITEM_BYTES: usize = 64;
 
 fn not_live(id: ObjId) -> String {
     format!(
@@ -926,11 +997,12 @@ fn codec_keys(dict: &Dict) -> (Option<Object>, Option<Object>) {
     )
 }
 
-fn check_name(bytes: &[u8]) -> Result<(), Error> {
+/// A name of an edit; the result is its length.
+fn check_name(bytes: &[u8]) -> Result<usize, Error> {
     if bytes.contains(&0) {
         return Err(malformed("byte 0 in a PDF name"));
     }
-    Ok(())
+    Ok(bytes.len())
 }
 
 /// A value or a stream dictionary for checking.
@@ -1142,9 +1214,11 @@ fn references(
 
 /// Read limits for an edit value (R2): nesting ≤ `depth`, array items and dictionary pairs ≤
 /// `items`, total ≤ `value_items`; a name without the byte 0; a finite number. The result is the
-/// weight of the value: array items and dictionary pairs, at least 1. A walk without recursion.
-pub(crate) fn check_value(value: Checked<'_>, limits: &Limits) -> Result<usize, Error> {
+/// array items and dictionary pairs of the value, at least 1, and its text: the bytes of its
+/// strings, names and dictionary keys. A walk without recursion.
+pub(crate) fn check_value(value: Checked<'_>, limits: &Limits) -> Result<(usize, usize), Error> {
     let mut total = 0usize;
+    let mut text = 0usize;
     // A value and the depth of its container: the top array or dictionary has depth 0.
     let mut stack: Vec<(&Object, usize)> = Vec::new();
     let container = |count: usize, depth: usize, total: &mut usize| -> Result<(), Error> {
@@ -1165,7 +1239,7 @@ pub(crate) fn check_value(value: Checked<'_>, limits: &Limits) -> Result<usize, 
         Checked::Stream(dict) => {
             container(dict.len(), 0, &mut total)?;
             for (key, item) in dict.iter() {
-                check_name(key.as_bytes())?;
+                text = text.saturating_add(check_name(key.as_bytes())?);
                 stack.push((item, 1));
             }
         }
@@ -1179,18 +1253,19 @@ pub(crate) fn check_value(value: Checked<'_>, limits: &Limits) -> Result<usize, 
             Object::Dict(dict) => {
                 container(dict.len(), depth, &mut total)?;
                 for (key, item) in dict.iter() {
-                    check_name(key.as_bytes())?;
+                    text = text.saturating_add(check_name(key.as_bytes())?);
                     stack.push((item, depth + 1));
                 }
             }
-            Object::Name(name) => check_name(name.as_bytes())?,
+            Object::Name(name) => text = text.saturating_add(check_name(name.as_bytes())?),
+            Object::Str(bytes) => text = text.saturating_add(bytes.len()),
             Object::Real(real) if !real.value().is_finite() => {
                 return Err(malformed("real number is not finite"));
             }
             _ => {}
         }
     }
-    Ok(total.max(1))
+    Ok((total.max(1), text))
 }
 
 #[cfg(test)]

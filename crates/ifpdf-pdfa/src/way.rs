@@ -3,9 +3,7 @@
 //! as `#xx`, so `/`, `[` and `]` never stand raw in a name), an array index as `[n]`:
 //! `Resources/Pattern/P/ExtGState`. The conversion reads it back to find the value. A way of more
 //! than 1,024 bytes is cut after a whole step and ends with `[...]`.
-use std::sync::Arc;
-
-use ifpdf_model::Step;
+use ifpdf_model::{Name, Step};
 
 /// The most bytes of a way before [`CUT`]: a file can write one long name above any number of values,
 /// and each finding writes the way. A name of PDF/A-1 has at most 127 bytes (ISO 32000-1, Annex C).
@@ -20,7 +18,7 @@ pub(crate) fn write(way: &[Step]) -> String {
     let mut out = String::new();
     for (at, step) in way.iter().enumerate() {
         let fits = match step {
-            Step::Key(name) => push(at > 0, name, &mut out),
+            Step::Key(key) => push(at > 0, key.name().as_bytes(), &mut out),
             Step::Index(index) => {
                 out.push_str(&format!("[{index}]"));
                 out.len() <= LONGEST
@@ -82,7 +80,7 @@ pub(crate) fn read(text: &str) -> Option<Vec<Step>> {
         let (name, mut rest) = part.split_at(part.find('[').unwrap_or(part.len()));
         // An index first: the object is an array.
         if at > 0 || !name.is_empty() || rest.is_empty() {
-            way.push(Step::Key(unescape(name)?));
+            way.push(Step::Key(Name::new(unescape(name)?).into()));
         }
         while !rest.is_empty() {
             let (index, next) = rest.strip_prefix('[')?.split_once(']')?;
@@ -93,7 +91,7 @@ pub(crate) fn read(text: &str) -> Option<Vec<Step>> {
     Some(way)
 }
 
-fn unescape(name: &str) -> Option<Arc<[u8]>> {
+fn unescape(name: &str) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut bytes = name.bytes();
     while let Some(byte) = bytes.next() {
@@ -105,5 +103,5 @@ fn unescape(name: &str) -> Option<Arc<[u8]>> {
             out.push(byte);
         }
     }
-    Some(out.into())
+    Some(out)
 }

@@ -3,6 +3,7 @@
 use ifpdf_model::{Chain, Error, ErrorKind, Name, ObjId, Object, Value};
 
 use crate::IccHeader;
+use crate::colorants::Follow;
 
 /// Dereferencing through the run memory.
 pub(crate) trait Reads {
@@ -79,6 +80,15 @@ impl ifpdf_model::Resolve for Bridge<'_, '_> {
     }
 }
 
+/// The reading of colorant names of the parse: a chain that loops refuses, as in [`resolve`].
+impl Follow for Bridge<'_, '_> {
+    type Error = Error;
+
+    fn end(&mut self, id: ObjId) -> Result<Option<Value>, Error> {
+        end(self.0, id)
+    }
+}
+
 /// The object at which the reference chain of `value` loops; `None`: `value` is no reference, or
 /// its chain ends.
 pub(crate) fn loop_at(reads: &mut dyn Reads, value: &Value) -> Result<Option<ObjId>, Error> {
@@ -98,7 +108,11 @@ pub(crate) fn resolve(reads: &mut dyn Reads, value: Value) -> Result<Option<Valu
     let Some(Object::Ref(id)) = value.object() else {
         return Ok(Some(value));
     };
-    let id = *id;
+    end(reads, *id)
+}
+
+/// The object at the end of the reference `id`, as [`resolve`].
+fn end(reads: &mut dyn Reads, id: ObjId) -> Result<Option<Value>, Error> {
     let found = reads.fetch(id)?;
     if !matches!(found.as_ref().and_then(Value::object), Some(Object::Ref(_))) {
         return Ok(found);

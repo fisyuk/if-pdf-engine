@@ -65,12 +65,16 @@ pub struct Data {
     /// Inks: by kind (`spot`, `process`, `all`), then by the bytes of the name.
     pub inks: Vec<InkData>,
     /// The colour spaces of visible drawing, except Separation and DeviceN (their names are in
-    /// `inks`): by family and component count.
+    /// `inks`): by family and component count. A JPEG 2000 image without `/ColorSpace` gives the
+    /// space of its data (ISO 32000-2 §7.4.9): `DeviceGray`, `DeviceRGB` or `DeviceCMYK` or the
+    /// `/Default*` in place of it, `Lab`, else `ICCBased`; `images` gives such an image no space.
+    /// An image whose data are refused has no space and no ink, with a note.
     pub color_spaces: Vec<ColorSpaceData>,
     /// The embedded ICC profiles of the `ICCBased` spaces of `color_spaces`: of a fill, stroke,
     /// shading, image or inline image, Indexed and Pattern expanded to the base, a `/DefaultGray`,
     /// `/DefaultRGB` or `/DefaultCMYK` that replaces a device colour included; not the alternates
-    /// of Separation, DeviceN and `ICCBased`, nor the `/CS` of a transparency group. One entry per
+    /// of Separation, DeviceN and `ICCBased`, nor the `/CS` of a transparency group, nor a profile
+    /// inside the data of a JPEG 2000 image, which is no object of the file. One entry per
     /// profile bytes (`profile.sha256`) and component count, whatever the objects; by
     /// `profile.description` (`null` first), then `profile.sha256`, then `components`. A profile
     /// that is not read (a decode error, an image filter) has no entry and a note. The list is

@@ -125,7 +125,7 @@ pub use resources::{Category, ResourceCategory, Resources};
 pub use textstring::{marked_text, text};
 pub use transfer::steps as transfer_steps;
 pub use transfer::{Moved, Report, Transfer};
-pub use value::{Step, Value};
+pub use value::{Key, Step, Value};
 
 pub use ifpdf_cos::{
     Body, Bytes, Decoded, Dict, Error, ErrorKind, ExternalFiles, Layout, Limits, Name, ObjId,

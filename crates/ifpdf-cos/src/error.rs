@@ -183,7 +183,12 @@ impl fmt::Display for Warning {
 /// document view — 16 000 000 items of the objects read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
-    /// The largest file size.
+    /// The largest file size. Edits are held against it too: 64 bytes for each array item and
+    /// dictionary pair of the changed objects with the data that is not the source's, and,
+    /// apart from that, the strings, names and dictionary keys of the changed objects, which may
+    /// take as much again as the source and the documents transferred from can hold.
+    ///
+    /// The items that the changed objects may hold: [`Limits::edit_items`].
     pub file_bytes: usize,
     /// The largest number of entries in one section and of entries in use in the file.
     pub entries: usize,
@@ -258,6 +263,14 @@ impl Limits {
         }
         let allowance = length.saturating_mul(16).saturating_add(base);
         allowance.min(self.structural)
+    }
+}
+
+impl Limits {
+    /// The array items and dictionary pairs that all changed objects of a document may hold: a
+    /// 64th of [`Limits::file_bytes`].
+    pub fn edit_items(&self) -> usize {
+        self.file_bytes / crate::store::ITEM_BYTES
     }
 }
 

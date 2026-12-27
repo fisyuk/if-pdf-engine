@@ -1,7 +1,9 @@
 //! The layer of changes (A2): copy on write, numbers, service streams, trailer, rollback log,
 //! edit limits.
 use super::*;
-use crate::testing::{Builder, CATALOG, PAGES, RED, Row, flat, object_stream, page, paint};
+use crate::testing::{
+    Builder, CATALOG, PAGES, RED, Row, flat, object_stream, page, paint, stream_object, zlib,
+};
 use crate::{ErrorKind, Repair, RepairKind};
 
 fn open(bytes: Vec<u8>) -> File {
@@ -529,6 +531,107 @@ fn edit_memory_budget() {
     store.put(added, plain(bytes.len())).unwrap();
     store.free(added).unwrap();
     store.add(plain(bytes.len())).unwrap();
+}
+
+/// The strings, names and keys of the changes have a bound of their own: `file_bytes`, what the
+/// source file can hold and the rooms of transfers. The source's own text, put once, leaves
+/// `file_bytes` free, whether it lies in the file or in an object stream.
+#[test]
+fn text_of_the_changes_has_a_bound() {
+    let word = "w".repeat(3000);
+    let value = format!("<< /{word} [/{word} ({word})] >>");
+    let own = 3 * word.len();
+    let direct = flat(
+        "1.7",
+        &[(1, 0, CATALOG), (2, 0, PAGES), (5, 0, value.as_bytes())],
+    );
+    // The same value in an object stream that is compressed to less than its text.
+    let mut builder = Builder::new("1.5");
+    let pages = builder.obj(2, 0, PAGES);
+    let directory = format!("1 0 5 {} ", CATALOG.len() + 1);
+    let data = [directory.as_bytes(), CATALOG, b"\n", value.as_bytes()].concat();
+    let inside = data.len();
+    let entries = format!(
+        "/Type /ObjStm /N 2 /First {} /Filter /FlateDecode",
+        directory.len()
+    );
+    let container = builder.obj(6, 0, &stream_object(&zlib(&data), &entries));
+    let rows = [
+        (0, Row::Free(65535)),
+        (1, Row::Packed(6, 0)),
+        (2, Row::At(pages, 0)),
+        (5, Row::Packed(6, 1)),
+        (6, Row::At(container, 0)),
+    ];
+    let xref = builder.stream(7, &rows, "/Size 8 /Root 1 0 R", true);
+    builder.startxref(xref);
+    let packed = builder.0;
+
+    let string = |length: usize| Put::Object(Object::Str(vec![b'x'; length]));
+    for (bytes, inside) in [(direct, 0), (packed, inside)] {
+        let limits = Limits {
+            file_bytes: 20_000,
+            ..Limits::default()
+        };
+        let long = bytes.len();
+        let mut store = Store::from_file(open_with(bytes, &limits));
+        assert!(store.file().unwrap().structural_used() >= inside);
+        let bound = 20_000 + long + store.file().unwrap().structural_used();
+        let same = object(&store, 5).unwrap();
+        store.put(id(5), Put::Object(same)).unwrap();
+        assert!(bound - own >= 20_000, "the own text leaves file_bytes free");
+        assert_eq!(kind(store.add(string(bound - own + 1))), ErrorKind::Limit);
+        let added = store.add(string(bound - own)).unwrap();
+        // At the bound a string, a name and a key are one byte too many each.
+        let one = Name::new("a");
+        let mut keyed = Dict::default();
+        keyed.insert(one.clone(), Object::Null);
+        for more in [
+            Object::Str(vec![b'a']),
+            Object::Name(one),
+            Object::Dict(keyed),
+        ] {
+            assert_eq!(kind(store.add(Put::Object(more))), ErrorKind::Limit);
+        }
+        store.add(Put::Object(Object::Int(1))).unwrap();
+        // A replaced and a freed value give their text back.
+        store.put(id(5), Put::Object(Object::Null)).unwrap();
+        store.add(string(own)).unwrap();
+        store.free(added).unwrap();
+        store.add(string(bound - own)).unwrap();
+        assert_eq!(kind(store.add(string(1))), ErrorKind::Limit);
+    }
+}
+
+/// A room given and text put in a transaction or under a hold go with it.
+#[test]
+fn text_and_rooms_roll_back() {
+    let limits = Limits {
+        file_bytes: 1000,
+        ..Limits::default()
+    };
+    let string = |length: usize| Put::Object(Object::Str(vec![b'x'; length]));
+    let mut store = Store::new(Version { major: 1, minor: 7 }, &limits);
+    store.add(string(400)).unwrap();
+    let room = store.text_room();
+    assert_eq!(room, 400, "a store without a file gives its own text");
+    for held in [false, true] {
+        let txn = match held {
+            true => store.hold(),
+            false => store.begin(),
+        }
+        .unwrap();
+        store.add_text_room(500);
+        store.add(string(1100)).unwrap();
+        assert_eq!(kind(store.add(string(1))), ErrorKind::Limit);
+        match held {
+            true => store.undo(txn),
+            false => store.rollback(txn),
+        }
+        assert_eq!(store.text_room(), room);
+        assert_eq!(kind(store.add(string(601))), ErrorKind::Limit);
+    }
+    store.add(string(600)).unwrap();
 }
 
 #[test]

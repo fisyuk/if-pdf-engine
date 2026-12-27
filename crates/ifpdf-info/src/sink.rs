@@ -94,6 +94,10 @@ pub const BASES_PER_NAME: usize = 256;
 /// the address occupied (for `sh` — `None`: the space keeps the memory of the shadings of the run).
 pub type Seen = BTreeMap<usize, Option<Arc<ColorSpace>>>;
 
+/// What the pages of a call read beside the drawing, each read within the page's room, and what
+/// they keep of it: the output intent's profile, and the colours of JPEG 2000 images without
+/// `/ColorSpace`.
+///
 /// The output intent's profile: the `/DestOutputProfile` of the item at place 0 of
 /// `/OutputIntents`, and the memo of the profile objects compared with it, for a call. Each
 /// `profile_key` read is charged to the page (D3, step 2): the length read, [`PROFILE_BUDGET`] when
@@ -113,6 +117,10 @@ pub struct Intent {
     charges: u64,
     /// The profile objects not compared for want of room.
     skipped: usize,
+    /// The colour of each image object read; `None` for one that the renderer refuses.
+    own: BTreeMap<ObjId, Option<crate::jpx::Own>>,
+    /// The notes of those images, one per object, until the page takes them.
+    notes: Vec<(&'static str, String)>,
     /// The call's cancel flag: once it is set, no read starts (the call ends as cancelled).
     cancel: Cancel,
 }
@@ -135,6 +143,46 @@ impl Intent {
     /// What the page's reads spent, taken.
     pub fn take_charges(&mut self) -> u64 {
         std::mem::take(&mut self.charges)
+    }
+
+    /// The notes of the page's images, taken.
+    pub fn take_notes(&mut self) -> Vec<(&'static str, String)> {
+        std::mem::take(&mut self.notes)
+    }
+
+    /// The colour space of `image`, a JPEG 2000 image XObject without `/ColorSpace`, by its
+    /// data; `None` for one that is not drawn, noted once.
+    fn own(&mut self, doc: &Document, image: &Image) -> Option<(ObjId, Arc<ColorSpace>)> {
+        let Src::Value(value) = &image.dict else {
+            return None;
+        };
+        let id = value.id()?;
+        if let Some(known) = self.own.get(&id) {
+            return Some((id, known.as_ref()?.at(image)));
+        }
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let room = self.room.saturating_sub(self.charges);
+        let (found, charge) = if room == 0 {
+            let text = "no room left in the decompression bytes of the call".to_string();
+            (Err((crate::pages::LIMIT, text)), 0)
+        } else {
+            crate::jpx::read(doc, image, room)
+        };
+        self.charges = self.charges.saturating_add(charge);
+        let own = found.map_err(|(code, text)| {
+            self.notes.push((
+                code,
+                format!(
+                    "JPEG 2000 image {} {} without /ColorSpace: its colour is not read, no ink or \
+                     space of it is listed: {text}",
+                    id.num, id.r#gen
+                ),
+            ));
+        });
+        let own = self.own.entry(id).or_insert(own.ok());
+        Some((id, own.as_ref()?.at(image)))
     }
 
     /// The profile objects not compared for want of room in the call.
@@ -268,6 +316,8 @@ pub struct Census<'d> {
     pub forms: Option<crate::forms::Forms<'d>>,
     /// The output intent of the call, lent for the page.
     pub intent: Option<Intent>,
+    /// The last image painted with the space of its data.
+    own: Option<(ObjId, Arc<Image>)>,
     /// The enclosing transparency groups whose `/CS` is not a CMYK space.
     foreign: usize,
     /// The enclosing transparency groups whose `/CS` is ICCBased with 4 components (D2), inner
@@ -291,6 +341,7 @@ impl<'d> Census<'d> {
             layered: None,
             forms: None,
             intent: None,
+            own: None,
             foreign: 0,
             cie: Vec::new(),
             asked: 0,
@@ -704,6 +755,48 @@ impl ifpdf_content::Sink for Census<'_> {
     }
 
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+        // The one place that gives a JPEG 2000 image the space of its data: every reader of the
+        // paint below takes it as the space of the dictionary. The list of images tells what
+        // the dictionary says.
+        let listed = paint;
+        let own = match &paint.kind {
+            PaintKind::Image(image) if image.space.is_none() && !image.masks.stencil => {
+                self.own(image)
+            }
+            _ => None,
+        };
+        let drawn = own.as_deref().map(|image| Paint {
+            kind: PaintKind::Image(image),
+            state: paint.state,
+            visible: paint.visible,
+            spans: paint.spans,
+            resources: paint.resources,
+            layers: paint.layers,
+        });
+        self.painted_as(drawn.as_ref().unwrap_or(listed), listed)
+    }
+}
+
+impl Census<'_> {
+    /// The image of a paint with the space of its data, for a JPEG 2000 image XObject without
+    /// `/ColorSpace`; the one of the last such paint while object and space stay.
+    fn own(&mut self, image: &Image) -> Option<Arc<Image>> {
+        let (id, space) = self.intent.as_mut()?.own(self.reader.doc, image)?;
+        if let Some((last, image)) = &self.own
+            && *last == id
+            && (image.space.as_ref()).is_some_and(|held| Arc::ptr_eq(held, &space))
+        {
+            return Some(image.clone());
+        }
+        let mut image = image.clone();
+        image.space = Some(space);
+        let image = Arc::new(image);
+        self.own = Some((id, image.clone()));
+        Some(image)
+    }
+
+    /// The readers of `paint`; `listed` is the paint as the dictionary tells it.
+    fn painted_as(&mut self, paint: &Paint<'_>, listed: &Paint<'_>) -> Flow {
         match &paint.kind {
             PaintKind::Image(image) => {
                 if let Some(space) = &image.space {
@@ -791,7 +884,9 @@ impl ifpdf_content::Sink for Census<'_> {
                         self.space(space, Some(space), context, 0);
                     }
                 }
-                self.image(image, context);
+                if let PaintKind::Image(image) = &listed.kind {
+                    self.image(image, context);
+                }
             }
             PaintKind::Shading { space, .. } => {
                 if hidden {

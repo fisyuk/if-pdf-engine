@@ -229,7 +229,7 @@ The `info` report. A hit is a note `info.limit`, not an error: the report names 
 | `content` | defaults of `ifpdf_content::Limits` | the interpreter run of each page |
 | `ceiling.operators` | 1073741824 (2^30) | operators run, summed over the pages, per call |
 | `ceiling.bytes` | 17179869184 (2^34) | bytes through the lexer, summed over the pages, per call |
-| `ceiling.decoded` | 17179869184 (2^34) | decoded stream bytes, summed over the pages, per call |
+| `ceiling.decoded` | 17179869184 (2^34) | decoded stream bytes, summed over the pages, per call; the data of a JPEG 2000 image without `/ColorSpace`, read once for its colour space, count too |
 | `ceiling.items` | 64000000 | items of objects read, summed over the pages, per call |
 | `ceiling.glyphs` | 1073741824 (2^30) | glyphs shown, summed over the pages, per call |
 
@@ -245,6 +245,11 @@ Conversion of spot inks to process colours. A hit gives `pdf.limit`.
 | `edit_memory` | 268435456 (2^28) | bytes of stream edits held per document (estimate) |
 | `repeat_decoded` | 1073741824 (2^30) | bytes decoded again for streams edited more than once, per document |
 | `overprint_census` | false | diagnostic switch, off: no overprint census |
+
+Besides these fields, the edit plan with its walk of the document, and the conversion, each have
+a fixed bound of 2^25 units of work on the names and elements of the objects they read. A
+colorant name costs one unit more for each full 128 bytes of its length, so names kilobytes long
+repeated many thousands of times reach the bound. A hit gives `pdf.limit`.
 
 ## `ifpdf_jpeg::Limits`
 
@@ -268,11 +273,11 @@ The JPEG 2000 decoder (OpenJPEG). A hit gives the `.limit` code of the calling o
 
 ## `ifpdf_model::Limits`
 
-The file reader: every operation opens its input with it. A hit gives `pdf.limit`. `entries` and `chain_entries` are ceilings only: the memory of the cross-reference index is bounded by `index_bytes`, and the streams it opens by `structural`. While `by_length` is true (the default) the length of the file bounds both further, so a small file that claims millions of entries is refused before they are allocated. Set it to false only for a file the user has chosen to trust: these two are then bounded by `index_bytes` and `structural` alone, so a file of a few kilobytes may take all of them. A file saved this way may exceed the two bounds itself and then opens only with `by_length` set to false. Counts that repeat one object do not follow `entries` above 100000: in the page tree (pages, nodes, `/Kids` references) they may reach the number of objects of the file where that is more, the `/Annots` references of a page transfer four times that number. A save is held to the bounds of an open, also with `SaveOptions::verify` off. It is refused too when its cross-reference table would list more than 100000 numbers without an object, and more than four times both the objects of the output and the entries of the input; and `Store::add` refuses a number that a reference of the input names more than 100000 above the input's numbers, as a save with object streams does for the numbers of its own new streams.
+The file reader: every operation opens its input with it. A hit gives `pdf.limit`. `entries` and `chain_entries` are ceilings only: the memory of the cross-reference index is bounded by `index_bytes`, and the streams it opens by `structural`. While `by_length` is true (the default) the length of the file bounds both further, so a small file that claims millions of entries is refused before they are allocated. Set it to false only for a file the user has chosen to trust: these two are then bounded by `index_bytes` and `structural` alone, so a file of a few kilobytes may take all of them. A file saved this way may exceed the two bounds itself and then opens only with `by_length` set to false. Counts that repeat one object do not follow `entries` above 100000: in the page tree (pages, nodes, `/Kids` references) they may reach the number of objects of the file where that is more. A save is held to the bounds of an open, also with `SaveOptions::verify` off. It is refused too when its cross-reference table would list more than 100000 numbers without an object, and more than four times both the objects of the output and the entries of the input; and `Store::add` refuses a number that a reference of the input names more than 100000 above the input's numbers, as a save with object streams does for the numbers of its own new streams.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `file_bytes` | 268435456 (2^28) | bytes of the input file; also the bytes of the names and labels of the `/Configs` entries, summed over one call of `Layers::alternates`; on the command line also what the repeated annotations, pages and form fields of a joined input may take |
+| `file_bytes` | 268435456 (2^28) | bytes of the input file; also the bytes of the names and labels of the `/Configs` entries, summed over one call of `Layers::alternates`; also what the changed objects of a document may take: 64 bytes for each array item and dictionary pair with the new stream data, and, apart from that, the bytes of their strings, names and keys, which may take on top the size of the source file with its decoded cross-reference and object streams, and the same for each document transferred from; one call of `Transfer::pages` may repeat pages, annotations and long values that pages inherit up to 4 × `file_bytes` / 64 array items and dictionary pairs (16777216 at the default); on the command line also what the repeated annotations, pages and form fields of a joined input may take |
 | `entries` | 8388607 | cross-reference entries in one section, and live entries of the file |
 | `chain_entries` | 33554428 | cross-reference entries over all sections of the chain |
 | `index_bytes` | 2147483648 (2^31) | bytes of memory reckoned for the cross-reference index at open; while `by_length` is true, one open has at most 2^27 + 64 × the file length |
@@ -280,7 +285,7 @@ The file reader: every operation opens its input with it. A hit gives `pdf.limit
 | `depth` | 64 | nesting depth of arrays and dictionaries; levels of one visibility expression (`/VE`), across its references, at most 256 |
 | `items` | 1000000 | elements of one array or pairs of one dictionary; also, summed over one call of `Layers::alternates`: 1 plus the number of layers per entry of `/Configs`, the items of the objects read, and the elements of `/Order`, `/RBGroups` and `/Locked` walked or taken over from `/D` |
 | `value_items` | 1000000 | elements and pairs of one value read in full; elements of one visibility expression |
-| `cache_items` | 4000000 | elements and pairs of values kept in the object cache; 0 turns the cache off |
+| `cache_items` | 4000000 | elements and pairs of values kept in the object cache; 0 turns the cache off. The walk and the conversion of `ifpdf-inks` each hold at most as many, beside the cache, of the objects they read by reference |
 | `structural` | 1073741824 (2^30) | decoded bytes of cross-reference and object streams at open; while `by_length` is true, one open has at most 2^26 + 16 × the file length |
 | `by_length` | true | whether the file length bounds `index_bytes` and `structural` further; set false only for a file the user has chosen to trust |
 | `open_items` | 16000000 | elements and pairs read to build the document view |

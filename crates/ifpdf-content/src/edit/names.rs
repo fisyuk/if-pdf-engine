@@ -78,7 +78,7 @@ impl Place {
                 path: path
                     .iter()
                     .cloned()
-                    .chain([Step::Key(Arc::from(key))])
+                    .chain([Step::Key(Name::new(key).into())])
                     .collect(),
             },
         }

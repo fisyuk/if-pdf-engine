@@ -765,3 +765,18 @@ fn a_write_in_a_page_edit_forgets_the_chains_walked() {
     assert_eq!(fonts.1, fonts_of("F0"));
     assert_eq!(fonts.2, fonts_of("F1"));
 }
+
+/// A `/Subtype` by reference is the name (ISO 32000-2 §7.3.10): a page removed with such a widget
+/// gives the warning.
+#[test]
+fn a_removed_page_knows_a_widget_by_reference() {
+    let mut doc = open(&two_pages(&[
+        (3, "<< /Type /Page /Parent 2 0 R /Annots [9 0 R] >>"),
+        (9, "<< /Type /Annot /Subtype 10 0 R /Rect [0 0 1 1] >>"),
+        (10, "11 0 R"),
+        (11, "/Widget"),
+    ]));
+    let removed = doc.remove_pages(&[1]).unwrap();
+    let codes: Vec<&str> = removed.warnings.iter().map(|w| w.code).collect();
+    assert_eq!(codes, ["edit.page_widgets"]);
+}

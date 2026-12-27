@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use ifpdf_cos::{Body, Dict, Error, ObjId, Object, Store, Warning};
+use ifpdf_cos::{Body, Dict, Error, Name, ObjId, Object, Store, Warning};
 
 use crate::Read;
 use crate::document::Document;
@@ -219,8 +219,20 @@ impl Document {
     /// The dictionary of the page `number` from 1, its object number (`None` for a dictionary
     /// direct in `/Kids`) and the object that holds it ([`Page::holder`]), read without the page
     /// model: no inherited attribute, box, rotation or resource is read, so a page whose box
-    /// [`Document::page`] refuses reads here. Outside `1..=page_count()` — `None`.
+    /// [`Document::page`] refuses reads here. Outside `1..=page_count()` — `None`. The
+    /// dictionary is a copy; [`Document::page_value`] gives the page without one.
     pub fn page_dict(&self, number: usize) -> Option<Result<PageDict, Error>> {
+        let page = self.page_value(number)?;
+        Some(page.map(|page| {
+            let dict = page.dict().cloned().unwrap_or_default();
+            (dict, page.id(), page.holder())
+        }))
+    }
+
+    /// The page `number` from 1 as a value, read as [`Document::page_dict`] reads it, without a
+    /// copy of its dictionary: [`Value::dict`], [`Value::id`] (`None` for a dictionary direct in
+    /// `/Kids`) and [`Value::holder`]. Outside `1..=page_count()` — `None`.
+    pub fn page_value(&self, number: usize) -> Option<Result<Value, Error>> {
         let entry = self.tree.pages.get(number.checked_sub(1)?)?;
         let file = &self.store;
         let read = || {
@@ -235,9 +247,7 @@ impl Document {
                     malformed(file, Some(record.holder), "page object is missing")
                 })?,
             };
-            let value = Value::new(parsed, record.holder, record.path.clone());
-            let dict = value.dict().cloned().unwrap_or_default();
-            Ok((dict, value.id(), value.holder()))
+            Ok(Value::new(parsed, record.holder, record.path.clone()))
         };
         Some(read())
     }
@@ -2128,9 +2138,10 @@ impl<'d> Attributes<'_, 'd> {
                 Body::Object(other) => Err(refuse(kind_of(Some(other)))),
                 Body::Stream(_) => Err(refuse("stream")),
             },
-            Resolved::Holder if std::ptr::eq(record, self.page) => {
-                Ok(Resources::new(doc, page.child(Step::key(b"Resources"))))
-            }
+            Resolved::Holder if std::ptr::eq(record, self.page) => Ok(Resources::new(
+                doc,
+                page.child(Step::key(page.dict(), b"Resources")),
+            )),
             Resolved::Holder => {
                 // An inherited direct `/Resources` — from the node's pinned holder.
                 //
@@ -2141,7 +2152,7 @@ impl<'d> Attributes<'_, 'd> {
                     })?,
                 };
                 let mut path = record.path.clone();
-                path.push(Step::key(b"Resources"));
+                path.push(Step::Key(Name::new(b"Resources").into()));
                 Ok(Resources::new(doc, Value::new(parsed, record.holder, path)))
             }
             Resolved::Object(object) => Err(refuse(kind_of(Some(object)))),

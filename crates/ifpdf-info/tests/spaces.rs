@@ -300,7 +300,9 @@ fn image_soft_mask_and_jpx() {
             b"\x00\x00\x00\x0cjP  \r\n\x87\n",
         ),
     );
-    let data = data(&jpx.bytes());
+    let report = report(&jpx.bytes());
+    assert_eq!(codes(&report), ["info.value"]);
+    let data = report.data;
     assert!(spaces(&data).is_empty());
     assert!(features(&data).contains(&"image_jpx".to_string()));
 }

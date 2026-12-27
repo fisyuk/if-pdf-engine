@@ -1,5 +1,7 @@
-//! The weight of the dictionaries that the transfer clones at every place after the first: a
-//! small file may name one large annotation thousands of times.
+//! The weight of the dictionaries that the joined file holds again at every place after the
+//! first: a small file may name one large annotation thousands of times. The transfer has its own
+//! bound for pages and annotations; this one is lower and counts the field nodes too, which the
+//! transfer does not see.
 use std::collections::BTreeMap;
 
 use ifpdf_model::{Dict, Document, Error, ErrorKind, ObjId, Object, Step};

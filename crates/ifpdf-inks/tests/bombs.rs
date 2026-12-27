@@ -4,9 +4,11 @@
 //!
 #[path = "../../ifpdf-info/tests/common/mod.rs"]
 mod common;
+#[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
+mod cpu_time;
 mod support;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use common::{Doc, Page};
 use ifpdf_inks::{Ticket, plan};
@@ -986,35 +988,233 @@ fn bomb_nchannel_process_places_one_pass() {
         walked
             .containers
             .iter()
-            .all(|c| !c.names.contains(&b"Cy".to_vec()))
+            .all(|c| c.names.iter().all(|name| name.as_bytes() != b"Cy"))
     );
     let spots = walked
         .containers
         .iter()
-        .filter(|c| c.names.iter().any(|n| n.starts_with(b"S")))
+        .filter(|c| c.names.iter().any(|n| n.as_bytes().starts_with(b"S")))
         .count();
     assert!(spots >= count as usize, "{spots}");
     assert!(seconds < 5.0, "{seconds:.2} s");
 }
 
-/// 2 000 DeviceN share NChannel attributes `7 0 R` whose `/Process` holds `/Components` of
-/// 10⁵ names. They are read once, charged to the walk budget (before: an uncharged copy of
-/// the attributes per DeviceN, 2·10⁸ names).
-#[test]
-fn bomb_shared_attributes_components_once() {
-    let mut attributes =
-        b"<</Subtype /NChannel /Process <</ColorSpace /DeviceRGB /Components ".to_vec();
-    attributes.extend(big_names(100_000));
-    attributes.extend(b">>>>");
-    let mut doc = Doc::one(b"0 0 10 10 re f", "<<>>").obj(7, &attributes).obj(
+/// 2 000 DeviceN with the attributes `attributes`, which hold the object `7 0 R`, `shared`;
+/// `resources`: they are the page's `/ColorSpace` too.
+fn shared_attributes_file(attributes: &str, shared: &[u8], resources: bool) -> Vec<u8> {
+    let entries: String = (0..2_000u32)
+        .map(|k| format!("/C{k} {} 0 R ", 1000 + k))
+        .collect();
+    let resources = match resources {
+        true => format!("<</ColorSpace <<{entries}>>>>"),
+        false => "<<>>".to_string(),
+    };
+    let mut doc = Doc::one(b"0 0 10 10 re f", &resources).obj(7, shared).obj(
         100,
         b"<</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1>>",
     );
+    let space = format!("[/DeviceN [/A] /DeviceGray 100 0 R {attributes}]");
     for k in 0..2_000u32 {
-        doc = doc.obj(1000 + k, b"[/DeviceN [/A] /DeviceGray 100 0 R 7 0 R]");
+        doc = doc.obj(1000 + k, space.as_bytes());
     }
-    let (walked, seconds) = timed_walk(&doc.bytes());
-    eprintln!("2 000 DeviceN, shared attributes: {seconds:.2} s");
-    walked.expect("traversal");
-    assert!(seconds < 5.0, "{seconds:.2} s");
+    doc.bytes()
+}
+
+/// The attributes `7 0 R`, whose `/Process` holds `/Components` of `count` names.
+fn shared_attributes(count: usize, resources: bool) -> Vec<u8> {
+    let mut attributes =
+        b"<</Subtype /NChannel /Process <</ColorSpace /DeviceRGB /Components ".to_vec();
+    attributes.extend(big_names(count));
+    attributes.extend(b">>>>");
+    shared_attributes_file("7 0 R", &attributes, resources)
+}
+
+/// Direct attributes and `/Process`, `/Components 7 0 R` of `count` elements that are no names:
+/// they do not count to the four components, so the array is read to its end.
+fn shared_components(count: usize, resources: bool) -> Vec<u8> {
+    let attributes =
+        "<</Subtype /NChannel /Process <</ColorSpace /DeviceCMYK /Components 7 0 R>>>>";
+    let components = format!("[{}]", "0 ".repeat(count));
+    shared_attributes_file(attributes, components.as_bytes(), resources)
+}
+
+/// 2 000 DeviceN share NChannel attributes `7 0 R` whose `/Process` holds `/Components` of 10⁵
+/// names. They are read once, charged to the walk budget (before: an uncharged copy of the
+/// attributes per DeviceN, 2·10⁸ names). The conversion of their ink reads them once too
+/// (before: 9.3 s, release). The same where they share the `/Components` array alone.
+///
+#[test]
+fn bomb_shared_attributes_components_once() {
+    for (what, file) in [
+        (
+            "attributes",
+            shared_attributes as fn(usize, bool) -> Vec<u8>,
+        ),
+        ("components", shared_components),
+    ] {
+        let (walked, seconds) = timed_walk(&file(100_000, false));
+        eprintln!("2 000 DeviceN, shared {what}: {seconds:.2} s");
+        walked.expect("traversal");
+        assert!(seconds < 5.0, "{what}: {seconds:.2} s");
+        let files = [1, 100_000].map(|count| open(&file(count, true)));
+        let ticket = Ticket {
+            convert: Some(ifpdf_inks::Convert {
+                inks: vec!["A".to_string()],
+                ..Default::default()
+            }),
+        };
+        let [one, many] = cpu_time::least(3, |index| {
+            let (spent, planned) = cpu_time::spent(|| plan(&files[index], &ticket).expect("plan"));
+            assert!(!planned.is_empty());
+            spent
+        });
+        eprintln!("ticket, {what}: {one:.2?} {many:.2?}");
+        let bound = one * 3 + Duration::from_millis(500);
+        assert!(many <= bound, "{what}, 10⁵: {many:?}, one: {one:?}");
+    }
+}
+
+/// 8 000 definitions, their keys not in sorted order, in the `/Colorants` of a DeviceN that is a
+/// direct, painted `/ColorSpace` resource under a name of `length` bytes; beside it `others`
+/// resources whose names have the same length and beginning.
+fn long_name_file(length: usize, others: usize) -> Vec<u8> {
+    let name = "N".repeat(length);
+    let definitions: String = (0..8_000u32)
+        .map(|k| k * 4_567 % 8_000)
+        .map(|k| format!("/D{k} [/Separation /D{k} /DeviceGray 5 0 R]"))
+        .collect();
+    let others: String = (0..others)
+        .map(|k| format!("/{}{k:02} /DeviceGray ", &name[2..]))
+        .collect();
+    let content = format!("/{name} cs 1 scn 0 0 5 5 re f");
+    let resources = format!(
+        "<</ColorSpace <<{others}/{name} [/DeviceN [/X] /DeviceGray 5 0 R \
+         <</Colorants <<{definitions}>>>>]>>>>"
+    );
+    Doc::one(content.as_bytes(), &resources)
+        .obj(5, b"<</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1>>")
+        .bytes()
+}
+
+/// The read of a value does not cost the length of the names on its path. Before, with the name
+/// of 1 MB: `inks_with` 7.2 s, the walk 4.9 s (release).
+#[test]
+fn long_resource_name() {
+    let files = [(1, 0), (1_000_000, 0), (100_000, 39)]
+        .map(|(length, others)| open(&long_name_file(length, others)));
+    let inks = |doc: &Document| {
+        let (spent, report) = cpu_time::spent(|| {
+            ifpdf_info::inks_with(doc, &ifpdf_info::Limits::default(), None).expect("inks")
+        });
+        assert_eq!(report.inks.len(), 8_001);
+        spent
+    };
+    let walk = |doc: &Document| {
+        let (spent, walked) = cpu_time::spent(|| {
+            ifpdf_inks::walk::walk(doc, &mut ifpdf_inks::plan::Budget::default()).expect("walk")
+        });
+        assert!(walked.containers.len() > 8_000);
+        spent
+    };
+    let [short, long, alike] = &files;
+    let [short, long, alike, short_walk, long_walk] = cpu_time::least(3, |index| match index {
+        0 => inks(short),
+        1 => inks(long),
+        2 => inks(alike),
+        3 => walk(short),
+        _ => walk(long),
+    });
+    eprintln!("inks {short:.2?} {long:.2?} {alike:.2?}, walk {short_walk:.3?} {long_walk:.3?}");
+    let bound = short * 3 + Duration::from_millis(500);
+    assert!(long <= bound, "1 MB: {long:?}, 1 byte: {short:?}");
+    assert!(alike <= bound, "alike: {alike:?}, 1 byte: {short:?}");
+    let bound = short_walk * 3 + Duration::from_millis(100);
+    assert!(
+        long_walk <= bound,
+        "walk: {long_walk:?}, 1 byte: {short_walk:?}"
+    );
+}
+
+/// 2 000 references to one name of 400 KB cost no copy each. The plan alone copies the names of the
+/// walk; the conversion of A, in a DeviceN that a resource holds, copies the other inks of the
+/// space.
+#[test]
+fn bomb_long_name_by_reference() {
+    let file = |length: usize, resources: &str| {
+        let names = "24 0 R ".repeat(2_000);
+        let bytes = Doc::one(b"0 0 10 10 re f", resources)
+            .obj(
+                10,
+                format!("[/DeviceN [/A {names}] /DeviceGray 100 0 R]").as_bytes(),
+            )
+            .obj(24, format!("/{}#00X", "N".repeat(length)).as_bytes())
+            .obj(
+                100,
+                b"<</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1>>",
+            )
+            .bytes();
+        open(&bytes)
+    };
+    let ticket = Ticket {
+        convert: Some(ifpdf_inks::Convert {
+            inks: vec!["A".to_string()],
+            ..Default::default()
+        }),
+    };
+    for (what, resources, ticket) in [
+        ("plan", "<<>>", Ticket::default()),
+        ("ticket", "<</ColorSpace <</C 10 0 R>>>>", ticket),
+    ] {
+        let files = [1, 400_000].map(|length| file(length, resources));
+        let [short, long] = cpu_time::least(3, |index| {
+            let (spent, planned) = cpu_time::spent(|| plan(&files[index], &ticket).expect("plan"));
+            assert_eq!(planned.is_empty(), what == "plan");
+            spent
+        });
+        eprintln!("{what}: 1 byte {short:.2?}, 400 KB {long:.2?}");
+        let bound = short * 3 + Duration::from_millis(40);
+        assert!(long <= bound, "{what}, 400 KB: {long:?}, 1 byte: {short:?}");
+    }
+}
+
+/// The comparisons of long names go to the work of the plan, so these files are refused. "readers":
+/// 2 000 NChannel over one names array, with two attributes whose components are 1 MB each.
+/// "places": 64 names arrays, each beside 64 `/Components` arrays, with two names of 1 MB that
+/// differ in the last byte.
+#[test]
+fn bomb_long_names_are_charged() {
+    let long = |last: &str| format!("/{}{last}", "N".repeat(1 << 20));
+    let attributes = |space: &str, names: &str| {
+        format!("<</Subtype /NChannel /Process <</ColorSpace /{space} /Components [{names}]>>>>")
+    };
+    let page = || Doc::one(b"0 0 10 10 re f", "<<>>");
+    let space =
+        |names: u32, held: u32| format!("[/DeviceN {names} 0 R /DeviceGray 100 0 R {held} 0 R]");
+    let mut readers = page().obj(6, b"[/A]");
+    for k in 0..2u32 {
+        let names = ["C", "M", "Y"].map(|name| long(&format!("{name}{k}")));
+        let names = format!("{}{}", names.concat(), long(""));
+        readers = readers.obj(7 + k, attributes("DeviceCMYK", &names).as_bytes());
+    }
+    for k in 0..2_000u32 {
+        readers = readers.obj(1000 + k, space(6, 7 + k % 2).as_bytes());
+    }
+    let mut places = page()
+        .obj(24, long("1").as_bytes())
+        .obj(25, long("2").as_bytes());
+    for k in 0..64u32 {
+        places = places
+            .obj(200 + k, b"[24 0 R]")
+            .obj(300 + k, attributes("DeviceRGB", "25 0 R").as_bytes());
+    }
+    for k in 0..64 * 64u32 {
+        places = places.obj(1000 + k, space(200 + k / 64, 300 + k % 64).as_bytes());
+    }
+    for (what, doc) in [("readers", readers), ("places", places)] {
+        let (walked, seconds) = timed_walk(&doc.bytes());
+        eprintln!("long names, {what}: {seconds:.2} s");
+        // Not `expect_err`: it would print the walk, gigabytes of names.
+        let code = walked.err().map(|error| error.code);
+        assert_eq!(code.as_deref(), Some("pdf.limit"), "{what}");
+    }
 }

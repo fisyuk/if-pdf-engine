@@ -20,6 +20,8 @@ include = [
 ifpdf-content = { workspace = true }
 # The cancel flag of `info_cancellable`.
 ifpdf-host = { workspace = true }
+# The colour of a JPEG 2000 image without `/ColorSpace`.
+ifpdf-image = { workspace = true }
 ifpdf-model = { workspace = true }
 # XMP: parsing — `ifpdf-xmp`.
 ifpdf-xmp = { workspace = true }

@@ -2,7 +2,7 @@
 //! the interpreter, `painted` ⊆ `plates` ∪ `dropped`.
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use common::*;
 use ifpdf_info::{InkKind, Limits, Pages, Request, Screening, Work, info_request, inks_with};
@@ -486,6 +486,43 @@ fn process_lists(bytes: &[u8]) -> (ifpdf_info::Data, [BTreeSet<String>; 3]) {
     (data, [list, screening, layers])
 }
 
+/// Rows 29 to 33: a page paints one JPEG 2000 image without `/ColorSpace`; the process inks and
+/// the whole of `color_spaces`.
+fn jpx_rows() -> impl Iterator<Item = (u32, Doc, &'static str, &'static str)> {
+    const CMYK: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/cmyk8_53.jp2");
+    const GRAY: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/gray8_53.jp2");
+    const LAB: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/enum14.jp2");
+    // An `EnumCS` that no reader has to know (ISO 32000-2 §7.4.9): the space by the channels.
+    let mut gray19 = GRAY.to_vec();
+    assert_eq!(gray19[0x42..0x4d], *b"colr\x01\0\0\0\0\0\x11");
+    gray19[0x4c] = 19;
+    let default = format!("/ColorSpace <</DefaultGray {}>>", sep("W"));
+    [
+        (29, CMYK.to_vec(), (40, 30), "", "CMYK", "DeviceCMYK 4 [page]"),
+        (30, GRAY.to_vec(), (37, 23), "", "CMYK", "ICCBased 1 [page]"),
+        (31, gray19.clone(), (37, 23), "", "K", "DeviceGray 1 [page]"),
+        (32, gray19, (37, 23), &*default, "", ""),
+        (33, LAB.to_vec(), (96, 64), "", "CMYK", "Lab 3 [page]"),
+    ]
+    .map(|(row, bytes, (width, height), resources, inks, spaces)| {
+        let doc = Doc::one(
+            b"q 10 0 0 10 0 0 cm /Im Do Q",
+            &format!("<<{resources} /XObject <</Im 100 0 R>>>>"),
+        )
+        .obj(
+            100,
+            &stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width {width} /Height {height} /Filter /JPXDecode"
+                ),
+                &bytes,
+            ),
+        );
+        (row, doc, inks, spaces)
+    })
+    .into_iter()
+}
+
 #[test]
 fn process_routes() {
     let gray_shading = "<</ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 10 0] /Function <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>>>";
@@ -759,6 +796,11 @@ fn process_routes() {
             "CMYK",
         ),
     ];
+    let mut rows = rows;
+    rows.extend(jpx_rows().map(|(row, doc, expected, _)| (row, doc, expected)));
+    let jpx_spaces: BTreeMap<u32, &str> = jpx_rows()
+        .map(|(row, _, _, spaces)| (row, spaces))
+        .collect();
     // Every row is run, and the rows that differ are listed together.
     let mut wrong = Vec::new();
     for (row, doc, expected) in rows {
@@ -778,8 +820,77 @@ fn process_routes() {
         {
             wrong.push(format!("row 15: no ICCBased 4 in {:?}", spaces(&data)));
         }
+        if let Some(expected) = jpx_spaces.get(&row) {
+            let found = spaces(&data).join(", ");
+            if &found != expected {
+                wrong.push(format!(
+                    "row {row}: spaces {found:?}, expected {expected:?}"
+                ));
+            }
+        }
+        // `/DefaultGray` in place of the grey of the data: the spot W in each of the three lists.
+        if row == 32 {
+            let named = [
+                ink(&data, InkKind::Spot, "W").is_some_and(|ink| ink.painted == page1()),
+                (data.screening.iter().flatten())
+                    .flat_map(|screen| &screen.pages)
+                    .flat_map(|page| &page.inks)
+                    .any(|ink| ink.name == "W"),
+                (data.layer_inks.iter().flatten())
+                    .flat_map(|set| &set.inks)
+                    .any(|ink| ink.name == "W"),
+            ];
+            if named != [true; 3] {
+                wrong.push(format!("row 32: W in the three lists: {named:?}"));
+            }
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a filter before the JPEG 2000 data gives before the chain fails counts into
+/// `ceiling.decoded` for every image object. Five objects over one external file of 16 KB: 1 MiB
+/// of spaces, then a byte that is no hexadecimal digit; the ceiling has room for three of them.
+///
+#[test]
+fn failed_filters_of_jpx_are_charged() {
+    let folder = std::env::temp_dir().join(format!("s1362-jpx-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let mut packed = [129u8, b' '].repeat(1 << 13);
+    packed.extend([0, b'x', 128]);
+    std::fs::write(folder.join("d.bin"), &packed).expect("the external file");
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 8 /Height 8 /F (d.bin) \
+         /FFilter [/RunLengthDecode /ASCIIHexDecode /JPXDecode]",
+        b"",
+    );
+    let names: String = (0..5).map(|k| format!("/I{k} {} 0 R ", 100 + k)).collect();
+    let paints: String = (0..5).map(|k| format!("/I{k} Do ")).collect();
+    let doc = (0..5).fold(
+        Doc::one(paints.as_bytes(), &format!("<</XObject <<{names}>>>>")),
+        |doc, k| doc.obj(100 + k, &image),
+    );
+    let mut doc = open(&doc.bytes());
+    doc.set_external_files(ifpdf_model::ExternalFiles::InFolder(folder.clone()));
+    let limits = Limits {
+        ceiling: Work {
+            decoded: 7 << 19,
+            ..Work::default()
+        },
+        ..Limits::default()
+    };
+    let list = inks_with(&doc, &limits, None);
+    let _ = std::fs::remove_dir_all(&folder);
+    let list = list.expect("the inks");
+    let of_images = list.notes.iter().filter(|n| n.text.contains("JPEG 2000"));
+    let codes: Vec<&str> = of_images.map(|note| &*note.code).collect();
+    let (value, limit) = ("info.value", "info.limit");
+    assert_eq!(
+        codes,
+        [value, value, value, limit, limit],
+        "{:?}",
+        list.notes
+    );
 }
 
 /// `inks_with` under a `decoded` ceiling of 1 byte.

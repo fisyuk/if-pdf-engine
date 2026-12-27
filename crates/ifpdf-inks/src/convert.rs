@@ -11,12 +11,14 @@ use std::sync::Arc;
 
 use ifpdf_color::function::{Function, Node, Reader};
 use ifpdf_color::{Limits as ColorLimits, Reading, blend_process};
+use ifpdf_content::colorants::{At, Cmyk, Colorant, ProcessInks, at, cmyk_process, nchannel};
 use ifpdf_content::edit::{OpRecord, OpTarget, each_operator};
-use ifpdf_content::{ColorSpace, Operator, Pos, Sink, Span, Src, process};
+use ifpdf_content::{ColorSpace, Operator, Pos, Sink, Span, Src, colorant_key, process};
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Body, Category, Dict, Document, Name, ObjId, Object, ResourceCategory};
 
-use crate::walk::{Step, live};
+use crate::plan::{Budget, distinct, key, shared_key};
+use crate::walk::{Components, Faults, Links, Source, Step, Values as Held, live};
 use crate::{Error, OverprintZero, Warning};
 
 mod image;
@@ -161,13 +163,67 @@ pub(crate) fn process_space(mask: u8, function: ObjId) -> Object {
 
 /// Process mask (bit k = plane k) of the names that sit at a place of the CMYK
 /// `/Components` `cmyk`.
-fn by_place<'a>(cmyk: &[Vec<u8>], names: impl Iterator<Item = &'a [u8]>) -> u8 {
-    names.fold(0, |mask, name| {
-        match ifpdf_content::process_place(cmyk.iter().map(Vec::as_slice), name) {
+fn by_place(cmyk: &ProcessInks, names: &[Colorant]) -> u8 {
+    names
+        .iter()
+        .fold(0, |mask, name| match cmyk.plane(&name.ink) {
             Some(k) => mask | (1 << k),
             None => mask,
+        })
+}
+
+/// [`key`] of a colorant name.
+fn colorant_ink(name: &Colorant) -> &[u8] {
+    key(&name.ink, name.cut())
+}
+
+/// The key of a value of the file, one per value. Not the bytes of the PDF writer: it refuses a
+/// name with byte 0, and a space beside the converted one may have it; here the byte is `#00`.
+///
+fn value_key(out: &mut Vec<u8>, object: &Object) -> Result<(), Error> {
+    let name = |out: &mut Vec<u8>, name: &Name| {
+        out.extend_from_slice(format!("/{}:", name.as_bytes().len()).as_bytes());
+        for &byte in name.as_bytes() {
+            match byte {
+                0 | b'#' => out.extend_from_slice(format!("#{byte:02X}").as_bytes()),
+                _ => out.push(byte),
+            }
         }
-    })
+    };
+    match object {
+        Object::Name(found) => name(out, found),
+        Object::Array(items) => {
+            out.push(b'[');
+            for item in items {
+                value_key(out, item)?;
+            }
+            out.push(b']');
+        }
+        Object::Dict(dict) => {
+            out.push(b'<');
+            for (key, value) in dict.iter() {
+                name(out, key);
+                value_key(out, value)?;
+            }
+            out.push(b'>');
+        }
+        other => {
+            ifpdf_cos::write::object(out, other).map_err(|e| malformed(e.message))?;
+            out.push(b' ');
+        }
+    }
+    Ok(())
+}
+
+/// What the reading of colorant names and process components keeps ([`crate::walk::Source`]).
+#[derive(Default)]
+struct Kept {
+    budget: Budget,
+    faults: Faults,
+    values: Held,
+    inks: Components,
+    /// Names arrays by reference: an ink of the conversion is there.
+    wanted: BTreeMap<ObjId, bool>,
 }
 
 fn real(value: f32) -> Object {
@@ -496,6 +552,8 @@ fn write_number(out: &mut Vec<u8>, value: f32) {
 pub(crate) struct Converter<'d> {
     doc: &'d Document,
     targets: BTreeSet<Vec<u8>>,
+    links: &'d Links,
+    kept: Kept,
     memo: BTreeMap<ObjId, Option<(Rc<Conv>, Object)>>,
     /// Direct definitions — by the record of the value: one per value (R16).
     direct: BTreeMap<Vec<u8>, Option<(Rc<Conv>, Object)>>,
@@ -568,7 +626,7 @@ pub(crate) struct Converter<'d> {
     traces: BTreeMap<u64, (u8, u8)>,
     /// Ink → group of inks linked by shared DeviceN, and the traces of the groups (by parsing, by
     /// evaluation; without the named process ones).
-    groups: BTreeMap<Vec<u8>, usize>,
+    groups: BTreeMap<Name, usize>,
     group_traces: Vec<(u8, u8)>,
     /// Survey of the document's spaces before the decisions: the inks of a space and its own
     /// traces.
@@ -581,8 +639,10 @@ pub(crate) struct Converter<'d> {
     compose: crate::plan::Compose<'d>,
 }
 
-/// Survey record: the inks of the space, the own traces by parsing and by evaluation.
-type Surveyed = (Vec<Vec<u8>>, u8, u8);
+/// Survey record: the inks of the space, the own traces by parsing and by evaluation. The records of
+/// all spaces are held at once, so an ink shares the bytes of its name object.
+///
+type Surveyed = (Vec<Name>, u8, u8);
 
 /// Limit of the number of tint transform probes in the trace search.
 ///
@@ -664,11 +724,17 @@ fn malformed(error: impl std::fmt::Display) -> Error {
 }
 
 impl<'d> Converter<'d> {
-    pub(crate) fn new(doc: &'d Document, targets: BTreeSet<Vec<u8>>) -> Converter<'d> {
+    pub(crate) fn new(
+        doc: &'d Document,
+        links: &'d Links,
+        targets: BTreeSet<Vec<u8>>,
+    ) -> Converter<'d> {
         let limits = ColorLimits::default();
         Converter {
             doc,
             targets,
+            links,
+            kept: Kept::default(),
             memo: BTreeMap::new(),
             direct: BTreeMap::new(),
             parsed_memo: BTreeMap::new(),
@@ -728,7 +794,7 @@ impl<'d> Converter<'d> {
         conv: &Rc<Conv>,
         cmyk: bool,
         named: u8,
-        names: &[Vec<u8>],
+        names: &[Name],
     ) -> Result<(), Error> {
         if !cmyk || !self.risky {
             return Ok(());
@@ -813,7 +879,7 @@ impl<'d> Converter<'d> {
         &mut self,
         conv: &Rc<Conv>,
         named: u8,
-        names: &[Vec<u8>],
+        names: &[Name],
         key: &[u8],
     ) -> Result<(u8, u8), Error> {
         let named = match &**conv {
@@ -961,31 +1027,83 @@ impl<'d> Converter<'d> {
         })
     }
 
-    /// `/Components` names of a CMYK `/Process` of NChannel attributes `attributes`
-    /// ([`crate::walk::cmyk_components`]); empty for DeviceN.
-    fn nchannel_cmyk(&self, attributes: Option<&Object>) -> Result<Vec<Vec<u8>>, Error> {
-        let Some(attributes) = attributes else {
-            return Ok(Vec::new());
-        };
-        let attributes = self.deref(attributes)?;
-        let nchannel = match attributes.as_dict().and_then(|dict| dict.get(b"Subtype")) {
-            Some(subtype) => {
-                matches!(self.deref(subtype)?, Object::Name(name) if name.as_bytes() == b"NChannel")
-            }
-            None => false,
-        };
-        match nchannel {
-            true => crate::walk::cmyk_components(self.doc, &attributes),
-            false => Ok(Vec::new()),
+    fn source(&mut self) -> Source<'_> {
+        Source {
+            doc: self.doc,
+            links: self.links,
+            budget: &mut self.kept.budget,
+            faults: &mut self.kept.faults,
+            values: &mut self.kept.values,
         }
     }
 
-    /// Inks of a space for the trace by ink: without process, `All`, `None`.
-    ///
-    fn inks_of<'a>(&self, names: impl Iterator<Item = &'a [u8]>) -> Vec<Vec<u8>> {
-        names
-            .filter(|name| !process(name) && *name != b"All" && !ifpdf_content::no_ink(name))
-            .map(<[u8]>::to_vec)
+    /// The process components of the attributes `attributes` (element 4 of a DeviceN); empty for a
+    /// plain DeviceN.
+    fn process_inks(&mut self, attributes: Option<&Object>) -> Result<ProcessInks, Error> {
+        let Some(attributes) = attributes else {
+            return Ok(ProcessInks::default());
+        };
+        let mut source = Source {
+            doc: self.doc,
+            links: self.links,
+            budget: &mut self.kept.budget,
+            faults: &mut self.kept.faults,
+            values: &mut self.kept.values,
+        };
+        self.kept.inks.of(attributes, &mut source)
+    }
+
+    /// The names array `names` of a DeviceN. `None`: no array, or an element is no name: the parse
+    /// refuses such a space, nothing is painted by it.
+    fn names_of(&mut self, names: Option<&Object>) -> Result<Option<Vec<Colorant>>, Error> {
+        let links = self.links;
+        let found = match names {
+            Some(names) => at(names, &mut self.source())?,
+            None => None,
+        };
+        let Some(Object::Array(list)) = found.as_ref().and_then(At::object) else {
+            return Ok(None);
+        };
+        self.kept.budget.spend(list.len())?;
+        let budget = &mut self.kept.budget;
+        let names = list.iter().map(|item| links.colorant(item, budget));
+        names.collect()
+    }
+
+    /// The colorant name `item` of a Separation.
+    fn name_of(&mut self, item: Option<&Object>) -> Result<Option<Colorant>, Error> {
+        match item {
+            Some(item) => self.links.colorant(item, &mut self.kept.budget),
+            None => Ok(None),
+        }
+    }
+
+    /// An ink of the conversion is among the names `names` of a DeviceN; by reference — once per
+    /// array.
+    fn wanted(&mut self, names: &Object) -> Result<bool, Error> {
+        let end = names.as_ref_id().and_then(|id| self.links.end(id));
+        if let Some(known) = end.and_then(|id| self.kept.wanted.get(&id)) {
+            return Ok(*known);
+        }
+        let found = self.names_of(Some(names))?.unwrap_or_default();
+        let found = found
+            .iter()
+            .any(|name| self.targets.contains(colorant_ink(name)));
+        if let Some(end) = end {
+            self.kept.wanted.insert(end, found);
+        }
+        Ok(found)
+    }
+
+    /// Inks of a space for the trace by ink: without process, `All`, `None`. `names`: each ink and
+    /// whether byte 0 cut it.
+    fn inks_of<'a>(&self, names: impl Iterator<Item = (&'a Name, bool)>) -> Vec<Name> {
+        distinct(names)
+            .filter(|(ink, cut)| {
+                let name = key(ink, *cut);
+                !process(name) && name != b"All" && !ifpdf_content::no_ink(name)
+            })
+            .map(|(ink, cut)| shared_key(ink, cut))
             .collect()
     }
 
@@ -1168,30 +1286,17 @@ impl<'d> Converter<'d> {
 
     /// The process space of an NChannel (`/Process /ColorSpace`) on the output profile: DeviceCMYK
     /// or ICCBased N = 4 by the rule [`Self::output_profile`]; no record — no.
-    fn process_on_destination(&mut self, attributes: &Dict) -> Result<bool, Error> {
-        let process = match attributes.get(b"Process") {
-            Some(object) => self.deref(object)?.as_dict().cloned().unwrap_or_default(),
-            None => return Ok(false),
+    fn process_on_destination(&mut self, attributes: &Object) -> Result<bool, Error> {
+        let mut source = self.source();
+        let attributes = at(attributes, &mut source)?;
+        let space = match attributes.as_ref().and_then(At::dict) {
+            Some(attributes) => cmyk_process(attributes, &mut source)?,
+            None => None,
         };
-        let space = match process.get(b"ColorSpace") {
-            Some(object) => self.deref(object)?,
-            None => return Ok(false),
-        };
-        match &space {
-            Object::Name(name) => Ok(name.as_bytes() == b"DeviceCMYK"),
-            Object::Array(items) => match (items.first(), items.get(1)) {
-                (Some(Object::Name(family)), Some(Object::Ref(id)))
-                    if family.as_bytes() == b"ICCBased" =>
-                {
-                    let n = self
-                        .doc
-                        .value(*id)?
-                        .and_then(|v| v.dict().and_then(|d| d.get(b"N").cloned()));
-                    Ok(matches!(n, Some(Object::Int(4))) && self.output_profile(*id)?)
-                }
-                _ => Ok(false),
-            },
-            _ => Ok(false),
+        match space {
+            Some(Cmyk::Device) => Ok(true),
+            Some(Cmyk::Profile(Some(id))) => self.output_profile(id),
+            Some(Cmyk::Profile(None)) | None => Ok(false),
         }
     }
 
@@ -1297,7 +1402,7 @@ impl<'d> Converter<'d> {
             return Ok(None);
         }
         let mut key = Vec::new();
-        ifpdf_cos::write::object(&mut key, object).map_err(|e| malformed(e.message))?;
+        value_key(&mut key, object)?;
         if let Some(known) = self.direct.get(&key) {
             return Ok(known.clone());
         }
@@ -1315,9 +1420,10 @@ impl<'d> Converter<'d> {
         let Object::Array(items) = object else {
             return Ok(None);
         };
-        let family = match items.first() {
-            Some(Object::Name(name)) => name.as_bytes().to_vec(),
-            _ => return Ok(None),
+        let links = self.links;
+        let family = match items.first().and_then(|family| links.name(family)) {
+            Some(name) => name.as_bytes().to_vec(),
+            None => return Ok(None),
         };
         let found = self.family(&family, items, id, depth)?;
         // The decision of item 10 — by the record of the tint transform in the file.
@@ -1325,27 +1431,23 @@ impl<'d> Converter<'d> {
             && let Some((conv, space)) = &found
         {
             let cmyk = matches!(space, Object::Name(n) if n.as_bytes() == b"DeviceCMYK");
-            let listed: Vec<Vec<u8>> = match items.get(1).map(|o| self.deref(o)).transpose()? {
-                Some(Object::Array(list)) if family.as_slice() == b"DeviceN" => list
-                    .iter()
-                    .filter_map(|o| o.as_name().map(<[u8]>::to_vec))
-                    .collect(),
-                Some(Object::Name(name)) => vec![name.as_bytes().to_vec()],
-                _ => Vec::new(),
+            let device_n = family.as_slice() == b"DeviceN";
+            let listed: Vec<Colorant> = match device_n {
+                true => self.names_of(items.get(1))?.unwrap_or_default(),
+                false => self.name_of(items.get(1))?.into_iter().collect(),
             };
-            let (named, components) = if family.as_slice() == b"DeviceN" {
-                let components = self.nchannel_cmyk(items.get(4))?;
-                let named = self.named_process(listed.iter().map(Vec::as_slice))
-                    | by_place(&components, listed.iter().map(Vec::as_slice));
+            let (named, components) = if device_n {
+                let components = self.process_inks(items.get(4))?;
+                let named = self.named_process(listed.iter().map(|name| name.ink.as_bytes()))
+                    | by_place(&components, &listed);
                 (named, components)
             } else {
-                (0, Vec::new())
+                (0, ProcessInks::default())
             };
-            let names: Vec<Vec<u8>> = self
-                .inks_of(listed.iter().map(Vec::as_slice))
-                .into_iter()
-                .filter(|name| !components.contains(name))
-                .collect();
+            let own = listed
+                .iter()
+                .filter(|name| components.plane(&name.ink).is_none());
+            let names = self.inks_of(own.map(|name| (&name.ink, name.cut())));
             self.decide(items.get(3), conv, cmyk, named, &names)?;
         }
         Ok(found)
@@ -1361,11 +1463,8 @@ impl<'d> Converter<'d> {
     ) -> Result<Option<(Rc<Conv>, Object)>, Error> {
         match family {
             b"Separation" => {
-                let name = match items.get(1).map(|o| self.deref(o)).transpose()? {
-                    Some(Object::Name(name)) => name.as_bytes().to_vec(),
-                    _ => return Ok(None),
-                };
-                if !self.targets.contains(&name) {
+                let name = self.name_of(items.get(1))?;
+                if !name.is_some_and(|name| self.targets.contains(colorant_ink(&name))) {
                     return Ok(None);
                 }
                 let (alternate, tint) = (
@@ -1418,49 +1517,42 @@ impl<'d> Converter<'d> {
         if !self.admits(true, self.alternate_name(items.get(2))?.as_deref())? {
             return Ok(None);
         }
-        let names: Vec<Vec<u8>> = match items.get(1).map(|o| self.deref(o)).transpose()? {
-            Some(Object::Array(list)) => list
-                .iter()
-                .filter_map(|o| match o {
-                    Object::Name(name) => Some(name.as_bytes().to_vec()),
-                    _ => None,
-                })
-                .collect(),
-            _ => return Ok(None),
-        };
-        if !names.iter().any(|name| self.targets.contains(name)) {
+        let Some(names) = self.names_of(items.get(1))? else {
             return Ok(None);
-        }
-        let attributes = match items.get(4) {
-            Some(object) => self.deref(object)?,
-            None => Object::Null,
-        };
-        let attributes = attributes.as_dict().cloned().unwrap_or_default();
-        let nchannel = matches!(
-            attributes.get(b"Subtype").map(|o| self.deref(o)).transpose()?,
-            Some(Object::Name(name)) if name.as_bytes() == b"NChannel"
-        );
-        // `/Components` names of a CMYK `/Process` are process components by place, never
-        // converted (ISO 32000-2 §8.6.6.5).
-        let cmyk = match nchannel {
-            true => crate::walk::cmyk_components(self.doc, &Object::Dict(attributes.clone()))?,
-            false => Vec::new(),
         };
         if !names
             .iter()
-            .any(|name| self.targets.contains(name) && !cmyk.contains(name))
+            .any(|name| self.targets.contains(colorant_ink(name)))
         {
             return Ok(None);
         }
-        let others: Vec<String> = names
-            .iter()
-            .filter(|name| {
-                !self.targets.contains(*name)
-                    && !process(name)
-                    && !cmyk.contains(*name)
-                    && !ifpdf_content::no_ink(name)
-            })
-            .map(|name| ifpdf_info::name(name))
+        let attributes = items.get(4);
+        let mut source = self.source();
+        let held = match attributes {
+            Some(attributes) => at(attributes, &mut source)?,
+            None => None,
+        };
+        let nchannel = match held.as_ref().and_then(At::dict) {
+            Some(attributes) => nchannel(attributes, &mut source)?,
+            None => false,
+        };
+        // `/Components` names of a CMYK `/Process` are process components by place, never
+        // converted (ISO 32000-2 §8.6.6.5).
+        let cmyk = self.process_inks(attributes)?;
+        if !names.iter().any(|name| {
+            self.targets.contains(colorant_ink(name)) && cmyk.plane(&name.ink).is_none()
+        }) {
+            return Ok(None);
+        }
+        let others = names.iter().filter(|name| {
+            let key = colorant_ink(name);
+            !self.targets.contains(key)
+                && !process(key)
+                && cmyk.plane(&name.ink).is_none()
+                && !ifpdf_content::no_ink(key)
+        });
+        let others: Vec<String> = distinct(others.map(|name| (&name.ink, name.cut())))
+            .map(|(ink, _)| ifpdf_info::name(ink.as_bytes()))
             .collect();
         if nchannel {
             if !others.is_empty() {
@@ -1485,30 +1577,46 @@ impl<'d> Converter<'d> {
             }
             // Off DeviceCMYK the whole space at once, with no mix.
             if !self.compose.whole_nchannel {
-                let colorants = match attributes.get(b"Colorants") {
-                    Some(object) => self.deref(object)?.as_dict().cloned().unwrap_or_default(),
-                    None => Dict::default(),
+                let colorants = match held.as_ref().and_then(At::dict) {
+                    Some(attributes) => match attributes.get(b"Colorants") {
+                        Some(colorants) => at(colorants, &mut self.source())?,
+                        None => None,
+                    },
+                    None => None,
                 };
+                let colorants = colorants.as_ref().and_then(At::dict);
                 let mut parts = Vec::with_capacity(names.len());
                 let mut whole = false;
                 for name in &names {
-                    if let Some(k) =
-                        ifpdf_content::process_place(cmyk.iter().map(Vec::as_slice), name)
-                            .or_else(|| PROCESS.iter().position(|p| *p == name.as_slice()))
+                    if let Some(k) = cmyk
+                        .plane(&name.ink)
+                        .or_else(|| PROCESS.iter().position(|p| *p == name.ink.as_bytes()))
                     {
                         parts.push(Part::Process(k));
                         continue;
                     }
-                    if !self.targets.contains(name) {
+                    if !self.targets.contains(colorant_ink(name)) {
                         parts.push(Part::Skip);
                         continue;
                     }
-                    let entry = match colorants.get(name) {
+                    let entry = match colorants {
+                        Some(dict) => {
+                            self.kept.budget.spend(dict.len())?;
+                            colorant_key(dict.iter().map(|(key, _)| key), &name.ink)
+                                .and_then(|key| dict.get(key.as_bytes()))
+                        }
+                        None => None,
+                    };
+                    let entry = match entry {
                         Some(object) => self.deref(object)?,
                         None => Object::Null,
                     };
                     let separation = match &entry {
-                        Object::Array(list) if matches!(list.first(), Some(Object::Name(n)) if n.as_bytes() == b"Separation") =>
+                        Object::Array(list)
+                            if list
+                                .first()
+                                .and_then(|n| self.links.name(n))
+                                .is_some_and(|n| n.as_bytes() == b"Separation") =>
                         {
                             let (alternate, tint) = (list.get(2).cloned(), list.get(3).cloned());
                             match alternate.map(|o| self.deref(&o)).transpose()? {
@@ -1536,7 +1644,7 @@ impl<'d> Converter<'d> {
                 if !whole
                     && !matches!(self.destination, crate::plan::Destination::Render)
                     && parts.iter().any(|part| matches!(part, Part::Process(_)))
-                    && !self.process_on_destination(&attributes)?
+                    && !self.process_on_destination(attributes.unwrap_or(&Object::Null))?
                 {
                     self.process_off.insert(self.holder.or(id));
                 }
@@ -2541,10 +2649,10 @@ fn involves(space: &ColorSpace, targets: &BTreeSet<Vec<u8>>, depth: usize) -> bo
     if depth > DEPTH {
         return true;
     }
-    let target = |name: &Name| targets.contains(name.as_bytes());
+    let target = |(index, name): (usize, &Name)| targets.contains(key(name, space.cut_name(index)));
     match space {
-        ColorSpace::Separation { name, .. } => target(name),
-        ColorSpace::DeviceN { names, .. } => names.iter().any(target),
+        ColorSpace::Separation { name, .. } => target((0, name)),
+        ColorSpace::DeviceN { names, .. } => names.iter().enumerate().any(target),
         ColorSpace::Pattern { base: Some(base) } => involves(base, targets, depth + 1),
         ColorSpace::Indexed { base, .. } => involves(base, targets, depth + 1),
         _ => false,
@@ -2930,53 +3038,52 @@ impl Sink for Overprints<'_> {
 }
 
 /// Separation and DeviceN spaces with a converted ink inside a direct value `object` (references
-/// are not expanded; nesting up to 32): resource records, `/ColorSpace` of images and shadings,
-/// bases of Indexed and patterns, `/Colorants`.
+/// are not expanded, except those to the names; nesting up to 32): resource records,
+/// `/ColorSpace` of images and shadings, bases of Indexed and patterns, `/Colorants`.
 fn spaces_in<'o>(
     object: &'o Object,
-    converter: &Converter<'_>,
+    converter: &mut Converter<'_>,
     depth: usize,
-) -> Box<dyn Iterator<Item = &'o Object> + 'o> {
+    out: &mut Vec<&'o Object>,
+) -> Result<(), Error> {
     if depth > 32 {
-        return Box::new(std::iter::empty());
+        return Ok(());
     }
-    let wanted = |name: &Object| {
-        name.as_name()
-            .is_some_and(|n| converter.targets.contains(n))
-    };
-    let hit = match object {
-        Object::Array(items) => match items.first().and_then(Object::as_name) {
-            Some(b"Separation") => items.get(1).is_some_and(wanted),
-            Some(b"DeviceN") => {
-                matches!(items.get(1), Some(Object::Array(list)) if list.iter().any(wanted))
+    match object {
+        Object::Array(items) => {
+            let links = converter.links;
+            let family = items.first().and_then(|family| links.name(family));
+            let hit = match (family.map(Name::as_bytes), items.get(1)) {
+                (Some(b"Separation"), name) => converter
+                    .name_of(name)?
+                    .is_some_and(|name| converter.targets.contains(colorant_ink(&name))),
+                (Some(b"DeviceN"), Some(names)) => converter.wanted(names)?,
+                _ => false,
+            };
+            if hit {
+                out.push(object);
             }
-            _ => false,
-        },
-        _ => false,
-    };
-    let inner: Vec<&'o Object> = match object {
-        Object::Array(items) => items.iter().collect(),
-        Object::Dict(dict) => dict.iter().map(|(_, value)| value).collect(),
-        _ => Vec::new(),
-    };
-    let nested: Vec<&'o Object> = inner
-        .into_iter()
-        .flat_map(|o| spaces_in(o, converter, depth + 1).collect::<Vec<_>>())
-        .collect();
-    if hit {
-        Box::new(std::iter::once(object).chain(nested))
-    } else {
-        Box::new(nested.into_iter())
+            for item in items {
+                spaces_in(item, converter, depth + 1, out)?;
+            }
+        }
+        Object::Dict(dict) => {
+            for (_, value) in dict.iter() {
+                spaces_in(value, converter, depth + 1, out)?;
+            }
+        }
+        _ => {}
     }
+    Ok(())
 }
 
 impl Converter<'_> {
-    /// Survey of the document's spaces: the own traces of the conversions — by a separate converter
-    /// (its decisions and warnings are not needed); inks of one DeviceN — one group, the trace of a
-    /// group — a union. A refusal of the survey — a refusal of the operation.
-    ///
-    fn survey_traces(&mut self, surveyed: &[(ObjId, Object)]) -> Result<(), Error> {
-        let mut survey = Converter::new(self.doc, self.targets.clone());
+    /// The records of the survey: the own traces of the conversions of the spaces `surveyed`, by a
+    /// separate converter (its decisions and warnings are not needed). A refusal of the survey — a
+    /// refusal of the operation.
+    fn survey(&mut self, surveyed: &[(ObjId, Object)]) -> Result<Vec<Surveyed>, Error> {
+        let mut survey = Converter::new(self.doc, self.links, self.targets.clone());
+        survey.kept = std::mem::take(&mut self.kept);
         survey.destination = self.destination;
         survey.risky = true;
         survey.survey = Some(Vec::new());
@@ -2994,7 +3101,14 @@ impl Converter<'_> {
                 })?;
         }
         self.opm1 = std::mem::take(&mut survey.opm1);
-        let records = survey.survey.take().unwrap_or_default();
+        self.kept = std::mem::take(&mut survey.kept);
+        Ok(survey.survey.take().unwrap_or_default())
+    }
+
+    /// Survey of the document's spaces: inks of one DeviceN — one group, the trace of a group —
+    /// a union.
+    fn survey_traces(&mut self, surveyed: &[(ObjId, Object)]) -> Result<(), Error> {
+        let records = self.survey(surveyed)?;
         let mut parent: Vec<usize> = Vec::new();
         fn root(parent: &mut [usize], mut i: usize) -> usize {
             while let Some(&up) = parent.get(i) {
@@ -3043,7 +3157,7 @@ impl Converter<'_> {
                 }
             }
         }
-        let roots: BTreeMap<Vec<u8>, usize> = self
+        let roots: BTreeMap<Name, usize> = self
             .groups
             .iter()
             .map(|(name, index)| (name.clone(), root(&mut parent, *index)))
@@ -3107,7 +3221,8 @@ impl Converter<'_> {
                 tint,
                 ..
             } => {
-                if !self.targets.contains(name.as_bytes())
+                let cut = space.cut_name(0);
+                if !self.targets.contains(key(name, cut))
                     || !self.admits(false, device(alternate))?
                 {
                     return Ok(None);
@@ -3117,7 +3232,7 @@ impl Converter<'_> {
                 let out = out_of(&mapped, alternate);
                 let g = mapped.map(|(_, g)| g);
                 let conv = self.parsed_tint(record.clone(), out.is_some(), g)?;
-                let names = self.inks_of(std::iter::once(name.as_bytes()));
+                let names = self.inks_of(std::iter::once((name, cut)));
                 self.decide(Some(&record), &conv, out == Some(true), 0, &names)?;
                 Ok(Some(conv))
             }
@@ -3131,7 +3246,8 @@ impl Converter<'_> {
                 // A `/Components` name of a CMYK `/Process` is a process component, not a
                 // target.
                 if !names.iter().enumerate().any(|(index, n)| {
-                    self.targets.contains(n.as_bytes()) && space.process_plane(index).is_none()
+                    self.targets.contains(key(n, space.cut_name(index)))
+                        && space.process_plane(index).is_none()
                 }) || !self.admits(true, device(alternate))?
                 {
                     return Ok(None);
@@ -3148,7 +3264,8 @@ impl Converter<'_> {
                 let g = mapped.map(|(_, g)| g);
                 let conv = self.parsed_tint(record.clone(), out.is_some(), g)?;
                 let named = self.named_process(names.iter().map(|n| n.as_bytes()));
-                let inks = self.inks_of(names.iter().map(|n| n.as_bytes()));
+                let keys = names.iter().enumerate();
+                let inks = self.inks_of(keys.map(|(index, n)| (n, space.cut_name(index))));
                 self.decide(Some(&record), &conv, out == Some(true), named, &inks)?;
                 Ok(Some(conv))
             }
@@ -3197,6 +3314,7 @@ impl Converter<'_> {
 /// Conversion of the vector of a document (R11, R12): resource records and stream edits.
 pub(crate) fn prepare(
     doc: &Document,
+    (links, seen): (&Links, BTreeSet<ObjId>),
     targets: BTreeSet<Vec<u8>>,
     limits: &crate::Limits,
     mode: OverprintZero,
@@ -3208,7 +3326,9 @@ pub(crate) fn prepare(
     if targets.is_empty() {
         return Ok(conversion);
     }
-    let mut converter = Converter::new(doc, targets);
+    let mut converter = Converter::new(doc, links, targets);
+    // An object the walk has warned about is not named again.
+    converter.kept.faults.seen = seen;
     converter.mode = mode;
     converter.destination = destination;
     converter.compose = compose;
@@ -3241,7 +3361,9 @@ pub(crate) fn prepare(
         // array (the space as an object) — by reference (item 8: before, it was cut off by the
         // dictionary selection above and did not get into the survey).
         if let Body::Object(object @ Object::Array(_)) = &parsed.body {
-            if spaces_in(object, &converter, 0).next().is_some() {
+            let mut found = Vec::new();
+            spaces_in(object, &mut converter, 0, &mut found)?;
+            if !found.is_empty() {
                 surveyed.push((id, Object::Ref(id)));
             }
             continue;
@@ -3254,9 +3376,11 @@ pub(crate) fn prepare(
         risky = risky || op_risky(dict, &converter)?;
         // Spaces inside dictionaries — as direct values.
         let object = Object::Dict(dict.clone());
-        for found in spaces_in(&object, &converter, 0) {
+        let mut spaces = Vec::new();
+        spaces_in(&object, &mut converter, 0, &mut spaces)?;
+        for found in spaces {
             let mut bytes = Vec::new();
-            ifpdf_cos::write::object(&mut bytes, found).map_err(|e| malformed(e.message))?;
+            value_key(&mut bytes, found)?;
             survey_held = survey_held.saturating_add(bytes.len() + NODE);
             if survey_held > edit_memory {
                 return Err(held_limit(
@@ -3903,7 +4027,8 @@ pub(crate) fn prepare(
     }
     conversion.edits = edits.by_place.len();
     conversion.streams = edits.by_place.into_values().collect();
-    conversion.warnings = converter.warnings();
+    conversion.warnings = std::mem::take(&mut converter.kept.faults.warnings);
+    conversion.warnings.extend(converter.warnings());
     conversion.process_off = std::mem::take(&mut converter.process_off);
     Ok(conversion)
 }
@@ -4089,7 +4214,45 @@ fn resolve(
 
 #[cfg(test)]
 mod tests {
-    use super::{PROBE_LIMIT, probe_grid};
+    use std::collections::BTreeSet;
+
+    use ifpdf_model::{Limits, ObjId, Object};
+
+    use super::{Converter, PROBE_LIMIT, probe_grid};
+
+    /// The survey holds the records of all spaces at once, so the inks in them and in the groups
+    /// share the one copy of the name object, whatever the number of spaces over it.
+    ///
+    #[test]
+    fn surveyed_inks_share_the_name_object() {
+        let mut bodies = vec![format!("/{}#00X", "N".repeat(1000))];
+        for k in 1..=50 {
+            let tint = format!(
+                "<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0.{k:02} 0 0 0] /N 1>>"
+            );
+            bodies.push(format!("[/Separation 4 0 R /DeviceCMYK {tint}]"));
+            bodies.push(format!("[/DeviceN [4 0 R] /DeviceCMYK {tint}]"));
+        }
+        let doc = crate::walk::tests::document(&bodies, &Limits::default());
+        let walked = crate::walk::walk(&doc, &mut Default::default()).expect("walk");
+        let written = Object::Ref(ObjId::new(4, 0));
+        let mut converter = Converter::new(&doc, &walked.links, BTreeSet::new());
+        let name = converter.name_of(Some(&written)).expect("name");
+        let ink = name.expect("a name").ink;
+        converter.targets.insert(ink.as_bytes().to_vec());
+        let spaces: Vec<(ObjId, Object)> = (5..5 + 100)
+            .map(|number| ObjId::new(number, 0))
+            .map(|id| (id, Object::Ref(id)))
+            .collect();
+        let records = converter.survey(&spaces).expect("survey");
+        assert_eq!(records.len(), spaces.len());
+        for (names, _, _) in &records {
+            assert!(names.len() == 1 && names[0].shares(&ink));
+        }
+        converter.survey_traces(&spaces).expect("groups");
+        assert_eq!(converter.groups.len(), 1);
+        assert!(converter.groups.keys().all(|name| name.shares(&ink)));
+    }
 
     /// Probe grid of the trace: one input — 1 025 points k/1024 with the ends; several —
     /// corners, axes, a diagonal, a coarse grid; not more than the limit.

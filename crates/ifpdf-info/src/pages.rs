@@ -253,7 +253,8 @@ pub struct LayerAsk<'a> {
 }
 
 /// The state a page read borrows from the call: the tree budget, the screening, the `/PieceInfo`
-/// groups, the output intent's profile.
+/// groups, the output intent's profile with the colours of JPEG 2000 images.
+///
 pub struct Carry<'a> {
     pub budget: crate::tree::Budget,
     screen: Option<crate::screen::Screen>,
@@ -1714,6 +1715,7 @@ pub fn collect<'a>(
         );
         if let Some(intent) = carry.intent.as_mut() {
             spent.decoded = spent.decoded.saturating_add(intent.take_charges());
+            raw.extend(intent.take_notes());
         }
         for (code, text) in raw {
             notes.add(Some(number), code, &text);

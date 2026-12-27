@@ -24,6 +24,7 @@ mod page;
 pub mod steps;
 mod walk;
 
+pub(crate) use annots::Widgets;
 use page::PageWidget;
 pub(crate) use walk::external;
 use walk::{Done, Session};
@@ -253,9 +254,19 @@ impl<'s> Transfer<'s> {
         self.map.get(&id).copied()
     }
 
-    /// The copy of a widget or field node (id, k) of earlier calls (R7).
+    /// The copy of a widget or field node (id, k) of earlier calls (R7); `id` is any link of the
+    /// reference chain that leads to it (ISO 32000-2 §7.3.10), once a `pages` call was prepared.
     pub fn field_copy(&self, id: ObjId, k: usize) -> Option<ObjId> {
-        self.field_copies.get(&(id, k)).copied()
+        self.field_copies.get(&(self.member_id(id), k)).copied()
+    }
+
+    /// The number by which the copies of an object of the R4 set are known: the end of its chain; a
+    /// number that leads to no member stays itself.
+    fn member_id(&self, id: ObjId) -> ObjId {
+        self.members
+            .as_ref()
+            .and_then(|members| members.end(self.source, id))
+            .map_or(id, |(_, end)| end)
     }
 
     /// The target of the call is the same as in earlier calls (R2); another document —
@@ -379,7 +390,7 @@ impl<'s> Transfer<'s> {
             ));
         }
         if self.members.is_none() {
-            self.members = Some(annots::Members::build(self.source)?);
+            self.members = Some(annots::Members::build(self.source));
         }
         Ok(Some(PagesCall {
             pages: pages.to_vec(),
@@ -397,7 +408,9 @@ impl<'s> Transfer<'s> {
     ) -> Result<PagesStep<'t, 's>, Error> {
         let mut session = walk::Session::new(self, batch)?;
         session.members = self.members.as_ref();
-        let (plans, widgets) = page::plan(&mut session, &call.pages, call.insert.gives())?;
+        // What the target takes and four times as much, for the rewriting drops some of it (D6).
+        let bound = batch.store().limits().edit_items().saturating_mul(4);
+        let (plans, widgets) = page::plan(&mut session, &call.pages, call.insert.gives(), bound)?;
         Ok(PagesStep {
             session,
             plans: Some(plans),

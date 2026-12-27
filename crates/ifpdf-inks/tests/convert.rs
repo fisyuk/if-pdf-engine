@@ -1127,3 +1127,373 @@ fn ticket_names_are_literal_or_star() {
     assert_eq!(refused(&input, &star), "ticket.invalid");
     assert_eq!(refused(&input, &convert(&["Cyan"])), "inks.reserved");
 }
+
+/// A shape of a Separation or DeviceN: the page paints the resources `spaces` by turns,
+/// each colorant at 0.6.
+struct Shape {
+    label: &'static str,
+    /// The entry of `/ColorSpace` and its number of colorants.
+    spaces: Vec<(String, usize)>,
+    objects: Vec<(u32, String)>,
+    /// The ticket and the inks the device lacks for the same print; empty: no conversion.
+    ink: (&'static str, &'static [&'static str]),
+}
+
+impl Shape {
+    fn bytes(&self) -> Vec<u8> {
+        let mut body = String::new();
+        let mut entries = String::new();
+        for (k, (space, count)) in self.spaces.iter().enumerate() {
+            let (x, colorants) = (5 + 30 * k, "0.6 ".repeat(*count));
+            body.push_str(&format!("/S{k} cs {colorants}scn {x} 10 25 60 re f "));
+            entries.push_str(&format!("/S{k} {space} "));
+        }
+        let resources = format!("<</ColorSpace <<{entries}>>>>");
+        let mut file = Doc::new(vec![page(&body, &resources)])
+            .obj(
+                90,
+                b"<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0.8 0 0.4 0.2] /N 1>>",
+            )
+            .obj(
+                91,
+                &stream(
+                    "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+                    b"{ 0.3 mul exch 0.8 mul exch 0 0.1 }",
+                ),
+            )
+            .obj(
+                92,
+                &stream(
+                    "/FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+                    b"{ 0.5 mul 3 1 roll 0.3 mul exch 0.8 mul 0.1 }",
+                ),
+            );
+        for (number, object) in &self.objects {
+            file = file.obj(*number, object.as_bytes());
+        }
+        file.bytes()
+    }
+}
+
+fn shapes() -> Vec<Shape> {
+    let shape = |label, spaces: &[(&str, usize)], objects: &[(u32, &str)], ink| Shape {
+        label,
+        spaces: spaces.iter().map(|(s, n)| (s.to_string(), *n)).collect(),
+        objects: objects.iter().map(|(n, o)| (*n, o.to_string())).collect(),
+        ink,
+    };
+    const PROCESS: &str =
+        "/Subtype /NChannel /Process <</ColorSpace /DeviceCMYK /Components [/Foo /M /Y /K]>>";
+    let foo_z = "[/DeviceN [/Foo /Z] /DeviceCMYK 91 0 R 35 0 R]";
+    let attributes =
+        format!("<<{PROCESS} /Colorants <</Foo 36 0 R /Z 37 0 R>> /MixingHints 38 0 R>>");
+    let shared: [(u32, &str); 5] = [
+        (35, &attributes),
+        (36, "[/Separation /Foo /DeviceCMYK 90 0 R]"),
+        (37, "[/Separation /Z /DeviceCMYK 90 0 R]"),
+        (
+            38,
+            "<</Solidities <</Foo 1 /Z 1>> /DotGain <</Foo 90 0 R /Z 90 0 R>> /PrintingOrder 39 0 R>>",
+        ),
+        (39, "[/Foo /Z]"),
+    ];
+    vec![
+        shape(
+            "a",
+            &[("[/DeviceN [/X /Y 24 0 R] /DeviceCMYK 92 0 R]", 3)],
+            &[(24, "/W")],
+            ("W", &["X", "Y", "W"]),
+        ),
+        shape(
+            "b",
+            &[("[26 0 R 24 0 R /DeviceCMYK 90 0 R]", 1)],
+            &[
+                (24, "25 0 R"),
+                (25, "/S"),
+                (26, "27 0 R"),
+                (27, "/Separation"),
+            ],
+            ("S", &["S"]),
+        ),
+        shape(
+            "c",
+            &[(
+                "[/DeviceN 30 0 R /DeviceCMYK 92 0 R <</Subtype 32 0 R /Process \
+                 <</ColorSpace /DeviceCMYK /Components [/Foo#00A 27 0 R /Y /K]>> \
+                 /Colorants <</Z [/Separation /Z /DeviceCMYK 90 0 R]>>>>]",
+                3,
+            )],
+            &[
+                (27, "/M"),
+                (30, "31 0 R"),
+                (31, "[/Foo /M /Z]"),
+                (32, "/NChannel"),
+            ],
+            ("Z", &["Z"]),
+        ),
+        shape(
+            "d",
+            &[
+                (
+                    &format!("[/DeviceN 30 0 R /DeviceCMYK 90 0 R <<{PROCESS}>>]"),
+                    1,
+                ),
+                ("[/DeviceN 30 0 R /DeviceCMYK 90 0 R]", 1),
+            ],
+            &[(30, "[/Foo]")],
+            ("Foo", &["Foo"]),
+        ),
+        shape("e", &[(foo_z, 2)], &shared, ("Z", &["Z"])),
+        shape(
+            "f",
+            &[(foo_z, 2), ("36 0 R", 1)],
+            &shared,
+            ("Foo", &["Foo"]),
+        ),
+        shape(
+            "g",
+            &[
+                (foo_z, 2),
+                (
+                    "[/DeviceN [/Foo] /DeviceCMYK 90 0 R <</MixingHints 38 0 R>>]",
+                    1,
+                ),
+            ],
+            &shared,
+            ("Foo", &["Foo"]),
+        ),
+        shape(
+            "h",
+            &[(
+                "[/DeviceN [/R /G /B] /DeviceCMYK 92 0 R <</Subtype /NChannel /Process \
+                 <</ColorSpace /DeviceRGB /Components [/R /G /B]>>>>]",
+                3,
+            )],
+            &[],
+            ("", &[]),
+        ),
+        shape(
+            "i",
+            &[
+                ("[/Separation /Spot#00X /DeviceCMYK 90 0 R]", 1),
+                ("[/Separation /Spot /DeviceCMYK 90 0 R]", 1),
+            ],
+            &[],
+            ("Spot", &["Spot"]),
+        ),
+        shape(
+            "j",
+            &[("[/Separation /Cyan#00X /DeviceCMYK 90 0 R]", 1)],
+            &[],
+            ("", &[]),
+        ),
+        shape(
+            "k",
+            &[
+                ("[/Separation /X /DeviceCMYK 90 0 R /Rest]", 1),
+                ("[/DeviceN [/X] /DeviceCMYK 90 0 R <<>> /Rest]", 1),
+            ],
+            &[],
+            ("X", &["X"]),
+        ),
+        shape(
+            "l",
+            &[("[/DeviceN [/X 5] /DeviceCMYK 91 0 R]", 2)],
+            &[],
+            ("", &[]),
+        ),
+        // The `/Process`, its `/ColorSpace` and a component behind two references.
+        shape(
+            "m",
+            &[(
+                "[/DeviceN [/Foo /M /Z] /DeviceCMYK 92 0 R <</Subtype /NChannel /Process 40 0 R \
+                 /Colorants <</Z [/Separation /Z /DeviceCMYK 90 0 R]>>>>]",
+                3,
+            )],
+            &[
+                (40, "41 0 R"),
+                (41, "<</ColorSpace 42 0 R /Components [44 0 R /M /Y /K]>>"),
+                (42, "43 0 R"),
+                (43, "/DeviceCMYK"),
+                (44, "45 0 R"),
+                (45, "/Foo"),
+            ],
+            ("Z", &["Z"]),
+        ),
+    ]
+}
+
+/// The value at `path` of the object `id`.
+fn value_at(
+    doc: &ifpdf_model::Document,
+    id: ifpdf_model::ObjId,
+    path: &[ifpdf_inks::walk::Step],
+) -> ifpdf_model::Object {
+    use ifpdf_inks::walk::Step;
+    let whole = doc.value(id).expect("object").expect("present");
+    let end = path.iter().fold(whole, |value, step| {
+        match step {
+            Step::Key(name) => value.key(name.as_bytes()),
+            Step::Index(index) => value.item(*index),
+        }
+        .expect("the path of a container")
+    });
+    end.object().expect("a value").clone()
+}
+
+/// The walk and the parse give the same spot inks; a caller finds every name of a container again
+/// at its place.
+#[test]
+fn walk_counts_what_the_parse_paints() {
+    use ifpdf_inks::walk::Role;
+    use ifpdf_model::Object;
+    use std::collections::BTreeSet;
+    for shape in shapes() {
+        let label = shape.label;
+        let bytes = shape.bytes();
+        let doc = open(&bytes);
+        let walk =
+            ifpdf_inks::walk::walk(&doc, &mut ifpdf_inks::plan::Budget::default()).expect("walk");
+        let counted: BTreeSet<String> = walk
+            .containers
+            .iter()
+            .flat_map(|container| &container.names)
+            .map(ifpdf_content::ink_name)
+            .filter(|ink| !ifpdf_content::process(ink.as_bytes()))
+            .map(|ink| ifpdf_info::name(ink.as_bytes()))
+            .collect();
+        let painted: BTreeSet<String> =
+            ifpdf_info::inks_with(&doc, &ifpdf_info::Limits::default(), None)
+                .expect("inks")
+                .inks
+                .into_iter()
+                .filter(|ink| ink.kind == ifpdf_info::InkKind::Spot)
+                .map(|ink| ink.name)
+                .collect();
+        let malformed = walk.warnings.iter().filter(|w| w.code == "inks.malformed");
+        if label == "l" {
+            assert!(painted.is_empty(), "{painted:?}");
+            assert_eq!(counted, BTreeSet::from(["X".to_string()]));
+            assert_eq!(malformed.count(), 1);
+        } else {
+            assert_eq!(counted, painted, "{label}");
+        }
+        for container in &walk.containers {
+            let place = value_at(&doc, container.id, &container.path);
+            let Object::Array(items) = &place else {
+                continue;
+            };
+            let names: Vec<_> = match container.role {
+                Role::Separation => walk.name_of(&items[1]).into_iter().collect(),
+                Role::Names { .. } | Role::Order => {
+                    items.iter().filter_map(|item| walk.name_of(item)).collect()
+                }
+                _ => continue,
+            };
+            assert!(
+                container.names.iter().all(|name| names.contains(&name)),
+                "{label}: {container:?}"
+            );
+        }
+        if matches!(label, "e" | "g") {
+            // The members of the hints: Foo is a component of every reader of them in e only.
+            let hints = walk
+                .containers
+                .iter()
+                .filter(|c| matches!(c.id.num, 38 | 39));
+            let foo = hints.map(|c| c.names.iter().any(|name| name.as_bytes() == b"Foo"));
+            assert_eq!(foo.collect::<Vec<_>>(), [label == "g"; 3], "{label}");
+        }
+        if label == "d" {
+            let components: Vec<Vec<&[u8]>> = walk
+                .spaces
+                .iter()
+                .map(|space| {
+                    space
+                        .components
+                        .inks()
+                        .iter()
+                        .map(|i| i.as_bytes())
+                        .collect()
+                })
+                .collect();
+            assert_eq!(components, [vec![&b"Foo"[..], b"M", b"Y", b"K"], vec![]]);
+        }
+    }
+}
+
+/// The conversion of an ink of those shapes prints as a device without the ink.
+#[test]
+fn converts_what_the_parse_paints() {
+    for shape in shapes() {
+        let label = shape.label;
+        let bytes = shape.bytes();
+        let (ink, unavailable) = shape.ink;
+        if ink.is_empty() {
+            let ticket = match label {
+                "j" => "*",
+                "l" => "X",
+                _ => continue,
+            };
+            let plan = ifpdf_inks::plan(&open(&bytes), &convert(&[ticket])).expect("plan");
+            assert!(plan.is_empty(), "{label}");
+            continue;
+        }
+        let edited = edit(&bytes, &convert(&[ink])).expect(label);
+        let output = plates(&edited.bytes);
+        assert_eq!(output, plates_device(&bytes, unavailable), "{label}");
+        assert!(output[0].iter().all(|(name, _)| name != ink), "{label}");
+    }
+    let page_of =
+        |spaces: &str, body: &str| doc(vec![page(body, &format!("<</ColorSpace <<{spaces}>>>>"))]);
+    // A name cut to `All` is a spot plate `All`.
+    let all = page_of(
+        &format!("/A {}", X.replace("/X", "/All#00X")),
+        "/A cs 0.6 scn 10 10 30 30 re f",
+    );
+    assert!(plates(&all)[0].iter().any(|(name, _)| name == "All"));
+    for ticket in ["*", "All#00Y"] {
+        let edited = edit(&all, &convert(&[ticket])).expect(ticket);
+        let names = &plates(&edited.bytes)[0];
+        assert!(names.iter().all(|(name, _)| name != "All"), "{ticket}");
+    }
+    // A space beside the converted one keeps its name with byte 0: the plan is made, the write of
+    // the object that holds both is refused.
+    let beside = page_of(
+        &format!(
+            "/A {} /B {}",
+            X.replace("/X", "/Z"),
+            X.replace("/X", "/Spot#00X")
+        ),
+        "/A cs 0.6 scn 10 10 30 30 re f /B cs 0.6 scn 50 10 30 30 re f",
+    );
+    let plan = ifpdf_inks::plan(&open(&beside), &convert(&["Z"])).expect("plan");
+    assert!(!plan.is_empty());
+    assert_eq!(refused(&beside, &convert(&["Z"])), "pdf.malformed");
+}
+
+/// An ink painted only from an inline image is a target of the conversion, by its name and by
+/// `*`: converted, or refused where an inline image cannot be.
+#[test]
+fn inline_image_ink_is_a_target() {
+    let image = |alternate: &str, c1: &str| {
+        let c0 = if c1.starts_with("[50") {
+            "[100 0 0]"
+        } else {
+            "[0 0 0 0]"
+        };
+        let space = format!(
+            "[/Separation /W {alternate} <</FunctionType 2 /Domain [0 1] /C0 {c0} /C1 {c1} /N 1>>]"
+        );
+        doc(vec![page(&inline(&space, "/BPC 8", "0040A0FF"), "<<>>")])
+    };
+    let input = image("/DeviceCMYK", "[0.8 0 0.4 0.2]");
+    for ticket in ["W", "*"] {
+        let edited = edit(&input, &convert(&[ticket])).expect(ticket);
+        let output = plates(&edited.bytes);
+        assert_close(&output, &plates_device(&input, &["W"]), 1);
+        assert!(output[0].iter().all(|(name, _)| name != "W"), "{ticket}");
+    }
+    let lab = image("[/Lab <</WhitePoint [0.9505 1 1.089]>>]", "[50 60 -30]");
+    assert_eq!(refused(&lab, &convert(&["*"])), "inks.convert_unsupported");
+}

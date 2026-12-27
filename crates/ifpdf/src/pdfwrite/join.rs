@@ -87,9 +87,9 @@ impl Pages {
     fn new(doc: &Document, pages: &[usize]) -> Pages {
         let all: Vec<Option<ObjId>> = (1..=doc.page_count())
             .map(|n| {
-                doc.page_dict(n)
+                doc.page_value(n)
                     .and_then(Result::ok)
-                    .and_then(|(_, id, _)| id)
+                    .and_then(|page| page.id())
             })
             .collect();
         let numbers: BTreeSet<usize> = pages.iter().copied().collect();
@@ -568,14 +568,18 @@ fn settle(
     let mut late: Vec<(ObjId, Role)> = Vec::new();
     let mut walked: BTreeSet<ObjId> = BTreeSet::new();
     for &n in &pages.numbers {
-        let Some(page) = doc.page_dict(n) else {
+        let Some(page) = doc.page_value(n) else {
             continue;
         };
-        let (dict, id, _) = page?;
+        let page = page?;
+        let id = page.id();
         // A page that stands twice in the tree is one object.
         if id.is_some_and(|id| !walked.insert(id)) {
             continue;
         }
+        let Some(dict) = page.dict() else {
+            continue;
+        };
         let mut out: Option<Dict> = None;
         for (key, value) in dict.iter() {
             let bytes = key.as_bytes();

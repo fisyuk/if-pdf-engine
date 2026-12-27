@@ -45,6 +45,14 @@ impl Drop for Rollback<'_> {
     }
 }
 
+impl Batch<'_> {
+    /// `source` is transferred here: its strings, names and keys have room for one copy of all of
+    /// them ([`ifpdf_cos::Store::add_text_room`]).
+    pub(crate) fn add_text_room(&mut self, source: &Document) {
+        self.store.add_text_room(source.store.text_room());
+    }
+}
+
 impl Document {
     /// Editing pages in one transaction (R2): `f` reads and edits through [`PageEdit`]; an error or
     /// a panic in `f`, or a rebuild error, rolls back everything. The opening view is rebuilt once,

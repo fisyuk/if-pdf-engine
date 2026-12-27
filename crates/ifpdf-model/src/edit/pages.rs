@@ -15,7 +15,7 @@ use crate::document::Document;
 use crate::page::{BoxKind, Page, Rect};
 use crate::read::number;
 use crate::tree::{CROP, Pass, ROTATE, Raw, Tree, pass};
-use crate::value::{Target, navigate};
+use crate::value::Value;
 
 /// The result of removing pages or an annotation: `edit.*` warnings (R6, R13).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -389,8 +389,16 @@ fn slots(tree: &Tree) -> Vec<Slot> {
 ///   [`Display`](std::fmt::Display) of `id`.
 /// - Read errors pass through.
 pub fn dict_of(doc: &Document, id: ObjId) -> Result<Dict, Error> {
-    match doc.store.get(id)?.as_deref().map(|parsed| &parsed.body) {
-        Some(Body::Object(Object::Dict(dict))) => Ok(dict.clone()),
+    let value = dict_value(doc, id)?;
+    Ok(value.dict().cloned().unwrap_or_default())
+}
+
+/// The object `id`, a dictionary, without a copy of it; the errors are those of [`dict_of`].
+pub(super) fn dict_value(doc: &Document, id: ObjId) -> Result<Value, Error> {
+    match doc.store.get(id)? {
+        Some(parsed) if matches!(parsed.body, Body::Object(Object::Dict(_))) => {
+            Ok(Value::whole(parsed, id))
+        }
         _ => Err(malformed(
             Some(id),
             format!("object {} is not a dictionary", number(id)),
@@ -449,18 +457,44 @@ fn chain_end(doc: &Document, id: ObjId) -> Result<ObjId, Error> {
 pub fn kids_of(doc: &Document, id: ObjId, dict: &Dict) -> Result<Vec<Object>, Error> {
     match dict.get(b"Kids") {
         Some(Object::Array(items)) => Ok(items.clone()),
-        // Past a reference chain.
-        Some(Object::Ref(target)) => match doc
-            .store
-            .get(chain_end(doc, *target)?)?
-            .as_deref()
-            .map(|p| &p.body)
-        {
-            Some(Body::Object(Object::Array(items))) => Ok(items.clone()),
-            _ => Err(malformed(Some(id), "/Kids of the node is not an array")),
-        },
+        Some(Object::Ref(target)) => {
+            let array = kids_behind(doc, id, *target)?;
+            Ok(items_of(&array).to_vec())
+        }
         None => Ok(Vec::new()),
         Some(_) => Err(malformed(Some(id), "/Kids of the node is not an array")),
+    }
+}
+
+/// The `/Kids` array of the node `node` as [`kids_of`] finds it, without a copy of it; `None` for a
+/// missing key.
+pub(super) fn kids_value(doc: &Document, id: ObjId, node: &Value) -> Result<Option<Value>, Error> {
+    let Some(kids) = node.key(b"Kids") else {
+        return Ok(None);
+    };
+    match kids.object() {
+        Some(Object::Array(_)) => Ok(Some(kids)),
+        Some(Object::Ref(target)) => kids_behind(doc, id, *target).map(Some),
+        _ => Err(malformed(Some(id), "/Kids of the node is not an array")),
+    }
+}
+
+/// The array at the end of the chain of `target`, the `/Kids` of the node `id`.
+fn kids_behind(doc: &Document, id: ObjId, target: ObjId) -> Result<Value, Error> {
+    let end = chain_end(doc, target)?;
+    match doc.store.get(end)? {
+        Some(parsed) if matches!(parsed.body, Body::Object(Object::Array(_))) => {
+            Ok(Value::whole(parsed, end))
+        }
+        _ => Err(malformed(Some(id), "/Kids of the node is not an array")),
+    }
+}
+
+/// The items of an array; none for another value.
+pub(super) fn items_of(array: &Value) -> &[Object] {
+    match array.object() {
+        Some(Object::Array(items)) => items,
+        _ => &[],
     }
 }
 
@@ -470,17 +504,19 @@ pub(crate) fn record_value(
     record: usize,
     key: &[u8],
 ) -> Result<Option<Object>, Error> {
+    let entry = entry_value(doc, record)?;
+    Ok(entry.and_then(|entry| entry.object()?.as_dict()?.get(key).cloned()))
+}
+
+/// The tree entry `record` as a value; `None` where no value stands.
+pub(super) fn entry_value(doc: &Document, record: usize) -> Result<Option<Value>, Error> {
     let Some(record) = doc.tree.records.get(record) else {
         return Ok(None);
     };
-    let Some(parsed) = doc.store.get(record.holder)? else {
-        return Ok(None);
-    };
-    let dict = match navigate(&parsed, &record.path) {
-        Some(Target::Object(Object::Dict(dict))) => dict,
-        _ => return Ok(None),
-    };
-    Ok(dict.get(key).cloned())
+    let parsed = doc.store.get(record.holder)?;
+    let entry = parsed.map(|parsed| Value::new(parsed, record.holder, record.path.clone()));
+    // A stream is no entry of the tree.
+    Ok(entry.filter(|entry| entry.object().is_some()))
 }
 
 /// Page `number` (from 1), as [`Document::page`].
@@ -833,15 +869,17 @@ impl Document {
             .collect();
         skip.extend(old_kids);
         let mut widgets = BTreeSet::new();
+        let mut kinds = crate::transfer::Widgets::default();
         for (&id, &number) in &removed {
             skip.insert(id.num);
             // The dictionary alone, not the page model: a removed page's boxes are not
             // read.
-            let (page, _, _) = self.page_dict(number).ok_or_else(|| {
+            let page = self.page_value(number).ok_or_else(|| {
                 argument(format!("page number {number} is outside 1..={count}"))
             })??;
-            for annot in own_annotations(self, &page, &mut skip)? {
-                if is_widget(self, annot) {
+            let annots = page.dict().and_then(|page| page.get(b"Annots"));
+            for annot in own_annotations(self, annots, &mut skip)? {
+                if is_widget(self, annot, &mut kinds) {
                     widgets.insert(number);
                 }
             }
@@ -1025,10 +1063,10 @@ pub(crate) fn write_nodes(
 /// go to `skip`.
 fn own_annotations(
     doc: &Document,
-    page: &Dict,
+    annots: Option<&Object>,
     skip: &mut BTreeSet<u32>,
 ) -> Result<Vec<ObjId>, Error> {
-    let items = match page.get(b"Annots") {
+    let items = match annots {
         Some(Object::Array(items)) => items.clone(),
         Some(Object::Ref(id)) => {
             skip.insert(id.num);
@@ -1051,11 +1089,10 @@ fn own_annotations(
     Ok(annots)
 }
 
-fn is_widget(doc: &Document, id: ObjId) -> bool {
+fn is_widget(doc: &Document, id: ObjId, kinds: &mut crate::transfer::Widgets) -> bool {
     matches!(
         doc.store.get(id).ok().flatten().as_deref().map(|p| &p.body),
-        Some(Body::Object(Object::Dict(dict)))
-            if dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Widget")
+        Some(Body::Object(Object::Dict(dict))) if kinds.contains(doc, dict)
     )
 }
 

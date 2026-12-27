@@ -55,7 +55,7 @@ impl TintState {
     /// and the table.
     pub fn bytes(&self) -> u64 {
         let step = |step: &Step| match step {
-            Step::Key(key) => key.len() + 16,
+            Step::Key(key) => key.name().as_bytes().len() + 16,
             Step::Index(_) => 0,
         };
         let row = std::mem::size_of::<((ObjId, Vec<Step>), Parsed)>();

@@ -173,7 +173,7 @@ fn state_on(dict: &Dict, way: &[Name], depth: usize) -> Option<usize> {
 fn keys_of(text: &str) -> Option<Path> {
     let way = crate::way::read(text)?.into_iter();
     way.map(|step| match step {
-        Step::Key(name) => Some(Name::new(&*name)),
+        Step::Key(key) => Some(key.name().clone()),
         Step::Index(_) => None,
     })
     .collect()

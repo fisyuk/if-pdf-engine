@@ -113,7 +113,9 @@ fn id(num: u32) -> ObjId {
 /// The key of the direct value at the keys `way` of object `num`, named by the last of them.
 fn direct(num: u32, way: &[&str]) -> Key {
     let name = way.last().expect("a way").as_bytes().into();
-    let way = way.iter().map(|key| Step::Key(key.as_bytes().into()));
+    let way = way
+        .iter()
+        .map(|key| Step::Key(ifpdf_model::Name::new(key.as_bytes()).into()));
     Key::Direct(id(num), name, way.collect())
 }
 

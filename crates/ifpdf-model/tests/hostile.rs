@@ -179,10 +179,10 @@ fn a_bomb_of_repeated_pages_is_a_limit() {
     );
 }
 
-/// 400 pages share one `/Annots` array of 1,000 references: 400,000 clones of a dictionary for the
-/// transfer of one page — `Limit`.
+/// 400 pages share one `/Annots` array of 1,000 references: it is walked once, and the transfer of
+/// one page passes.
 #[test]
-fn shared_annots_count_with_repeats() {
+fn shared_annots_are_walked_once() {
     const PAGES: u32 = 400;
     let mut bodies = vec![
         (3, format!("[{}]", "4 0 R ".repeat(1_000)).into_bytes()),
@@ -201,17 +201,35 @@ fn shared_annots_count_with_repeats() {
     let pdf = tree(&kids, PAGES as usize, &bodies);
     let source = Document::open(Bytes::from(pdf.clone()), &Limits::default()).unwrap();
     let mut target = Document::open(Bytes::from(pdf), &Limits::default()).unwrap();
+    let moved = Transfer::new(&source).pages(&mut target, &[1], 1).unwrap();
+    assert_eq!(moved.report.carried.values().sum::<usize>(), 1_000);
+}
+
+/// 2,000 pages under a node whose `/CropBox` is a dictionary of 20,000 keys: every page carries it,
+/// so the plan refuses the call before 40 million values are walked. The write would refuse it too,
+/// after the walk and with another message.
+#[test]
+fn a_long_inherited_box_counts_for_every_page() {
+    const PAGES: u32 = 2_000;
+    let keys: String = (0..20_000).map(|key| format!("/K{key} 0 ")).collect();
+    let node = format!("<< /Type /Pages /Parent 2 0 R /Count {PAGES} /CropBox << {keys}>> /Kids [");
+    let ids = 10..10 + PAGES;
+    let kids: String = ids.clone().map(|id| format!("{id} 0 R ")).collect();
+    let mut bodies = vec![(3, format!("{node}{kids}] >>").into_bytes())];
+    bodies.extend(ids.map(|id| {
+        let page = "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 9 9] /Resources << >> >>";
+        (id, page.as_bytes().to_vec())
+    }));
+    let pdf = tree("3 0 R", PAGES as usize, &bodies);
+    let source = Document::open(Bytes::from(pdf.clone()), &Limits::default()).unwrap();
+    let mut target = Document::open(Bytes::from(pdf), &Limits::default()).unwrap();
+    let numbers: Vec<usize> = (1..=PAGES as usize).collect();
     let error = Transfer::new(&source)
-        .pages(&mut target, &[1], 1)
+        .pages(&mut target, &numbers, 1)
         .map(|_| ())
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit, "{error}");
-    assert!(
-        error
-            .message
-            .contains("annotations and field nodes of the source exceed the limit"),
-        "{error}"
-    );
+    assert!(error.message.contains("repeat in the call"), "{error}");
 }
 
 /// A file from bodies `bodies` (number, body); the catalog is object 1.

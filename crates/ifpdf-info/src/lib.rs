@@ -37,6 +37,7 @@ mod data;
 mod doc;
 mod forms;
 mod icc;
+mod jpx;
 mod layered;
 mod mixing;
 mod notes;
@@ -161,7 +162,9 @@ pub struct Limits {
     /// note. So do, on every route, [`inks_with`] included, the reads of the first output
     /// intent's profile and of the ICCBased CMYK profiles compared with it for the process inks
     /// under overprint mode 1; a profile past the ceiling is not compared, its colours mark all
-    /// four process inks, and one `info.limit` note gives the count.
+    /// four process inks, and one `info.limit` note gives the count. So do the data of a JPEG 2000
+    /// image without `/ColorSpace`, read once for its colour; past the ceiling the image has no
+    /// colour space and no ink, with an `info.limit` note.
     pub ceiling: Work,
 }
 

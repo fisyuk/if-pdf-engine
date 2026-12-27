@@ -782,7 +782,7 @@ impl<'d> Reader<'d> {
         let what = || format!("/{}", String::from_utf8_lossy(key));
         self.follow(
             raw,
-            || base.child(Step::key(key)),
+            || base.child(Step::key(base.dict(), key)),
             true,
             Some(base.holder()),
             &what,

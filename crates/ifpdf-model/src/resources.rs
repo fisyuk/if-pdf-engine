@@ -165,7 +165,7 @@ impl<'a> Resources<'a> {
         }
     }
 
-    /// The resource `name` with the value `object` from the sub-dictionary `sub`: a reference is
+    /// The resource of the pair number `pair` of the sub-dictionary `sub`: a reference is
     /// dereferenced, a direct value is a path inside the holder. `null` and a reference to a
     /// missing object — `None`: the name is not defined (§7.3.7, §7.3.10).
     fn resolve(
@@ -173,9 +173,11 @@ impl<'a> Resources<'a> {
         reader: &mut Reader<'_>,
         category: Category,
         sub: &Value,
-        name: &[u8],
-        object: &Object,
+        pair: usize,
     ) -> Result<Option<Value>, Error> {
+        let Some((name, object)) = sub.dict().and_then(|dict| dict.pair(pair)) else {
+            return Ok(None);
+        };
         let key = category.key();
         let place = Some(sub.holder());
         let found = match object.as_ref_id() {
@@ -188,7 +190,7 @@ impl<'a> Resources<'a> {
                 }
                 Got::Absent => return Ok(None),
             },
-            None => sub.child(Step::key(name)),
+            None => sub.child(Step::pair(name, pair)),
         };
         if matches!(found.object(), Some(Object::Null)) {
             return Ok(None);
@@ -224,8 +226,8 @@ impl<'a> Resources<'a> {
         sub: &Value,
         name: &[u8],
     ) -> Result<Option<Value>, Error> {
-        match sub.dict().and_then(|dict| dict.get(name)) {
-            Some(object) => self.resolve(reader, category, sub, name, object),
+        match sub.dict().and_then(|dict| dict.position(name)) {
+            Some(pair) => self.resolve(reader, category, sub, pair),
             None => Ok(None),
         }
     }
@@ -241,7 +243,7 @@ impl<'a> Resources<'a> {
         //
         let mut known: BTreeMap<ObjId, usize> = BTreeMap::new();
         if let Some(dict) = sub.dict() {
-            for (name, object) in dict.iter() {
+            for (pair, (name, object)) in dict.iter().enumerate() {
                 let raw = object.as_ref_id();
                 if let Some((_, seen)) = raw
                     .and_then(|id| known.get(&id))
@@ -251,8 +253,7 @@ impl<'a> Resources<'a> {
                     entries.push((name.clone(), seen));
                     continue;
                 }
-                let Some(value) = self.resolve(reader, category, sub, name.as_bytes(), object)?
-                else {
+                let Some(value) = self.resolve(reader, category, sub, pair)? else {
                     continue;
                 };
                 if let Some(id) = raw {

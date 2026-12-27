@@ -63,14 +63,15 @@ pub(crate) struct Source {
 
 /// The items of `/Annots` of page `n` by their objects; nothing of a page or an array in `seen`.
 fn on_page(doc: &Document, n: usize, seen: &mut BTreeSet<ObjId>) -> Result<Vec<ObjId>, Error> {
-    let Some(page) = doc.page_dict(n) else {
+    let Some(page) = doc.page_value(n) else {
         return Ok(Vec::new());
     };
-    let (page, id, _) = page?;
-    if id.is_some_and(|id| !seen.insert(id)) {
+    let page = page?;
+    if page.id().is_some_and(|id| !seen.insert(id)) {
         return Ok(Vec::new());
     }
-    let items = names::once(doc, page.get(b"Annots"), seen)?.unwrap_or_default();
+    let items = names::once(doc, page.dict().and_then(|page| page.get(b"Annots")), seen)?
+        .unwrap_or_default();
     items
         .iter()
         .filter_map(|item| names::end(doc, item).transpose())
@@ -82,8 +83,10 @@ fn on_page(doc: &Document, n: usize, seen: &mut BTreeSet<ObjId>) -> Result<Vec<O
 pub(crate) fn pages(doc: &mut Document, numbers: &[usize]) -> Result<(), Error> {
     let mut holders = BTreeSet::new();
     for &n in numbers {
-        if let Some((_, None, holder)) = doc.page_dict(n).transpose()? {
-            holders.insert(holder);
+        if let Some(page) = doc.page_value(n).transpose()?
+            && page.id().is_none()
+        {
+            holders.insert(page.holder());
         }
     }
     if holders.is_empty() {
@@ -149,7 +152,7 @@ fn widget_by_reference(doc: &Document, item: &Object) -> Result<bool, Error> {
 
 /// Widgets written directly in `/Annots` of the selected pages, and fields written directly in
 /// `/Fields`, become objects of the input's own document. A widget by its `/Subtype` by reference
-/// gets the name itself, by which the transfer knows it.
+/// gets the name itself, so its copy never keeps the reference.
 pub(crate) fn objects(doc: &mut Document, pages: &Pages) -> Result<(), Error> {
     let widget = |item: &Object| {
         matches!(item, Object::Dict(d)
@@ -159,11 +162,12 @@ pub(crate) fn objects(doc: &mut Document, pages: &Pages) -> Result<(), Error> {
     // New widgets by their field.
     let mut kids: BTreeMap<ObjId, Vec<Object>> = BTreeMap::new();
     for &n in &pages.numbers {
-        let Some(page) = doc.page_dict(n) else {
+        let Some(page) = doc.page_value(n) else {
             continue;
         };
-        let (page, id, _) = page?;
-        let annots = page.get(b"Annots");
+        let page = page?;
+        let id = page.id();
+        let annots = page.dict().and_then(|page| page.get(b"Annots"));
         let holder = annots.map(|annots| names::end(doc, annots)).transpose()?;
         let holder = holder.flatten();
         let Some(at) = holder.or(id).filter(|at| !seen.contains(at)) else {
