@@ -46,6 +46,7 @@ fn run_pass(bytes: Vec<u8>, number: u8) -> Pass {
     let mut budget = limits.ceiling.items;
     let mut work = Work::new(usize::try_from(limits.ceiling.decoded).unwrap());
     let mut meter = Meter {
+        cancel: &Cancel::new(),
         budget: &mut budget,
         work: &mut work,
     };
@@ -230,10 +231,10 @@ fn content_lexer_has_no_object_stop_words() {
     let tail = bytes.windows(2).position(|pair| pair == b"ID").unwrap();
     let end = tail + b"ID <1> EI".len();
     let skips = [Range { start: tail, end }];
-    let scan = lex::content(bytes, &skips, None, usize::MAX);
+    let scan = lex::content(bytes, &skips, None, usize::MAX, &Cancel::new());
     assert_eq!(scan.int_bad.len(), 2);
     assert_eq!(scan.hex_odd.len(), 3);
-    let cut = lex::content(bytes, &skips, Some(end), usize::MAX);
+    let cut = lex::content(bytes, &skips, Some(end), usize::MAX, &Cancel::new());
     assert_eq!(cut.hex_odd.len(), 2);
     assert!(scan.top.is_empty());
 }
@@ -244,10 +245,10 @@ fn content_lexer_has_no_object_stop_words() {
 #[test]
 fn content_lexer_depth_is_bounded() {
     let bytes = vec![b'['; 1 << 20];
-    let scan = lex::content(&bytes, &[], None, 65);
+    let scan = lex::content(&bytes, &[], None, 65, &Cancel::new());
     assert_eq!(scan.deep, Some(65));
     assert_eq!(scan.bytes, 65);
-    let shallow = lex::content(b"[[[0]]] [<<>>]", &[], None, 3);
+    let shallow = lex::content(b"[[[0]]] [<<>>]", &[], None, 3, &Cancel::new());
     assert_eq!(shallow.deep, None);
     assert_eq!(content_depth(&Limits::default()), 65);
 }
@@ -324,6 +325,7 @@ fn step_budget_runs_out() {
     let mut budget = 2_000;
     let mut work = Work::new(1 << 20);
     let mut meter = Meter {
+        cancel: &Cancel::new(),
         budget: &mut budget,
         work: &mut work,
     };
@@ -359,6 +361,7 @@ fn second_unpack_is_charged_before_each_operator() {
     let mut budget = u64::MAX;
     let mut work = Work::new(250_000);
     let mut meter = Meter {
+        cancel: &Cancel::new(),
         budget: &mut budget,
         work: &mut work,
     };
@@ -412,6 +415,7 @@ fn spent(bytes: Vec<u8>, budget: u64) -> (u64, Pass) {
     let mut left = budget;
     let mut work = Work::new(usize::try_from(limits.ceiling.decoded).unwrap());
     let mut meter = Meter {
+        cancel: &Cancel::new(),
         budget: &mut left,
         work: &mut work,
     };
@@ -610,6 +614,7 @@ fn one_state_on_many_pages() {
     let limits = Limits::default();
     let mut count = Count::default();
     let mut cx = Ctx {
+        cancel: Cancel::new(),
         doc: &doc,
         number: 2,
         level: crate::parts::Conformance::B,
@@ -624,6 +629,7 @@ fn one_state_on_many_pages() {
         ends: crate::chain::Ends::default(),
     };
     let mut meter = Meter {
+        cancel: &Cancel::new(),
         budget: &mut cx.budget,
         work: &mut cx.work,
     };
@@ -999,6 +1005,7 @@ fn judge_color(bytes: Vec<u8>, number: u8, budget: Option<u64>) -> Judged {
     let limits = Limits::default();
     let mut count = Count::default();
     let mut cx = Ctx {
+        cancel: Cancel::new(),
         doc: &doc,
         number,
         level: crate::parts::Conformance::B,
@@ -1013,6 +1020,7 @@ fn judge_color(bytes: Vec<u8>, number: u8, budget: Option<u64>) -> Judged {
         ends: crate::chain::Ends::default(),
     };
     let mut meter = Meter {
+        cancel: &Cancel::new(),
         budget: &mut cx.budget,
         work: &mut cx.work,
     };

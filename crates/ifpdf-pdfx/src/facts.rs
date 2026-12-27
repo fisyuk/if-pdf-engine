@@ -5,6 +5,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use ifpdf_conform::{Cause, Limits, Part};
+use ifpdf_host::Cancel;
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Annotation, Chain, Dict, Document, ErrorKind, ObjId, Object, Stream, Value};
 use ifpdf_xmp::{Packet, Violation};
@@ -25,6 +26,45 @@ const PROFILE_BUDGET: usize = 64 << 20;
 
 /// The header of an ICC profile is the first 128 bytes (ICC.1:2022 §7.2).
 const HEADER: usize = 128;
+
+/// A counted poll of the cancel flag of the check: the first turn and each [`Beat::EACH`]th one read
+/// it, whatever a turn costs.
+pub(crate) struct Beat {
+    cancel: Cancel,
+    turns: u32,
+    set: bool,
+}
+
+impl Beat {
+    const EACH: u32 = 1024;
+
+    pub(crate) fn new(cancel: &Cancel) -> Beat {
+        Beat {
+            cancel: cancel.clone(),
+            turns: 0,
+            set: false,
+        }
+    }
+
+    /// The loop is to end: once `true`, always.
+    pub(crate) fn stop(&mut self) -> bool {
+        if self.turns.is_multiple_of(Beat::EACH) {
+            self.set |= self.cancel.is_cancelled();
+        }
+        self.turns = self.turns.wrapping_add(1);
+        self.set
+    }
+}
+
+/// `items` until the flag is set, by a [`Beat`]. What a cut walk leaves is thrown away with the
+/// report (`ifpdf_conform::check_cancellable`).
+pub(crate) fn polled<I: IntoIterator>(
+    cancel: &Cancel,
+    items: I,
+) -> impl Iterator<Item = I::Item> + use<I> {
+    let mut beat = Beat::new(cancel);
+    items.into_iter().take_while(move |_| !beat.stop())
+}
 
 /// The value by key: none (or `null`, or a reference to a missing object — §7.3.10), direct,
 /// indirect or unreadable. From [`got`] a reference chain is read to its end, and a chain that
@@ -313,9 +353,12 @@ pub(crate) enum Profile {
 }
 
 /// The TrapNet annotations of all pages in order (a repeated page is a repeat of annotations).
-fn trapnets(doc: &Document) -> Result<Vec<Annotation>, String> {
+fn trapnets(doc: &Document, cancel: &Cancel) -> Result<Vec<Annotation>, String> {
     let mut list = Vec::new();
     for number in 1..=doc.page_count() {
+        if cancel.is_cancelled() {
+            break;
+        }
         let Some(page) = doc.page(number) else { break };
         let page = page.map_err(|error| format!("page {number}: {error}"))?;
         let annotations = page
@@ -335,6 +378,8 @@ fn trapnets(doc: &Document) -> Result<Vec<Annotation>, String> {
 pub struct Facts<'a> {
     pub(crate) doc: &'a Document,
     pub(crate) part: &'static Part,
+    /// The cancel flag of the check, polled by the walks.
+    pub(crate) cancel: Cancel,
     pub(crate) xmp: Xmp,
     pub(crate) intents: Intents,
     /// The TrapNet annotations of all pages; an annotation read error is a cause.
@@ -365,14 +410,25 @@ pub struct Facts<'a> {
 
 impl<'a> Facts<'a> {
     pub(crate) fn read(doc: &'a Document, part: &'static Part, limits: &Limits) -> Facts<'a> {
+        Facts::read_until(doc, part, limits, &Cancel::new())
+    }
+
+    /// [`Facts::read`] with the cancel flag of the check.
+    pub(crate) fn read_until(
+        doc: &'a Document,
+        part: &'static Part,
+        limits: &Limits,
+        cancel: &Cancel,
+    ) -> Facts<'a> {
         let mut work = Work::new(usize::try_from(limits.ceiling.decoded).unwrap_or(usize::MAX));
         let xmp = read_metadata(doc, &mut work);
         Facts {
             doc,
             part,
+            cancel: cancel.clone(),
             xmp,
             intents: intents(doc),
-            trapnets: trapnets(doc),
+            trapnets: trapnets(doc, cancel),
             work: Cell::new(work),
             profiles: RefCell::new(BTreeMap::new()),
             items: limits.ceiling.items,
@@ -383,6 +439,28 @@ impl<'a> Facts<'a> {
             programs: OnceCell::new(),
             jpx: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// `items` until the flag is set ([`polled`]).
+    pub(crate) fn polled<I: IntoIterator>(
+        &self,
+        items: I,
+    ) -> impl Iterator<Item = I::Item> + use<I> {
+        polled(&self.cancel, items)
+    }
+
+    /// Decompression of one stream, or none once the flag is set.
+    fn unpack(
+        &self,
+        stream: &Stream,
+        work: &mut Work,
+        sink: impl FnMut(&[u8]),
+    ) -> Result<ifpdf_model::Decoded, ifpdf_model::Error> {
+        if self.cancel.is_cancelled() {
+            let text = "the check is cancelled";
+            return Err(ifpdf_model::Error::new(ErrorKind::Limit, text));
+        }
+        self.doc.decode(stream, PROFILE_BUDGET, work, sink)
     }
 
     /// The intent's `/DestOutputProfile`: the stream is decompressed once per object, counted in
@@ -485,7 +563,7 @@ impl<'a> Facts<'a> {
     ) -> (Vec<u8>, Result<ifpdf_model::Decoded, ifpdf_model::Error>) {
         let mut out = Vec::new();
         let mut work = self.work.get();
-        let decoded = self.doc.decode(stream, PROFILE_BUDGET, &mut work, |block| {
+        let decoded = self.unpack(stream, &mut work, |block| {
             out.extend_from_slice(block);
         });
         self.work.set(work);
@@ -512,7 +590,7 @@ impl<'a> Facts<'a> {
     fn header(&self, stream: &Stream) -> Profile {
         let mut header = Vec::with_capacity(HEADER);
         let mut work = self.work.get();
-        let decoded = self.doc.decode(stream, PROFILE_BUDGET, &mut work, |block| {
+        let decoded = self.unpack(stream, &mut work, |block| {
             let room = HEADER.saturating_sub(header.len());
             header.extend(block.iter().take(room));
         });
@@ -529,14 +607,20 @@ impl<'a> Facts<'a> {
     /// The object walk with the T41 classes: built at the first call.
     pub(crate) fn objects(&self) -> &crate::walk::Objects {
         self.objects.get_or_init(|| {
-            crate::walk::Objects::read(self.doc, self.part, self.items, self.colorant_space())
+            crate::walk::Objects::read(
+                self.doc,
+                self.part,
+                self.items,
+                self.colorant_space(),
+                &self.cancel,
+            )
         })
     }
 
     /// Census of the content of all pages: run once per check.
     pub(crate) fn content(&self) -> &crate::content::Content {
         self.content
-            .get_or_init(|| crate::content::read(self.doc, crate::old(self.part)))
+            .get_or_init(|| crate::content::read(self.doc, crate::old(self.part), &self.cancel))
     }
 
     /// Font program answers, one per font of [`Facts::content`] (decision C1): once per
@@ -617,7 +701,7 @@ mod tests {
     use ifpdf_cos::testing::{document, stream_object};
     use ifpdf_model::{Bytes, Document};
 
-    use super::{Facts, Limits, ObjId, Object, Profile};
+    use super::{Cancel, Facts, Limits, ObjId, Object, Profile};
 
     const GIVEN: usize = 10_000;
 
@@ -659,5 +743,64 @@ mod tests {
             spent(|facts, stream| assert!(matches!(facts.header(stream), Profile::Broken(_)))),
             GIVEN
         );
+    }
+
+    /// One page that shows a text and uses an operator outside the table.
+    fn small() -> Document {
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for body in [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R \
+             /Resources << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>",
+            "<< /Length 32 >>\nstream\nBT /F 9 Tf (a) Tj ET q Q unknown \nendstream",
+        ] {
+            offsets.push(bytes.len());
+            let number = offsets.len();
+            bytes.extend_from_slice(format!("{number} 0 obj\n{body}\nendobj\n").as_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 5\n0000000000 65535 f\r\n");
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n\r\n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        Document::open(Bytes::from(bytes), &ifpdf_model::Limits::default()).unwrap()
+    }
+
+    /// A phase with a loop of its own, entered with a set flag, reads nothing, though the
+    /// phases before it ran whole.
+    #[test]
+    fn a_set_flag_reads_nothing() {
+        let doc = small();
+        let limits = Limits::default();
+        let read = |before: &dyn Fn(&Facts<'_>), phase: &dyn Fn(&Facts<'_>) -> usize| {
+            let count = |set: bool| {
+                let cancel = Cancel::new();
+                let facts = Facts::read_until(&doc, &crate::X4, &limits, &cancel);
+                before(&facts);
+                if set {
+                    cancel.cancel();
+                }
+                phase(&facts)
+            };
+            (count(false), count(true))
+        };
+        let objects = |facts: &Facts<'_>| {
+            facts.objects();
+        };
+        let content = |facts: &Facts<'_>| {
+            facts.content();
+        };
+        assert_eq!(read(&|_| {}, &|f| f.objects().pages.len()), (1, 0), "walk");
+        let census = |f: &Facts<'_>| f.content().pages.len() + f.content().failed.len();
+        assert_eq!(read(&|_| {}, &census), (1, 0), "content");
+        assert_eq!(read(&objects, &|f| f.pages().len()), (1, 0), "boxes");
+        let ops = |f: &Facts<'_>| f.ops().found.len() + f.ops().failed.len();
+        assert_eq!(read(&content, &ops), (1, 0), "ops");
+        assert_eq!(read(&content, &|f| f.programs().len()), (1, 0), "fonts");
     }
 }

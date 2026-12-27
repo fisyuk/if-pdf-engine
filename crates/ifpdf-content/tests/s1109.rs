@@ -9,7 +9,7 @@ use std::sync::Arc;
 use common::*;
 use ifpdf_content::{
     ANNOT_NO_POLYGON_VERTICES, ANNOT_NO_VERTICES, Feature, Flow, Font, Force, Interpreter,
-    Operator, Options, Outcome, Paint, PaintKind, Sink, StreamRef,
+    Operator, Options, Outcome, Paint, PaintKind, Scope, Sink, StreamRef,
 };
 use ifpdf_model::{
     ANNOT_LINK_BORDER_SHORT, ANNOT_LINK_C_COUNT, ANNOT_LINK_NO_STYLE, ANNOT_OWN_NULL_ALPHA, Bytes,
@@ -1206,6 +1206,83 @@ fn link_underline_follows_the_gs_mode() {
     assert_eq!(run("/S /U", true), (solid.clone(), false), "the gs mode");
     let (line, noted) = run("/S /U", false);
     assert!(line != solid && noted, "the standard: {line:?}, {noted}");
+}
+
+/// The modes and the groups that a run meets.
+#[derive(Default)]
+struct Modes(Vec<String>);
+
+impl Sink for Modes {
+    fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+
+    fn operator(&mut self, op: &Operator<'_>) -> Flow {
+        self.0.push(String::from_utf8_lossy(op.name).into_owned());
+        Flow::Continue
+    }
+
+    fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+        let state = paint.state;
+        self.0.push(format!("{:?} {:?}", state.blend, state.alpha));
+        Flow::Continue
+    }
+
+    fn enter(&mut self, scope: &Scope<'_>) -> Flow {
+        if let Scope::Form { group, caller, .. } = scope {
+            self.0
+                .push(format!("{} {:?}", group.is_some(), caller.blend));
+        }
+        Flow::Continue
+    }
+}
+
+/// gs reads no `/BM` of an annotation, so in the gs mode a stream, an own drawing and the border of
+/// a `Link` run as without the key, by the standard they do not; and an appearance's own isolated
+/// group, for which gs composes no page, announces nothing. Catches the rule missing in one of the
+/// branches.
+#[test]
+fn a_blend_mode_of_an_annotation_follows_the_gs_mode() {
+    let run = |body: &str, gs: bool| {
+        let form = form(
+            b"0 0 50 50 re f",
+            None,
+            b" /Group << /S /Transparency /I true >>",
+        );
+        let pdf = Page::new(b"", b"<< >>")
+            .page_extra(b" /Annots [5 0 R]")
+            .obj(
+                5,
+                format!("<< /Type /Annot /Rect [10 10 60 60] /F 4 {body} >>").as_bytes(),
+            )
+            .obj(7, &form)
+            .bytes();
+        let doc = open(&pdf);
+        let page = doc.page(1).expect("page 1").expect("the page reads");
+        let mut interpreter = Interpreter::new(&doc, Options::default())
+            .expect("an interpreter")
+            .value;
+        interpreter.set_viewer_appearances(true);
+        interpreter.set_gs_mode(gs);
+        let mut sink = Modes::default();
+        let outcome = interpreter.run(&page, &mut sink).expect("a run");
+        let composes = outcome.features.contains(&Feature::AnnotationComposes);
+        (sink.0, composes)
+    };
+    for body in [
+        "/Subtype /Square /AP << /N 7 0 R >>",
+        "/Subtype /Square /C [1 0 0]",
+        "/Subtype /Link /C [1 0 0]",
+    ] {
+        let keyed = format!("{body} /BM /Multiply");
+        let (plain, composes) = run(body, true);
+        assert!(!plain.is_empty() && !composes, "{body}");
+        assert_eq!(run(&keyed, true), (plain, false), "{body}: the gs mode");
+        assert_ne!(
+            run(&keyed, false).0,
+            run(body, false).0,
+            "{body}: the standard"
+        );
+    }
+    assert!(run("/Subtype /Square /AP << /N 7 0 R >>", false).1);
 }
 
 /// A value of an annotation that refers to itself costs at most the annotation, not the page.

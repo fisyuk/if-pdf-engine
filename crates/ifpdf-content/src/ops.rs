@@ -942,6 +942,10 @@ const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// A group and what its `/CS` name gives.
 pub(crate) type GroupRead = (Option<Group>, Option<GroupName>);
 
+/// An ExtGState or its refusal, and whether its transparency stands after a missing
+/// entry.
+type ExtFound = (Result<Arc<ExtG>, Refusal>, bool);
+
 /// A shading read, or its refusal with the kind of a `/ColorSpace` refusal.
 type ShadingFound = Result<Arc<ShadingInfo>, (Refusal, ShadingRefusal)>;
 
@@ -3221,15 +3225,32 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// An ExtGState by resource name.
-    /// `None`: the resources do not hold the name.
-    fn ext_named(&mut self, name: &Name) -> Result<Option<Result<Arc<ExtG>, Refusal>>, Error> {
+    /// `None`: the resources do not hold the name. Beside it, whether an alpha below 1 or a soft
+    /// mask of it stands after a missing entry ([`crate::memo::Memo::after_missing`]): the answer
+    /// is of the dictionary the name is found in, not of the state's place.
+    fn ext_named(&mut self, name: &Name) -> Result<Option<ExtFound>, Error> {
         let name = self.operand_name(name);
-        let Some((value, place, _)) = self.resolve(Category::ExtGState, &name, Dangling::Stops)?
+        let Some((value, place, context)) =
+            self.resolve(Category::ExtGState, &name, Dangling::Stops)?
         else {
             return Ok(None);
         };
+        let found = self.ext_at(value, place)?;
+        let fades = found.as_ref().is_ok_and(|ext| {
+            [ext.stroke_alpha, ext.fill_alpha]
+                .into_iter()
+                .flatten()
+                .any(|alpha| alpha < 1.0)
+                || matches!(ext.mask, Some(Some(_)))
+        });
+        let late = fades && self.memo.after_missing(context, &name)?;
+        Ok(Some((found, late)))
+    }
+
+    /// The ExtGState `value` of the place `place`, parsed once.
+    fn ext_at(&mut self, value: Value, place: Place) -> Result<Result<Arc<ExtG>, Refusal>, Error> {
         if let Some(found) = self.cache.extgs.get(&place) {
-            return Ok(Some(found.clone()));
+            return Ok(found.clone());
         }
         let holder = value.holder();
         let found = self.ext_info(value, &place)?.map(Arc::new);
@@ -3239,7 +3260,7 @@ impl<'i, 'd> Run<'i, 'd> {
         };
         self.memo.retain(ENTRY + weight, Some(holder))?;
         self.cache.extgs.insert(place, found.clone());
-        Ok(Some(found))
+        Ok(found)
     }
 
     //
@@ -4371,11 +4392,11 @@ impl<'i, 'd> Run<'i, 'd> {
                 return self.gone(b"gs", Category::ExtGState, &resource, error, at.from);
             }
         };
-        let ext = match found {
-            Some(Ok(ext)) => ext,
+        let (ext, late) = match found {
+            Some((Ok(ext), late)) => (ext, late),
             // An ExtGState that is not a dictionary (the one refusal of the parse) is skipped; gs
             // stops on it under `-dPDFSTOPONERROR`.
-            Some(Err(refusal)) => {
+            Some((Err(refusal), _)) => {
                 self.skip(b"gs", "value", |run| {
                     run.stop_repair(format!("gs: {refusal}"), at.from);
                 });
@@ -4416,7 +4437,7 @@ impl<'i, 'd> Run<'i, 'd> {
         let held = self
             .frame()
             .map(|frame| (frame.state.alpha.is_shape, frame.state.text_knockout));
-        self.apply_ext(&ext, at)?;
+        self.apply_ext(&ext, late, at)?;
         if self.takes_repairs {
             let reached = ext
                 .keys
@@ -4435,7 +4456,7 @@ impl<'i, 'd> Run<'i, 'd> {
             return Ok(());
         }
         if let (Some(Some(spec)), Some(held)) = (&ext.mask, held) {
-            self.soft_mask(spec, held, at)?;
+            self.soft_mask(spec, held, late, at)?;
         }
         Ok(())
     }
@@ -5372,7 +5393,7 @@ impl<'i, 'd> Run<'i, 'd> {
         ))
     }
 
-    fn apply_ext(&mut self, ext: &ExtG, at: At) -> Result<(), Error> {
+    fn apply_ext(&mut self, ext: &ExtG, late: bool, at: At) -> Result<(), Error> {
         let force = self.force;
         let mut features = Vec::new();
         if ext.intent.is_some() {
@@ -5541,6 +5562,9 @@ impl<'i, 'd> Run<'i, 'd> {
         if tk_ignored {
             self.tk_in_text = self.tk_in_text.saturating_add(1);
         }
+        if features.contains(&Feature::ConstantAlpha) {
+            self.composes(late);
+        }
         for feature in features {
             self.memo.feature(feature);
         }
@@ -5562,7 +5586,13 @@ impl<'i, 'd> Run<'i, 'd> {
     /// the clip.
     ///
     ///
-    fn soft_mask(&mut self, spec: &MaskSpec, held: (bool, bool), at: At) -> Result<(), Error> {
+    fn soft_mask(
+        &mut self,
+        spec: &MaskSpec,
+        held: (bool, bool),
+        late: bool,
+        at: At,
+    ) -> Result<(), Error> {
         // gs drops a luminosity soft mask whose group `/CS` is a name outside the families,
         // silently, with no lookup, never a stop.
         //
@@ -5623,6 +5653,7 @@ impl<'i, 'd> Run<'i, 'd> {
         } else {
             Feature::SoftMaskLuminosity
         });
+        self.composes(late);
         if let Some(frame) = self.frame_mut() {
             frame.state.soft_mask = Some(mask.clone());
             frame.state.mask_no_g = false;
@@ -6238,6 +6269,7 @@ impl<'i, 'd> Run<'i, 'd> {
             self.group_features(group, false);
             if self.visible() {
                 self.memo.feature(Feature::FormGroup);
+                self.composes(false);
             }
         }
         // A `/Group` whose `/S` is not `/Transparency` defines no group (ISO 32000-2 Table 94: "The
@@ -7212,6 +7244,9 @@ impl<'i, 'd> Run<'i, 'd> {
             _ => {}
         }
         let masks = &image.masks;
+        if masks.soft {
+            self.composes(false);
+        }
         for (flag, feature) in [
             (masks.stencil, Feature::ImageStencil),
             (masks.color_key, Feature::ImageColorKey),
@@ -8445,6 +8480,13 @@ pub(crate) fn annotation(
             offset: None,
         });
     }
+    // A `/BM` whose chain loops is no mode (its note is of the drawing): `ifpdf info` calls the page
+    // opaque, as the flattening leaves the key.
+    let blended = pending.blend
+        && match annotation.value.key(b"BM") {
+            Some(raw) => loop_at(&mut run.memo, &raw)?.is_none(),
+            None => false,
+        };
     for (on, feature) in [
         (
             matches!(placing, Some((_, None))),
@@ -8452,7 +8494,7 @@ pub(crate) fn annotation(
         ),
         // `Force::opaque`: `/CA`, `/ca`, `/BM` of the annotation are not applied.
         (
-            pending.opacity && !run.force.opaque,
+            (pending.opacity || blended) && !run.force.opaque,
             Feature::AnnotationOpacity,
         ),
     ] {
@@ -8601,21 +8643,33 @@ pub(crate) fn annotation(
                     if let Some(builder) = builder {
                         note(run, builder.code, builder.text);
                     }
+                    // With a mode or an opacity, as the other kinds.
+                    let mut notes = Vec::new();
+                    let look = crate::own_run::Look {
+                        turn: None,
+                        blend: look_blend(run, &annotation, &mut notes)?,
+                    };
+                    opacity_notes(run, notes);
+                    let opacity =
+                        annotation.stroke_opacity(&mut crate::own_run::Charged(&mut run.memo))?;
                     run.annotation_drawn();
+                    let piece = crate::own_run::Ready {
+                        text: border.content(),
+                        opacity,
+                        color: None,
+                        kind: crate::own_run::ReadyKind::Plain,
+                    };
                     if run.kept.is_some() {
-                        let piece = crate::own_run::Ready {
-                            text: border.content(),
-                            opacity: None,
-                            color: None,
-                            kind: crate::own_run::ReadyKind::Plain,
-                        };
                         let kept = crate::own_run::Kept::Drawing {
-                            pieces: vec![piece],
+                            pieces: vec![piece.clone()],
                             fonts: Vec::new(),
                             direct: 0,
-                            look: crate::own_run::Look::default(),
+                            look: look.clone(),
                         };
                         keep(run, kept);
+                    }
+                    if look.blend.is_some() || opacity.is_some() {
+                        return crate::own_run::start(run, annotation, vec![piece], place, look);
                     }
                     return border_run(run, annotation, &border, place);
                 }
@@ -8633,31 +8687,18 @@ pub(crate) fn annotation(
                         return Ok(());
                     };
                     // `NoRotate` on a rotated page keeps the drawing's orientation (§12.5.3,
-                    // Table 167), as the appearance stream above; a PDF 2.0 `/BM` paints the
-                    // pieces in its mode (Table 166). gs applies neither to its own appearances
-                    // (measure `m5_other2`, `tx_norot`, `sq_bm`).
+                    // Table 167), as the appearance stream above; a `/BM` paints the drawing in
+                    // its mode (Table 166). gs applies neither to its own appearances (measure
+                    // `m5_other2`, `tx_norot`, `sq_bm`).
                     let mut look = crate::own_run::Look::default();
                     if pending.no_rotate && run.page.rotate() != 0 {
                         note(run, "pdf.by_standard", NO_ROTATE_KEPT);
                         look.turn =
                             rect.map(|rect| counter_turn(run.page.rotate(), rect.left, rect.top));
                     }
-                    if pending.opacity && !run.force.opaque {
-                        let mut notes = Vec::new();
-                        look.blend = annotation_blend(run, &annotation.value, &mut notes)?;
-                        opacity_notes(run, notes);
-                        // As the `gs` operator marks a blend mode for the compositor.
-                        let effective = look.blend.as_deref().map(blend_effective);
-                        if run.visible()
-                            && effective
-                                .is_some_and(|mode| !matches!(mode, b"Normal" | b"Compatible"))
-                        {
-                            run.memo.feature(Feature::BlendMode);
-                            if effective == Some(b"SoftLight".as_slice()) {
-                                run.memo.feature(Feature::SoftLight);
-                            }
-                        }
-                    }
+                    let mut notes = Vec::new();
+                    look.blend = look_blend(run, &annotation, &mut notes)?;
+                    opacity_notes(run, notes);
                     // The value of the field is not in the drawing: the record of the arm
                     // `Synth` in every run, and no flattening.
                     if own.lost {
@@ -8999,6 +9040,10 @@ pub(crate) fn annotation(
         run.group_features(group, false);
         if run.visible() {
             run.memo.feature(Feature::FormGroup);
+            // Another own group is painted directly, as gs does: an equal picture.
+            if (group.isolated || group.knockout) && run.announces() {
+                run.memo.feature(Feature::AnnotationComposes);
+            }
         }
     }
     // Not `/Transparency`: no group (Table 94), as for a form.
@@ -9007,21 +9052,27 @@ pub(crate) fn annotation(
     let mode = run.frame().map(|frame| frame.mode).unwrap_or_default();
     let mut state = GState::new(ctm);
     run.bbox_clip(&mut state, &bbox_gs, ctm);
-    // The appearance is painted onto the page with the annotation's `/BM`; `/CA`, `/ca` are not
-    // used with an appearance stream.
-    let blend = if pending.opacity && !run.force.opaque {
-        let mut notes = Vec::new();
-        let blend = appearance_opacity(run, &annotation.value, &mut notes)?;
-        opacity_notes(run, notes);
-        blend
+    // The appearance is painted onto the page with the annotation's `/BM`; `/CA`, `/ca` are
+    // not used with an appearance stream.
+    let mut notes = Vec::new();
+    if pending.opacity && !run.force.opaque {
+        opacity_ignored(run, &annotation.value, &mut notes)?;
+    }
+    let blend = if pending.blend && !run.force.opaque {
+        annotation_blend(run, &annotation.value, &mut notes)?
     } else {
         None
     };
-    if let Some(blend) = &blend
-        && group.is_none()
-    {
-        state.blend = Arc::clone(blend);
-    }
+    opacity_notes(run, notes);
+    // §12.5.5: an appearance without a transparency group is one, non-isolated, non-knockout, and
+    // the mode is of the group. Without a mode the group would change nothing (11.4): the
+    // appearance is painted directly.
+    let grouped = blend.is_some() && group.is_none();
+    let group = if grouped {
+        Some(crate::own_run::plain_group(&annotation.value))
+    } else {
+        group
+    };
     // The flattening writes this placement; a print dictionary without a usable media
     // (`annotation_fixed_print`) is not known.
     let answer = match &placing {
@@ -9029,6 +9080,7 @@ pub(crate) fn annotation(
         _ => crate::own_run::Kept::Placed {
             matrix: placed.exact,
             blend: blend.clone(),
+            grouped,
         },
     };
     let caller = Box::new(Caller {
@@ -9120,17 +9172,14 @@ const ANNOT_SYNTH: &str = "an annotation appearance a reader draws by its own me
 pub(crate) const ANNOT_CA_IGNORED: &str =
     "annotation /CA, /ca with an appearance stream are not used (ISO 32000-2 Table 166): ignored";
 
-/// The `/BM` of a PDF 2.0 annotation with an appearance stream (Table 166): a name of Tables
-/// 134, 135, else `/Normal` with a `pdf.content` note naming 11.6.3; and the note of
-/// [`ANNOT_CA_IGNORED`] where `/CA` or `/ca` is not 1. `None`: no `/BM`. A mode other than
-/// `/Normal` takes the `pdf.by_standard` note: gs paints the appearance as without it (measure
-/// `table_p5_5`, `ann.v2.bm` against its twin), the twin with `/CA` equals gs. A key whose chain
-/// loops is absent ([`key_past_loop`]).
-fn appearance_opacity(
+/// The note of [`ANNOT_CA_IGNORED`] where `/CA` or `/ca` of an annotation with an appearance stream
+/// is not 1 (ISO 32000-2 Table 166), and that of a key whose chain loops ([`key_past_loop`]); the
+/// twin with `/CA` equals gs (measure `table_p5_5`).
+fn opacity_ignored(
     run: &mut Run<'_, '_>,
     annotation: &Value,
     notes: &mut Vec<(&'static str, String)>,
-) -> Result<Option<Arc<Object>>, Error> {
+) -> Result<(), Error> {
     for key in [b"CA".as_slice(), b"ca"] {
         let value = key_past_loop(run, annotation, key, notes)?;
         let alpha = value.as_ref().and_then(Value::object).and_then(number);
@@ -9139,7 +9188,29 @@ fn appearance_opacity(
             break;
         }
     }
-    annotation_blend(run, annotation, notes)
+    Ok(())
+}
+
+/// The mode an own appearance is painted in ([`annotation_blend`]), marked for the compositor as the
+/// `gs` operator marks a blend mode.
+fn look_blend(
+    run: &mut Run<'_, '_>,
+    annotation: &Annotation,
+    notes: &mut Vec<(&'static str, String)>,
+) -> Result<Option<Arc<Object>>, Error> {
+    if !annotation.pending().blend || run.force.opaque {
+        return Ok(None);
+    }
+    let blend = annotation_blend(run, &annotation.value, notes)?;
+    if let Some(blend) = &blend
+        && run.visible()
+    {
+        run.memo.feature(Feature::BlendMode);
+        if blend_effective(blend) == b"SoftLight" {
+            run.memo.feature(Feature::SoftLight);
+        }
+    }
+    Ok(blend)
 }
 
 /// The value of `key` of an annotation; a reference chain that loops gives no value (measure
@@ -9191,42 +9262,42 @@ const OWN_REQUIRED: [&str; 13] = [
     ifpdf_model::ANNOT_OWN_HIGHLIGHT,
 ];
 
-/// The annotation's `/BM` (ISO 32000-2 Table 166, PDF 2.0): a known blend mode as is, with a
-/// `pdf.by_standard` note in `notes` unless `/Normal` or `/Compatible`; another value `/Normal`
-/// with a `pdf.content` note; absent, or a chain that loops ([`key_past_loop`]), `None`.
+/// The annotation's `/BM` (ISO 32000-2 Table 166; in every version): a known blend mode as is,
+/// with a `pdf.by_standard` note in `notes`, for gs paints the appearance as without it (measure
+/// `table_p5_5`, `ann.v2.bm` against its twin). `None`, as without the key: `/Normal` and
+/// `/Compatible`; another value, with a `pdf.content` note naming 11.6.3; no key, or a chain that
+/// loops ([`key_past_loop`]); in the gs mode every mode (D4).
 fn annotation_blend(
     run: &mut Run<'_, '_>,
     annotation: &Value,
     notes: &mut Vec<(&'static str, String)>,
 ) -> Result<Option<Arc<Object>>, Error> {
-    let found = key_past_loop(run, annotation, b"BM", notes)?;
-    Ok(found.map(|found| match found.object() {
-            Some(Object::Name(name)) if blend_known(name.as_bytes()) => {
-                if !matches!(name.as_bytes(), b"Normal" | b"Compatible") {
-                    notes.push((
-                        crate::BY_STANDARD,
-                        format!(
-                            "annotation /BM /{}: the appearance painted onto the page in this blend mode (ISO 32000-2 Table 166)",
-                            quoted(name.as_bytes())
-                        ),
-                    ));
-                }
-                Arc::new(Object::Name(name.clone()))
+    let Some(found) = key_past_loop(run, annotation, b"BM", notes)? else {
+        return Ok(None);
+    };
+    let what = match found.object() {
+        Some(Object::Name(name)) if blend_known(name.as_bytes()) => {
+            if run.it.gs_mode || matches!(name.as_bytes(), b"Normal" | b"Compatible") {
+                return Ok(None);
             }
-            other => {
-                let what = match other {
-                    Some(Object::Name(name)) => format!("/{}", quoted(name.as_bytes())),
-                    _ => "not a name".into(),
-                };
-                notes.push((
-                    "pdf.content",
-                    format!(
-                        "annotation /BM {what} is not a blend mode (ISO 32000-2 11.6.3): Normal"
-                    ),
-                ));
-                normal_blend()
-            }
-        }))
+            notes.push((
+                crate::BY_STANDARD,
+                format!(
+                    "{}{}: the appearance painted onto the page in this blend mode (ISO 32000-2 Table 166)",
+                    crate::ANNOT_BLEND_START,
+                    quoted(name.as_bytes())
+                ),
+            ));
+            return Ok(Some(Arc::new(Object::Name(name.clone()))));
+        }
+        Some(Object::Name(name)) => format!("/{}", quoted(name.as_bytes())),
+        _ => "not a name".into(),
+    };
+    notes.push((
+        "pdf.content",
+        format!("annotation /BM {what} is not a blend mode (ISO 32000-2 11.6.3): Normal"),
+    ));
+    Ok(None)
 }
 
 /// [0 0 1 1]: `/Rect` and the appearance clip without `/BBox` in gs.

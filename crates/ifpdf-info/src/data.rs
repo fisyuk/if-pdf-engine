@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 /// The data schema number: it grows with any change to the schema (R13).
-pub const SCHEMA: u32 = 17;
+pub const SCHEMA: u32 = 18;
 
 /// A page group: pairs `[first, last]` in ascending order, numbers from 1.
 pub type Pages = Vec<[u32; 2]>;
@@ -53,6 +53,13 @@ pub struct Data {
     /// `refused`. The engine applies neither the radio-button groups nor the locks when drawing:
     /// they are rules of a viewer's user interface.
     pub layer_config: Option<LayerConfig>,
+    /// The alternate configurations of `/OCProperties /Configs` (ISO 32000-2 §8.11.4.2, Tables 98
+    /// and 99) in order: in PDF/X-4 the variants of a job, which a viewer lists beside `/D`; `/D`
+    /// itself is in `layer_config` and `layers` only. Empty without `/Configs` or `/OCProperties`
+    /// and where the core refuses `/OCProperties`. An entry that cannot be read is left out with a
+    /// note, a null entry without one. Ghostscript does not read them, and nothing is drawn by
+    /// them.
+    pub alternate_configs: Vec<AlternateConfig>,
     /// Pages: equal information is one entry with a group of numbers, taken from the first page.
     pub pages: Vec<PageData>,
     /// Inks: by kind (`spot`, `process`, `all`), then by the bytes of the name.
@@ -367,6 +374,44 @@ pub struct LayerConfig {
     pub refused: Option<RefusalData>,
 }
 
+/// An alternate configuration: an entry of `/OCProperties /Configs`, read by ISO 32000-2 Table 99.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AlternateConfig {
+    /// The place in `/Configs`, from 0: an entry left out leaves a gap.
+    pub index: usize,
+    /// `/Name` as text.
+    pub name: Option<String>,
+    /// `/Order`, as in `LayerConfig`; without the key that of `/D`.
+    pub order: Vec<OrderEntry>,
+    /// `/RBGroups`, as in `LayerConfig`; without the key those of `/D`.
+    pub rb_groups: Vec<Vec<usize>>,
+    /// The layers under this configuration: one element per element of `layers` of the data, in
+    /// that order.
+    pub layers: Vec<AlternateLayer>,
+}
+
+/// A layer under an alternate configuration.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AlternateLayer {
+    /// The state without `/AS`: by `/BaseState`, `/ON` and `/OFF` of the entry; with `/BaseState`
+    /// `/Unchanged`, over the state of `/D`.
+    pub default: State,
+    /// The state in print: `default` with the `/AS` of the entry for `/Print`, applied by the
+    /// standard (§8.11.4.4). A layer without `/PrintState` keeps its state, where `LayerData` has
+    /// it on, as Ghostscript does: one dictionary can print differently as `/D` and as an
+    /// alternate. Of the categories of `/Category` only `/Print` is evaluated; another one gets a
+    /// `pdf.oc` note. A layer the file lists in both `/ON` and `/OFF`, which Table 99 forbids, is
+    /// off here also where no `/AS` sets it, as under `/D`, while `default` can be on.
+    pub print: State,
+    /// The layer is in `/Locked` of the entry; the locks of `/D` do not apply.
+    pub locked: bool,
+    /// `/BaseState` `/Unchanged` leaves the layer alone, as it is in neither `/ON` nor `/OFF`: a
+    /// viewer that applies the entry over the states its user has set keeps the user's state.
+    pub unchanged: bool,
+}
+
 /// An entry of `/Order`: exactly one of `layer` and `label` is set.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -514,9 +559,21 @@ pub struct InkData {
     /// them, by the bytes of the name; `All` last. The `inks` array is sorted by kind and name:
     /// only this field gives the order.
     pub order: u32,
-    /// The distinct ink definitions in order of first registration: the space of
-    /// the first registration on each page. Equal ones are by value (references resolved, streams
-    /// by decompressed data). Empty for `process` and `all`.
+    /// The distinct ink definitions of every space the pages set with this ink, painted with or
+    /// not, in order of first registration page by page; within a page the first registration,
+    /// then the further ones in the order the page sets them. Equal ones are by value (references
+    /// resolved, streams by decompressed data, numbers to 4 decimals). Empty for `process` and
+    /// `all`.
+    ///
+    /// Entries of different `source` are not a conflict by themselves: a Separation X beside a
+    /// DeviceN [X Y] is ordinary production and always gives two entries, for a component is
+    /// defined by the whole DeviceN function. A conflict in the sense of ISO 15930-7, 6.4.3.4 and
+    /// ISO 19005-2, 6.2.4.4 is two entries that are both `separation` or `colorants`.
+    ///
+    /// Not listed: the spaces of soft mask groups, which register no ink; a further `/Colorants`
+    /// entry that holds a resource name inside it (ISO 32000-2, 8.6.3 has the space given
+    /// directly); what is past the bounds a note `info.limit` names, among them 256 distinct
+    /// definitions of one ink on a page. The first registration of a page is always listed.
     pub definitions: Vec<InkDefData>,
     /// The mixing hints that reach this ink (ISO 32000-2 §8.6.6.5, Tables 70 and 72; §14.11.5,
     /// Table 401), from the `/MixingHints` of the output intents and of the DeviceN and NChannel
@@ -761,7 +818,8 @@ pub struct InkDefData {
     /// answer depends on the profile), on a function error and without a function evaluator in the
     /// operation it is `null`.
     pub equivalent: Option<[f64; 4]>,
-    /// The pages where the ink was first registered on the page by this definition.
+    /// The pages that set a space with this definition. The pages of two definitions of one ink
+    /// may overlap: such a page defines the ink both ways.
     pub pages: Pages,
 }
 

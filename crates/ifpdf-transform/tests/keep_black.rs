@@ -888,24 +888,27 @@ fn kept_page_group_takes_the_correction_away() {
 /// A transparency value by a reference makes the page a composed one here as in the render: the
 /// group of an annotation appearance then takes the correction away, as beside the direct value.
 /// Catches a sign read as a direct object only: the group was not honoured and its black went to K
-/// alone. The witness is the page with no sign, where the correction stays. The chain of three is
-/// composed by the standard (gs composes none).
+/// alone. The chain of three is composed by the standard (gs composes none). The isolated group of
+/// an appearance composes the page by itself, which the content census alone finds, so the first
+/// row holds [`ifpdf_content::compositor::content_composes`] here: no page group composes this
+/// page. The witness is the appearance without a group, where the correction stays.
+///
 #[test]
 fn a_sign_by_a_reference_composes_the_page() {
-    let page = |state: &str| {
+    let page = |state: &str, group: &str| {
         let objects = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
             format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 10] /Contents 4 0 R \
-                 /Annots [5 0 R] /Resources << /ExtGState << /G << {state} >> >> >> >>"
+                 /Annots [5 0 R] /Resources << /ExtGState << {state} >> >> >>"
             )
             .into_bytes(),
             stream("", b"/G gs"),
             b"<< /Type /Annot /Subtype /Square /Rect [0 0 20 10] /F 4 /AP << /N 6 0 R >> >>"
                 .to_vec(),
             stream(
-                &format!("/Type /XObject /Subtype /Form /BBox [0 0 20 10] {GROUP_RGB}"),
+                &format!("/Type /XObject /Subtype /Form /BBox [0 0 20 10] {group}"),
                 b"0 0 0 rg 0 0 10 10 re f",
             ),
             b"8 0 R".to_vec(),
@@ -916,13 +919,20 @@ fn a_sign_by_a_reference_composes_the_page() {
         Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open")
     };
     let pure = keep(KeepCmyk::Off, KeepGray::Off, KeepRgb::Pure);
-    let corrected = |state: &str| {
-        let out = |mode| saved(&blended(page(state), mode, Blend::Keep));
+    let corrected = |state: &str, group: &str| {
+        let out = |mode| saved(&blended(page(state, group), mode, Blend::Keep));
         out(pure) != out(KeepBlack::OFF)
     };
-    assert!(corrected(""), "no sign");
-    for state in ["/ca 0.5", "/ca 9 0 R", "/ca 8 0 R", "/ca 7 0 R"] {
-        assert!(!corrected(state), "{state}");
+    assert!(corrected("/G << >>", ""), "no group");
+    for state in [
+        "/G << >>",
+        "/G << /ca 0.5 >>",
+        "/G << /ca 9 0 R >>",
+        "/G << /ca 8 0 R >>",
+        "/G << /ca 7 0 R >>",
+        "/M 99 0 R /G << /ca 0.5 >>",
+    ] {
+        assert!(!corrected(state, GROUP_RGB), "{state}");
     }
 }
 

@@ -388,8 +388,9 @@ their order: colour conversion, then transfer, then halftone (10.5, 10.6). The 1
 devices take the 8-bit image of their family after every colour step and follow gs's
 default device choices. One exception: on `pbmraw` and `pngmono` without
 `-difPDFProof` and on `tiffsep1`, on a page whose resources carry no transparency sign
-(used or not), that paints no `/BM` array and whose page group colour space, if any, is
-the output's, every paint goes to the screen at the 16-bit level of its colour: fills,
+(used or not), that paints no `/BM` array, that has no transparency which only the engine
+finds ([Ghostscript compatibility](compatibility.md)) and whose page group colour space, if
+any, is the output's, every paint goes to the screen at the 16-bit level of its colour: fills,
 strokes, glyphs, stencil masks, shadings, tiling patterns, images of 1, 2, 4 and 16 bits,
 and images of 8 bits per component in Separation and DeviceN, and on `tiffsep1` also in
 DeviceRGB, DeviceCMYK and ICCBased RGB and CMYK; the other 8-bit images (gray, `Indexed`,
@@ -399,8 +400,8 @@ screens its 16-bit output; the 8-bit plate bytes below take the link at 8 bits. 
 DeviceGray image with a `/Decode` other than `[0 1]` or `[1 0]`, and on `pbmraw` and `pngmono`
 an RGB or CMYK image of 1 to 8 bits with such a `/Decode`, goes at the 8-bit sample
 ⌊f·255⌋ of its decoded value f, as gs does.
-On a page that paints a `/BM` array or whose page group colour space differs from the
-output's, gs keeps the 16-bit level; the engine composes such a page by the standard and
+On a page that paints a `/BM` array, has such transparency or whose page group colour space
+differs from the output's, gs keeps the 16-bit level; the engine composes such a page by the standard and
 screens its 8-bit composite. A coloured tiling pattern is screened in the phase of the
 page; gs differs where its cells do not lie on whole screen tiles from the page origin.
 On `tiffsep1`, on a page without spot inks, an 8-bit image of one component per sample
@@ -442,8 +443,9 @@ Every other 8-bit image goes as above.
     annotation or the default resources of the form (`/DR`) reach them. An annotation
     that is not printed and has a transparent appearance keeps them, except a form field
     or a popup, which loses them with the warning `flatten.annotation_view`, and one
-    hidden by a layer, which loses them with `flatten.layers`. An object that none of
-    these reaches keeps them too;
+    hidden by a layer, which loses them with `flatten.layers`. A `/BM` of an annotation
+    that is not printed and whose appearance is not transparent is taken out, with
+    `flatten.annotation_view`. An object that none of these reaches keeps them too;
   - JBIG2 images below 1.4, JPEG 2000 and 16-bit images below 1.5 are written with
     Flate, or CCITT for 1 bit per pixel. Samples deeper than 8 bits are rounded to 8;
     nothing else is lost, so the file grows, several times where the images of the input
@@ -462,6 +464,8 @@ Every other 8-bit image goes as above.
   What cannot be converted stops the run with `version.lower`, which gives the reason:
   - `/UserUnit` below 1.6;
   - in a PDF 2.0 file, an annotation with a blend mode other than Normal or Compatible;
+  - below 1.4 in a PDF 1.x file, a printed annotation with such a blend mode that is kept,
+    with an appearance stream or without; `-dPreserveAnnots=false` paints it into the page;
   - an image with opacity in its JPEG 2000 data (`/SMaskInData`), with a colour key
     `/Mask` whose values would no longer fit the new samples, with data in an external
     file, or with data that do not decode or are damaged; an indexed image of 16 bits;

@@ -1,12 +1,12 @@
-//! The layer configuration `/D` as file information for a viewer's layer panel (ISO 32000-2
-//! §8.11.4.3, Table 99): `/Name`, `/Order`, `/RBGroups` and `/Locked`. They change no drawing, so
-//! a wrong part is skipped with a `pdf.oc` note, not refused, in every reading; Ghostscript reads
+//! A layer configuration, `/D` or an entry of `/Configs`, as file information for a viewer's layer panel (ISO 32000-2
+//! §8.11.4.3, Table 99): `/Name`, `/Order`, `/RBGroups` and `/Locked`. They change no drawing, so a
+//! wrong part is skipped with a `pdf.oc` note, not refused, in every reading; Ghostscript reads
 //! none of them.
 use std::collections::{BTreeMap, BTreeSet};
 
-use ifpdf_cos::{Error, ObjId, Object};
+use ifpdf_cos::{Error, Limits, ObjId, Object};
 
-use super::{Layers, Wrong};
+use super::{Layers, Of, Wrong};
 use crate::Read;
 use crate::read::{Got, Reader, SKIPPED, kind_of, limit, number, warning};
 use crate::value::Value;
@@ -43,7 +43,7 @@ pub enum LayerItem {
     Label(Vec<u8>),
 }
 
-/// The keys of `/D` whose elements are counted and skipped.
+/// The keys of a configuration whose elements are counted and skipped.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Key {
     Order,
@@ -119,20 +119,39 @@ impl Reason {
 /// The place of a skipped element: the object that holds its array and its index there.
 type At = (ObjId, usize);
 
-/// One [`Layers::config`] call: the reader, the OCG indices, the counts and the skips.
-struct Walk<'r, 'd> {
+/// The walk of one configuration dictionary, `/D` ([`Layers::config`]) or an entry of `/Configs`
+/// ([`Layers::alternates`]): the reader, the OCG indices, the counts and the skips.
+pub(super) struct Walk<'r, 'd> {
     reader: &'r mut Reader<'d>,
-    index: BTreeMap<ObjId, usize>,
-    /// The `/D` dictionary's object: the place of the notes and refusals.
+    index: &'r BTreeMap<ObjId, usize>,
+    /// Which dictionary it is: an alternate counts its elements in the budget of the reader.
+    of: Of,
+    /// The dictionary's object: the place of the notes and refusals.
     place: Option<ObjId>,
-    /// The elements visited, against `Limits::items`.
+    /// The elements of `/D` visited, against `Limits::items`.
     visited: usize,
     items: usize,
     depth: usize,
-    /// The bytes of the labels taken, against `Limits::file_bytes`.
-    label_bytes: usize,
+    /// The bytes of the labels taken, against `Limits::file_bytes`; in an alternate those of the
+    /// names too, over the whole call.
+    pub(super) bytes: usize,
     file_bytes: usize,
     skips: BTreeMap<(Key, Reason), Wrong<At>>,
+}
+
+/// What a dictionary holds; `None` where `/Order` or `/RBGroups` is absent.
+pub(super) struct Walked {
+    pub(super) name: Option<Vec<u8>>,
+    pub(super) order: Option<Vec<LayerOrder>>,
+    pub(super) rb_groups: Option<Vec<Vec<usize>>>,
+    pub(super) locked: Vec<usize>,
+}
+
+/// An element of `/Order` or of a list of OCGs.
+enum Met {
+    /// An OCG of `/OCGs`, by its index.
+    Group(usize),
+    Other(Value),
 }
 
 /// An array of the `/Order` walk: its elements from `next`, at `level`.
@@ -146,14 +165,55 @@ struct Frame {
     after_group: bool,
 }
 
-fn length(value: &Value) -> usize {
+pub(super) fn length(value: &Value) -> usize {
     match value.object() {
         Some(Object::Array(items)) => items.len(),
         _ => 0,
     }
 }
 
-impl Walk<'_, '_> {
+impl<'r, 'd> Walk<'r, 'd> {
+    /// `index` gives the OCGs of `/OCGs` by number, `bytes` the bytes counted before this walk.
+    pub(super) fn new(
+        reader: &'r mut Reader<'d>,
+        index: &'r BTreeMap<ObjId, usize>,
+        of: Of,
+        limits: &Limits,
+        bytes: usize,
+    ) -> Self {
+        Walk {
+            reader,
+            index,
+            of,
+            place: None,
+            visited: 0,
+            items: limits.items,
+            depth: limits.depth,
+            bytes,
+            file_bytes: limits.file_bytes,
+            skips: BTreeMap::new(),
+        }
+    }
+
+    /// The four keys of the dictionary `config`.
+    pub(super) fn read(&mut self, config: &Value) -> Result<Walked, Error> {
+        self.place = Some(config.holder());
+        let name = self.name(config)?;
+        let order = self.order(config)?;
+        let rb_groups = self.rb_groups(config)?;
+        let locked = match self.array(config, Key::Locked)? {
+            Some(locked) => self.members(&locked, Key::Locked, &mut BTreeSet::new())?,
+            None => Vec::new(),
+        };
+        self.finish();
+        Ok(Walked {
+            name,
+            order,
+            rb_groups,
+            locked,
+        })
+    }
+
     fn note(&mut self, text: String) {
         let file = self.reader.file();
         self.reader.warn(warning(file, "pdf.oc", self.place, text));
@@ -161,6 +221,9 @@ impl Walk<'_, '_> {
 
     /// One more element visited; beyond `Limits::items` a refusal (D4).
     fn visit(&mut self) -> Result<(), Error> {
+        if self.of != Of::Default {
+            return self.reader.charge(1, self.place);
+        }
         self.visited += 1;
         if self.visited > self.items {
             return Err(limit(
@@ -181,7 +244,7 @@ impl Walk<'_, '_> {
     fn array(&mut self, config: &Value, key: Key) -> Result<Option<Value>, Error> {
         let name = &key.name()[1..];
         let got = self.reader.key(config, name.as_bytes())?;
-        let what = format!("{} in /D", key.name());
+        let what = format!("{} in {}", key.name(), self.of);
         match self.reader.absent(got, self.place, &what) {
             Got::Found(found) if matches!(found.object(), Some(Object::Array(_))) => {
                 Ok(Some(found))
@@ -213,6 +276,39 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// [`Walk::item`] with an OCG of `/OCGs` told by its number. In an alternate an element that
+    /// names it itself is taken without a read, as `references` does it.
+    fn met(&mut self, array: &Value, index: usize, key: Key) -> Result<Option<Met>, Error> {
+        if self.of != Of::Default
+            && let Some(Object::Array(items)) = array.object()
+            && let Some(id) = items.get(index).and_then(Object::as_ref_id)
+            && let Some(&group) = self.index.get(&id)
+        {
+            return Ok(Some(Met::Group(group)));
+        }
+        let found = self.item(array, index, key)?;
+        Ok(found.map(|found| match self.group(&found) {
+            Some(group) => Met::Group(group),
+            None => Met::Other(found),
+        }))
+    }
+
+    /// Count `bytes` of a label or a name; beyond `Limits::file_bytes` a refusal.
+    fn copied(&mut self, bytes: usize) -> Result<(), Error> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.bytes > self.file_bytes {
+            return Err(limit(
+                self.reader.file(),
+                self.place,
+                format!(
+                    "the labels of /Order in {} are longer than the file limit",
+                    self.of
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// The OCG index of `found`, if it is listed in `/OCGs`.
     fn group(&self, found: &Value) -> Option<usize> {
         found.id().and_then(|id| self.index.get(&id).copied())
@@ -231,22 +327,16 @@ impl Walk<'_, '_> {
         let Some(Object::Str(bytes)) = first.object() else {
             return Ok(None);
         };
-        self.label_bytes = self.label_bytes.saturating_add(bytes.len());
-        if self.label_bytes > self.file_bytes {
-            return Err(limit(
-                self.reader.file(),
-                self.place,
-                "the labels of /Order in /D are longer than the file limit",
-            ));
-        }
+        self.copied(bytes.len())?;
         Ok(Some(bytes.clone()))
     }
 
-    /// `/Order` (D4): the tree in pre-order with levels, walked with an explicit stack.
-    fn order(&mut self, config: &Value) -> Result<Vec<LayerOrder>, Error> {
+    /// `/Order` (D4): the tree in pre-order with levels, walked with an explicit stack; `None`
+    /// where the key is absent.
+    fn order(&mut self, config: &Value) -> Result<Option<Vec<LayerOrder>>, Error> {
         let mut out = Vec::new();
         let Some(top) = self.array(config, Key::Order)? else {
-            return Ok(out);
+            return Ok(None);
         };
         let mut stack = vec![Frame {
             id: top.id(),
@@ -268,19 +358,20 @@ impl Walk<'_, '_> {
             let at = (frame.array.holder(), index);
             let array = frame.array.clone();
             self.visit()?;
-            let Some(found) = self.item(&array, index, Key::Order)? else {
-                continue;
-            };
-            if let Some(group) = self.group(&found) {
-                out.push(LayerOrder {
-                    level,
-                    item: LayerItem::Group(group),
-                });
-                if let Some(frame) = stack.last_mut() {
-                    frame.after_group = true;
+            let found = match self.met(&array, index, Key::Order)? {
+                None => continue,
+                Some(Met::Group(group)) => {
+                    out.push(LayerOrder {
+                        level,
+                        item: LayerItem::Group(group),
+                    });
+                    if let Some(frame) = stack.last_mut() {
+                        frame.after_group = true;
+                    }
+                    continue;
                 }
-                continue;
-            }
+                Some(Met::Other(found)) => found,
+            };
             match found.object() {
                 Some(Object::Array(_)) => {
                     let id = found.id();
@@ -293,8 +384,8 @@ impl Walk<'_, '_> {
                             self.reader.file(),
                             self.place,
                             format!(
-                                "/Order in /D: arrays nested deeper than {} levels",
-                                self.depth
+                                "/Order in {}: arrays nested deeper than {} levels",
+                                self.of, self.depth
                             ),
                         ));
                     }
@@ -327,7 +418,7 @@ impl Walk<'_, '_> {
                 other => self.skip(Key::Order, Reason::Kind, at, kind_of(other)),
             }
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
     /// The OCGs of `array` listed in `/OCGs`, each once (`seen`); others skipped with a note.
@@ -341,28 +432,28 @@ impl Walk<'_, '_> {
         for index in 0..length(array) {
             self.visit()?;
             let at = (array.holder(), index);
-            let Some(found) = self.item(array, index, key)? else {
-                continue;
-            };
-            match (self.group(&found), found.object()) {
-                (Some(group), _) => {
+            match self.met(array, index, key)? {
+                None => {}
+                Some(Met::Group(group)) => {
                     if seen.insert(group) {
                         out.push(group);
                     }
                 }
-                (None, Some(Object::Dict(_))) => self.skip(key, Reason::Outside, at, "dictionary"),
-                (None, other) => self.skip(key, Reason::Kind, at, kind_of(other)),
+                Some(Met::Other(found)) => match found.object() {
+                    Some(Object::Dict(_)) => self.skip(key, Reason::Outside, at, "dictionary"),
+                    other => self.skip(key, Reason::Kind, at, kind_of(other)),
+                },
             }
         }
         Ok(out)
     }
 
     /// `/RBGroups` (D5): the inner arrays in order; an empty one, or one that skipping leaves
-    /// empty, is not listed.
-    fn rb_groups(&mut self, config: &Value) -> Result<Vec<Vec<usize>>, Error> {
+    /// empty, is not listed. `None` where the key is absent.
+    fn rb_groups(&mut self, config: &Value) -> Result<Option<Vec<Vec<usize>>>, Error> {
         let mut out = Vec::new();
         let Some(array) = self.array(config, Key::RbGroups)? else {
-            return Ok(out);
+            return Ok(None);
         };
         for index in 0..length(&array) {
             self.visit()?;
@@ -383,20 +474,24 @@ impl Walk<'_, '_> {
                 other => self.skip(Key::RbGroups, Reason::NotArray, at, kind_of(other)),
             }
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
     /// `/Name` (D5): a text string; another kind gives none, with a note.
     fn name(&mut self, config: &Value) -> Result<Option<Vec<u8>>, Error> {
         let got = self.reader.key(config, b"Name")?;
-        match self.reader.absent(got, self.place, "/Name in /D") {
+        let what = format!("/Name in {}", self.of);
+        match self.reader.absent(got, self.place, &what) {
             Got::Found(found) => match found.object() {
-                Some(Object::Str(bytes)) => Ok(Some(bytes.clone())),
+                Some(Object::Str(bytes)) => {
+                    if self.of != Of::Default {
+                        self.copied(bytes.len())?;
+                    }
+                    Ok(Some(bytes.clone()))
+                }
                 other => {
                     let kind = kind_of(other);
-                    self.note(format!(
-                        "/Name in /D is not a text string ({kind}): no name"
-                    ));
+                    self.note(format!("{what} is not a text string ({kind}): no name"));
                     Ok(None)
                 }
             },
@@ -407,13 +502,14 @@ impl Walk<'_, '_> {
     /// The notes of the skips: one per key and reason, with the count and the first place.
     fn finish(&mut self) {
         let skips = std::mem::take(&mut self.skips);
+        let of = self.of;
         for ((key, reason), wrong) in skips {
             let (many, one, clause) = reason.texts();
             let place = |(holder, index): At| {
                 format!("at index {index} of an array in object {}", number(holder))
             };
             if let Some(text) = wrong.text(many, one, place, |part, _| {
-                format!("{} in /D: {part}: skipped ({clause})", key.name())
+                format!("{} in {of}: {part}: skipped ({clause})", key.name())
             }) {
                 self.note(text);
             }
@@ -445,30 +541,22 @@ impl Layers<'_> {
         let Some(config) = self.config.as_ref().filter(|_| self.declared) else {
             return Ok(reader.finish(out));
         };
-        let mut walk = Walk {
-            reader: &mut reader,
-            index: self
-                .groups
-                .iter()
-                .enumerate()
-                .map(|(index, id)| (*id, index))
-                .collect(),
-            place: Some(config.holder()),
-            visited: 0,
-            items: self.doc.limits.items,
-            depth: self.doc.limits.depth,
-            label_bytes: 0,
-            file_bytes: self.doc.limits.file_bytes,
-            skips: BTreeMap::new(),
-        };
-        out.name = walk.name(config)?;
-        out.order = walk.order(config)?;
-        out.rb_groups = walk.rb_groups(config)?;
-        let locked = walk.array(config, Key::Locked)?;
-        if let Some(locked) = locked {
-            out.locked = walk.members(&locked, Key::Locked, &mut BTreeSet::new())?;
-        }
-        walk.finish();
+        let index = self.indices();
+        let walked =
+            Walk::new(&mut reader, &index, Of::Default, &self.doc.limits, 0).read(config)?;
+        out.name = walked.name;
+        out.order = walked.order.unwrap_or_default();
+        out.rb_groups = walked.rb_groups.unwrap_or_default();
+        out.locked = walked.locked;
         Ok(reader.finish(out))
+    }
+
+    /// The OCGs of [`Layers::groups`] by number.
+    pub(super) fn indices(&self) -> BTreeMap<ObjId, usize> {
+        self.groups
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index))
+            .collect()
     }
 }

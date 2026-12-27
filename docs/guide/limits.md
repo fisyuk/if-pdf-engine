@@ -216,7 +216,7 @@ channel too.
 
 ## `ifpdf_info::Limits`
 
-The `info` report. A hit is a note `info.limit`, not an error: the report names the limit and what was left unread.
+The `info` report. A hit is a note `info.limit`, not an error: the report names the limit and what was left unread. The list of alternate layer configurations (`alternate_configs`) is bounded by `items` and `file_bytes` of `ifpdf_model::Limits`, with the same note.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -226,6 +226,9 @@ The `info` report. A hit is a note `info.limit`, not an error: the report names 
 | `ceiling.decoded` | 17179869184 (2^34) | decoded stream bytes, summed over the pages, per call |
 | `ceiling.items` | 64000000 | items of objects read, summed over the pages, per call |
 | `ceiling.glyphs` | 1073741824 (2^30) | glyphs shown, summed over the pages, per call |
+
+The definitions of the spot inks (`definitions` of the report) have fixed bounds of their own,
+listed under `info.limit` in [codes.md](codes.md).
 
 ## `ifpdf_inks::Limits`
 
@@ -263,13 +266,13 @@ The file reader: every operation opens its input with it. A hit gives `pdf.limit
 
 | Field | Default | Meaning |
 |---|---|---|
-| `file_bytes` | 268435456 (2^28) | bytes of the input file |
+| `file_bytes` | 268435456 (2^28) | bytes of the input file; also the bytes of the names and labels of the `/Configs` entries, summed over one call of `Layers::alternates` |
 | `entries` | 8388607 | cross-reference entries in one section, and live entries of the file |
 | `chain_entries` | 33554428 | cross-reference entries over all sections of the chain |
 | `index_bytes` | 2147483648 (2^31) | bytes of memory reckoned for the cross-reference index at open; while `by_length` is true, one open has at most 2^27 + 64 × the file length |
 | `sections` | 256 | cross-reference sections: tables and streams |
 | `depth` | 64 | nesting depth of arrays and dictionaries; levels of one visibility expression (`/VE`), across its references, at most 256 |
-| `items` | 1000000 | elements of one array or pairs of one dictionary |
+| `items` | 1000000 | elements of one array or pairs of one dictionary; also, summed over one call of `Layers::alternates`: 1 plus the number of layers per entry of `/Configs`, the items of the objects read, and the elements of `/Order`, `/RBGroups` and `/Locked` walked or taken over from `/D` |
 | `value_items` | 1000000 | elements and pairs of one value read in full; elements of one visibility expression |
 | `cache_items` | 4000000 | elements and pairs of values kept in the object cache; 0 turns the cache off |
 | `structural` | 1073741824 (2^30) | decoded bytes of cross-reference and object streams at open; while `by_length` is true, one open has at most 2^26 + 16 × the file length |

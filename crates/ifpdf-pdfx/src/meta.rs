@@ -347,6 +347,9 @@ pub(crate) fn unfiltered(facts: &Facts<'_>, out: &mut Collector) {
     let mut unread = 0usize;
     let mut first = None;
     for (number, r#gen) in crate::walk::live(store) {
+        if facts.cancel.is_cancelled() {
+            return;
+        }
         let id = ObjId::new(number, r#gen);
         let parsed = match facts.doc.get(id) {
             Ok(Some(parsed)) => parsed,

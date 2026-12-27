@@ -56,13 +56,14 @@ use ifpdf_host::Cancel;
 use ifpdf_model::{Document, ErrorKind};
 
 pub use data::{
-    AnnotationCount, BoxName, Boxes, ColorSpaceData, ComponentData, ComponentHalftone, Context,
-    Data, DeclaredBoxes, DefSource, DotGain, FileData, FontData, FormData, FormOc, FormParent,
-    FormPlacement, HalftoneData, HintFrom, ImageData, InkData, InkDefData, InkKind, InkScreen,
-    IntentData, LayerConfig, LayerData, LayerInk, LayerInks, MetadataData, MixingData, OrderEntry,
-    PageData, PageError, Pages, PieceInfoData, Placed, ProcessingStepData, ProfileData,
-    ProfileUseData, RefusalData, Role, SCHEMA, ScreenData, ScreenPage, ShownFeatures, Solidity,
-    SpaceData, SpotFunction, State, Transfer, TreesData, ValueKind,
+    AlternateConfig, AlternateLayer, AnnotationCount, BoxName, Boxes, ColorSpaceData,
+    ComponentData, ComponentHalftone, Context, Data, DeclaredBoxes, DefSource, DotGain, FileData,
+    FontData, FormData, FormOc, FormParent, FormPlacement, HalftoneData, HintFrom, ImageData,
+    InkData, InkDefData, InkKind, InkScreen, IntentData, LayerConfig, LayerData, LayerInk,
+    LayerInks, MetadataData, MixingData, OrderEntry, PageData, PageError, Pages, PieceInfoData,
+    Placed, ProcessingStepData, ProfileData, ProfileUseData, RefusalData, Role, SCHEMA, ScreenData,
+    ScreenPage, ShownFeatures, Solidity, SpaceData, SpotFunction, State, Transfer, TreesData,
+    ValueKind,
 };
 pub use forms::FORM_ITEMS;
 pub use icc::{Header as IccHeader, parse as icc_header};
@@ -447,6 +448,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
     });
     interpreter.set_census_layers(request.layer_inks);
     interpreter.set_census_forms(request.forms);
+    interpreter.set_ink_definitions(Some(pages::FURTHER_BYTES));
     // The forms optional content hides: `forms_hidden` is read only with `forms`.
     //
     let forms_hidden = request.forms && request.forms_hidden;
@@ -518,7 +520,8 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let (layer_config, locked) = doc::layer_config(&mut reader, &layers, refused);
+    let (layer_config, locked, alternate_configs) =
+        doc::layer_config(&mut reader, &layers, refused);
     let layers = doc::layers(&mut reader, &layers, &locked);
     for (code, text) in reader.notes {
         notes.add(None, code, &text);
@@ -529,6 +532,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
         limits,
         &mut notes,
         &pages::Ask {
+            further: pages::FurtherBounds::default(),
             hook: request.equivalent,
             sample: request.sample,
             profiles: true,
@@ -567,6 +571,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             output_intents,
             layers,
             layer_config,
+            alternate_configs,
             pages: lists.pages,
             inks: lists.inks,
             color_spaces: lists.color_spaces,
@@ -594,10 +599,10 @@ pub struct InkList {
     pub inks: Vec<InkData>,
     /// The gathering notes, as of [`info_with`] without the document-opening notes and without
     /// the notes of the reads of the ICC profiles of drawing (no profile of drawing is read): the
-    /// limit of the call, of the Separation bases, of the equivalents, of the signatures and of
-    /// the profiles compared with the output intent's (`info.limit`), and others. A
-    /// `/OCProperties` the core refuses gives the note of [`info`] that carries its code; the
-    /// warnings of a layer reading are not kept.
+    /// limit of the call, of the Separation bases, of the ink definitions, of the equivalents, of the signatures and of
+    /// the profiles compared with the output intent's (`info.limit`), and others. A `/OCProperties` the
+    /// core refuses gives the note of [`info`] that carries its code; the warnings of a layer reading
+    /// are not kept.
     pub notes: Vec<Note>,
 }
 
@@ -627,12 +632,14 @@ pub fn inks_with(
     );
     // The gs reading of what gs draws.
     interpreter.set_gs_reading(true);
+    interpreter.set_ink_definitions(Some(pages::FURTHER_BYTES));
     let lists = pages::collect(
         doc,
         &interpreter,
         limits,
         &mut notes,
         &pages::Ask {
+            further: pages::FurtherBounds::default(),
             hook: equivalent,
             sample: None,
             profiles: false,

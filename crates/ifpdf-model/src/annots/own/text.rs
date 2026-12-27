@@ -242,8 +242,15 @@ impl Reader<'_> {
             None if self.loops(b"BS") => Some((0.0, Vec::new())),
             style => style,
         };
-        let (Some((w, dash)), Some(opacity)) = (style, self.opacity(reads)?) else {
+        let Some((w, dash)) = style else {
             return Ok(None);
+        };
+        let opacities = self.opacities(reads)?;
+        // gs: `/CA`, else `/ca`, on every part (measure `s358_own`).
+        let differs = |on: bool| {
+            if on {
+                self.marks.differs.set(true);
+            }
         };
         self.marks.fills.set(true);
         // A `/Contents` not a string (`ft_ct_num`), a `/CL` not 4 or 6 numbers (`ft_cl5`), a
@@ -326,25 +333,12 @@ impl Reader<'_> {
         let Some(callout) = callout else {
             return Ok(None);
         };
-        // With an ending, by Table 166.
-        let mut opacities = Opacities {
-            stroke: opacity,
-            fill: opacity,
-        };
-        let mut split = false;
-        if callout
-            .as_ref()
-            .is_some_and(|callout| callout.name != b"None")
-        {
-            if self.looped(reads)?.is_some() {
-                return Ok(None);
-            }
-            match self.opacities(reads)? {
-                Some(found) => opacities = found,
-                None => return Ok(None),
-            }
-            split = opacities.split();
+        let tailed = (callout.as_ref()).is_some_and(|callout| callout.name != b"None");
+        if tailed && self.looped(reads)?.is_some() {
+            return Ok(None);
         }
+        // By Table 166; with an ending always in pieces.
+        let split = opacities.split() || (tailed && opacities.faded());
         // E11: a wrong `/C` is read first, nothing is drawn.
         let background = match background {
             Paint::Wrong => return Ok(self.halted(Vec::new(), b"C")),
@@ -362,6 +356,7 @@ impl Reader<'_> {
         let [l, b, r, t] = rect;
         let mut text = Text::default();
         if let Paint::Set(fill) = &background {
+            differs(opacities.fill != opacities.gs);
             text.color(fill, false)
                 .nums(&[l, b, r - l, t - b])
                 .op("re f");
@@ -377,6 +372,8 @@ impl Reader<'_> {
         self.marks
             .da_line
             .set(da.line_style && self.has(reads, b"CL")?);
+        differs((w > 0.0 || callout.is_some()) && opacities.stroke != opacities.gs);
+        differs(tailed && opacities.faded());
         let mut pieces = Vec::new();
         if split {
             pieces.extend(std::mem::take(&mut text).piece(opacities.fill));
@@ -506,6 +503,7 @@ impl Reader<'_> {
                     layout: OwnLayout::Formatted { field },
                     bytes,
                 };
+                differs(opacities.fill != opacities.gs);
                 pieces.push(piece(shown, opacities.fill));
             }
         }
@@ -868,6 +866,7 @@ impl Reader<'_> {
             }
             return Ok(None);
         };
+        let fill = self.opacities(reads)?.fill;
         let [l, b, r, t] = self.rect;
         let s = ((t - b) / 50.0).min((r - l) / 190.0);
         let s = if s <= 0.0 || !s.is_finite() { 1.0 } else { s };
@@ -893,7 +892,7 @@ impl Reader<'_> {
         frame(&mut text);
         text.op("Q").color(&color, false);
         frame(&mut text);
-        let mut pieces: Vec<OwnPiece> = text.piece(None).into_iter().collect();
+        let mut pieces: Vec<OwnPiece> = text.piece(fill).into_iter().collect();
         for &(caption, y) in lines {
             pieces.push(piece(
                 OwnText {
@@ -906,7 +905,7 @@ impl Reader<'_> {
                     layout: OwnLayout::Caption { y },
                     bytes: caption.to_vec(),
                 },
-                None,
+                fill,
             ));
         }
         Ok(Some(OwnDrawing {

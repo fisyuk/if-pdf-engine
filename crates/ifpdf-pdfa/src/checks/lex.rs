@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use ifpdf_cos::ObjId;
+use ifpdf_host::Cancel;
 
 /// The value of a top dictionary key of a body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -131,7 +132,12 @@ struct Lexer<'a> {
     bi_after: Option<usize>,
     /// The limit of open containers: beyond it the pass ends (`Scan::deep`).
     depth: usize,
+    /// The cancel flag of the check: read each [`POLL`]th turn, the first included.
+    cancel: &'a Cancel,
 }
+
+/// Turns of [`Lexer::run`] between two polls of the cancel flag.
+const POLL: u32 = 65_536;
 
 impl Lexer<'_> {
     fn byte(&self, at: usize) -> Option<u8> {
@@ -379,7 +385,12 @@ impl Lexer<'_> {
     }
 
     fn run(mut self) -> Scan {
+        let mut turns = 0u32;
         loop {
+            if turns.is_multiple_of(POLL) && self.cancel.is_cancelled() {
+                break;
+            }
+            turns = turns.wrapping_add(1);
             self.skip();
             let Some(byte) = self.byte(self.at) else {
                 break;
@@ -470,7 +481,7 @@ fn pairs(tokens: &[Token]) -> Vec<(Vec<u8>, Top)> {
 }
 
 /// Pass body `body` from byte `start` (after `obj`; for a member of `/ObjStm` — 0).
-pub(crate) fn scan(body: &[u8], start: usize) -> Scan {
+pub(crate) fn scan(body: &[u8], start: usize, cancel: &Cancel) -> Scan {
     Lexer {
         body,
         at: start,
@@ -483,6 +494,7 @@ pub(crate) fn scan(body: &[u8], start: usize) -> Scan {
         skip: 0,
         bi_after: None,
         depth: usize::MAX,
+        cancel,
     }
     .run()
 }
@@ -498,6 +510,7 @@ pub(crate) fn content(
     skips: &[Range<usize>],
     bi_after: Option<usize>,
     depth: usize,
+    cancel: &Cancel,
 ) -> Scan {
     Lexer {
         body: bytes,
@@ -511,6 +524,7 @@ pub(crate) fn content(
         skip: 0,
         bi_after,
         depth,
+        cancel,
     }
     .run()
 }
@@ -521,7 +535,11 @@ mod tests {
 
     #[test]
     fn references_are_one_value_and_not_integers() {
-        let scan = scan(b"<< /A [1 0 R 2 0 R 3000000000] /Length 5 0 R >>", 0);
+        let scan = scan(
+            b"<< /A [1 0 R 2 0 R 3000000000] /Length 5 0 R >>",
+            0,
+            &Cancel::new(),
+        );
         assert_eq!(scan.int_bad.len(), 1, "only 3000000000");
         assert_eq!(scan.top.len(), 2);
         assert_eq!(
@@ -532,7 +550,7 @@ mod tests {
 
     #[test]
     fn hex_and_literal_lengths() {
-        let scan = scan(b"[<0A1> <0G> (a\\\nb\\101)]", 0);
+        let scan = scan(b"[<0A1> <0G> (a\\\nb\\101)]", 0, &Cancel::new());
         assert_eq!(scan.hex_odd, vec![1]);
         assert_eq!(scan.hex_bad, vec![7]);
         let real = number(b"-.5").and_then(Result::err);

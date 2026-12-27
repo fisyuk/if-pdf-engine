@@ -174,6 +174,11 @@ features! {
     //
     //
     TextType0CMapRefused = "text_type0_cmap_refused", "font not drawn";
+    // What composes the page beside `blend_mode`, where gs finds no sign: the transparency an
+    // appearance paints, and an alpha or a soft mask of an ExtGState entry after one that refers
+    // to an undefined object. Before `Transfer`, as `tests/s129.rs` holds.
+    AnnotationComposes = "annotation_composes", "R10";
+    StateAfterMissing = "state_after_missing", "R10";
     // `/TR`, `/TR2` as a function or an array change the gs plates; the transfer model is not
     // measured.
     //

@@ -163,8 +163,9 @@ macro_rules! stop {
 /// `/Name` (8). Then the texts of a reference chain that loops as the value of `/CA` or `/ca`, of
 /// any subtype (measures `s308_loop`, `s308_kinds`): `/CA`, all drawn opaque (9); `/ca` on a
 /// drawing without a fill under the opacity, all drawn (10), and on one with it, drawn up to the
-/// first such fill (11).
-pub const OWN_STOP: [&str; 12] = [
+/// first such fill (11). Then `/CA` or `/ca` that is no number, all drawn (12; measure `s358_own`,
+/// `_name`).
+pub const OWN_STOP: [&str; 13] = [
     stop!("FreeText", "/Contents not a string"),
     stop!("FreeText", "/CL not 4 or 6 numbers"),
     stop!("FreeText", "/Rotate not a number"),
@@ -177,6 +178,7 @@ pub const OWN_STOP: [&str; 12] = [
     "annotation without /AP: /CA refers to a reference chain that loops; drawn opaque",
     "annotation without /AP: /ca refers to a reference chain that loops; read as absent",
     stop!("annotation", "/ca refers to a reference chain that loops"),
+    "annotation without /AP: /CA or /ca is not a number; read as absent",
 ];
 
 /// The text of a reference chain that loops as the value of a key.
@@ -294,8 +296,14 @@ pub const OWN_FREETEXT_DA_LINE: &str = "FreeText without /AP: w, d and J of /DA 
 /// `s316_more`, `ln_neg`).
 pub const OWN_LINE_NEGATIVE: &str = "Line without /AP: a negative border width: only the line ending fills drawn, at its absolute value";
 
-/// The `pdf.by_standard` note of an own appearance under `/CA` or `/ca` where gs reads neither, or
-/// one value for all (measures `s316_shapes`, `op_*`, `s316_more`, `plca`).
+/// The `pdf.content` note of an own appearance whose `/CA` or `/ca` is out of [0, 1], or is no
+/// number on a kind whose keys gs does not read (measure `s358_own`): each such key is read as
+/// absent.
+pub const OWN_ALPHA_BROKEN: &str = "annotation without /AP: a /CA or /ca that is not a number from 0 to 1 is read as absent (ISO 32000-2 Table 166)";
+
+/// The `pdf.by_standard` note of an own appearance under `/CA` or `/ca` where gs draws a part of it
+/// under another opacity: it reads neither, or one value for all (measures `s316_shapes`, `op_*`,
+/// `s316_more`, `plca`, `s358_own`).
 pub const OWN_OPACITY: &str = "annotation without /AP: drawn under /CA (strokes) and /ca (all else, /CA without it) (ISO 32000-2 Table 166)";
 
 /// The `pdf.by_standard` note of `/ca` null, or a valid `/ca` beside a null `/CA`, on a drawing
@@ -363,7 +371,8 @@ const ENDING_ARM: f64 = 0.552_284_7;
 const MAX_TEETH: f64 = 1_000_000.0;
 
 /// One piece of an own appearance: a content text that starts with `q` and ends with `Q`, and
-/// the opacity set on the initial graphics state for fill and stroke alike.
+/// the opacity set on the initial graphics state for fill and stroke alike, for a group that of the
+/// group.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnPiece {
     /// Empty for [`OwnKind::Text`] and [`OwnKind::Field`].
@@ -380,8 +389,8 @@ pub enum OwnKind {
     /// The content text as it is, its strokes at first in the colour of a named space of the `/DA`
     /// of a `FreeText`.
     Stroked(OwnSpace),
-    /// The content text inside a transparency group, non-isolated, non-knockout, opacity 1,
-    /// `bbox` `[l b r t]` holding its contour, the blend mode Multiply in its initial state;
+    /// The content text inside a transparency group, non-isolated, non-knockout, of the opacity of
+    /// the piece, `bbox` `[l b r t]` holding its contour, the blend mode Multiply in its initial state;
     /// composited with Normal, or with Multiply where `multiply` (P2 E10, `Highlight`).
     Group { bbox: [f64; 4], multiply: bool },
     /// A text piece laid out by the run (P2 E2).
@@ -573,6 +582,14 @@ impl Annotation {
             OwnAppearance::Halted(..) if reader.looped(reads)?.is_some() => OwnAppearance::Other,
             own => own,
         };
+        // gs draws the annotation as without the key, then its error.
+        let stops = marks.alpha_type.get() && reader.alpha_stops();
+        let own = match own {
+            OwnAppearance::Drawn(drawing) if stops => {
+                OwnAppearance::Halted(drawing, OWN_STOP.get(12).copied().unwrap_or_default())
+            }
+            own => own,
+        };
         let mut notes = Vec::new();
         if matches!(own, OwnAppearance::Drawn(_) | OwnAppearance::Halted(..)) {
             let mut by_standard = |on: bool, text| {
@@ -594,8 +611,18 @@ impl Annotation {
                 }
                 _ => false,
             };
-            by_standard(marks.opacities.get() && faded, OWN_OPACITY);
+            // Without a fill under the opacity gs draws all of it opaque.
+            by_standard(
+                marks.differs.get() || (faded && !marks.fills.get()),
+                OWN_OPACITY,
+            );
             by_standard(marks.da_line.get(), OWN_FREETEXT_DA_LINE);
+            if marks.alpha_range.get() || (marks.alpha_type.get() && !stops) {
+                notes.push(BorderNote {
+                    code: "pdf.content",
+                    text: OWN_ALPHA_BROKEN,
+                });
+            }
             notes.extend(marks.repair.get().map(|text| BorderNote {
                 code: "pdf.gs_repair",
                 text,
@@ -608,6 +635,20 @@ impl Annotation {
             }
         }
         Ok((own, notes))
+    }
+
+    /// The opacity of the strokes of an own appearance (ISO 32000-2 Table 166), for a run that
+    /// draws the border of a `Link` alone ([`Annotation::link_view`]); a broken value as none.
+    pub fn stroke_opacity(&self, reads: &mut dyn Resolve) -> Result<Option<f64>, Error> {
+        let marks = Marks::default();
+        let reader = Reader {
+            value: &self.value,
+            rect: [0.0; 4],
+            subtype: self.subtype.as_bytes(),
+            field: None,
+            marks: &marks,
+        };
+        Ok(reader.opacities(reads)?.stroke)
     }
 
     /// The answer of the builders for `reader`, this annotation's, `/CA` and `/ca` that loop read
@@ -627,7 +668,7 @@ impl Annotation {
                 LinkView::Border(border, note) => OwnAppearance::Drawn(OwnDrawing {
                     pieces: vec![OwnPiece {
                         text: shape.content(&border),
-                        opacity: None,
+                        opacity: reader.opacities(reads)?.stroke,
                         kind: OwnKind::Plain,
                     }],
                     note,
@@ -764,11 +805,19 @@ struct Reader<'v> {
 struct Opacities {
     stroke: Option<f64>,
     fill: Option<f64>,
+    /// The one value gs reads, `/CA`, else `/ca`, for the parts it does not draw
+    /// opaque.
+    gs: Option<f64>,
 }
 
 impl Opacities {
-    /// Whether a piece that fills and strokes is split.
+    /// Whether fills and strokes have different opacities.
     fn split(self) -> bool {
+        self.stroke != self.fill
+    }
+
+    //
+    fn faded(self) -> bool {
         self.stroke.is_some() || self.fill.is_some()
     }
 }
@@ -790,8 +839,14 @@ struct Marks {
     looped: Cell<Option<&'static [u8]>>,
     /// A loop outside the table of [`past_loop_of`]: a second one, or a place not measured.
     unmeasured: Cell<bool>,
-    /// The pieces took their opacity by [`Reader::opacities`]: [`OWN_OPACITY`].
-    opacities: Cell<bool>,
+    /// A drawing with [`Marks::fills`] has a part whose opacity is not that of gs:
+    /// [`OWN_OPACITY`].
+    differs: Cell<bool>,
+    /// A `/CA` or `/ca` out of [0, 1]: [`OWN_ALPHA_BROKEN`].
+    alpha_range: Cell<bool>,
+    /// A `/CA` or `/ca` that is no number: the last of [`OWN_STOP`], or
+    /// [`OWN_ALPHA_BROKEN`] where gs does not read the keys.
+    alpha_type: Cell<bool>,
     /// [`OWN_FREETEXT_DA_LINE`].
     da_line: Cell<bool>,
     /// The text of [`OWN_LOOP_DRAWN`] of the drawing.
@@ -1720,17 +1775,13 @@ impl Reader<'_> {
         }
     }
 
-    /// `/CA`, else `/ca`: a number in [0, 1]; neither, or one that loops: `Some(None)`; any
-    /// other value: `None`.
-    fn opacity(&self, reads: &mut dyn Resolve) -> Result<Option<Option<f64>>, Error> {
-        Ok(match self.alpha(reads)? {
-            Alpha::Absent | Alpha::Loop(_) => Some(None),
-            Alpha::Found { value, .. } => value
-                .object()
-                .and_then(number)
-                .filter(|alpha| (0.0..=1.0).contains(alpha))
-                .map(|alpha| (alpha < 1.0).then_some(alpha)),
-        })
+    /// Whether gs stops on a `/CA` or `/ca` that is no number: not on the kinds whose keys it does
+    /// not read (measures `s316_shapes`, `op_*`, `s358_own`).
+    fn alpha_stops(&self) -> bool {
+        !matches!(
+            self.subtype,
+            b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly" | b"Text" | b"Widget"
+        )
     }
 
     /// The key of `/CA`, `/ca` that loops; a broken object that does not is none here.
@@ -1769,10 +1820,12 @@ impl Reader<'_> {
     fn null_alpha(&self, reads: &mut dyn Resolve) -> Result<bool, Error> {
         Ok(match self.alpha(reads)? {
             Alpha::Absent => self.value.key(b"CA").is_none() && self.value.key(b"ca").is_some(),
-            Alpha::Found {
-                past_null: true, ..
-            } => matches!(self.opacity(reads)?, Some(Some(_))),
-            Alpha::Found { .. } | Alpha::Loop(_) => false,
+            Alpha::Found { value, past_null } => {
+                past_null
+                    && (value.object().and_then(number))
+                        .is_some_and(|alpha| (0.0..1.0).contains(&alpha))
+            }
+            Alpha::Loop(_) => false,
         })
     }
 
@@ -1815,30 +1868,39 @@ impl Reader<'_> {
 
     /// The opacity of strokes, `/CA`, and of all else, `/ca`, without it `/CA` (ISO 32000-2 Table
     /// 166); `None` for 1. A key that loops: as without the keys, the stop is that of
-    /// [`Reader::past_loop`]. A value not in [0, 1], or a broken one: `None`.
-    fn opacities(&self, reads: &mut dyn Resolve) -> Result<Option<Opacities>, Error> {
-        self.marks.opacities.set(true);
+    /// [`Reader::past_loop`]. A value not in [0, 1], or a broken one: that key as absent, noted
+    /// in the marks.
+    fn opacities(&self, reads: &mut dyn Resolve) -> Result<Opacities, Error> {
         if self.looped(reads)?.is_some() {
-            return Ok(Some(Opacities::default()));
+            return Ok(Opacities::default());
         }
         let mut values = [None; 2];
+        let mut gs = None;
         for (value, key) in values.iter_mut().zip([b"CA".as_slice(), b"ca"]) {
-            *value = match read(reads, self.value, key) {
-                Ok(RawKey::Absent | RawKey::Null) => None,
-                Ok(RawKey::Found(found)) => match found.object().and_then(number) {
-                    Some(alpha) if (0.0..=1.0).contains(&alpha) => Some(alpha),
-                    _ => return Ok(None),
-                },
-                Err(error) if error.kind == ErrorKind::Malformed => return Ok(None),
+            let found = match read(reads, self.value, key) {
+                Ok(RawKey::Absent | RawKey::Null) => continue,
+                Ok(RawKey::Found(found)) => found.object().and_then(number),
+                Err(error) if error.kind == ErrorKind::Malformed => None,
                 Err(error) => return Err(error),
             };
+            *value = found.filter(|alpha| (0.0..=1.0).contains(alpha));
+            if value.is_none() {
+                let mark = if found.is_some() {
+                    &self.marks.alpha_range
+                } else {
+                    &self.marks.alpha_type
+                };
+                mark.set(true);
+            }
+            gs = gs.or(Some(*value));
         }
         let [stroke, fill] = values;
         let below = |alpha: Option<f64>| alpha.filter(|alpha| *alpha < 1.0);
-        Ok(Some(Opacities {
+        Ok(Opacities {
             stroke: below(stroke),
             fill: below(fill.or(stroke)),
-        }))
+            gs: below(gs.flatten()),
+        })
     }
 
     /// The numbers of the array `key`, an even count of at least 4.
@@ -1882,11 +1944,11 @@ impl Reader<'_> {
     /// `Square` and `Circle`.
     fn shape(&self, reads: &mut dyn Resolve, circle: bool) -> Result<Option<OwnDrawing>, Error> {
         let (fill, stroke) = (self.paint(reads, b"IC")?, self.paint(reads, b"C")?);
-        let (Some((w, dash)), Some((inner, note)), Some(opacity)) =
-            (self.style(reads)?, self.inner(reads)?, self.opacity(reads)?)
+        let (Some((w, dash)), Some((inner, note))) = (self.style(reads)?, self.inner(reads)?)
         else {
             return Ok(None);
         };
+        let opacities = self.opacities(reads)?;
         // `/IC []` is read as absent (`ic_e_sq_n`). P2 E11 (§1.6.18): a wrong `/IC`
         // draws nothing; a wrong `/C` keeps the fill.
         if matches!(fill, Paint::Wrong) {
@@ -1901,67 +1963,44 @@ impl Reader<'_> {
             Paint::Set(color) if w > 0.0 => Some(color),
             _ => None,
         };
+        let filled = matches!(fill, Paint::Set(_));
+        // gs: `/CA`, else `/ca`, on the fill, and on the border of a `Square` beside it (§1.6.3,
+        // `ci_ca`, `p0_sq_ca_noic`; measure `s358_own`).
+        let border = if circle { None } else { opacities.gs };
+        self.marks.differs.set(
+            filled
+                && (opacities.fill != opacities.gs
+                    || (stroke.is_some() && opacities.stroke != border)),
+        );
         let [l, b, r, t] = inner;
+        let (cx, cy, a, bb) = ((l + r) / 2.0, (b + t) / 2.0, (r - l) / 2.0, (t - b) / 2.0);
         let mut pieces = Vec::new();
-        if circle {
-            let (cx, cy, a, bb) = ((l + r) / 2.0, (b + t) / 2.0, (r - l) / 2.0, (t - b) / 2.0);
-            let mut first = Text::default();
-            if let Paint::Set(fill) = &fill {
-                first
-                    .color(fill, false)
-                    .ellipse(cx, cy, a, bb, CIRCLE_ARM)
-                    .op("f");
+        let mut text = Text::default();
+        if let Paint::Set(fill) = &fill {
+            text.color(fill, false);
+            if circle {
+                text.ellipse(cx, cy, a, bb, CIRCLE_ARM).op("f");
+            } else {
+                text.nums(&[l, b, r - l, t - b]).op("re f");
             }
-            // The opacity is on the fill only (§1.6.3, `ci_ca`): the border is its own piece.
-            let mut second = Text::default();
-            if let Some(color) = &stroke {
-                let text = if opacity.is_some() {
-                    &mut second
-                } else {
-                    &mut first
-                };
-                text.color(color, true)
-                    .nums(&[w])
-                    .op("w")
-                    .dash(&dash)
-                    .ellipse(cx, cy, a, bb, CIRCLE_ARM)
-                    .op("S");
+            if opacities.split() {
+                pieces.extend(std::mem::take(&mut text).piece(opacities.fill));
             }
-            pieces.extend(first.piece(opacity));
-            pieces.extend(second.piece(None));
-        } else {
-            let mut text = Text::default();
-            let opacity = match &fill {
-                Paint::Set(fill) => {
-                    text.color(fill, false)
-                        .nums(&[l, b, r - l, t - b])
-                        .op("re f");
-                    if let Some(color) = &stroke {
-                        text.color(color, true)
-                            .nums(&[w])
-                            .op("w")
-                            .dash(&dash)
-                            .nums(&[l + w / 2.0, b + w / 2.0, r - l - w, t - b - w])
-                            .op("re S");
-                    }
-                    opacity
-                }
-                // Without `/IC` the border is by contour and `/CA` is not read (`p0_sq_ca_noic`).
-                Paint::Not => {
-                    if let Some(color) = &stroke {
-                        text.color(color, true)
-                            .nums(&[w])
-                            .op("w")
-                            .dash(&dash)
-                            .nums(&[l, b, r - l, t - b])
-                            .op("re S");
-                    }
-                    None
-                }
-                Paint::Wrong => None,
-            };
-            pieces.extend(text.piece(opacity));
         }
+        if let Some(color) = &stroke {
+            text.color(color, true).nums(&[w]).op("w").dash(&dash);
+            if circle {
+                text.ellipse(cx, cy, a, bb, CIRCLE_ARM).op("S");
+            } else if filled {
+                text.nums(&[l + w / 2.0, b + w / 2.0, r - l - w, t - b - w])
+                    .op("re S");
+            } else {
+                // Without `/IC` the border is by contour (`p0_sq_ca_noic`).
+                text.nums(&[l, b, r - l, t - b]).op("re S");
+            }
+        }
+        // One piece where both have one opacity.
+        pieces.extend(text.piece(opacities.stroke));
         if wrong {
             return Ok(self.halted(pieces, b"C"));
         }
@@ -1972,8 +2011,8 @@ impl Reader<'_> {
         }))
     }
 
-    /// `Polygon`: the `/IC` fill, then the `/C` border of the closed path; `/CA` on both with
-    /// `/IC`, unread without.
+    /// `Polygon`: the `/IC` fill, then the `/C` border of the closed path, each under its
+    /// opacity.
     fn polygon(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
         // `/Path` without `/Vertices`, nothing, a note.
         if !self.has(reads, b"Vertices")? && self.has(reads, b"Path")? {
@@ -1989,11 +2028,10 @@ impl Reader<'_> {
         }
         let points = self.points(reads, b"Vertices")?;
         let (fill, stroke) = (self.paint(reads, b"IC")?, self.paint(reads, b"C")?);
-        let (Some(points), Some((w, dash)), Some(opacity)) =
-            (points, self.style(reads)?, self.opacity(reads)?)
-        else {
+        let (Some(points), Some((w, dash))) = (points, self.style(reads)?) else {
             return Ok(None);
         };
+        let opacities = self.opacities(reads)?;
         // `/RD` (`rd_pg`) and `/IC []` (`ic_e_pg_n`) are read as absent; D9: a vertex outside
         // `/Rect` is drawn unclipped.
         if matches!(fill, Paint::Wrong) {
@@ -2005,9 +2043,20 @@ impl Reader<'_> {
             return Ok(None);
         }
         reads.hold(2 * written(&points))?;
+        let stroked = matches!(stroke, Paint::Set(_)) && w > 0.0;
+        // gs: one value on both (measure `s358_own`).
+        self.marks.differs.set(
+            matches!(fill, Paint::Set(_))
+                && (opacities.fill != opacities.gs
+                    || (stroked && opacities.stroke != opacities.gs)),
+        );
+        let mut pieces = Vec::new();
         let mut text = Text::default();
         if let Paint::Set(fill) = &fill {
             text.color(fill, false).path(&points).op("h f");
+            if opacities.split() {
+                pieces.extend(std::mem::take(&mut text).piece(opacities.fill));
+            }
         }
         if let Paint::Set(color) = &stroke
             && w > 0.0
@@ -2019,11 +2068,7 @@ impl Reader<'_> {
                 .path(&points)
                 .op("h S");
         }
-        let opacity = match fill {
-            Paint::Set(_) => opacity,
-            _ => None,
-        };
-        let pieces = text.piece(opacity).into_iter().collect();
+        pieces.extend(text.piece(opacities.stroke));
         if wrong {
             return Ok(self.halted(pieces, b"C"));
         }
@@ -2158,38 +2203,25 @@ impl Reader<'_> {
         // An `/IC` that loops, all but the endings.
         let endings = endings.filter(|_| !self.loops(b"IC"));
         le_name &= endings.is_some();
-        // `/CA`, `/ca` are not read without an ending fill; with one, not drawn here (D8).
-        //
         let filled = endings.as_ref().is_some_and(|(names, fill)| {
             fill.is_some() && names.iter().any(|name| ending_fills(name))
         });
-        // D8 (`ca_ln_le_t`, `cal_ln_le_t`): on a `Line` each ending fill under the opacity, the
-        // strokes at 100 %; a `PolyLine` has no twin that keeps the key.
+        // gs: `/CA`, else `/ca`, on each ending fill of a `Line` alone, the strokes at 100 %
+        // (`ca_ln_le_t`, `cal_ln_le_t`; measure `s358_own`); neither key on a `PolyLine` (`plca`).
         self.marks.fills.set(filled && line);
-        let opacity = if filled && line {
-            match self.opacity(reads)? {
-                Some(opacity) => opacity,
-                None => return Ok(None),
-            }
-        } else {
-            None
-        };
         let looped = self.looped(reads)?;
         if (ic_wrong || (filled && !line)) && looped.is_some() {
             return Ok(None);
         }
-        // A `PolyLine` with an ending fill, by Table 166.
-        let opacities = if filled && !line {
-            match self.opacities(reads)? {
-                Some(opacities) => opacities,
-                None => return Ok(None),
-            }
-        } else {
-            Opacities {
-                stroke: None,
-                fill: opacity,
-            }
-        };
+        // By Table 166.
+        let opacities = self.opacities(reads)?;
+        self.marks.differs.set(
+            filled
+                && line
+                && (opacities.fill != opacities.gs || (w > 0.0 && opacities.stroke.is_some())),
+        );
+        // Without an ending fill every paint is a stroke.
+        let split = filled && opacities.faded();
         // `/ca` that loops, the line without its endings.
         //
         let endings = endings.filter(|_| !(filled && line && looped == Some(b"ca".as_slice())));
@@ -2251,7 +2283,7 @@ impl Reader<'_> {
         let start = text.0.clone();
         text.nums(&[w]).op("w").dash(&dash);
         if line
-            && opacities.split()
+            && split
             && let Some((names, fill)) = &endings
             && let Some(&[x1, y1, x2, y2]) = points.first_chunk::<4>()
         {
@@ -2276,7 +2308,7 @@ impl Reader<'_> {
             }
             let mut stroke = Text(prefix);
             stroke.path(&points).op("S");
-            pieces.extend(stroke.piece(None));
+            pieces.extend(stroke.piece(opacities.stroke));
             return Ok(Some(OwnDrawing {
                 pieces,
                 note: None,
@@ -2327,7 +2359,7 @@ impl Reader<'_> {
                 let extra = path.is_none().then_some(Extra { points: &points, m });
                 // An ending has up to 3 paints, each with the line.
                 reads.hold(extra.map_or(0, |extra| 3 * written(&extra.local())))?;
-                if opacities.split() {
+                if split {
                     pieces.extend(std::mem::take(&mut text).piece(opacities.stroke));
                     let mut at = Text(prefix.clone());
                     at.at(x, y, alpha);
@@ -2361,7 +2393,7 @@ impl Reader<'_> {
                 text: if line { OWN_LINE_IC } else { OWN_POLYLINE_IC },
             })
         };
-        pieces.extend(text.piece(None));
+        pieces.extend(text.piece(opacities.stroke));
         Ok(Some(OwnDrawing {
             pieces,
             note,
@@ -2370,8 +2402,7 @@ impl Reader<'_> {
     }
 
     /// `Ink`: width 1, round cap and join, each sub-array of `/InkList` a polyline
-    /// stroked apart; `/BS`, `/Border`, `/CA` not read (`ink_two`, `p0_ink_ca`).
-    ///
+    /// stroked apart; `/BS`, `/Border` not read (`ink_two`).
     fn ink(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
         // `/RD` is read as absent (`rd_ink`); `/C []`, nothing (`ce_ink`).
         let (color, wrong) = match self.paint(reads, b"C")? {
@@ -2380,6 +2411,7 @@ impl Reader<'_> {
             Paint::Not if self.has(reads, b"C")? => return Ok(self.nothing()),
             Paint::Not => return Ok(None),
         };
+        let opacities = self.opacities(reads)?;
         let list = match self.key(reads, b"InkList")? {
             Key::Found(_) if matches!(self.key(reads, b"Path")?, Key::Found(_)) => {
                 return Ok(None);
@@ -2408,7 +2440,7 @@ impl Reader<'_> {
                 path_of(&mut text, &items);
                 text.op("S");
                 return Ok(Some(OwnDrawing {
-                    pieces: text.piece(None).into_iter().collect(),
+                    pieces: text.piece(opacities.stroke).into_iter().collect(),
                     note: None,
                     font: None,
                 }));
@@ -2442,7 +2474,7 @@ impl Reader<'_> {
             return Ok(self.halted(Vec::new(), b"C"));
         }
         Ok(Some(OwnDrawing {
-            pieces: text.piece(None).into_iter().collect(),
+            pieces: text.piece(opacities.stroke).into_iter().collect(),
             note: None,
             font: None,
         }))
@@ -2451,9 +2483,7 @@ impl Reader<'_> {
     /// `Underline`, `StrikeOut`, `Squiggly`.
     fn markup(&self, reads: &mut dyn Resolve, subtype: &[u8]) -> Result<Option<OwnDrawing>, Error> {
         // `/RD` is read as absent (`rd_ul`); `/C []`, nothing (`ce_ul`).
-        let Some(Opacities { stroke, .. }) = self.opacities(reads)? else {
-            return Ok(None);
-        };
+        let stroke = self.opacities(reads)?.stroke;
         let (color, wrong) = match self.paint(reads, b"C")? {
             Paint::Set(color) => (color, false),
             Paint::Wrong => (Vec::new(), true),
@@ -2557,9 +2587,7 @@ impl Reader<'_> {
     ///
     fn text(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
         // `/RD` is read as absent (`rd_tx`).
-        let Some(opacities) = self.opacities(reads)? else {
-            return Ok(None);
-        };
+        let opacities = self.opacities(reads)?;
         let [l, _, _, t] = self.rect;
         let mut text = Text::default();
         text.nums(&[1.0, 0.0, 0.0, 1.0, l + 0.5, t - 18.5]);
@@ -2568,7 +2596,7 @@ impl Reader<'_> {
         const SHEET: &str = "0 0 m 9 0 l 14 5 l 14 18 l 0 18 l h";
         const LINES: &str =
             "3 8 m 7.5 8 l S 3 11 m 10 11 l S 3 14 m 10 14 l S 9 0 m 9 5 l 14 5 l S";
-        let parts = if opacities.split() {
+        let parts = if opacities.faded() {
             vec![
                 (SHADE.to_string(), opacities.stroke),
                 (format!("0.5 g {SHEET} f"), opacities.fill),
@@ -2596,9 +2624,7 @@ impl Reader<'_> {
     /// is the caller's.
     fn widget(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
         // `/RD` is read as absent (`rd_wd`).
-        let Some(opacities) = self.opacities(reads)? else {
-            return Ok(None);
-        };
+        let opacities = self.opacities(reads)?;
         let parent = !matches!(self.key(reads, b"Parent")?, Key::Absent);
         let ft = match self.key(reads, b"FT")? {
             Key::Found(ft) => ft,
@@ -2700,7 +2726,7 @@ impl Reader<'_> {
             return Ok(self.halted(text.piece(opacities.fill).into_iter().collect(), b"BC"));
         }
         let mut pieces = Vec::new();
-        if opacities.split() {
+        if opacities.faded() {
             pieces.extend(std::mem::take(&mut text).piece(opacities.fill));
         }
         if let Paint::Set(color) = &border {

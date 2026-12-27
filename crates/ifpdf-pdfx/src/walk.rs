@@ -23,10 +23,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use ifpdf_conform::Part;
+use ifpdf_host::Cancel;
 use ifpdf_model::{Body, Chain, Dict, Document, ObjId, Object, Store};
 
 use crate::X4p;
-use crate::facts::named;
+use crate::facts::{Beat, named, polled};
 
 pub(crate) const OPI: &str = "pdfx.external.opi";
 pub(crate) const REF: &str = "pdfx.external.ref";
@@ -237,6 +238,7 @@ pub(crate) struct Forbidden {
 }
 
 /// The walk result: findings by rule and the `unchecked` causes.
+#[derive(Default)]
 pub(crate) struct Objects {
     pub found: Vec<Found>,
     /// The halftones behind the findings of `pdfx.gs.halftone`, by object and key path.
@@ -552,6 +554,9 @@ struct Candidate {
 
 #[derive(Default)]
 struct Pass {
+    /// The cancel flag of the check: polled by the read, the passes and their stacks. What a cut
+    /// walk leaves is thrown away with the report.
+    cancel: Cancel,
     nums: Vec<u32>,
     gens: Vec<u16>,
     service: Vec<bool>,
@@ -1018,7 +1023,7 @@ impl Pass {
     /// `unread`, which the closure reaches through the link's edge. A file with no link makes no
     /// walk.
     fn take_ends(&mut self, doc: &Document) {
-        for index in 0..self.lites.len() {
+        for index in polled(&self.cancel, 0..self.lites.len()) {
             if !matches!(self.lite(index), Lite::Ref(_)) {
                 continue;
             }
@@ -1340,7 +1345,11 @@ impl Resolve<'_> {
         let mut visited = BTreeSet::new();
         // Indirect `/Names` and `/Kids` — once for all nodes: a common array does not give K×L.
         let (mut names_seen, mut kids_seen) = (BTreeSet::new(), BTreeSet::new());
+        let mut beat = Beat::new(&pass.cancel);
         while let Some((holder, key, node)) = stack.pop() {
+            if beat.stop() {
+                return;
+            }
             let Some((holder, key, node)) = pass.deref(holder, &key, &node) else {
                 continue;
             };
@@ -1451,7 +1460,11 @@ fn closure(pass: &Pass, roots: &[usize], avoid: &[bool], printed: &[bool]) -> Ve
     let mut seen = vec![false; size];
     let mut stack: Vec<usize> = roots.to_vec();
     let blocked = |index: usize| avoid.get(index).copied().unwrap_or(false);
+    let mut beat = Beat::new(&pass.cancel);
     while let Some(index) = stack.pop() {
+        if beat.stop() {
+            break;
+        }
         if blocked(index) || seen.get(index).copied().unwrap_or(true) {
             continue;
         }
@@ -1513,9 +1526,13 @@ impl Objects {
         part: &'static Part,
         items: u64,
         space: Result<[u8; 4], String>,
+        cancel: &Cancel,
     ) -> Objects {
         let store = doc.store();
-        let mut pass = Pass::default();
+        let mut pass = Pass {
+            cancel: cancel.clone(),
+            ..Pass::default()
+        };
         for (num, r#gen) in live(store) {
             pass.nums.push(num);
             pass.gens.push(r#gen);
@@ -1527,6 +1544,9 @@ impl Objects {
         pass.annots_of = vec![Vec::new(); size];
         let mut left = items;
         for index in 0..size {
+            if pass.cancel.is_cancelled() {
+                return Objects::default();
+            }
             let (Some(&num), Some(&r#gen)) = (pass.nums.get(index), pass.gens.get(index)) else {
                 continue;
             };
@@ -1613,6 +1633,9 @@ impl Objects {
         refs.sort_unstable();
         refs.dedup();
         for index in refs {
+            if pass.cancel.is_cancelled() {
+                return Objects::default();
+            }
             let num = pass.num(index);
             let Some(r#gen) = pass.gens.get(index).copied() else {
                 continue;
@@ -1665,6 +1688,7 @@ fn finish(
     space: Result<[u8; 4], String>,
 ) -> Objects {
     let size = pass.nums.len();
+    let cancel = pass.cancel.clone();
     let catalog = root.and_then(|root| pass.index(root));
     // Pages are the leaves of the tree from /Root /Pages by /Kids; resources are their own or those
     // of a node above.
@@ -1680,7 +1704,11 @@ fn finish(
     let mut visited = vec![false; size];
     // The node that reached each node first: a tree, whatever cycles the file has.
     let mut parent: Vec<Option<usize>> = vec![None; size];
+    let mut beat = Beat::new(&cancel);
     while let Some((index, inherited, from)) = stack.pop() {
+        if beat.stop() {
+            return Objects::default();
+        }
         if at(&visited, index) {
             continue;
         }
@@ -1723,7 +1751,7 @@ fn finish(
     }
     // Placed annotations: the /Annots of the leaves.
     let mut placed: BTreeSet<(usize, String)> = BTreeSet::new();
-    for &(page, _) in &leaves {
+    for &(page, _) in polled(&cancel, &leaves) {
         let (holder, prefix, list) = match pass.lite(page).get(b"Annots") {
             Some(Lite::Ref(num)) => match pass.target(*num) {
                 Some(index) => (index, String::new(), pass.lite(index)),
@@ -1748,14 +1776,16 @@ fn finish(
             }
         }
     }
+    if cancel.is_cancelled() {
+        return Objects::default();
+    }
     let leaf_id = |index: usize| {
         ObjId::new(
             pass.nums.get(index).copied().unwrap_or(0),
             pass.gens.get(index).copied().unwrap_or(0),
         )
     };
-    let pages: Vec<Leaf> = leaves
-        .iter()
+    let pages: Vec<Leaf> = polled(&cancel, &leaves)
         .map(|&(leaf, _)| {
             let mut up = Vec::new();
             let mut at_node = parent.get(leaf).copied().flatten();
@@ -1771,9 +1801,7 @@ fn finish(
         .collect();
     let leaf_mask = mask(size, leaves.iter().map(|&(leaf, _)| leaf));
     // The predicate 'printing' is one — for the roots P, the cut O and R.
-    let printed: Vec<bool> = pass
-        .annots
-        .iter()
+    let printed: Vec<bool> = polled(&cancel, &pass.annots)
         .map(|annot| annot.printing && placed.contains(&(annot.holder, annot.path.clone())))
         .collect();
     let mut trailer_refs = Vec::new();
@@ -1785,6 +1813,9 @@ fn finish(
         .filter_map(|num| pass.index(*num))
         .collect();
     let none = vec![false; size];
+    if cancel.is_cancelled() {
+        return Objects::default();
+    }
     let reach = closure(&pass, &trailer_roots, &none, &printed);
     // R: the appearances of non-printing annotations reached from the trailer; the appearance and
     // state dictionaries — deep down to streams. `best` is the best depth for all annotations at
@@ -1798,6 +1829,9 @@ fn finish(
         }
         work.extend(annot.ap_index.iter().map(|index| (*index, 0)));
         while let Some((index, depth)) = work.pop() {
+            if beat.stop() {
+                return Objects::default();
+            }
             match best.get_mut(index) {
                 Some(slot) if depth < *slot => *slot = depth,
                 _ => continue,
@@ -1817,7 +1851,7 @@ fn finish(
     let r_roots: Vec<usize> = (0..size).filter(|index| at(&r, *index)).collect();
     let o = closure(&pass, &trailer_roots, &r, &printed);
     let mut p_roots = Vec::new();
-    for &(page, resources) in &leaves {
+    for &(page, resources) in polled(&cancel, &leaves) {
         let lite = pass.lite(page);
         for key in [b"Contents".as_slice(), b"Group"] {
             if let Some(found) = lite.get(key) {
@@ -1837,6 +1871,9 @@ fn finish(
     }
     let p = closure(&pass, &p_roots, &nodes, &printed);
     let n = closure(&pass, &r_roots, &nodes, &printed);
+    if cancel.is_cancelled() {
+        return Objects::default();
+    }
     let classes: Vec<Class> = (0..size)
         .map(|index| {
             if pass.service.get(index).copied().unwrap_or(false) {
@@ -1872,7 +1909,7 @@ fn finish(
     };
     if resolve.x4p {
         let mut done = [BTreeSet::new(), BTreeSet::new()];
-        for pending in &pass.pending {
+        for pending in polled(&cancel, &pass.pending) {
             if matches!(pending.how, How::ProfileRef) {
                 for (holder, key, value) in
                     resolve.urls(&mut done, pending.holder, &pending.key, &pending.value)
@@ -1892,7 +1929,7 @@ fn finish(
         }
     }
     let mut done = [BTreeSet::new(), BTreeSet::new()];
-    for pending in &pass.pending {
+    for pending in polled(&cancel, &pass.pending) {
         let (holder, key, value) = (pending.holder, pending.key.as_str(), &pending.value);
         match pending.how {
             How::Spec => resolve.spec(holder, key, value),
@@ -1918,7 +1955,7 @@ fn finish(
     candidates.extend(std::mem::take(&mut pass.candidates));
     // Holders by place.
     let mut gs = Gs::new(&pass, all);
-    for spot in &pass.spots {
+    for spot in polled(&cancel, &pass.spots) {
         // An indirect value of `/Sort` is not an action.
         let sort = matches!(spot.role, Role::Action)
             && spot.key.is_empty()
@@ -1930,7 +1967,7 @@ fn finish(
             gs.spot(spot);
         }
     }
-    for &(page, _) in &leaves {
+    for &(page, _) in polled(&cancel, &leaves) {
         gs.page(page, String::new(), pass.lite(page));
     }
     if let Some(catalog) = catalog {
@@ -1939,6 +1976,9 @@ fn finish(
     let unknown = gs.tones(!pass.unread.is_empty(), &space);
     candidates.extend(gs.candidates);
     let screens = gs.screens;
+    if cancel.is_cancelled() {
+        return Objects::default();
+    }
     let held = std::mem::take(&mut pass.held);
     let keep = |holder: usize| {
         if pass.service.get(holder).copied().unwrap_or(false) {
@@ -1969,8 +2009,7 @@ fn finish(
     };
     // T2: the old parts (`all`) exempt only colour; the rules of the walk apply to all
     // objects, non-printing appearances too.
-    let mut found: Vec<Found> = candidates
-        .into_iter()
+    let mut found: Vec<Found> = polled(&cancel, candidates)
         .filter(|candidate| {
             all || unsifted(candidate.rule)
                 || keep(candidate.holder)
@@ -1984,8 +2023,7 @@ fn finish(
         })
         .collect();
     found.sort_by(|a, b| (a.object.num, a.rule, &a.key).cmp(&(b.object.num, b.rule, &b.key)));
-    let screens: Vec<Screen> = screens
-        .into_iter()
+    let screens: Vec<Screen> = polled(&cancel, screens)
         .filter(|((holder, key), ..)| all || keep(*holder) || own_resources(*holder, key))
         .map(|((holder, key), name, transfer)| Screen {
             object: id(holder),
@@ -1994,15 +2032,16 @@ fn finish(
             transfer: transfer.map(|(needed, top, inks)| Forbidden {
                 needed,
                 top,
-                inks: inks
-                    .into_iter()
+                inks: polled(&cancel, inks)
                     .map(|(five, ink)| (id(five.0), five.1.clone(), ink))
                     .collect(),
             }),
         })
         .collect();
-    let mut names: Vec<HeldName> = held
-        .into_iter()
+    if cancel.is_cancelled() {
+        return Objects::default();
+    }
+    let mut names: Vec<HeldName> = polled(&cancel, held)
         .filter(|(holder, ..)| keep(*holder))
         .map(|(holder, key, name)| HeldName {
             object: id(holder),
@@ -2390,7 +2429,7 @@ impl<'a> Gs<'a> {
             },
         )) = self.open(1, holder, &append(&key, "ExtGState"), map)
         {
-            for (name, value) in entries {
+            for (name, value) in polled(&self.pass.cancel, entries) {
                 self.ext(holder, &append(&key, &lossy(name)), value);
             }
         }
@@ -2517,7 +2556,11 @@ impl<'a> Gs<'a> {
     /// a queue).
     fn tone(&mut self, holder: usize, key: &str, value: &'a Lite, pos: Option<Pos>) {
         let mut work = vec![(holder, key.to_string(), value, pos, None::<Rc<At>>)];
+        let mut beat = Beat::new(&self.pass.cancel);
         while let Some((holder, key, value, pos, five)) = work.pop() {
+            if beat.stop() {
+                return;
+            }
             let (holder, key, lite) = match value {
                 Lite::Ref(num) => match self.pass.target(*num) {
                     Some(index) => (index, String::new(), self.pass.lite(index)),
@@ -2603,7 +2646,7 @@ impl<'a> Gs<'a> {
             .any(|colorant| !primary.unwrap_or(&eight).contains(&colorant.as_slice()));
         let mut unknown = Vec::new();
         let ids: Vec<(usize, String)> = self.tones.keys().cloned().collect();
-        for id in ids {
+        for id in polled(&self.pass.cancel, ids) {
             let Some(tone) = self.tones.get(&id) else {
                 continue;
             };
@@ -2647,7 +2690,8 @@ impl<'a> Gs<'a> {
                         let inks = self.tones.get(&id).map(|tone| {
                             let ours =
                                 |name: &[u8]| primary.is_some_and(|list| list.contains(&name));
-                            let own = tone.inks.iter().filter(|(_, name)| ours(name));
+                            let own = polled(&self.pass.cancel, &tone.inks)
+                                .filter(|(_, name)| ours(name));
                             own.cloned().collect()
                         });
                         transfer = Some((
@@ -2671,7 +2715,11 @@ impl<'a> Gs<'a> {
     /// An action and the `/Next` chain (a dictionary or an array; without recursion: a queue).
     fn action(&mut self, holder: usize, key: &str, value: &'a Lite) {
         let mut work = vec![(holder, key.to_string(), value)];
+        let mut beat = Beat::new(&self.pass.cancel);
         while let Some((holder, key, value)) = work.pop() {
+            if beat.stop() {
+                return;
+            }
             let Some((holder, key, lite)) = self.at(holder, &key, value) else {
                 continue;
             };

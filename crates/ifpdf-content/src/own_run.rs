@@ -22,7 +22,7 @@ use crate::own_codes::{Codes, OWN_MARKED, OWN_PDFDOC, encodings_differ};
 use crate::own_text::{MarkCode, OwnShow, OwnUnit, mark_codes};
 use crate::read::{Bridge, resolve};
 use crate::run::{Cont, Level, NewFrame, Run, ScopeData};
-use crate::state::{GState, Group};
+use crate::state::{Alpha, GState, Group};
 
 /// The font of a text piece once looked up.
 pub(crate) enum Source {
@@ -712,7 +712,7 @@ pub(crate) fn parents(run: &mut Run<'_, '_>, value: &Value) -> Result<Vec<Value>
 pub(crate) struct Ready {
     /// The content, without resource names.
     pub(crate) text: String,
-    /// The opacity of fill and stroke; a grouped piece has none of its own.
+    /// The opacity of fill and stroke, of a grouped piece that of its group.
     pub(crate) opacity: Option<f64>,
     /// The initial colour in a named space of `/DA`: of the fills of a text piece, of the strokes of
     /// another.
@@ -846,10 +846,12 @@ pub(crate) enum Kept {
     },
     /// An appearance stream executed with `matrix` before its own `/Matrix`, in user space
     /// (§12.5.5; the turn of `NoRotate` and the place on the media of `/FixedPrint` are in it),
-    /// and painted in `blend`, the annotation's `/BM` of a PDF 2.0 file.
+    /// and painted in `blend`, the annotation's `/BM` where it is a mode other than Normal;
+    /// `grouped`: as the group the stream itself does not have.
     Placed {
         matrix: [f64; 6],
         blend: Option<Arc<Object>>,
+        grouped: bool,
     },
     /// *Not drawn here* (`annotation_synth`).
     Synth,
@@ -1281,7 +1283,7 @@ pub(crate) struct OwnPieces<'d> {
 
 /// How the pieces are painted onto the page: `turn`, the inverse of the page rotation about the
 /// upper-left corner of `/Rect` (`NoRotate`, ISO 32000-2 §12.5.3) before the device matrix;
-/// `blend`, the annotation's `/BM` of a PDF 2.0 file (Table 166).
+/// `blend`, the annotation's `/BM` where it is a mode other than Normal (Table 166).
 #[derive(Clone, Default)]
 pub(crate) struct Look {
     pub(crate) turn: Option<Matrix>,
@@ -1289,10 +1291,12 @@ pub(crate) struct Look {
 }
 
 /// Run `pieces` one after the other: the next piece enters after the previous one leaves, so a
-/// grouped piece is composited onto what the earlier ones left (gs composites the first
-/// `Highlight` group, then the second onto the result); each in the initial graphics state
-/// with the page resources, its opacity set on that state for fill and stroke (not under
-/// `Force::opaque`), turned and blended by `look`.
+/// grouped piece is composited onto what the earlier ones left (gs composites the first `Highlight`
+/// group, then the second onto the result); each in the initial graphics state with the page
+/// resources, its opacity set on that state for fill and stroke (not under `Force::opaque`), turned
+/// by `look`. With its blend mode all of them are inside one non-isolated, non-knockout group of
+/// the page's media box, and the group is composited in the mode (ISO 32000-2 12.5.5).
+///
 pub(crate) fn start<'d>(
     run: &mut Run<'_, 'd>,
     annotation: Annotation,
@@ -1304,7 +1308,36 @@ pub(crate) fn start<'d>(
     if hidden == 0 || !pieces.is_empty() {
         run.memo.feature(Feature::Annotation);
     }
-    let then = run.frame_mut().and_then(|frame| frame.cont.take());
+    let mut then = run.frame_mut().and_then(|frame| frame.cont.take());
+    let mut hidden = hidden;
+    if let Some(blend) = look.blend.clone().filter(|_| !pieces.is_empty()) {
+        if hidden > 0 {
+            // After the group: the sequences put back.
+            then = Some(Cont::Pieces(Box::new(OwnPieces {
+                annotation: annotation.clone(),
+                place,
+                pieces: VecDeque::new(),
+                look: Look::default(),
+                hidden,
+                then,
+            })));
+            hidden = 0;
+        }
+        if let Some(frame) = run.frame_mut() {
+            frame.cont = then.take();
+        }
+        let matrix = Matrix::start(run.it.options.device);
+        let grouped = Grouped {
+            matrix,
+            bbox: run.page.media_box(),
+            inner: GState::new(matrix),
+            alpha: GState::new(matrix).alpha,
+            blend,
+        };
+        if !group(run, annotation.clone(), "", place, grouped)? {
+            return Ok(());
+        }
+    }
     resume(
         run,
         OwnPieces {
@@ -1343,9 +1376,9 @@ pub(crate) fn resume<'d>(run: &mut Run<'_, 'd>, mut own: OwnPieces<'d>) -> Resul
 
 /// The frames of one piece: an annotation frame with the content; a grouped piece, an empty
 /// annotation frame and in it the content as a form whose transparency group is non-isolated,
-/// non-knockout, of opacity 1, clipped to its `bbox`, its initial blend mode Multiply, composited
-/// with Normal or Multiply, or with the `look`'s blend mode where it has one; a plain or text
-/// piece is painted in that mode.
+/// non-knockout, of the piece's opacity, clipped to its `bbox`, its initial blend mode Multiply,
+/// composited with Normal or Multiply; inside the group of the `look`'s blend mode always with
+/// Normal ([`start`]).
 fn enter<'d>(
     run: &mut Run<'_, 'd>,
     annotation: Annotation,
@@ -1356,16 +1389,7 @@ fn enter<'d>(
     let device = Matrix::start(run.it.options.device);
     let start = look.turn.map_or(device, |turn| turn.then(&device));
     let mode = run.frame().map(|frame| frame.mode).unwrap_or_default();
-    let content = |text: &str| {
-        Arc::new(Content::single(
-            Arc::from(text.as_bytes()),
-            StreamRef::Object(place),
-        ))
-    };
     let mut state = GState::new(start);
-    if let Some(blend) = &look.blend {
-        state.blend = Arc::clone(blend);
-    }
     if let Some(alpha) = piece.opacity.filter(|_| !run.force.opaque) {
         state.alpha.fill = alpha;
         state.alpha.stroke = alpha;
@@ -1373,12 +1397,6 @@ fn enter<'d>(
             run.memo.feature(Feature::ConstantAlpha);
         }
     }
-    let value = annotation.value.clone();
-    let scope = ScopeData::Annotation {
-        annotation: Box::new(annotation),
-        matrix: start,
-        _page: std::marker::PhantomData,
-    };
     let context = run.page_context;
     let (bbox, multiply) = match piece.kind {
         ReadyKind::Group { bbox, multiply } => (bbox, multiply),
@@ -1390,9 +1408,13 @@ fn enter<'d>(
                 state.text.gs.size = size as f32;
             }
             let entered = run.enter(NewFrame {
-                scope,
+                scope: ScopeData::Annotation {
+                    annotation: Box::new(annotation),
+                    matrix: start,
+                    _page: std::marker::PhantomData,
+                },
                 level: Level::Annotation,
-                content: content(&piece.text),
+                content: content(&piece.text, place),
                 context,
                 inherited: None,
                 void: false,
@@ -1407,61 +1429,114 @@ fn enter<'d>(
             return run.segments();
         }
     };
-    let entered = run.enter(NewFrame {
-        scope,
-        level: Level::Annotation,
-        content: content(""),
-        context,
-        inherited: None,
-        void: false,
-        state: GState::new(start),
-        mode,
-        object: Some(place),
-        key: None,
-    })?;
-    if !entered {
-        return Ok(());
-    }
-    if run.visible() {
+    let blend = |name: &[u8]| Arc::new(Object::Name(Name::new(name)));
+    let mut inner = GState::new(start);
+    inner.blend = blend(b"Multiply");
+    let multiply = multiply && look.blend.is_none();
+    let grouped = Grouped {
+        matrix: start,
+        bbox: Rect {
+            left: bbox[0],
+            bottom: bbox[1],
+            right: bbox[2],
+            top: bbox[3],
+        },
+        inner,
+        alpha: state.alpha,
+        blend: blend(if multiply { b"Multiply" } else { b"Normal" }),
+    };
+    if group(run, annotation, &piece.text, place, grouped)? && run.visible() {
         run.memo.feature(Feature::FormGroup);
         run.memo.feature(Feature::BlendMode);
     }
-    let blend = |name: &[u8]| Arc::new(Object::Name(Name::new(name)));
-    let rect = Rect {
-        left: bbox[0],
-        bottom: bbox[1],
-        right: bbox[2],
-        top: bbox[3],
-    };
-    let mut inner = GState::new(start);
-    inner.blend = blend(b"Multiply");
-    run.bbox_clip(&mut inner, &rect, start);
-    let caller = Box::new(Caller {
-        alpha: inner.alpha,
-        blend: look
-            .blend
-            .unwrap_or_else(|| blend(if multiply { b"Multiply" } else { b"Normal" })),
-        soft_mask: None,
-        overprint: inner.overprint,
-    });
-    let group = Group {
+    run.segments()
+}
+
+/// The content `text` of an own appearance at `place`.
+fn content(text: &str, place: ObjId) -> Arc<Content> {
+    Arc::new(Content::single(
+        Arc::from(text.as_bytes()),
+        StreamRef::Object(place),
+    ))
+}
+
+/// The group §12.5.5 gives an appearance without one: non-isolated, non-knockout, without a colour
+/// space (ISO 32000-2 Table 145: only an isolated one has it).
+pub(crate) fn plain_group(value: &Value) -> Group {
+    Group {
         value: value.clone(),
         transparency: true,
         isolated: false,
         knockout: false,
         space: None,
         color_space: None,
-    };
+    }
+}
+
+/// How [`group`] is placed and composited: its state inside is `inner`, clipped to `bbox`.
+struct Grouped<'d> {
+    matrix: Matrix,
+    bbox: Rect,
+    inner: GState<'d>,
+    alpha: Alpha,
+    blend: Arc<Object>,
+}
+
+/// The frames of a group of an own appearance: an annotation frame without content, and in it
+/// `text` as a form with a [`plain_group`]. Whether both were entered.
+fn group<'d>(
+    run: &mut Run<'_, 'd>,
+    annotation: Annotation,
+    text: &str,
+    place: ObjId,
+    grouped: Grouped<'d>,
+) -> Result<bool, Error> {
+    let Grouped {
+        matrix,
+        bbox,
+        mut inner,
+        alpha,
+        blend,
+    } = grouped;
+    let context = run.page_context;
+    let mode = run.frame().map(|frame| frame.mode).unwrap_or_default();
+    let value = annotation.value.clone();
+    let entered = run.enter(NewFrame {
+        scope: ScopeData::Annotation {
+            annotation: Box::new(annotation),
+            matrix,
+            _page: std::marker::PhantomData,
+        },
+        level: Level::Annotation,
+        content: content("", place),
+        context,
+        inherited: None,
+        void: false,
+        state: GState::new(matrix),
+        mode,
+        object: Some(place),
+        key: None,
+    })?;
+    if !entered {
+        return Ok(false);
+    }
+    run.bbox_clip(&mut inner, &bbox, matrix);
+    let caller = Box::new(Caller {
+        alpha,
+        blend,
+        soft_mask: None,
+        overprint: inner.overprint,
+    });
     run.enter(NewFrame {
         scope: ScopeData::Form {
-            form: value,
-            matrix: start,
-            bbox: rect,
-            group: Some(group),
+            form: value.clone(),
+            matrix,
+            bbox,
+            group: Some(plain_group(&value)),
             caller,
         },
         level: Level::Annotation,
-        content: content(&piece.text),
+        content: content(text, place),
         context,
         inherited: None,
         void: false,
@@ -1469,6 +1544,5 @@ fn enter<'d>(
         mode,
         object: Some(place),
         key: None,
-    })?;
-    run.segments()
+    })
 }

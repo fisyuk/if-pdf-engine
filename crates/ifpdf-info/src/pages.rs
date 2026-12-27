@@ -21,6 +21,52 @@ use crate::{Equivalent, Limits, Work, text};
 /// Code of the call limit.
 pub const LIMIT: &str = "info.limit";
 
+/// The bounds of the further ink definitions: those of the spaces a page sets after the first
+/// registration of an ink ([`ifpdf_content::Inks::further`]). A first registration is listed
+/// whatever bound is met.
+///
+/// The records of a page, in bytes: 131,072 spaces of one ink at 128 bytes, the space remembered
+/// and its record.
+pub const FURTHER_BYTES: usize = 16 << 20;
+/// The distinct definitions of one ink on one page, the first registration among them: a page of
+/// proper production has one or two, and a list longer than this helps no reader.
+const PAGE_DEFINITIONS: usize = 256;
+/// The records read per call: 10,000 pages, 27 inks, 7 spaces of each. One content and one resource
+/// dictionary may serve every page, so the records are not bounded by the file.
+const FURTHER_RECORDS: usize = 2_097_152;
+/// The bytes of the signatures of further definitions per call, direct values included: a tint
+/// function written directly in a shared array is written anew for each space that refers to it.
+const FURTHER_SIGNATURES: usize = 256 << 20;
+/// The entries that further definitions add to the lists per call: about 64 MiB.
+const FURTHER_ENTRIES: usize = 262_144;
+/// The notes per call that name a page, or an ink of a page, past its bound. [`LIMIT`] stands
+/// outside [`crate::notes::MAX`], and one content may serve every page: without a bound of their
+/// own the notes grow with the pages times the inks. One note more gives the number of the rest.
+const FURTHER_NOTES: usize = 100;
+/// The bytes of an ink name in such a note: the length ISO 32000-1, Annex C, Table C.1 gives as
+/// the limit of a name; a file may hold a longer one.
+const NOTE_NAME: usize = 127;
+/// The bounds of a call on its further ink definitions; the default is the constants above.
+#[derive(Clone, Copy, Debug)]
+pub struct FurtherBounds {
+    records: usize,
+    signatures: usize,
+    entries: usize,
+}
+
+impl Default for FurtherBounds {
+    fn default() -> Self {
+        Self {
+            records: FURTHER_RECORDS,
+            signatures: FURTHER_SIGNATURES,
+            entries: FURTHER_ENTRIES,
+        }
+    }
+}
+
+/// The records between two polls of the cancel flag.
+const FURTHER_POLL: usize = 1024;
+
 /// Transparency flags of a page (R7); the page group itself does not count.
 const TRANSPARENCY: [Feature; 8] = [
     Feature::FormGroup,
@@ -54,11 +100,31 @@ struct InkAcc {
     positions: BTreeMap<Key, usize>,
 }
 
+impl InkAcc {
+    /// The definition `data` on the page `number`; `false`: it is a new entry of the list and
+    /// `room` is 0, so it is not listed. A new entry takes one from `room`.
+    fn define(&mut self, key: Key, mut data: InkDefData, number: u32, room: &mut usize) -> bool {
+        let known = self.positions.get(&key);
+        match known.and_then(|&index| self.definitions.get_mut(index)) {
+            Some((_, known)) => push(&mut known.pages, number),
+            None => {
+                let Some(left) = room.checked_sub(1) else {
+                    return false;
+                };
+                *room = left;
+                data.pages = vec![[number, number]];
+                self.positions.insert(key, self.definitions.len());
+                self.definitions.push((key, data));
+            }
+        }
+        true
+    }
+}
+
 /// Definition key by value: SHA-256 of the canonical record.
 type Key = [u8; 32];
 
-/// Ink definition of the first registration on a page: the key by value and the record without
-/// pages.
+/// Ink definition on a page: the key by value and the record without pages.
 pub type Def = (Key, InkDefData);
 
 fn mark(pages: &mut Option<Pages>, number: u32) {
@@ -145,6 +211,8 @@ pub struct Ask<'a> {
     /// The interpreter of the run with every optional content shown, with
     /// `Request::features_shown`.
     pub features_shown: Option<&'a Interpreter<'a>>,
+    /// The bounds of the further ink definitions.
+    pub further: FurtherBounds,
 }
 
 /// What the forms need of the call.
@@ -274,19 +342,7 @@ impl Book {
             let acc = self.inks.entry((InkKind::Spot, bytes)).or_default();
             mark(&mut acc.plates, number);
             if let Some(Some((key, data))) = defs.next() {
-                match acc
-                    .positions
-                    .get(&key)
-                    .and_then(|&index| acc.definitions.get_mut(index))
-                {
-                    Some((_, known)) => push(&mut known.pages, number),
-                    None => {
-                        let mut data = data;
-                        data.pages = vec![[number, number]];
-                        acc.positions.insert(key, acc.definitions.len());
-                        acc.definitions.push((key, data));
-                    }
-                }
+                acc.define(key, data, number, &mut { usize::MAX });
             }
         }
         if outcome.inks.all {
@@ -354,6 +410,30 @@ impl Book {
             entry.roles.extend(image.roles);
             entry.contexts.extend(image.contexts);
             push(&mut entry.pages, number);
+        }
+    }
+
+    /// The further definitions of a page after its first registrations ([`Book::facts`]): the
+    /// index in `spots` and the definition, in the order the page sets them.
+    fn further(
+        &mut self,
+        number: u32,
+        spots: &[Name],
+        defs: Vec<(usize, Def)>,
+        further: &mut Further,
+    ) {
+        for (spot, (key, data)) in defs {
+            let Some(name) = spots.get(spot) else {
+                continue;
+            };
+            let acc = self
+                .inks
+                .entry((InkKind::Spot, name.as_bytes().to_vec()))
+                .or_default();
+            if !acc.define(key, data, number, &mut further.left.entries) {
+                further.end(number);
+                return;
+            }
         }
     }
 
@@ -548,42 +628,83 @@ fn definition(
     hook: Option<Equivalent>,
     sigs: &mut Sigs,
 ) -> Option<Def> {
-    let (source, alternate, tint, names) = match &*first.space {
-        ColorSpace::Separation {
-            name,
-            alternate,
-            tint,
-            ..
-        } => {
+    let source = match &*first.space {
+        ColorSpace::Separation { name, .. } => {
             let address = Arc::as_ptr(&first.space) as usize;
             let set = facts.set.contains_key(&address)
                 || bases.get(name).is_some_and(|set| {
                     separation_sig(doc, &first.space, sigs).is_some_and(|sig| set.contains(&sig))
                 });
-            let source = match set {
+            match set {
                 true => DefSource::Separation,
                 false => DefSource::Colorants,
-            };
-            (source, alternate, tint, 1)
+            }
         }
+        _ => DefSource::Devicen,
+    };
+    let own = format!("{} {}", at.0, at.1);
+    let valued = valued(doc, &first.space, first.component, source, &own, sigs)?;
+    let data = describe(
+        doc,
+        &first.space,
+        first.component,
+        source,
+        &valued,
+        hook,
+        sigs,
+    )?;
+    Some((valued.key, data))
+}
+
+/// The alternate, the tint transform and the count of names of a Separation or DeviceN.
+fn parts(space: &ColorSpace) -> Option<(&ColorSpace, &Src, usize)> {
+    match space {
+        ColorSpace::Separation {
+            alternate, tint, ..
+        } => Some((alternate, tint, 1)),
         ColorSpace::DeviceN {
             names,
             alternate,
             tint,
             ..
-        } => (DefSource::Devicen, alternate, tint, names.len()),
-        _ => return None,
-    };
+        } => Some((alternate, tint, names.len())),
+        _ => None,
+    }
+}
+
+/// The value of a definition by its signatures.
+struct Valued {
+    /// The record key.
+    key: Key,
+    /// Number of components, component, alternate, function.
+    value: Key,
+    /// The signature has no unknown part.
+    certain: bool,
+}
+
+/// The value of the definition of the component `component` of `space`; `own`: the mark of the
+/// registration or the record, unlike any other's.
+fn valued(
+    doc: &Document,
+    space: &ColorSpace,
+    component: usize,
+    source: DefSource,
+    own: &str,
+    sigs: &mut Sigs,
+) -> Option<Valued> {
+    let (alternate, tint, names) = parts(space)?;
     // Value of a definition: number of components, component, alternate, function; the record key —
     // also the kind of the source. Unknown part of a signature (depth limit, budget, read error) —
     // the equivalent is not taken from the cache and not put into it.
     sigs.unknown = false;
     sigs.direct = false;
     let mut hasher = Sha256::new();
-    hasher.update(format!("{} {} ", names, first.component));
-    hasher.update(sigs.space(doc, alternate));
+    hasher.update(format!("{names} {component} "));
+    let (alternate, tint) = (sigs.space(doc, alternate), sigs.src(doc, tint));
+    sigs.given = sigs.given.saturating_add(alternate.len() + tint.len());
+    hasher.update(alternate);
     hasher.update(b" ");
-    hasher.update(sigs.src(doc, tint));
+    hasher.update(tint);
     let value: Key = hasher.finalize().into();
     let certain = !sigs.unknown;
     let mut hasher = Sha256::new();
@@ -596,23 +717,236 @@ fn definition(
     // object): the key is the registration's own (page, number), such definitions are not
     // merged.
     if sigs.direct {
-        hasher.update(format!(" ?{} {}", at.0, at.1));
+        hasher.update(format!(" ?{own}"));
     }
-    let key: Key = hasher.finalize().into();
+    Some(Valued {
+        key: hasher.finalize().into(),
+        value,
+        certain,
+    })
+}
+
+/// The record of the definition `valued` of the component `component` of `space`, without pages.
+fn describe(
+    doc: &Document,
+    space: &ColorSpace,
+    component: usize,
+    source: DefSource,
+    valued: &Valued,
+    hook: Option<Equivalent>,
+    sigs: &mut Sigs,
+) -> Option<InkDefData> {
+    let (alternate, tint, _) = parts(space)?;
     let equivalent = hook
-        .and_then(|hook| sigs.equivalent(doc, hook, &first.space, first.component, value, certain))
+        .and_then(|hook| sigs.equivalent(doc, hook, space, component, valued.value, valued.certain))
         .map(|values| values.map(|value| (value * 10_000.0).round() / 10_000.0));
-    Some((
-        key,
-        InkDefData {
-            source,
-            alternate: alternate.family().to_string(),
-            components: u32::try_from(alternate.components()).unwrap_or(u32::MAX),
-            function: function_type(doc, tint),
-            equivalent,
-            pages: Vec::new(),
-        },
-    ))
+    Some(InkDefData {
+        source,
+        alternate: alternate.family().to_string(),
+        components: u32::try_from(alternate.components()).unwrap_or(u32::MAX),
+        function: function_type(doc, tint),
+        equivalent,
+        pages: Vec::new(),
+    })
+}
+
+/// The state of the further ink definitions of a call.
+struct Further {
+    /// The signatures, with budgets of their own: no first registration loses its signature or its
+    /// equivalent to a further one. The decompression budget is also that of the `/Colorants`
+    /// entries read here.
+    sigs: Sigs,
+    /// What is left of the records and the entries, and the signature bytes past which no record
+    /// is read.
+    left: FurtherBounds,
+    /// The page where a bound of the call was met: nothing is read after it.
+    ended: Option<u32>,
+    /// The notes of pages and their inks so far, those past [`FURTHER_NOTES`] included.
+    noted: usize,
+    /// The cancel flag of the call.
+    cancel: Cancel,
+}
+
+/// The definitions of one ink on a page: the keys, the first registration's among them, and
+/// whether one more than [`PAGE_DEFINITIONS`] was met.
+type Met = (BTreeSet<Key>, bool);
+
+impl Further {
+    fn new(bounds: FurtherBounds, cancel: &Cancel) -> Further {
+        Further {
+            sigs: Sigs::default(),
+            left: bounds,
+            ended: None,
+            noted: 0,
+            cancel: cancel.clone(),
+        }
+    }
+
+    fn end(&mut self, number: u32) {
+        self.ended.get_or_insert(number);
+    }
+
+    /// The note of the bounds of the call.
+    fn note(&self, count: usize) -> Option<String> {
+        self.ended.map(|number| {
+            format!(
+                "ink definitions: the limit per call of spaces read beyond the first registrations ({FURTHER_RECORDS}), of their signatures ({} MB) or of the entries they add ({FURTHER_ENTRIES}) was met on page {number}; from there to page {count} further definitions are not listed, first registrations are",
+                FURTHER_SIGNATURES >> 20
+            )
+        })
+    }
+
+    /// A note of a page or of one of its inks; past [`FURTHER_NOTES`] it is only counted.
+    fn say(&mut self, notes: &mut Vec<(&'static str, String)>, text: impl FnOnce() -> String) {
+        if self.noted < FURTHER_NOTES {
+            notes.push((LIMIT, text()));
+        }
+        self.noted = self.noted.saturating_add(1);
+    }
+
+    /// The note of the notes that [`Further::say`] only counted.
+    fn unsaid(&self) -> Option<String> {
+        let more = self.noted.saturating_sub(FURTHER_NOTES);
+        (more > 0).then(|| {
+            format!(
+                "ink definitions: {more} more notes of pages and inks past their bounds are not shown; their further definitions are not listed either"
+            )
+        })
+    }
+
+    /// The further definitions of the page `number` in the order the page sets them, with the
+    /// index of the ink in `outcome.inks.spots`: each once, none equal to one of `defs`, the
+    /// definitions of the first registrations.
+    fn page(
+        &mut self,
+        doc: &Document,
+        number: u32,
+        outcome: &Outcome,
+        defs: &[Option<Def>],
+        hook: Option<Equivalent>,
+        notes: &mut Vec<(&'static str, String)>,
+    ) -> Vec<(usize, Def)> {
+        let mut found = Vec::new();
+        if self.ended.is_some() {
+            return found;
+        }
+        let inks = &outcome.inks;
+        if inks.further_cut {
+            self.say(notes, || {
+                format!(
+                    "ink definitions: the page sets more spaces than the ink definitions are read from ({} MB of records, or 256 spaces written in inline images); the further ones are not listed",
+                    FURTHER_BYTES >> 20
+                )
+            });
+        }
+        let mut met: BTreeMap<usize, Met> = BTreeMap::new();
+        // The `/Colorants` entries of one DeviceN are read together, at its first record.
+        let mut entries: BTreeMap<usize, Arc<ColorSpace>> = BTreeMap::new();
+        let mut group = 0;
+        for (index, record) in inks.further.iter().enumerate() {
+            if index % FURTHER_POLL == 0 && self.cancel.is_cancelled() {
+                break;
+            }
+            let spot = record.spot;
+            let (keys, full) = met.entry(spot).or_insert_with(|| {
+                let first = defs.get(spot).and_then(Option::as_ref);
+                (first.map(|(key, _)| *key).into_iter().collect(), false)
+            });
+            if *full {
+                continue;
+            }
+            let sum = self.sigs.written.saturating_add(self.sigs.given);
+            let Some(left) = self
+                .left
+                .records
+                .checked_sub(1)
+                .filter(|_| sum <= self.left.signatures)
+            else {
+                self.end(number);
+                break;
+            };
+            self.left.records = left;
+            let entry;
+            let (space, component, source) = match record.component {
+                Some(component) => (
+                    &*record.space,
+                    component,
+                    match &*record.space {
+                        ColorSpace::Separation { .. } => DefSource::Separation,
+                        _ => DefSource::Devicen,
+                    },
+                ),
+                None => {
+                    if index >= group {
+                        let list = inks.further.get(index..).unwrap_or_default();
+                        let list: Vec<&Name> = list
+                            .iter()
+                            .take_while(|next| {
+                                next.component.is_none() && Arc::ptr_eq(&next.space, &record.space)
+                            })
+                            .filter_map(|next| inks.spots.get(next.spot))
+                            .collect();
+                        group = index + list.len();
+                        let read = ifpdf_content::colorant_entries(
+                            doc,
+                            &record.space,
+                            &list,
+                            &mut self.sigs.work,
+                        );
+                        self.sigs.limited |= self.sigs.work.left() == 0;
+                        entries = (index..)
+                            .zip(read)
+                            .filter_map(|(at, entry)| Some((at, entry?)))
+                            .collect();
+                    }
+                    let Some(read) = entries.remove(&index) else {
+                        continue;
+                    };
+                    entry = read;
+                    (&*entry, 0, DefSource::Colorants)
+                }
+            };
+            let own = format!("{number} further {index}");
+            let Some(valued) = valued(doc, space, component, source, &own, &mut self.sigs) else {
+                continue;
+            };
+            if keys.contains(&valued.key) {
+                continue;
+            }
+            if keys.len() >= PAGE_DEFINITIONS {
+                *full = true;
+                let name = inks.spots.get(spot).map(Name::as_bytes).unwrap_or_default();
+                self.say(notes, || {
+                    format!(
+                        "ink definitions: {} has more than {PAGE_DEFINITIONS} distinct definitions on the page; the further ones are not listed",
+                        note_name(name)
+                    )
+                });
+                continue;
+            }
+            keys.insert(valued.key);
+            let sigs = &mut self.sigs;
+            if let Some(data) = describe(doc, space, component, source, &valued, hook, sigs) {
+                found.push((spot, (valued.key, data)));
+            }
+        }
+        found
+    }
+}
+
+/// An ink name for a note: past [`NOTE_NAME`] bytes it is cut between two characters and ends
+/// with an ellipsis.
+fn note_name(name: &[u8]) -> String {
+    let mut text = text::name(name);
+    if text.len() > NOTE_NAME {
+        let end = (0..=NOTE_NAME)
+            .rev()
+            .find(|&end| text.is_char_boundary(end))
+            .unwrap_or(0);
+        text.truncate(end);
+        text.push('…');
+    }
+    text
 }
 
 /// `/FunctionType` of a tint transform: 0, 2, 3, 4; otherwise `None`.
@@ -672,6 +1006,8 @@ pub struct Sigs {
     active: usize,
     /// Bytes of the record in total.
     written: usize,
+    /// Bytes of the signatures given to definition values, direct values included.
+    given: usize,
     work: ifpdf_model::filter::Work,
     /// Answers of the equivalent hook by definition value (components, alternate, function).
     equivalents: BTreeMap<Key, Option<[f64; 4]>>,
@@ -690,6 +1026,7 @@ impl Default for Sigs {
             limited: false,
             active: 0,
             written: 0,
+            given: 0,
             work: ifpdf_model::filter::Work::new(SIG_DECODED),
             equivalents: BTreeMap::new(),
             hook_work: ifpdf_model::filter::Work::new(EQUIVALENT_DECODED),
@@ -1327,6 +1664,7 @@ pub fn collect<'a>(
     let mut read_profiles = Read::new();
     let mut not_read = BTreeSet::new();
     let mut sigs = Sigs::default();
+    let mut further = Further::new(ask.further, cancel);
     let mut spent = Work::ZERO;
     let count = doc.page_count();
     let mut limited = false;
@@ -1419,7 +1757,13 @@ pub fn collect<'a>(
                     read_profiles.insert(id, profile);
                 }
             }
+            let mut raw = Vec::new();
+            let more = further.page(doc, number, &outcome, &defs, hook, &mut raw);
+            for (code, text) in raw {
+                notes.add(Some(number), code, &text);
+            }
             book.facts(number, &outcome, facts, defs, &read_profiles);
+            book.further(number, &outcome.inks.spots, more, &mut further);
         }
         if data.error.is_some() {
             push(&mut unread, number);
@@ -1450,7 +1794,13 @@ pub fn collect<'a>(
             ),
         );
     }
-    if sigs.limited {
+    for text in [further.unsaid(), further.note(count)]
+        .into_iter()
+        .flatten()
+    {
+        notes.add(None, LIMIT, &text);
+    }
+    if sigs.limited || further.sigs.limited {
         notes.add(
             None,
             LIMIT,
@@ -1461,7 +1811,7 @@ pub fn collect<'a>(
             ),
         );
     }
-    if sigs.hook_limited {
+    if sigs.hook_limited || further.sigs.hook_limited {
         notes.add(
             None,
             LIMIT,
@@ -1770,6 +2120,89 @@ pub(crate) mod tests {
         );
     }
 
+    /// Each bound of the call on the further definitions, met on page 1: page 2 keeps its first
+    /// registration, and one note says that the rest is not listed.
+    #[test]
+    fn further_bounds_keep_first_registrations() {
+        let space = |c1: &str| {
+            format!(
+                "[/Separation /X /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [{c1}] /N 1>>]"
+            )
+        };
+        let page = |spaces: [&str; 3]| {
+            let [a, b, c] = spaces.map(space);
+            format!(
+                "<</Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R /Resources <</ColorSpace <</A {a} /B {b} /C {c}>>>>>>"
+            )
+        };
+        let doc = file(&[
+            (2, b"<</Type /Pages /Kids [3 0 R 5 0 R] /Count 2>>".to_vec()),
+            (3, page(["0.1", "0.2", "0.3"]).into_bytes()),
+            (
+                4,
+                b"<</Length 18>>\nstream\n/A cs /B cs /C cs \nendstream".to_vec(),
+            ),
+            (5, page(["0.4", "0.5", "0.6"]).into_bytes()),
+        ]);
+        let mut interpreter = Interpreter::new(&doc, ifpdf_content::Options::default())
+            .expect("interpreter")
+            .value;
+        interpreter.set_ink_definitions(Some(FURTHER_BYTES));
+        let read = |further: FurtherBounds| {
+            let mut notes = Notes::default();
+            let lists = collect(
+                &doc,
+                &interpreter,
+                &Limits::default(),
+                &mut notes,
+                &Ask {
+                    hook: None,
+                    sample: None,
+                    profiles: false,
+                    intents: &[],
+                    trees: false,
+                    screening: crate::Screening::Off,
+                    layer_inks: None,
+                    forms: None,
+                    features_shown: None,
+                    further,
+                },
+                &Cancel::new(),
+                crate::tree::Budget::default(),
+            );
+            let pages: Vec<Pages> = lists
+                .inks
+                .iter()
+                .flat_map(|ink| &ink.definitions)
+                .map(|definition| definition.pages.clone())
+                .collect();
+            let notes = notes.finish();
+            let limited = notes.iter().filter(|note| note.code == LIMIT).count();
+            (pages, limited)
+        };
+        let full = FurtherBounds::default();
+        let (one, two) = (vec![[1, 1]], vec![[2, 2]]);
+        assert_eq!(
+            read(full),
+            ([vec![one.clone(); 3], vec![two.clone(); 3]].concat(), 0)
+        );
+        // One further definition of page 1, then the bound.
+        for bounds in [
+            FurtherBounds { records: 1, ..full },
+            FurtherBounds {
+                signatures: 1,
+                ..full
+            },
+            FurtherBounds { entries: 1, ..full },
+        ] {
+            assert_eq!(
+                read(bounds),
+                (vec![one.clone(), one.clone(), two.clone()], 1),
+                "{bounds:?}"
+            );
+        }
+    }
+
     thread_local! {
         /// The flag the hook `cancelling` sets.
         static FLAG: std::cell::RefCell<Option<Cancel>> = const { std::cell::RefCell::new(None) };
@@ -1830,6 +2263,7 @@ pub(crate) mod tests {
                     layer_inks: None,
                     forms: None,
                     features_shown: None,
+                    further: FurtherBounds::default(),
                 },
                 cancel,
                 crate::tree::Budget::default(),

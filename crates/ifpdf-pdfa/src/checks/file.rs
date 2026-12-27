@@ -28,6 +28,9 @@ pub(super) fn run(cx: &mut Ctx<'_>, limits: &Limits) {
         return;
     };
     header(cx, file);
+    if cx.stopped() {
+        return;
+    }
     trailer(cx, file);
     xref(cx, file);
     // A body is read once, however many sections point to it (`bodies` — by the start offset), so
@@ -396,7 +399,7 @@ fn frame_rules(number: u8) -> &'static [&'static str] {
 }
 
 /// The bodies from all xref sections (T3) and the in-use compressed objects of `/ObjStm`.
-fn bodies(cx: &mut Ctx<'_>, file: &File) {
+pub(super) fn bodies(cx: &mut Ctx<'_>, file: &File) {
     let bytes: &[u8] = file.bytes();
     let index = file.index();
     let mut seen = BTreeSet::new();
@@ -407,6 +410,9 @@ fn bodies(cx: &mut Ctx<'_>, file: &File) {
             };
             if !seen.insert(span.start) {
                 continue;
+            }
+            if cx.stopped() {
+                return;
             }
             let id = ObjId::new(*num, *r#gen);
             let Some(body) = bytes.get(span.clone()) else {
@@ -423,10 +429,13 @@ fn bodies(cx: &mut Ctx<'_>, file: &File) {
         if !matches!(entry, Entry::Packed { .. }) {
             continue;
         }
+        if cx.stopped() {
+            return;
+        }
         let id = ObjId::new(*num, 0);
         match file.raw(id) {
             Ok(Some(body)) => {
-                let scan = lex::scan(&body, 0);
+                let scan = lex::scan(&body, 0, &cx.cancel);
                 values(cx, id, None, &scan);
             }
             Ok(None) => {}
@@ -502,7 +511,7 @@ fn direct(
             "N G obj … endobj frame is not single spaces and EOL",
         );
     }
-    let scan = lex::scan(body, at.min(body.len()));
+    let scan = lex::scan(body, at.min(body.len()), &cx.cancel);
     values(cx, id, Some(span.start), &scan);
     if let Some(stream) = scan.stream {
         frame_stream(cx, id, place, body, stream, &scan, old);

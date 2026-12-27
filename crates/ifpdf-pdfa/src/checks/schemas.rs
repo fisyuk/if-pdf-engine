@@ -12,6 +12,7 @@ use std::ops::Range;
 
 use ifpdf_conform::{Cause, Place};
 use ifpdf_cos::ObjId;
+use ifpdf_host::Cancel;
 use ifpdf_xmp::{Encoding, Packet, Property, RDF, Value};
 
 use super::Ctx;
@@ -340,6 +341,9 @@ fn fields_of(
     span: &Range<usize>,
     scope: &Scope,
 ) {
+    if cx.stopped() {
+        return;
+    }
     let number = cx.number;
     let def = structure(which);
     let own;
@@ -454,7 +458,7 @@ pub(crate) struct Index {
 impl Index {
     /// The packet index by state: no packet and `Malformed` — empty; not read or cut off
     /// — 'incomplete'.
-    pub(crate) fn of(state: Option<&State>) -> Index {
+    pub(crate) fn of(state: Option<&State>, cancel: &Cancel) -> Index {
         match state {
             None | Some(State::Malformed(_)) => Index::default(),
             Some(State::Stopped(stop)) => Index {
@@ -471,15 +475,19 @@ impl Index {
                 )),
                 ..Index::default()
             },
-            Some(State::Parsed(shape)) => Index::build(&shape.packet),
+            Some(State::Parsed(shape)) => Index::build(&shape.packet, cancel),
         }
     }
 
     /// The index of a parsed packet; descriptions with T39 defects describe too (T40).
-    pub(crate) fn build(packet: &Packet) -> Index {
+    /// Cut where it stands once `cancel` is set.
+    pub(crate) fn build(packet: &Packet, cancel: &Cancel) -> Index {
         let mut index = Index::default();
         for container in containers(packet) {
             for schema in items(&container.value) {
+                if cancel.is_cancelled() {
+                    return index;
+                }
                 let Some(uri) = get(schema, Struct::Schema, "namespaceURI")
                     .and_then(|field| simple(&field.value))
                 else {
@@ -490,6 +498,9 @@ impl Index {
                     field.uri == structure(Struct::Schema).uri && field.name == "property"
                 }) {
                     for property in items(&field.value) {
+                        if cancel.is_cancelled() {
+                            return index;
+                        }
                         let Some(name) =
                             get(property, Struct::Property, "name").and_then(|f| simple(&f.value))
                         else {
@@ -505,6 +516,9 @@ impl Index {
                     field.uri == structure(Struct::Schema).uri && field.name == "valueType"
                 }) {
                     for kind in items(&field.value) {
+                        if cancel.is_cancelled() {
+                            return index;
+                        }
                         let Some(name) =
                             get(kind, Struct::ValueType, "type").and_then(|f| simple(&f.value))
                         else {
@@ -520,6 +534,9 @@ impl Index {
                             f.uri == structure(Struct::ValueType).uri && f.name == "field"
                         }) {
                             for item in items(&list.value) {
+                                if cancel.is_cancelled() {
+                                    return index;
+                                }
                                 let Some(field_name) =
                                     get(item, Struct::Field, "name").and_then(|f| simple(&f.value))
                                 else {
@@ -648,8 +665,11 @@ mod tests {
     /// (URI, name) displaces the catalog one (T40).
     #[test]
     fn catalog_type_is_seen_by_page() {
-        let catalog = Index::build(&packet(&[("p", "Text")], &["Mine"]));
-        let page = Index::build(&packet(&[("p", "Mine"), ("q", "Integer")], &[]));
+        let catalog = Index::build(&packet(&[("p", "Text")], &["Mine"]), &Cancel::new());
+        let page = Index::build(
+            &packet(&[("p", "Mine"), ("q", "Integer")], &[]),
+            &Cancel::new(),
+        );
         let layered = Layered::new(&catalog, page);
         let mine = layered.value_type(NS, "Mine").expect("catalog type");
         assert_eq!(mine.namespace.as_deref(), Some("http://example.com/ns/t#"));
@@ -669,23 +689,26 @@ mod tests {
             reason: "stream 4 0: not decompressed".into(),
             cause: Cause::File,
         });
-        let catalog = Index::of(Some(&stopped));
+        let catalog = Index::of(Some(&stopped), &Cancel::new());
         assert_eq!(
             catalog.incomplete().map(|(_, cause)| *cause),
             Some(Cause::File)
         );
-        let layered = Layered::new(&catalog, Index::build(&packet(&[("p", "Text")], &[])));
+        let layered = Layered::new(
+            &catalog,
+            Index::build(&packet(&[("p", "Text")], &[]), &Cancel::new()),
+        );
         assert_eq!(
             layered.incomplete().map(|(_, cause)| *cause),
             Some(Cause::File)
         );
         assert!(layered.property(NS, "p").is_some());
         assert!(
-            Index::of(Some(&State::Malformed("x".into())))
+            Index::of(Some(&State::Malformed("x".into())), &Cancel::new())
                 .incomplete()
                 .is_none()
         );
-        assert!(Index::of(None).incomplete().is_none());
+        assert!(Index::of(None, &Cancel::new()).incomplete().is_none());
     }
 
     /// Rollback 1: `parseType` other than `Resource` and `datatype` with any prefix — outside the

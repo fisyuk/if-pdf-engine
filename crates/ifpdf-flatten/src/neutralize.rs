@@ -911,12 +911,17 @@ fn annotation_warnings(
             object: annotation.id,
         });
     }
-    if annotation.appearance.is_none() && !walk::alpha_blend(doc, annotation.dict())?.is_empty() {
+    // Beside a stream `/CA`, `/ca` are not used (ISO 32000-2 Table 166), `/BM` is.
+    let taken = walk::alpha_blend(doc, annotation.dict())?;
+    let keys = match annotation.appearance {
+        None if !taken.is_empty() => Some(" without appearance: /CA, /ca, /BM"),
+        Some(_) if taken.iter().any(|(name, _)| *name == b"BM") => Some(": /BM"),
+        _ => None,
+    };
+    if let Some(keys) = keys {
         out.push(Warning {
             code: ANNOTATION_VIEW,
-            text: format!(
-                "annotation {index} /{subtype} without appearance: /CA, /ca, /BM of the dictionary neutralised"
-            ),
+            text: format!("annotation {index} /{subtype}{keys} of the dictionary neutralised"),
             page,
             object: annotation.id,
         });

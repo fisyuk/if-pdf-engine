@@ -674,7 +674,12 @@ impl Sink for Probe<'_, '_> {
                 self.last_do = None;
                 self.mask += 1;
             }
-            Scope::Form { form, group, .. } => {
+            Scope::Form {
+                form,
+                group,
+                caller,
+                ..
+            } => {
                 if let Some(dict) = form.dict() {
                     if dict.get(b"OC").is_some() {
                         Self::touch(self.current, &mut self.layers);
@@ -684,11 +689,16 @@ impl Sink for Probe<'_, '_> {
                     }
                 }
                 let visible = self.last_do.take().unwrap_or(true);
-                if self.mask == 0
-                    && group.is_some_and(|group| group.transparency)
-                    && let Some(id) = form.id()
-                {
-                    self.record(visible, Reason::Group { form: id });
+                if self.mask == 0 && group.is_some_and(|group| group.transparency) {
+                    let id = form.id();
+                    if let Some(id) = id {
+                        self.record(visible, Reason::Group { form: id });
+                    }
+                    // The mode of the group is of the caller alone, the paints inside do not have
+                    // it; an own drawing of a direct annotation has no number.
+                    if blend_transparent(&caller.blend) {
+                        self.record(visible, Reason::Blend { stream: id });
+                    }
                 }
             }
             Scope::Annotation { annotation, .. } => {

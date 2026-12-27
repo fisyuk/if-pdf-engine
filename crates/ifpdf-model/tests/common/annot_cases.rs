@@ -1421,6 +1421,7 @@ fn selection() -> Vec<Case> {
             CLEAN,
             Shown::Stream,
             false,
+            // Not used with the stream, `/BM` apart from it.
             Pending {
                 opacity: true,
                 ..Pending::default()

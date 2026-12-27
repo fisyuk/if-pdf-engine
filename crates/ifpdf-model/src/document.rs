@@ -681,6 +681,17 @@ impl Document {
         reader
     }
 
+    /// [`Document::reader`] with a memory and the budget `Limits::items` for the configurations of
+    /// `/Configs`. The warnings of the objects `seen` are given already.
+    pub(crate) fn configs_reader(&self, seen: BTreeSet<ObjId>) -> Reader<'_> {
+        let mut reader = self.reader().counting(
+            self.limits.items,
+            ("the configurations of /Configs", "Limits::items"),
+        );
+        reader.seen = seen;
+        reader
+    }
+
     /// A new opening view after an edit (R3).
     pub(crate) fn set_view(&mut self, view: View) {
         self.catalog = view.catalog;

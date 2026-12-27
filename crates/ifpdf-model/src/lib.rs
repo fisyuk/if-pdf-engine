@@ -105,8 +105,8 @@ pub use document::{Chain, Document};
 pub use edit::{Batch, EditOptions, Edited, PageEdit, Removed, free_pdfe, largest_pdfe};
 pub use intents::OutputIntent;
 pub use layers::{
-    Evaluation, LayerChoice, LayerChoiceError, LayerConfiguration, LayerItem, LayerOrder, Layers,
-    OcKind,
+    AlternateConfiguration, AlternateState, Evaluation, LayerChoice, LayerChoiceError,
+    LayerConfiguration, LayerItem, LayerOrder, Layers, OcKind,
 };
 #[doc(hidden)]
 pub use layers::{IntentHandle, IntentMemo};

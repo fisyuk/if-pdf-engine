@@ -4,15 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use ifpdf_host::Cancel;
 use ifpdf_model::filter::Work;
 use ifpdf_model::{
-    Document, Error, ErrorKind, LayerItem, Layers, ObjId, Object, OutputIntent, Value, Version,
+    Document, Error, ErrorKind, LayerConfiguration, LayerItem, LayerOrder, Layers, ObjId, Object,
+    OutputIntent, Value, Version,
 };
 use sha2::{Digest, Sha256};
 
 pub use ifpdf_model::icc::{TEXT, cut};
 
 use crate::data::{
-    FileData, IntentData, LayerConfig, LayerData, MetadataData, OrderEntry, ProcessingStepData,
-    ProfileData, RefusalData, State, ValueKind,
+    AlternateConfig, AlternateLayer, FileData, IntentData, LayerConfig, LayerData, MetadataData,
+    OrderEntry, ProcessingStepData, ProfileData, RefusalData, State, ValueKind,
 };
 use crate::read::{Found, Reader, VALUE};
 use crate::{icc, text, xmp};
@@ -454,15 +455,16 @@ fn processing_step(
     Some(ProcessingStepData { group, kind })
 }
 
-/// The layer configuration of `layers` (`Data::layer_config`) and the indices of the locked
-/// layers: `None` without `/OCProperties`; with `refused`, the refusal and nothing else. The
-/// warnings of [`Layers::config`] become notes; its refusal leaves the configuration empty, with a
-/// note carrying its code, since drawing is not affected.
+/// The layer configuration of `layers` (`Data::layer_config`), the indices of the locked layers and
+/// the alternate configurations ([`alternate_configs`]): `None` without `/OCProperties`; with
+/// `refused`, the refusal and nothing else. The warnings of [`Layers::config`] become notes; its
+/// refusal leaves the configuration empty, with a note carrying its code, since drawing is not
+/// affected.
 pub fn layer_config(
     reader: &mut Reader<'_>,
     layers: &Layers<'_>,
     refused: Option<RefusalData>,
-) -> (Option<LayerConfig>, BTreeSet<usize>) {
+) -> (Option<LayerConfig>, BTreeSet<usize>, Vec<AlternateConfig>) {
     let mut config = LayerConfig {
         name: None,
         order: Vec::new(),
@@ -471,28 +473,35 @@ pub fn layer_config(
     };
     if refused.is_some() {
         config.refused = refused;
-        return (Some(config), BTreeSet::new());
+        return (Some(config), BTreeSet::new(), Vec::new());
     }
     if !layers.declared() {
-        return (None, BTreeSet::new());
+        return (None, BTreeSet::new(), Vec::new());
     }
-    let read = match layers.config() {
-        Ok(read) => read,
+    let value = match layers.config() {
+        Ok(read) => {
+            for warning in read.warnings {
+                reader.note(warning.code, warning.text);
+            }
+            read.value
+        }
         Err(error) => {
             reader.note(
                 error.code(),
                 format!("layer configuration /D: {error}: none read"),
             );
-            return (Some(config), BTreeSet::new());
+            LayerConfiguration::default()
         }
     };
-    for warning in read.warnings {
-        reader.note(warning.code, warning.text);
-    }
-    let value = read.value;
+    let alternates = alternate_configs(reader, layers, &value);
     config.name = value.name.as_deref().map(text::text);
-    config.order = value
-        .order
+    config.order = order(value.order);
+    config.rb_groups = value.rb_groups;
+    (Some(config), value.locked.into_iter().collect(), alternates)
+}
+
+fn order(entries: Vec<LayerOrder>) -> Vec<OrderEntry> {
+    entries
         .into_iter()
         .map(|entry| {
             let level = u32::try_from(entry.level).unwrap_or(u32::MAX);
@@ -509,9 +518,49 @@ pub fn layer_config(
                 },
             }
         })
-        .collect();
-    config.rb_groups = value.rb_groups;
-    (Some(config), value.locked.into_iter().collect())
+        .collect()
+}
+
+/// The alternate configurations of `layers` (`Data::alternate_configs`); `default` is the
+/// configuration of `/D`, empty where it was refused. The warnings of [`Layers::alternates`] become
+/// notes, those of a limit with the code of the limits of a report.
+fn alternate_configs(
+    reader: &mut Reader<'_>,
+    layers: &Layers<'_>,
+    default: &LayerConfiguration,
+) -> Vec<AlternateConfig> {
+    let read = layers.alternates(default);
+    for warning in read.warnings {
+        let code = match warning.code {
+            "pdf.limit" => crate::pages::LIMIT,
+            code => code,
+        };
+        reader.note(code, warning.text);
+    }
+    let state = |on: bool| if on { State::On } else { State::Off };
+    read.value
+        .into_iter()
+        .map(|entry| {
+            let locked: BTreeSet<usize> = entry.config.locked.into_iter().collect();
+            AlternateConfig {
+                index: entry.index,
+                name: entry.config.name.as_deref().map(text::text),
+                order: order(entry.config.order),
+                rb_groups: entry.config.rb_groups,
+                layers: entry
+                    .states
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, layer)| AlternateLayer {
+                        default: state(layer.default),
+                        print: state(layer.print),
+                        locked: locked.contains(&index),
+                        unchanged: layer.unchanged,
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

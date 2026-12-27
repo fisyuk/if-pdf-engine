@@ -1,8 +1,8 @@
 {
-  "schema": 17,
+  "schema": 18,
   "file": {
-    "bytes": 6572,
-    "sha256": "9d52291e4ddc142336618dac767a38135663fd9b76e123d80fe2db25faac3985",
+    "bytes": 6615,
+    "sha256": "f4eb1810bac5d6dcc2d226bf65ff5ea7cb2df8658af851d3e3e4b4d64749ca00",
     "header": "1.6",
     "version": "1.7",
     "catalog_version": "1.7",
@@ -73,6 +73,22 @@
     "rb_groups": [],
     "refused": null
   },
+  "alternate_configs": [
+    {
+      "index": 0,
+      "name": "Alt",
+      "order": [],
+      "rb_groups": [],
+      "layers": [
+        {
+          "default": "off",
+          "print": "off",
+          "locked": false,
+          "unchanged": false
+        }
+      ]
+    }
+  ],
   "pages": [
     {
       "numbers": [

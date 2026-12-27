@@ -124,14 +124,14 @@ fn samples(plates: &Plates) -> Vec<(Vec<u8>, Vec<u8>)> {
 }
 
 /// The own appearance of an annotation without `/AP` draws equal to its twin content at 72 ppi,
-/// tolerance 0, one row per run path. `ci_ca`: two pieces, the opacity on the first only; `sq_ca`:
-/// one piece, the stroke at the opacity too; a gray `Square /C` on a page whose content leaves
-/// `cm`, `w`, `d`, a colour and a clip unrestored and whose `/DefaultGray` remaps the gray (the
-/// twin keeps that state inside `q … Q`); `ft_da_bad_c` and `lk_dash_num`, whose drawn
-/// `pdf.gs_repair` notes, from the `FreeText` and the `Link` arm of the builder, both go through
-/// the drawing branch of the run. Catches the opacity leaking to the next piece or set on the fill
-/// only, the pieces run in the page's leftover state or without its resources, and a note branch
-/// that drops the drawing or fails the page.
+/// tolerance 0, one row per run path. `ci_ca`: two pieces, `/ca` on the first only; `sq_ca`: one
+/// piece, the stroke at the opacity too; a gray `Square /C` on a page whose content leaves `cm`,
+/// `w`, `d`, a colour and a clip unrestored and whose `/DefaultGray` remaps the gray (the twin
+/// keeps that state inside `q … Q`); `ft_da_bad_c` and `lk_dash_num`, whose drawn `pdf.gs_repair`
+/// notes, from the `FreeText` and the `Link` arm of the builder, both go through the drawing
+/// branch of the run. Catches the opacity leaking to the next piece or set on the fill only, the
+/// pieces run in the page's leftover state or without its resources, and a note branch that drops
+/// the drawing or fails the page.
 ///
 #[test]
 fn own_appearance_is_drawn_as_the_twin_content() {
@@ -140,7 +140,7 @@ fn own_appearance_is_drawn_as_the_twin_content() {
     for (case, annot, content, twin, resources) in [
         (
             "ci_ca",
-            "/Subtype /Circle /IC [1 1 0 0] /C [0 1 1 0] /CA 0.5 /BS << /W 4 >>",
+            "/Subtype /Circle /IC [1 1 0 0] /C [0 1 1 0] /ca 0.5 /BS << /W 4 >>",
             BACK.to_string(),
             CI_CA.to_string(),
             "",

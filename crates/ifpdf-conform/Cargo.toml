@@ -22,6 +22,7 @@ include = [
 testing = ["dep:roxmltree", "dep:sha2"]
 
 [dependencies]
+ifpdf-host = { workspace = true }
 ifpdf-info = { workspace = true }
 ifpdf-model = { workspace = true }
 ifpdf-xmp = { workspace = true }

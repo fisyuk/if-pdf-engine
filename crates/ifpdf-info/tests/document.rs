@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use ifpdf_cos::testing::{Builder, Row};
 use ifpdf_info::{InkKind, Limits, State, Work, info, inks_with};
-use ifpdf_model::{Bytes, Document, ErrorKind, Name, ObjId, Object, Put, Version};
+use ifpdf_model::{Bytes, Document, ErrorKind, Name, ObjId, Object, Put, Repair, Version};
 use sha2::{Digest, Sha256};
 
 fn layers(catalog: &str, objects: &[(u32, &[u8])]) -> Vec<(Option<String>, State, State)> {
@@ -210,6 +210,193 @@ fn layer_config_keys() {
     ))
     .layers;
     assert!(view.iter().all(|layer| layer.counts), "{view:?}");
+}
+
+/// A dictionary gives the same name, order, radio groups, states and locks as an entry of
+/// `/Configs` beside `/D <<>>` and as `/D` of its own file. Catches a second rule for the states:
+/// the two rules of `/D` differ on B of the first dictionary.
+#[test]
+fn alternate_reads_as_d() {
+    let objects: [(u32, &[u8]); 3] = [
+        (101, b"<</Type /OCG /Name (A)>>"),
+        (102, b"<</Type /OCG /Name (B)>>"),
+        (
+            103,
+            b"<</Type /OCG /Name (C) /Usage <</Print <</PrintState /OFF>>>>>>",
+        ),
+    ];
+    let groups = "/OCGs [101 0 R 102 0 R 103 0 R]";
+    for dictionary in [
+        "<</BaseState /OFF /ON [101 0 R 102 0 R] /OFF [102 0 R]>>",
+        "<</AS [<</Event /Print /Category [/Print] /OCGs [103 0 R]>>]>>",
+        "<</BaseState /Foo /OFF [101 0 R]>>",
+        "<</Name (X) /Order [[(Label) 101 0 R [102 0 R]] 103 0 R] /RBGroups [[101 0 R 102 0 R]] \
+         /Locked [103 0 R]>>",
+    ] {
+        let alternate = data(&layer_file(
+            &format!("<<{groups} /D <<>> /Configs [{dictionary}]>>"),
+            &objects,
+        ));
+        let own = data(&layer_file(
+            &format!("<<{groups} /D {dictionary}>>"),
+            &objects,
+        ));
+        let config = own.layer_config.expect("a configuration");
+        let [entry] = alternate.alternate_configs.as_slice() else {
+            panic!("{dictionary}: {:?}", alternate.alternate_configs);
+        };
+        assert_eq!(entry.index, 0);
+        assert_eq!(entry.name, config.name, "{dictionary}");
+        assert_eq!(entry.order, config.order, "{dictionary}");
+        assert_eq!(entry.rb_groups, config.rb_groups, "{dictionary}");
+        let listed: Vec<_> = entry
+            .layers
+            .iter()
+            .map(|layer| (layer.default, layer.print, layer.locked))
+            .collect();
+        let default: Vec<_> = own
+            .layers
+            .iter()
+            .map(|layer| (layer.default, layer.print, layer.locked))
+            .collect();
+        assert_eq!(listed, default, "{dictionary}");
+    }
+}
+
+/// The entries of `/Configs` where the standard has another rule than `/D` (Table 99: `/BaseState
+/// /Unchanged`, absent `/Order`, `/RBGroups` and `/Locked`; §8.11.4.4: `/Category`, no
+/// `/PrintState`), and the entries left out with one note each, in both readings.
+#[test]
+fn alternates_by_the_standard() {
+    let depth = u32::try_from(ifpdf_model::Limits::default().depth).expect("a depth");
+    let chain: Vec<(u32, String)> = (0..=depth)
+        .map(|step| match step {
+            step if step == depth => (200 + step, "[101 0 R]".into()),
+            step => (200 + step, format!("[{} 0 R]", 201 + step)),
+        })
+        .collect();
+    let mut objects: Vec<(u32, &[u8])> = vec![
+        (101, b"<</Type /OCG /Name (A)>>"),
+        (
+            102,
+            b"<</Type /OCG /Name (B) /Usage <</Print <</PrintState /OFF>>>>>>",
+        ),
+        (103, b"<</Type /OCG /Name (C)>>"),
+        (
+            104,
+            b"<</Type /OCG /Name (D) /Usage <</Print <</PrintState /OFF>>>>>>",
+        ),
+        (
+            110,
+            b"<</OCGs [101 0 R 102 0 R 103 0 R 104 0 R] /D <</OFF [102 0 R 103 0 R] \
+              /Order [[(Label) 101 0 R 102 0 R] 103 0 R] /RBGroups [[101 0 R 102 0 R]] \
+              /Locked [101 0 R] /AS [<</Event /Print /Category [/Print] /OCGs [104 0 R]>>]>> \
+              /Configs 111 0 R>>",
+        ),
+        (
+            111,
+            b"[<</BaseState /Unchanged /ON [102 0 R] /OFF 112 0 R>> 5 199 0 R <</AS 5>> \
+              <</Order 200 0 R>> \
+              <</OFF [101 0 R] /AS [<</Event /Print /Category [/Print /Zoom] \
+              /OCGs [101 0 R 104 0 R]>> <</Event /Print /Category [/View] /OCGs [102 0 R]>>]>> \
+              <</Order [] /RBGroups [] /Intent /Design /AS [<</Event /Print /OCGs [102 0 R]>>]>>]",
+        ),
+        (112, b"113 0 R"),
+        (113, b"[101 0 R]"),
+    ];
+    objects.extend(
+        chain
+            .iter()
+            .map(|(number, body)| (*number, body.as_bytes())),
+    );
+    let bytes = layer_file("110 0 R", &objects);
+    let limits = ifpdf_model::Limits::default();
+    let gs = Document::open_gs_reading(Bytes::from(bytes.clone()), &limits, Repair::gs())
+        .expect("a file");
+    let (on, off) = (State::On, State::Off);
+    for (report, indexes, refused) in [
+        (report(&bytes), vec![0, 5, 6], "pdf.malformed"),
+        (
+            info(&gs, &Limits::default()).expect("a report"),
+            vec![0, 3, 5, 6],
+            "pdf.oc",
+        ),
+    ] {
+        let config = report.data.layer_config.as_ref().expect("a configuration");
+        let entries = &report.data.alternate_configs;
+        let found: Vec<_> = entries.iter().map(|entry| entry.index).collect();
+        assert_eq!(found, indexes);
+        let entry = |index| {
+            let entry = entries.iter().find(|entry| entry.index == index);
+            entry.expect("an entry")
+        };
+        let states = |index| {
+            let layers = &entry(index).layers;
+            let default: Vec<_> = layers.iter().map(|layer| layer.default).collect();
+            let print: Vec<_> = layers.iter().map(|layer| layer.print).collect();
+            let unchanged: Vec<_> = layers.iter().map(|layer| layer.unchanged).collect();
+            assert!(layers.iter().all(|layer| !layer.locked), "{layers:?}");
+            (default, print, unchanged)
+        };
+        assert_eq!(
+            states(0),
+            (
+                vec![off, on, off, on],
+                vec![off, on, off, on],
+                vec![false, false, true, true]
+            )
+        );
+        assert_eq!(
+            states(5),
+            (
+                vec![off, on, on, on],
+                vec![off, on, on, off],
+                vec![false; 4]
+            )
+        );
+        assert_eq!(
+            states(6),
+            (vec![on; 4], vec![on, off, on, on], vec![false; 4])
+        );
+        assert!(!config.order.is_empty() && !config.rb_groups.is_empty());
+        for index in [0, 5] {
+            assert_eq!(entry(index).order, config.order);
+            assert_eq!(entry(index).rb_groups, config.rb_groups);
+        }
+        assert!(entry(6).order.is_empty() && entry(6).rb_groups.is_empty());
+        let notes: Vec<_> = report
+            .notes
+            .iter()
+            .filter(|note| note.text.contains("/Configs"))
+            .collect();
+        let codes = |index: usize| -> Vec<&str> {
+            let name = format!("/Configs entry {index}");
+            let notes = notes.iter().filter(|note| note.text.contains(&name));
+            notes.map(|note| &*note.code).collect()
+        };
+        assert!(codes(0).is_empty(), "{notes:?}");
+        assert_eq!(codes(1), ["pdf.oc"], "{notes:?}");
+        assert_eq!(codes(2), ["pdf.missing_object"], "{notes:?}");
+        assert_eq!(codes(3), [refused], "{notes:?}");
+        assert_eq!(codes(4), ["info.limit"], "{notes:?}");
+        assert_eq!(codes(5), ["pdf.oc"; 2], "{notes:?}");
+        assert_eq!(codes(6), ["pdf.oc"; 2], "{notes:?}");
+        for part in [
+            "/Zoom",
+            "/View)",
+            "/Intent",
+            "/Category of /AS item 0 is absent",
+        ] {
+            let count = notes.iter().filter(|note| note.text.contains(part)).count();
+            assert!(count >= 1, "{part}: {notes:?}");
+        }
+        assert!(
+            notes.iter().all(|note| {
+                !note.code.starts_with("pdf.gs_") && note.code != "pdf.by_standard"
+            }),
+            "{notes:?}"
+        );
+    }
 }
 
 /// Catches keys swapped or misspelt (a), the type made required (b), a reference not followed (c),

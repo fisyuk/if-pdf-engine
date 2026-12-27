@@ -182,14 +182,14 @@ const ROWS: &[Row] = &[
     Row {
         name: "p0_sq_ca_only",
         annot: "<< /Type /Annot /Subtype /Square /IC [1 1 0 0] /C [0 1 1 0] /ca 0.5 /BS << /W 4 >> /Rect [40 40 160 160] /F 4 >>",
-        twin: "/Ga gs 1 1 0 0 k 40 40 120 120 re f 0 1 1 0 K 4 w 42 42 116 116 re S",
+        twin: "q /Ga gs 1 1 0 0 k 40 40 120 120 re f Q 0 1 1 0 K 4 w 42 42 116 116 re S",
         note: Some((READ, OWN_SQUARE)),
         font: Font::None,
     },
     Row {
         name: "p0_sq_ca_noic",
         annot: "<< /Type /Annot /Subtype /Square /C [0 1 1 0] /CA 0.5 /BS << /W 4 >> /Rect [40 40 160 160] /F 4 >>",
-        twin: "0 1 1 0 K 4 w 40 40 120 120 re S",
+        twin: "/Ga gs 0 1 1 0 K 4 w 40 40 120 120 re S",
         note: Some((READ, OWN_SQUARE)),
         font: Font::None,
     },
@@ -210,7 +210,7 @@ const ROWS: &[Row] = &[
     Row {
         name: "ci_ca",
         annot: "<< /Type /Annot /Subtype /Circle /IC [1 1 0 0] /C [0 1 1 0] /CA 0.5 /BS << /W 4 >> /Rect [40 40 160 160] /F 4 >>",
-        twin: "q /Ga gs 1 1 0 0 k 40 100 m 40 133.110085 66.889915 160 100 160 c 133.110085 160 160 133.110085 160 100 c 160 66.889915 133.110085 40 100 40 c 66.889915 40 40 66.889915 40 100 c f Q 0 1 1 0 K 4 w 40 100 m 40 133.110085 66.889915 160 100 160 c 133.110085 160 160 133.110085 160 100 c 160 66.889915 133.110085 40 100 40 c 66.889915 40 40 66.889915 40 100 c S",
+        twin: "/Ga gs 1 1 0 0 k 40 100 m 40 133.110085 66.889915 160 100 160 c 133.110085 160 160 133.110085 160 100 c 160 66.889915 133.110085 40 100 40 c 66.889915 40 40 66.889915 40 100 c f 0 1 1 0 K 4 w 40 100 m 40 133.110085 66.889915 160 100 160 c 133.110085 160 160 133.110085 160 100 c 160 66.889915 133.110085 40 100 40 c 66.889915 40 40 66.889915 40 100 c S",
         note: Some((READ, OWN_CIRCLE)),
         font: Font::None,
     },
@@ -350,7 +350,7 @@ const ROWS: &[Row] = &[
     Row {
         name: "p0_ink_ca",
         annot: "<< /Type /Annot /Subtype /Ink /InkList [[40 50 80 150 120 60 160 140]] /C [0 1 1 0] /CA 0.5 /Rect [40 40 160 160] /F 4 >>",
-        twin: "0 1 1 0 K 1 w 1 J 1 j 40 50 m 80 150 l 120 60 l 160 140 l S",
+        twin: "/Ga gs 0 1 1 0 K 1 w 1 J 1 j 40 50 m 80 150 l 120 60 l 160 140 l S",
         note: Some((READ, OWN_INK)),
         font: Font::None,
     },
@@ -652,11 +652,6 @@ fn own_appearance_is_the_twin_content() {
             "ic_e_sq_n",
             "/Subtype /Square /C [1 0 0] /Border [0 0 4] /IC []",
             "/Subtype /Square /C [1 0 0] /Border [0 0 4]",
-        ),
-        (
-            "ca_ln",
-            "/Subtype /Line /C [1 0 0] /Border [0 0 3] /L [50 50 150 150] /CA 0.5",
-            "/Subtype /Line /C [1 0 0] /Border [0 0 3] /L [50 50 150 150]",
         ),
         (
             "path_pg_v",
@@ -1252,8 +1247,8 @@ fn own_geometry_is_the_twin_content() {
         Some((READ, super::OWN_POLYLINE_LE)),
         "le1_pl: the note"
     );
-    // `ca_ln_le_t`: each ending fill under the opacity, the strokes at 100 % (the parts of the
-    // twin `LINE_CA`).
+    // `ca_ln_le_t`: each ending fill under the opacity of fills, the strokes under theirs (the
+    // parts of the twin `LINE_CA`, which draws the strokes at 100 % as gs).
     let state = "1 0 0 RG 3 w";
     let at1 = "1 0 0 1 50 50 cm -0.707107 -0.707107 0.707107 -0.707107 0 0 cm";
     let at2 = "1 0 0 1 150 150 cm 0.707107 0.707107 -0.707107 0.707107 0 0 cm";
@@ -1268,7 +1263,7 @@ fn own_geometry_is_the_twin_content() {
         (format!("{state} {at2} {closed_fill}"), Some(0.5)),
         (format!("{state} 50 50 m 150 150 l S"), None),
     ];
-    for key in ["/CA", "/ca"] {
+    for (key, stroke) in [("/CA", Some(0.5)), ("/ca", None)] {
         let OwnAppearance::Drawn(drawing) = own(&annot(&format!(
             "/Subtype /Line /C [1 0 0] /Border [0 0 3] /L [50 50 150 150] /LE [/Circle /ClosedArrow] /IC [0 0 1] {key} 0.5"
         ))) else {
@@ -1277,7 +1272,8 @@ fn own_geometry_is_the_twin_content() {
         assert_eq!(drawing.pieces.len(), twin.len(), "ca_ln_le {key}");
         for (piece, (text, opacity)) in drawing.pieces.iter().zip(&twin) {
             assert!(same(inner(piece), text), "ca_ln_le {key}: {}", piece.text);
-            assert_eq!(piece.opacity, *opacity, "ca_ln_le {key}: {}", piece.text);
+            let opacity = opacity.or(stroke);
+            assert_eq!(piece.opacity, opacity, "ca_ln_le {key}: {}", piece.text);
         }
     }
     // `rd_ft_std`: `/RD [10 20 30 5]` in Table 177 order is `/Rect [50 45 130 140]`.
@@ -1755,13 +1751,17 @@ fn a_wrong_key_stops_after_what_gs_drew() {
 
 /// Every stroke of these kinds under `/CA`, 1 without it, every fill and text under `/ca`, without
 /// it `/CA`; the painting operators are those of the drawing without the keys, `B` as a fill and a
-/// stroke; opacities of 1 change no byte. The note stands where one below 1 is used. Catches one
-/// value for both, `/ca` alone on a stroke, a painting operator lost or added by the split.
+/// stroke; opacities of 1 change no byte. The note stands where a part has another opacity than in
+/// gs, which draws the fills and the strokes of a kind under its one value or opaque (measure
+/// `s358_own`). A broken key gives the drawing without it, a stop where gs stops, else a note.
+/// Catches one value for both, `/ca` alone on a stroke, a painting operator lost or added by the
+/// split, an annotation lost to a broken key.
 ///
 #[test]
 fn opacity_of_strokes_and_fills() {
     let quads = "/C [1 0 0] /QuadPoints [50 120 150 120 50 80 150 80]";
     let da = "/DA (/Helv 12 Tf 0 0 1 rg)";
+    let triangle = "/Vertices [50 50 150 60 100 150]";
     // The painting operators of a piece: strokes, fills.
     let paints = |piece: &OwnPiece| match &piece.kind {
         OwnKind::Plain => {
@@ -1773,7 +1773,7 @@ fn opacity_of_strokes_and_fills() {
         }
         _ => (0, 1),
     };
-    for body in [
+    let opaque = [
         format!("/Subtype /Underline {quads}"),
         format!("/Subtype /StrikeOut {quads}"),
         format!("/Subtype /Squiggly {quads}"),
@@ -1786,7 +1786,37 @@ fn opacity_of_strokes_and_fills() {
             "/Subtype /FreeText /C [1 1 0] {da} /Contents (Hy) /IT /FreeTextCallout \
              /CL [10 10 40 40] /LE /Diamond /IC [0 0 1]"
         ),
-    ] {
+        format!("/Subtype /Highlight {quads}"),
+        "/Subtype /Square /C [1 0 0]".to_string(),
+        "/Subtype /Circle /C [1 0 0]".to_string(),
+        format!("/Subtype /Polygon /C [1 0 0] {triangle}"),
+        "/Subtype /Line /C [1 0 0] /L [50 50 150 150]".to_string(),
+        format!("/Subtype /PolyLine /C [1 0 0] {triangle}"),
+        "/Subtype /Ink /C [1 0 0] /InkList [[50 50 100 150 150 50]]".to_string(),
+        "/Subtype /Stamp /Name /Draft".to_string(),
+        "/Subtype /Link /C [1 0 0] /Border [0 0 3]".to_string(),
+    ];
+    // The kinds with a part gs draws under its one value: whether it is their fills, their strokes.
+    let shared = [
+        ("/Subtype /Square /C [1 0 0] /IC [0 0 1]".to_string(), true),
+        ("/Subtype /Circle /C [1 0 0] /IC [0 0 1]".to_string(), false),
+        (
+            format!("/Subtype /Polygon /C [1 0 0] /IC [0 0 1] {triangle}"),
+            true,
+        ),
+        (
+            "/Subtype /Line /C [1 0 0] /IC [0 0 1] /L [50 50 150 150] /LE [/Circle /ClosedArrow]"
+                .to_string(),
+            false,
+        ),
+        (
+            format!("/Subtype /FreeText /C [1 1 0] {da} /Contents (Hy) /Border [0 0 2]"),
+            true,
+        ),
+    ];
+    for (body, fill_by_gs, stroke_by_gs) in (opaque.into_iter().map(|body| (body, false, false)))
+        .chain((shared.into_iter()).map(|(body, stroke)| (body, true, stroke)))
+    {
         let read = |keys: &str| {
             let annot = format!("<< /Type /Annot {body} {keys} /Rect [40 40 160 160] /F 4 >>");
             match own_noted(&annot) {
@@ -1815,14 +1845,50 @@ fn opacity_of_strokes_and_fills() {
                 let expected = match paints(piece) {
                     (0, _) => fill,
                     (_, 0) => stroke,
+                    // One piece where both have one opacity.
+                    _ if fill_by_gs && stroke == fill => fill,
                     _ => panic!("{body} {keys}: not split: {piece:?}"),
                 };
                 assert_eq!(piece.opacity, expected, "{body} {keys}: {piece:?}");
             }
             let used = total(&plain);
             assert_eq!(total(&pieces), used, "{body} {keys}");
-            let faded = (used.0 > 0 && stroke.is_some()) || (used.1 > 0 && fill.is_some());
-            assert_eq!(noted, faded, "{body} {keys}");
+            let by_gs = |on: bool| on.then_some(0.5);
+            let differs = (used.0 > 0 && stroke != by_gs(stroke_by_gs))
+                || (used.1 > 0 && fill != by_gs(fill_by_gs));
+            assert_eq!(noted, differs, "{body} {keys}");
+        }
+        let unread = [
+            "Highlight",
+            "Underline",
+            "StrikeOut",
+            "Squiggly",
+            "Text",
+            "Widget",
+        ]
+        .iter()
+        .any(|kind| body.starts_with(&format!("/Subtype /{kind}")));
+        for (keys, twin, number) in [
+            ("/CA 2", "", true),
+            ("/ca -1", "", true),
+            ("/CA /x", "", false),
+            ("/ca (x)", "", false),
+            ("/CA /x /ca 0.5", "/ca 0.5", false),
+            ("/CA 0.5 /ca 2", "/CA 0.5", true),
+        ] {
+            let annot = format!("<< /Type /Annot {body} {keys} /Rect [40 40 160 160] /F 4 >>");
+            let (own, notes) = own_noted(&annot);
+            let (pieces, stop) = match own {
+                OwnAppearance::Drawn(drawing) => (drawing.pieces, None),
+                OwnAppearance::Halted(drawing, stop) => (drawing.pieces, Some(stop)),
+                other => panic!("{body} {keys}: {other:?}"),
+            };
+            assert_eq!(pieces, read(twin).0, "{body} {keys}: as {twin:?}");
+            let halts = !number && !unread;
+            assert_eq!(stop, halts.then_some(super::OWN_STOP[12]), "{body} {keys}");
+            let content = (notes.iter())
+                .any(|note| (note.code, note.text) == ("pdf.content", super::OWN_ALPHA_BROKEN));
+            assert_eq!(content, !halts, "{body} {keys}: the note");
         }
     }
 }
@@ -2013,9 +2079,9 @@ fn a_null_key_is_an_absent_one() {
 /// A `/ca` that refers to itself, alone or beside a `/CA` that is null or loops too, ends the
 /// drawing where gs needs the opacity, a `Line` with filled endings at its line; a kind without a
 /// fill is drawn whole, then stops; a `Highlight` is drawn and does not stop. The pieces are those
-/// of the twin dictionary (two paths to one answer). A broken object that does not loop is not
-/// drawn here. Catches the classes of D14 mixed up and every broken object taken for a loop.
-///
+/// of the twin dictionary (two paths to one answer). A broken object that does not loop is read as
+/// absent, without a stop on this kind. Catches the classes of D14 mixed up and every broken object
+/// taken for a loop.
 #[test]
 fn a_looping_opacity_stops_by_the_kind() {
     let line = "/Subtype /Line /C [1 0 0] /L [50 50 150 150] /IC [0 0 1]";
@@ -2052,8 +2118,10 @@ fn a_looping_opacity_stops_by_the_kind() {
         panic!("{high}: drawn");
     };
     assert_eq!(drawing.pieces, pieces(&high), "{high}");
-    let broken = read(&format!("{under} /ca 6 0 R"), "foo");
-    assert!(matches!(broken, OwnAppearance::Other), "{broken:?}");
+    let OwnAppearance::Drawn(drawing) = read(&format!("{under} /ca 6 0 R"), "foo") else {
+        panic!("{under}: drawn");
+    };
+    assert_eq!(drawing.pieces, pieces(&under), "{under}");
 }
 
 /// One grouped piece per quadrilateral, its text the twin's form XObject content, the arcs cut at
@@ -2117,7 +2185,7 @@ fn highlight_is_one_group_per_quadrilateral() {
                         bbox,
                         multiply: index > 0
                     },
-                    None
+                    Some(0.5)
                 ),
                 "{name} {index}"
             );
@@ -2444,8 +2512,8 @@ fn text_pieces_are_the_twin_layout() {
             "/Rect [5 75 195 125]",
             vec![
                 plain(&frames(&stamp(100.0, 100.0, 1.0), "0.184314 0.682353 0.286275")),
-                text_of(caption(&stamp(100.0, 100.0, 1.0), 18.0, [47.0 / 255.0, 174.0 / 255.0, 73.0 / 255.0], 26.0, b"FOR PUBLIC"), None),
-                text_of(caption(&stamp(100.0, 100.0, 1.0), 18.0, [47.0 / 255.0, 174.0 / 255.0, 73.0 / 255.0], 8.5, b"RELEASE"), None),
+                text_of(caption(&stamp(100.0, 100.0, 1.0), 18.0, [47.0 / 255.0, 174.0 / 255.0, 73.0 / 255.0], 26.0, b"FOR PUBLIC"), Some(0.5)),
+                text_of(caption(&stamp(100.0, 100.0, 1.0), 18.0, [47.0 / 255.0, 174.0 / 255.0, 73.0 / 255.0], 8.5, b"RELEASE"), Some(0.5)),
             ],
             Some((REP, super::OWN_STAMP)),
         ),

@@ -356,7 +356,10 @@ fn passes_by_memory_give_same_rows() {
 /// rows as in the in-memory render; 4 threads. The rollback O3 (the one-pass check lacks the
 /// compositor and A) — one pass, the test fails. The case without the compositor has A caps of its
 /// own (64 KiB): a pass of the plan leaves the fills about A beside the pass plates twice, and 1
-/// KiB caps leave them too little — R / 2 repeats.
+/// KiB caps leave them too little — R / 2 repeats. A page that only the content census composes
+/// (the state after a missing entry) is one that composes to the plan, to
+/// [`ifpdf_render::compositor_enabled`] and to the render: catches a decider left on its old
+/// condition.
 #[test]
 fn plan_counts_compositor_and_a() {
     let body = "0 0 1 0 k 0 0 200 300 re f 0.2 0.5 0 0.1 k 20 20 100 250 re f";
@@ -364,7 +367,11 @@ fn plan_counts_compositor_and_a() {
     // channels and an alpha of a byte each: 200 × 300 × 5 = 300,000; the A memory — 7 caps of 1 KiB
     // (`small_a`) with the compositor, of 64 KiB without it.
     let (plates, compositor) = (240_000u64, 300_000u64);
-    for composing in [true, false] {
+    for (composing, states) in [
+        (true, "/G << /ca 0.5 /BM /Multiply >>"),
+        (true, "/M 99 0 R /G << /ca 0.5 >>"),
+        (false, "/G << >>"),
+    ] {
         let shift = if composing { 10 } else { 16 };
         let a = 7 * (1u64 << shift);
         let memory = if composing {
@@ -375,11 +382,7 @@ fn plan_counts_compositor_and_a() {
         assert!(memory > 2 * plates + if composing { a } else { 0 });
         assert!(memory < 2 * plates + a + if composing { compositor } else { 0 });
         let mut pdf = Pdf::new("0 0 200 300", &format!("/G gs {body}"));
-        pdf.resources = if composing {
-            "/ExtGState << /G << /ca 0.5 /BM /Multiply >> >>".into()
-        } else {
-            "/ExtGState << /G << >> >>".into()
-        };
+        pdf.resources = format!("/ExtGState << {states} >>");
         let doc = open(&pdf.bytes());
         let page = doc.page(1).expect("page 1").expect("page");
         let mut options = Options::new(72);
@@ -394,6 +397,11 @@ fn plan_counts_compositor_and_a() {
         options.limits.memory = memory;
         options.threads = 4;
         let outcome = census(&doc, &page, &options);
+        assert_eq!(
+            ifpdf_render::compositor_enabled(&doc, &page, true, &outcome.features).expect("signs"),
+            composing,
+            "{states}"
+        );
         let plan = ifpdf_render::passes(&doc, &page, &options, &outcome).expect("plan");
         let mut passes = 0u32;
         let (result, _, _) = {
@@ -404,7 +412,7 @@ fn plan_counts_compositor_and_a() {
             ifpdf_render::render_rows_measured(&doc, &page, &options, &mut count)
         };
         result.expect("in passes");
-        assert!(passes > 1, "compositor {composing}: one pass");
+        assert!(passes > 1, "compositor {composing}, {states}: one pass");
         assert_eq!(
             passes, plan,
             "compositor {composing}: passes not by the plan"

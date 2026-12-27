@@ -91,6 +91,9 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
         .iter()
         .any(|part| **part == *facts.part);
     for (page, id, is_page) in targets {
+        if facts.cancel.is_cancelled() {
+            break;
+        }
         let mut seen: Vec<(&'static str, Vec<u8>)> = Vec::new();
         let mut add = |rule: &'static str, level: Level, key: &[u8], text: String| {
             if !seen.iter().any(|(r, k)| *r == rule && k == key) {
@@ -105,6 +108,9 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
             }
         };
         let mut visit = |record: ifpdf_content::edit::OpRecord| {
+            if facts.cancel.is_cancelled() {
+                return false;
+            }
             let name = record.name.as_slice();
             if !OPERATORS.contains(&name) {
                 add(
@@ -231,7 +237,7 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
         }
     }
     let mut devicen = std::collections::BTreeSet::new();
-    for Use { page, space, .. } in &content.uses {
+    for Use { page, space, .. } in facts.polled(&content.uses) {
         let mut stack: Vec<&ColorSpace> = vec![space];
         while let Some(space) = stack.pop() {
             match space {

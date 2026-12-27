@@ -25,7 +25,8 @@ instead: the error or warning code it reports. Every code is described in
   (`ifpdf-content`).
 - File facts without rendering: inks with their mixing hints, fonts, images, ICC profiles
   of drawing, transparency, layers (with the ISO 19593-1 processing step each names) and
-  their configuration for a layer panel (order, radio groups, locks). On the command line
+  their configuration for a layer panel (order, radio groups, locks), and the alternate layer
+  configurations (`/Configs`) with the states of each layer. On the command line
   `ifpdf info input.pdf` prints them as JSON (`ifpdf-info`); a report over a limit stops with
   `info.limit`. On request, the raw catalog, XMP, output-intent and `/PieceInfo` trees, and
   the halftones in effect per page with the inks and boxes painted under them, and the inks
@@ -328,9 +329,11 @@ character code (ISO 32000-2, 9.10.2); positions follow `-r` and the page box swi
   from the Separations of the file. The output intent comes from a pdfmark definition
   file; `=4` writes the PDF/X-4 claim when the written file passes the PDF/X-4 check,
   `=1` and `=3` only the claim of the definition file's `/DOCINFO`.
-  `-dPDFACompatibilityPolicy` chooses what happens when the file cannot conform.
+  `-dPDFACompatibilityPolicy` chooses what happens when the file cannot conform. Through the
+  Rust API the PDF/X check stops on a cancel flag with `conform.cancelled`.
 - PDF/A: a check by ISO 19005-1, -2 and -3 at levels A, B and U: structure, metadata,
   graphics and font rules, including XMP extension schemas (`ifpdf-pdfa`); conversion to
   PDF/A (Rust API). On the command line `-dPDFA` makes `pdfwrite` write PDF/A-1b, -2b or
   -3b, and `-dPDFACompatibilityPolicy` chooses what happens when the file cannot
-  conform.
+  conform. Through the Rust API the PDF/A check stops on a cancel flag with
+  `conform.cancelled`.

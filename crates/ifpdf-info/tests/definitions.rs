@@ -347,3 +347,335 @@ fn deep_direct_definitions_stay_apart() {
     assert_eq!(deep, shallow);
     assert!(deep_limited);
 }
+
+/// (source, alternate) of each definition of the spot ink `name`.
+fn sources(data: &ifpdf_info::Data, name: &str) -> Vec<(DefSource, String)> {
+    ink(data, InkKind::Spot, name)
+        .unwrap_or_else(|| panic!("no ink {name}"))
+        .definitions
+        .iter()
+        .map(|def| (def.source, def.alternate.clone()))
+        .collect()
+}
+
+/// Every definition of an ink that the spaces of a page give, one ink per way of setting the
+/// second one; `inks_with` lists the same, and two runs over one file give the same bytes.
+///
+#[test]
+fn every_definition_a_page_sets() {
+    use DefSource::{Colorants, Devicen, Separation};
+    // The spaces by resource name: `S…` a Separation over DeviceCMYK, `G…` one over DeviceGray.
+    let mut spaces = String::new();
+    let mut space = |name: &str, value: String| spaces.push_str(&format!("/{name} {value} "));
+    let devicen = |names: &str, attributes: &str| {
+        format!("[/DeviceN [{names}] /DeviceCMYK 100 0 R {attributes}]")
+    };
+    for name in [
+        "Kind",
+        "Devn",
+        "Colr",
+        "Ref",
+        "Name",
+        "Unpainted",
+        "Form",
+        "Sh",
+        "Pat",
+        "Img",
+        "Ix",
+        "Inl",
+        "Mask",
+    ] {
+        space(&format!("S{name}"), sep(name));
+    }
+    space("STint", sep("Tint"));
+    space("GTint", sep("Tint").replace("0 1 0 0", "1 0 0 0"));
+    space("GKind", sep_gray("Kind"));
+    space("SEqual", "101 0 R".into());
+    space("GEqual", "102 0 R".into());
+    space("GDevn", devicen("/Devn /Other", ""));
+    space("SNdev", devicen("/Ndev /Other", ""));
+    space("GNdev", sep("Ndev"));
+    let entry = |name: &str, value: &str| {
+        devicen(
+            &format!("/{name} /Other"),
+            &format!("<</Colorants <</{name} {value}>>>>"),
+        )
+    };
+    space("GColr", entry("Colr", &sep_gray("Colr")));
+    space("GRef", entry("Ref", "103 0 R"));
+    space("GName", entry("Name", "/Held"));
+    space("Held", sep_gray("Name"));
+    space("GUnpainted", sep_gray("Unpainted"));
+    space("GIx", format!("[/Indexed {} 1 <00FF>]", sep_gray("Ix")));
+    space("GInl", sep_gray("Inl"));
+    // Deeper than a signature is written: equal to nothing but itself.
+    let mut deep = "<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>".to_owned();
+    for _ in 0..8 {
+        deep = format!(
+            "<</FunctionType 3 /Domain [0 1] /Functions [{deep}] /Bounds [] /Encode [0 1]>>"
+        );
+    }
+    space("SDeep", format!("[/Separation /Deep /DeviceGray {deep}]"));
+    let mut content = String::new();
+    for name in [
+        "Tint",
+        "Kind",
+        "Equal",
+        "Devn",
+        "Ndev",
+        "Colr",
+        "Ref",
+        "Name",
+        "Unpainted",
+        "Form",
+        "Sh",
+        "Pat",
+        "Img",
+        "Ix",
+        "Inl",
+        "Mask",
+        "Deep",
+    ] {
+        content.push_str(&format!("/S{name} cs\n"));
+    }
+    content.push_str("/GTint cs 1 scn 0 0 9 9 re f\n");
+    for name in [
+        "Kind",
+        "Equal",
+        "Devn",
+        "Ndev",
+        "Colr",
+        "Ref",
+        "Name",
+        "Unpainted",
+        "Ix",
+    ] {
+        content.push_str(&format!("/G{name} cs\n"));
+    }
+    content.push_str(
+        "/SDeep cs /FmForm Do /ImImg Do /ShSh sh /Pattern cs /PPat scn 0 0 9 9 re f\n\
+         BI /W 1 /H 1 /BPC 8 /CS /GInl ID 0 EI\n/GsMask gs 0 0 9 9 re f",
+    );
+    let shading = |name: &str| {
+        format!(
+            "<</ShadingType 2 /Coords [0 0 9 0] /Function <</FunctionType 2 /Domain [0 1] /N 1>> /ColorSpace {}>>",
+            sep_gray(name)
+        )
+    };
+    let resources = format!(
+        "<</ColorSpace <<{spaces}>> /XObject <</FmForm 104 0 R /ImImg 105 0 R>> \
+         /Shading <</ShSh {}>> /Pattern <</PPat <</PatternType 2 /Shading {}>>>> \
+         /ExtGState <</GsMask <</SMask <</S /Luminosity /G 106 0 R>>>>>>>>",
+        shading("Sh"),
+        shading("Pat")
+    );
+    let inner = |name: &str| format!("<</ColorSpace <</G {}>>>>", sep_gray(name));
+    let bytes = Doc::one(content.as_bytes(), &resources)
+        .obj(
+            100,
+            &stream(
+                "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+                b"{0 0}",
+            ),
+        )
+        .obj(101, sep("Equal").as_bytes())
+        .obj(102, sep("Equal").as_bytes())
+        .obj(103, sep_gray("Ref").as_bytes())
+        .obj(104, &form(b"/G cs", &inner("Form"), ""))
+        .obj(
+            105,
+            &stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace {}",
+                    sep_gray("Img")
+                ),
+                b"0",
+            ),
+        )
+        .obj(
+            106,
+            &form(
+                b"/G cs 1 scn 0 0 9 9 re f",
+                &inner("Mask"),
+                " /Group <</S /Transparency /CS /DeviceGray>>",
+            ),
+        )
+        .bytes();
+    let data = data_with(&bytes);
+    let (cmyk, gray) = ("DeviceCMYK", "DeviceGray");
+    for (name, wanted) in [
+        ("Tint", vec![(Separation, cmyk), (Separation, cmyk)]),
+        ("Kind", vec![(Separation, cmyk), (Separation, gray)]),
+        ("Equal", vec![(Separation, cmyk)]),
+        ("Devn", vec![(Separation, cmyk), (Devicen, cmyk)]),
+        ("Ndev", vec![(Devicen, cmyk), (Separation, cmyk)]),
+        ("Colr", vec![(Separation, cmyk), (Colorants, gray)]),
+        ("Ref", vec![(Separation, cmyk), (Colorants, gray)]),
+        ("Name", vec![(Separation, cmyk), (Colorants, gray)]),
+        ("Unpainted", vec![(Separation, cmyk), (Separation, gray)]),
+        ("Form", vec![(Separation, cmyk), (Separation, gray)]),
+        ("Sh", vec![(Separation, cmyk), (Separation, gray)]),
+        ("Pat", vec![(Separation, cmyk), (Separation, gray)]),
+        ("Img", vec![(Separation, cmyk), (Separation, gray)]),
+        ("Ix", vec![(Separation, cmyk), (Separation, gray)]),
+        ("Inl", vec![(Separation, cmyk), (Separation, gray)]),
+        ("Mask", vec![(Separation, cmyk)]),
+        ("Deep", vec![(Separation, gray)]),
+    ] {
+        let wanted: Vec<_> = wanted
+            .into_iter()
+            .map(|(source, alternate)| (source, alternate.to_owned()))
+            .collect();
+        assert_eq!(sources(&data, name), wanted, "{name}");
+    }
+    let listed = inks_with(&open(&bytes), &Limits::default(), Some(probe)).expect("inks");
+    for ink in &listed.inks {
+        let same = data.inks.iter().find(|same| same.name == ink.name);
+        assert_eq!(
+            Some(&ink.definitions),
+            same.map(|same| &same.definitions),
+            "{}",
+            ink.name
+        );
+    }
+    let json = |data: &ifpdf_info::Data| serde_json::to_string(data).expect("json");
+    assert_eq!(json(&data), json(&data_with(&bytes)));
+}
+
+/// The order is that of the first setting over the document, not of the definitions that lead
+/// a page, and the pages of a definition are all those that set it.
+#[test]
+fn definitions_in_order_of_setting_with_all_pages() {
+    let page = |content: &[u8], spaces: &[(&str, &str)]| {
+        let spaces: String = spaces
+            .iter()
+            .map(|(name, alternate)| {
+                let zero = vec!["0"; if *alternate == "DeviceRGB" { 3 } else { 1 }].join(" ");
+                format!(
+                    "/{name} [/Separation /X /{alternate} <</FunctionType 2 /Domain [0 1] /C0 [{zero}] /C1 [{zero}] /N 1>>] "
+                )
+            })
+            .collect();
+        Page::new(content, &format!("<</ColorSpace <<{spaces}>>>>"))
+    };
+    let bytes = Doc::new(vec![
+        page(b"/A cs /B cs", &[("A", "DeviceGray"), ("B", "DeviceRGB")]),
+        Page::new(b"/C cs", &format!("<</ColorSpace <</C {}>>>>", sep("X"))),
+        page(b"/B cs", &[("B", "DeviceRGB")]),
+    ])
+    .bytes();
+    let data = data_with(&bytes);
+    let got: Vec<_> = ink(&data, InkKind::Spot, "X")
+        .expect("X")
+        .definitions
+        .iter()
+        .map(|def| (def.alternate.as_str(), def.pages.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("DeviceGray", vec![[1, 1]]),
+            ("DeviceRGB", vec![[1, 1], [3, 3]]),
+            ("DeviceCMYK", vec![[2, 2]]),
+        ]
+    );
+}
+
+/// The `/C1` of the tint transform of a Separation as its equivalent.
+fn tint_end(
+    _: &Document,
+    space: &ColorSpace,
+    _: usize,
+    _: &mut ifpdf_model::filter::Work,
+) -> Option<[f64; 4]> {
+    let ColorSpace::Separation { tint, .. } = space else {
+        return None;
+    };
+    match tint.object()?.as_dict()?.get(b"C1")? {
+        Object::Array(items) => match items.first()? {
+            Object::Real(real) => Some([real.value(), 0.0, 0.0, 0.0]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// 300 definitions of one ink on a page: 256 are listed, the first registration first,
+/// and one note names the ink.
+#[test]
+fn definitions_of_an_ink_on_a_page_are_bounded() {
+    let mut spaces = String::new();
+    let mut content = String::new();
+    for index in (1..=300).rev() {
+        spaces.push_str(&format!(
+            "/S{index} [/Separation /X /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0.{index:03}] /N 1>>] "
+        ));
+        content.push_str(&format!("/S{index} cs "));
+    }
+    let bytes = Doc::one(content.as_bytes(), &format!("<</ColorSpace <<{spaces}>>>>")).bytes();
+    let report = info_with(&open(&bytes), &Limits::default(), Some(tint_end)).expect("info");
+    let x = ink(&report.data, InkKind::Spot, "X").expect("X");
+    let ends: Vec<f64> = x
+        .definitions
+        .iter()
+        .map(|def| def.equivalent.expect("equivalent")[0])
+        .collect();
+    let set: Vec<f64> = (45..=300).rev().map(|k| f64::from(k) / 1000.0).collect();
+    assert_eq!(ends, set);
+    let limits: Vec<_> = report
+        .notes
+        .iter()
+        .filter(|note| note.code == "info.limit")
+        .collect();
+    assert_eq!(limits.len(), 1, "{limits:?}");
+    assert!(limits[0].text.contains("X has more than 256"), "{limits:?}");
+}
+
+/// One content and one resource dictionary serve 51 pages, each with two inks past the bound of
+/// a page and with names of 2 kB. The notes have a bound of their own, the rest is one number,
+/// and a name is cut between two characters.
+#[test]
+fn notes_of_the_definition_bounds_are_bounded() {
+    const PAGES: usize = 51;
+    let mut spaces = String::new();
+    let mut content = String::new();
+    for ink in ["A", "BB"] {
+        let name = format!("{ink}{}", "é".repeat(1000));
+        for index in 1..=257 {
+            spaces.push_str(&format!(
+                "/{ink}{index} [/Separation /{name} /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0.{index:03}] /N 1>>] "
+            ));
+            content.push_str(&format!("/{ink}{index} cs "));
+        }
+    }
+    let pages = (0..PAGES)
+        .map(|_| Page::new(content.as_bytes(), "900 0 R"))
+        .collect();
+    let bytes = Doc::new(pages)
+        .obj(900, format!("<</ColorSpace <<{spaces}>>>>").as_bytes())
+        .bytes();
+    let report = info_with(&open(&bytes), &Limits::default(), None).expect("info");
+    let limits: Vec<&str> = report
+        .notes
+        .iter()
+        .filter(|note| note.code == "info.limit")
+        .map(|note| note.text.as_str())
+        .collect();
+    let (rest, named) = limits.split_last().expect("notes");
+    assert!(rest.contains(" 2 more notes "), "{rest}");
+    assert_eq!(named.len() + 2, 2 * PAGES);
+    for (index, text) in named.iter().enumerate() {
+        // 127 bytes: the cut of the first name falls between two characters, that of the second
+        // inside one.
+        let cut =
+            [("A", 63), ("BB", 62)].map(|(ink, count)| format!("{ink}{}…", "é".repeat(count)));
+        assert_eq!(
+            *text,
+            format!(
+                "page {}: ink definitions: {} has more than 256 distinct definitions on the page; the further ones are not listed",
+                index / 2 + 1,
+                cut[index % 2]
+            )
+        );
+    }
+}

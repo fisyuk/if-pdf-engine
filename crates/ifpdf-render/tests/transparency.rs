@@ -3461,12 +3461,21 @@ fn enabling() -> Vec<Case> {
         let body = String::from_utf8(annotation(extra))
             .unwrap()
             .replace("/Square", &format!("/{subtype}"));
-        cases.push(with_resources(
+        let case = with_resources(
             name,
             vec![body.into_bytes(), appearance.clone()],
             "",
             "/Annots [{0} 0 R]",
-        ));
+        );
+        // `/BM` in every version, as in the page content; gs does not read it.
+        cases.push(if name == "V18b" {
+            let twin = Item::Raw("q /M gs 0 0 1 rg 1 1 8 8 re f Q".into());
+            let twin = page_scene(rgb, "/M << /BM /Multiply >>", vec![fill(K), twin]);
+            case.standard_as("ISO 32000-2 Table 166", &twin)
+                .gs_mode_as_gs()
+        } else {
+            case
+        });
     }
     cases.push(
         with_resources(
@@ -4971,6 +4980,28 @@ fn gs_mode_gate_kinds() {
                 .into_bytes(),
         );
         let ((count, kinds), _) = gate(&link.bytes(), 72);
+        assert!(
+            count > 0 && kinds.contains(&code),
+            "{code}: expected kind, got {count} {kinds:?}"
+        );
+    }
+    // What gs neither applies nor composes the page for.
+    for (code, states, annotation) in [
+        ("annotation_blend", "", "/C [1 0 0] /BM /Multiply"),
+        ("annotation_composes", "", "/AP << /N 5 0 R >>"),
+        ("state_after_missing", "/A 99 0 R /G << /ca 0.5 >>", "/F 2"),
+    ] {
+        covered.push(code);
+        let mut composed = Pdf::new("0 0 60 40", "/G gs 0 1 0 0 k 5 5 20 20 re f");
+        composed.resources = format!("/ExtGState << {states} >>");
+        composed.page.push_str(&format!(
+            " /Annots [<< /Type /Annot /Subtype /Square /Rect [10 10 50 30] /F 4 {annotation} >>]"
+        ));
+        composed.objects.push(stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency /I true >>",
+            b"1 0 0 0 k 0 0 9 9 re f",
+        ));
+        let ((count, kinds), _) = gate(&composed.bytes(), 72);
         assert!(
             count > 0 && kinds.contains(&code),
             "{code}: expected kind, got {count} {kinds:?}"
@@ -11436,7 +11467,12 @@ fn census_matches_render_s129() {
     // None left (the soft mask group without `/Group` is drawn, a drawn kind).
     //
     //
-    const KNOWN: &[(&str, &str)] = &[];
+    const KNOWN: &[(&str, &str)] = &[(
+        "V18b",
+        //
+        "annotation_opacity stands for the /BM of an annotation in every version; the page's own \
+         census leaves the feature out, `missing` names it",
+    )];
     let cases = all();
     let next = AtomicUsize::new(0);
     let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());

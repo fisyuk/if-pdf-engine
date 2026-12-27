@@ -224,7 +224,11 @@ pub struct Pending {
     pub synth: bool,
     /// `/FixedPrint` of a `Watermark`: gs does not read it.
     pub fixed_print: bool,
-    /// PDF 2.0: `/CA`, `/ca` not 1 or `/BM` not `Normal`.
+    /// `/BM` not `Normal` and not `Compatible`, or a reference chain that loops, in every PDF
+    /// version (ISO 32000-2 Table 166, errata #23 and #34).
+    pub blend: bool,
+    /// PDF 2.0: `/CA` or `/ca` not 1, or a reference chain that loops. An appearance stream does
+    /// not use them (Table 166): the mark gives only the note.
     pub opacity: bool,
     /// `NoRotate` on a page with `/Rotate` not 0: gs does not read the flag.
     pub no_rotate: bool,
@@ -533,8 +537,8 @@ impl Annotation {
         }
         let why = if pending.fixed_print {
             Some("/FixedPrint on Watermark")
-        } else if pending.opacity {
-            Some("/CA, /ca or /BM of PDF 2.0")
+        } else if pending.blend {
+            Some("/BM is not /Normal")
         } else if pending.no_rotate {
             Some("NoRotate on a rotated page")
         } else {
@@ -1229,6 +1233,7 @@ fn annotation(
         }
         pending.no_rotate = flags & NO_ROTATE != 0 && context.rotated;
         pending.fixed_print = name == b"Watermark" && present(reader, &value, b"FixedPrint")?;
+        pending.blend = blend(reader, &value, context.v2)?;
         pending.opacity = context.v2 && opacity(reader, &value)?;
     }
     Ok(Annotation {
@@ -1299,17 +1304,20 @@ fn real(object: Option<&Object>) -> Option<f64> {
     }
 }
 
-/// PDF 2.0: `/CA` or `/ca` is not 1, `/BM` is not `Normal` and not `Compatible`. A value that is
-/// not a number or a name is also 'not 1': the sign keeps the page not ready. So is a reference
-/// chain that loops: the run reads the key as absent, with its note.
-///
-fn opacity(reader: &mut Reader<'_>, value: &Value) -> Result<bool, Error> {
-    let loops = |reader: &mut Reader<'_>, key: &[u8]| match value.key(key) {
+/// Whether the value of `key` is a reference chain that loops.
+fn loops(reader: &mut Reader<'_>, value: &Value, key: &[u8]) -> Result<bool, Error> {
+    match value.key(key) {
         Some(raw) => Resolve::loops(reader, &raw),
         None => Ok(false),
-    };
+    }
+}
+
+/// `/CA` or `/ca` is not 1. A value that is not a number is also 'not 1'. So is a reference chain
+/// that loops: the run reads the key as absent, with its note.
+///
+fn opacity(reader: &mut Reader<'_>, value: &Value) -> Result<bool, Error> {
     for key in [b"CA".as_slice(), b"ca"] {
-        if loops(reader, key)? {
+        if loops(reader, value, key)? {
             return Ok(true);
         }
         if let Got::Found(found) = reader.key(value, key)?
@@ -1318,15 +1326,26 @@ fn opacity(reader: &mut Reader<'_>, value: &Value) -> Result<bool, Error> {
             return Ok(true);
         }
     }
-    if loops(reader, b"BM")? {
+    Ok(false)
+}
+
+/// `/BM` is not `Normal` and not `Compatible`: another value than a name too, and a reference chain
+/// that loops, as in [`opacity`]. A `/BM` that cannot be read is the error of the read in PDF 2.0
+/// (`v2`); an older file keeps its annotations, drawn as without the key.
+fn blend(reader: &mut Reader<'_>, value: &Value, v2: bool) -> Result<bool, Error> {
+    if loops(reader, value, b"BM")? {
         return Ok(true);
     }
-    Ok(match reader.key(value, b"BM")? {
-        Got::Found(found) => !matches!(
+    Ok(match reader.key(value, b"BM") {
+        // A null value is an absent key (ISO 32000-2 7.3.7).
+        Ok(Got::Found(found)) if matches!(found.object(), Some(Object::Null)) => false,
+        Ok(Got::Found(found)) => !matches!(
             found.object().and_then(Object::as_name),
             Some(b"Normal" | b"Compatible")
         ),
-        _ => false,
+        Ok(_) => false,
+        Err(error) if !v2 && error.kind == ifpdf_cos::ErrorKind::Malformed => false,
+        Err(error) => return Err(error),
     })
 }
 

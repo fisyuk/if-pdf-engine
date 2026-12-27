@@ -8,11 +8,12 @@
 use ifpdf_conform::{Cause, Collector, Level, Place};
 use ifpdf_content::FontKind;
 use ifpdf_font::{Fonts, Format, Library};
+use ifpdf_host::Cancel;
 use ifpdf_model::{Dict, Object};
 
 use crate::color::{failed, place};
 use crate::content::TextFont;
-use crate::facts::{Facts, Got, got, named};
+use crate::facts::{Facts, Got, got, named, polled};
 
 const EMBEDDED: &str = "pdfx.font.embedded";
 const NOTDEF: &str = "pdfx.font.notdef";
@@ -54,12 +55,13 @@ pub(crate) fn read(facts: &Facts<'_>) -> Vec<Option<Program>> {
     content
         .fonts
         .iter()
+        .take_while(|_| !facts.cancel.is_cancelled())
         .map(|text| {
             if !text.font.embedded || text.font.kind == FontKind::Type3 {
                 return None;
             }
             Some(match &mut fonts {
-                Ok(fonts) => program(fonts, text),
+                Ok(fonts) => program(fonts, text, &facts.cancel),
                 Err(reason) => Program::refused(format!("font engine: {reason}")),
             })
         })
@@ -67,7 +69,7 @@ pub(crate) fn read(facts: &Facts<'_>) -> Vec<Option<Program>> {
 }
 
 /// Notdef codes and width disagreements of one embedded font (design "P5", step 2).
-fn program(fonts: &mut Fonts<'_, '_>, text: &TextFont) -> Program {
+fn program(fonts: &mut Fonts<'_, '_>, text: &TextFont, cancel: &Cancel) -> Program {
     let font = &text.font;
     let program = match fonts.program(font) {
         Ok(program) => program,
@@ -81,7 +83,7 @@ fn program(fonts: &mut Fonts<'_, '_>, text: &TextFont) -> Program {
     let by_gid = program.format == Format::TrueType || program.cid;
     let mut notdef = Ok(Vec::new());
     let mut widths = Ok(Vec::new());
-    for &code in &text.codes {
+    for &code in polled(cancel, &text.codes) {
         if let Ok(list) = &mut notdef {
             match fonts.pick_glyph(font, code) {
                 Ok(pick) => {
@@ -177,6 +179,9 @@ pub(crate) fn embedded(facts: &Facts<'_>, out: &mut Collector) {
     crate::content::unrun(content, EMBEDDED, out);
     let exempt = !crate::old(facts.part);
     for text in &content.fonts {
+        if facts.cancel.is_cancelled() {
+            return;
+        }
         if text.font.embedded || (exempt && !text.shown) {
             continue;
         }
@@ -202,6 +207,9 @@ pub(crate) fn embeddable(facts: &Facts<'_>, out: &mut Collector) {
     failed(content, EMBEDDABLE, out);
     crate::content::unrun(content, EMBEDDABLE, out);
     for text in &content.fonts {
+        if facts.cancel.is_cancelled() {
+            return;
+        }
         if !text.font.embedded || text.font.kind == FontKind::Type3 {
             continue;
         }
@@ -331,6 +339,9 @@ fn answered<'f>(facts: &'f Facts<'_>) -> impl Iterator<Item = (&'f TextFont, &'f
 pub(crate) fn notdef(facts: &Facts<'_>, out: &mut Collector) {
     failed(facts.content(), NOTDEF, out);
     for (text, program) in answered(facts) {
+        if facts.cancel.is_cancelled() {
+            return;
+        }
         match &program.notdef {
             Ok(codes) if codes.is_empty() => {}
             Ok(codes) => out.finding(
@@ -377,6 +388,9 @@ pub(crate) fn widths(facts: &Facts<'_>, out: &mut Collector) {
         }
     };
     for (text, program) in content.fonts.iter().zip(facts.programs()) {
+        if facts.cancel.is_cancelled() {
+            return;
+        }
         if !text.shown {
             continue;
         }
@@ -442,6 +456,9 @@ pub(crate) fn truetype_encoding(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, TRUETYPE_ENCODING, out);
     for text in &content.fonts {
+        if facts.cancel.is_cancelled() {
+            return;
+        }
         if text.font.kind != FontKind::TrueType {
             continue;
         }

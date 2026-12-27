@@ -291,7 +291,7 @@ const SQUARE: &[u8] = b"0.25 0.5 0.75 rg 2 2 16 16 re f";
 /// The page and the appearance: `/Rotate`, `/UserUnit`, `/CropBox`, `/Matrix` with `/BBox` away
 /// from the origin, an appearance from `/AS`, an appearance without `/Subtype` (T8), `BM /Multiply`
 /// inside the appearance, the page `/Group /CS`, `/OC` on and off. What the page run places:
-/// `NoRotate`, `/BM` of PDF 2.0, `/FixedPrint`.
+/// `NoRotate`, `/BM`, `/FixedPrint`.
 #[test]
 fn stamp_cases_render_as_input() {
     let mut cases: Vec<(String, Vec<u8>, Sides)> = Vec::new();
@@ -383,8 +383,8 @@ fn stamp_cases_render_as_input() {
         cases.push(("/OC вкл.".into(), d.build("").bytes, Sides::Same));
     }
     // The 'compositor' classes: the flag is in the input and not in the output — `Highlight` and
-    // `/CA 0.5` in PDF 1.7; in the output and not in the input — an appearance with an isolated
-    // group and knockout.
+    // `/CA 0.5` in PDF 1.7. An appearance with an isolated group and knockout composes both.
+    //
     {
         let mut d = inputs::Doc::new();
         let ap = d.ap(1, "");
@@ -417,7 +417,18 @@ fn stamp_cases_render_as_input() {
             SQUARE,
             "",
         ),
-        Sides::Class(false, true),
+        Sides::Same,
+    ));
+    cases.push((
+        "a state with /ca".into(),
+        single(
+            "",
+            "/Type /XObject /Subtype /Form /BBox [0 0 20 20] \
+             /Resources << /ExtGState << /G << /ca 0.5 >> >> >>",
+            b"/G gs 0.25 0.5 0.75 rg 2 2 16 16 re f",
+            "",
+        ),
+        Sides::Same,
     ));
     // `widgets` without `Tx` without an appearance; an appearance with a font only in `/DR` is not
     // drawn by the input render (`NotReady`, its expectation is only (b)): in the input it is
@@ -450,14 +461,19 @@ fn stamp_cases_render_as_input() {
         let bytes = marked("1.7", "/Rotate 90", FORM, SQUARE, &annot);
         cases.push((name.into(), bytes, Sides::Same));
     }
-    // Two paints that overlap: a group meets the page once, without one each paint does.
+    // Two paints that overlap meet the page once, as one group.
     let twice = b"0.25 0.5 0.75 rg 2 2 12 12 re f 0.75 0.5 0.25 rg 6 6 12 12 re f";
-    for (name, group) in [
-        ("/BM of 2.0, no group", ""),
-        ("/BM of 2.0, a group", "/Group << /S /Transparency >>"),
+    for (name, version, group) in [
+        ("/BM of 2.0, no group", "2.0", ""),
+        (
+            "/BM of 2.0, a group",
+            "2.0",
+            "/Group << /S /Transparency >>",
+        ),
+        ("/BM in 1.7, no group", "1.7", ""),
     ] {
         let annot = "/Subtype /Square /Rect [40 50 100 90] /F 4 /BM /Multiply";
-        let bytes = marked("2.0", "", &format!("{FORM} {group}"), twice, annot);
+        let bytes = marked(version, "", &format!("{FORM} {group}"), twice, annot);
         cases.push((name.into(), bytes, Sides::Same));
     }
     // The media is the `/MediaBox`, its origin away from 0, its unit 2.
@@ -769,6 +785,30 @@ fn own_without_marks_renders_as_input() {
         format!("/Subtype /Square /Rect [{rect}] /C [{color}] /BS << /W 4 >> {keys}")
     };
     let states = "/ExtGState << /pdfe0 << /BM /Screen >> /pdfe1 << /ca 0.5 >> >>";
+    let page = |version: &str, page_extra: &str, resources: &str, annotations: &[String]| {
+        let content: &[u8] = match resources {
+            "" => b"0.6 0.8 0.3 rg 20 20 90 120 re f",
+            _ => b"0.6 0.8 0.3 rg 20 20 90 120 re f /pdfe0 gs 60 60 90 90 re f /pdfe1 gs 0 0 50 50 re f",
+        };
+        let listed: Vec<String> = annotations
+            .iter()
+            .map(|keys| format!("<< /Type /Annot {keys} >>"))
+            .collect();
+        inputs::pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+                     /Resources << {resources} >> {page_extra} /Annots [{}] >>",
+                    listed.join(" ")
+                )
+                .into_bytes(),
+                inputs::stream("", content),
+            ],
+            version,
+        )
+    };
     for (name, version, page_extra, resources, annotations) in [
         (
             "NoRotate Square and Highlight, /Rotate 270",
@@ -813,34 +853,49 @@ fn own_without_marks_renders_as_input() {
             ],
         ),
     ] {
-        let content: &[u8] = match resources {
-            "" => b"0.6 0.8 0.3 rg 20 20 90 120 re f",
-            _ => b"0.6 0.8 0.3 rg 20 20 90 120 re f /pdfe0 gs 60 60 90 90 re f /pdfe1 gs 0 0 50 50 re f",
-        };
-        let listed: Vec<String> = annotations
-            .iter()
-            .map(|keys| format!("<< /Type /Annot {keys} >>"))
-            .collect();
-        let bytes = inputs::pdf(
-            &[
-                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-                format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
-                     /Resources << {resources} >> {page_extra} /Annots [{}] >>",
-                    listed.join(" ")
-                )
-                .into_bytes(),
-                inputs::stream("", content),
-            ],
-            version,
-        );
+        let bytes = page(version, page_extra, resources, &annotations);
         let report = check(name, &bytes, Sides::Same);
         assert_eq!(
             report.stamped.values().sum::<usize>(),
-            listed.len(),
+            annotations.len(),
             "{name}: {report:?}"
         );
+    }
+    // A drawing under `/BM` meets the fill of the page as one group. The mode is read: the picture
+    // is not that of the twin without the key.
+    let marker = "/Subtype /Highlight /Rect [30 30 100 90] /C [1 0.8 0.4] /F 4 \
+                  /QuadPoints [30 50 100 50 30 30 100 30 30 90 100 90 30 70 100 70]";
+    for (name, keys) in [
+        (
+            "two pieces that overlap under /BM",
+            "/Subtype /Square /Rect [30 30 100 90] /C [1 0 0] /IC [0 1 0.5] /BS << /W 8 >> \
+             /ca 0.5 /F 4",
+        ),
+        ("two quadrilaterals under /BM", marker),
+        (
+            "the border of a Link under /BM",
+            "/Subtype /Link /Rect [30 30 100 90] /C [1 0.5 0.5] /Border [0 0 6] /F 4",
+        ),
+    ] {
+        let with = |more: &str| page("1.7", "", "", &[format!("{keys} {more}")]);
+        let bytes = with("/BM /Multiply");
+        check(name, &bytes, Sides::Same);
+        let drawn = rendered(&open(&bytes), true).0;
+        let plain = rendered(&open(&with("")), true).0;
+        assert!(drawn != plain, "{name}: the twin without /BM");
+        if keys == marker {
+            // The builder's Multiply of the later line is not once more in the group's.
+            for plane in &drawn.planes {
+                let at = |y: usize| {
+                    let place = (200 - y) * drawn.width as usize + 65;
+                    match &plane.samples {
+                        ifpdf_render::Samples::U8(samples) => u32::from(samples[place]),
+                        ifpdf_render::Samples::U16(samples) => u32::from(samples[place]),
+                    }
+                };
+                assert_eq!(at(40), at(80), "{name}: two lines of one colour");
+            }
+        }
     }
 }
 

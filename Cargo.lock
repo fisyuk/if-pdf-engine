@@ -520,6 +520,7 @@ version = "0.6.0"
 dependencies = [
  "ifpdf-conform",
  "ifpdf-cos",
+ "ifpdf-host",
  "ifpdf-info",
  "ifpdf-model",
  "ifpdf-xmp",
@@ -737,6 +738,7 @@ dependencies = [
  "ifpdf-cos",
  "ifpdf-flatten",
  "ifpdf-font",
+ "ifpdf-host",
  "ifpdf-info",
  "ifpdf-model",
  "ifpdf-pdfx",
@@ -756,6 +758,7 @@ dependencies = [
  "ifpdf-cos",
  "ifpdf-flatten",
  "ifpdf-font",
+ "ifpdf-host",
  "ifpdf-icc",
  "ifpdf-info",
  "ifpdf-jpx",

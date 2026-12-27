@@ -71,6 +71,11 @@ use ifpdf_model::{Annotation, Document, Error, Layers, Name, Page, Read, Warning
 ///
 pub const BY_STANDARD: &str = "pdf.by_standard";
 
+/// The start of the [`BY_STANDARD`] text of a `/BM` of an annotation; the mode follows. In gs mode
+/// ([`Interpreter::set_gs_mode`]) the key is not applied.
+#[doc(hidden)]
+pub const ANNOT_BLEND_START: &str = "annotation /BM /";
+
 /// The note of a `PolyLine` annotation without `/AP` and `/Path` and without usable `/Vertices`
 /// (absent; null, a number, a name, a string or a dictionary; an odd count of numbers; an item
 /// that is a name or a string; ISO 32000-2 Table 181: required unless `/Path` is present), with
@@ -134,7 +139,7 @@ pub fn clause_of(text: &str) -> Option<&'static str> {
     run::clause_in(text)
 }
 pub use image::{Image, Masks};
-pub use inks::First;
+pub use inks::{First, Further, colorant_entries};
 pub use matrix::Matrix;
 pub use ops::{BLACK_POINT_UNKNOWN, INTENT_UNKNOWN, black_point_read, intent_read};
 pub use own_text::{MARK_PPI, marking_glyphs, own_number};
@@ -294,6 +299,13 @@ pub struct Inks {
     /// component, the intent. `None` is a `/Colorants` entry that did not parse as a Separation.
     ///
     pub first: Vec<Option<First>>,
+    /// The further definitions of the spot colourants, with [`Interpreter::set_ink_definitions`]:
+    /// for each space the page sets, at its first setting, its colourants that another space
+    /// registered before, in the order of the settings. Empty without the switch.
+    pub further: Vec<Further>,
+    /// Recording ended at a bound of [`Interpreter::set_ink_definitions`]: `further` lists the
+    /// spaces set before it.
+    pub further_cut: bool,
 }
 
 /// The result of a run.
@@ -496,6 +508,8 @@ pub struct Interpreter<'d> {
     pub(crate) census_layers: bool,
     /// The form regions and marked content levels of each census ([`Interpreter::set_census_forms`]).
     pub(crate) census_forms: bool,
+    /// The bound in bytes of the further ink definitions ([`Interpreter::set_ink_definitions`]).
+    pub(crate) ink_definitions: Option<usize>,
     /// Every named `BDC` property list searched ([`Interpreter::set_marked_properties`]).
     pub(crate) marked_properties: bool,
 }
@@ -611,6 +625,7 @@ impl<'d> Interpreter<'d> {
             census_detail: CensusDetail::Base,
             census_layers: false,
             census_forms: false,
+            ink_definitions: None,
             marked_properties: false,
         }
     }
@@ -714,6 +729,15 @@ impl<'d> Interpreter<'d> {
     /// [`Interpreter::census_measured`] read it.
     pub fn set_census_forms(&mut self, on: bool) {
         self.census_forms = on;
+    }
+
+    /// The further ink definitions of every run, off (`None`) by default: on, the run records in
+    /// [`Inks::further`] each space it sets whose colourants other spaces registered before, up to
+    /// `bound` bytes per run (an estimate, apart from [`Limits::held`]), and up to 256 different
+    /// spaces written in inline images; past either, [`Inks::further_cut`]. Nothing else of the
+    /// outcome changes: no work, no note, no failure.
+    pub fn set_ink_definitions(&mut self, bound: Option<usize>) {
+        self.ink_definitions = bound;
     }
 
     /// The narrow view of the viewer appearances, off by default: with

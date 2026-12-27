@@ -343,7 +343,7 @@ pub fn rich() -> Vec<u8> {
     .obj(114, &stream("/Type /Metadata /Subtype /XML", RICH_XMP.as_bytes()))
     .obj(115, b"<</Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (FOGRA39) /OutputCondition (Coated) /RegistryName (http://www.color.org) /Info (Coated FOGRA39) /DestOutputProfileRef <</ProfileName (ISO Coated v2) /URLs [(http://www.color.org/)]>> /DestOutputProfile 116 0 R>>")
     .obj(116, &stream("/N 4", &rich_profile()))
-    .catalog(" /Version /1.7 /Metadata 114 0 R /OutputIntents [115 0 R] /OCProperties <</OCGs [106 0 R] /D <</OFF [106 0 R]>>>>")
+    .catalog(" /Version /1.7 /Metadata 114 0 R /OutputIntents [115 0 R] /OCProperties <</OCGs [106 0 R] /D <</OFF [106 0 R]>> /Configs [<</Name (Alt) /BaseState /OFF>>]>>")
     .trailer("/Info 113 0 R /ID [<0102> <0304>]")
     .header("1.6")
     .bytes()

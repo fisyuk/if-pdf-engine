@@ -732,6 +732,9 @@ fn forms(cx: &mut Ctx<'_>, catalog: &Dict, actions: &mut Actions) -> Signatures 
     let mut seen = BTreeSet::new();
     let mut steps = 0;
     while let Some(field) = stack.pop() {
+        if cx.stopped() {
+            break;
+        }
         steps += 1;
         if steps > STEPS {
             for rule in &field_rules {
@@ -1199,6 +1202,9 @@ fn outlines(cx: &mut Ctx<'_>, catalog: &Dict, actions: &mut Actions) {
         .collect();
     let mut seen = BTreeSet::new();
     while let Some(id) = stack.pop() {
+        if cx.stopped() {
+            break;
+        }
         if !seen.insert(id) {
             continue;
         }
@@ -1279,6 +1285,9 @@ fn run_actions(cx: &mut Ctx<'_>, mut stack: Actions) {
     let mut seen = BTreeSet::new();
     let mut steps = 0;
     while let Some((action, owner)) = stack.pop() {
+        if cx.stopped() {
+            break;
+        }
         steps += 1;
         if steps > STEPS {
             for rule in rules {
@@ -1361,6 +1370,9 @@ fn reachable(cx: &mut Ctx<'_>) {
     // The file has an object whose value is a reference.
     let mut chained = false;
     while let Some(id) = queue.pop() {
+        if cx.stopped() {
+            break;
+        }
         if !seen.insert(id) {
             continue;
         }

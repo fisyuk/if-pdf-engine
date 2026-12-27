@@ -5,7 +5,7 @@
 //! implementation of [`RuleSet`], that is parts, rules with clauses, file claims and walks. Here
 //! are the choice of the part, the rule statuses, the report and the verdict ([`check`]), PDF and
 //! XMP dates ([`date`]), keeping conformance during an edit ([`Guard`]) and the write with an
-//! output check ([`write_checked`]), the veraPDF wiring and a toy set for tests (`testing`, feature
+//! output check ([`write_checked`]), a check that a flag stops ([`check_cancellable`]), the veraPDF wiring and a toy set for tests (`testing`, feature
 //! `testing`). The check writes nothing; the same input and parameters give the same report
 //! (principle 5).
 //!
@@ -57,7 +57,7 @@ pub use guard::{
 };
 pub use report::{
     Cause, Collector, Finding, Level, NotChecked, Note, Options, PAGE_TREE_RULE, PART_RULE, Place,
-    REPAIRED, RULE_RULE, Report, SCHEMA, Unchecked, Verdict, check,
+    REPAIRED, RULE_RULE, Report, SCHEMA, Unchecked, Verdict, check, check_cancellable,
 };
 
 /// The call limits: the walk budgets of `ifpdf-content` and the work cap (`ifpdf_info::Limits`).

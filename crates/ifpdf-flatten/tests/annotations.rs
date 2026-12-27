@@ -396,3 +396,36 @@ fn drawn_view_without_appearance_goes_to_the_raster() {
         error::RENDER
     );
 }
+
+/// The `/BM` of an annotation is transparency of the page, on a stream that has none (PDF 1.7) and
+/// on a drawing of a direct annotation without `/AP`: the picture goes to the raster, and no mode
+/// is left. Catches the detector reading the paints alone, whose mode is Normal inside the group.
+#[test]
+fn blend_mode_of_an_annotation_goes_to_the_raster() {
+    let render = Flatten {
+        annotations: Annotations::Render,
+        ..params()
+    };
+    let square = "/Type /Annot /Subtype /Square /Rect [10 10 50 50] /F 4";
+    for (keys, more) in [
+        ("/AP << /N 5 0 R >>", vec![opaque_form()]),
+        ("/C [1 0 0] /BS << /W 8 >>", Vec::new()),
+    ] {
+        let page = |mode: &str| {
+            single(
+                "",
+                &format!("/Annots [<< {square} {keys} {mode} >>]"),
+                "0.4 0 0 0 k 10 10 60 60 re f",
+                more.clone(),
+            )
+        };
+        let mut document = open(&page("/BM /Multiply"));
+        let before = plates(&document);
+        assert_ne!(before, plates(&open(&page(""))), "{keys}: the mode shows");
+        let report = flatten(&mut document, &render, &limits()).expect("the page is flattened");
+        assert_eq!(report.pages[0].rendered_annotations.len(), 1, "{keys}");
+        let output = common::saved(&document);
+        assert_eq!(annots(&output).unwrap_or_default(), Vec::new(), "{keys}");
+        common::same_plates(&before, &plates(&output));
+    }
+}

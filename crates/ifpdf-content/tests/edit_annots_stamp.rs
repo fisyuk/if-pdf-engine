@@ -319,7 +319,15 @@ fn appearances_the_page_draws_are_written_with_its_notes() {
     let n = "/AP << /N 5 0 R >>";
     // Object 6 is a reference to itself.
     let rows = [
-        ("1.7 /BM loop", "1.7", square, "/BM 6 0 R", n, true, None),
+        (
+            "1.7 /BM loop",
+            "1.7",
+            square,
+            "/BM 6 0 R",
+            n,
+            true,
+            Some("pdf.gs_repair"),
+        ),
         (
             "2.0 /CA 0.5",
             "2.0",

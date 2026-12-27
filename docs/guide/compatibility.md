@@ -794,6 +794,18 @@ what the engine did; what Ghostscript does is listed on this page.
   and a box item that are chains the same, where Ghostscript exits 1 on them, in the raster
   and in `pdfwrite` (measured for Ghostscript and for the engine;
   `ch_kid`, `ch_mb_item`).
+- Transparency that only an annotation brings composes the page (ISO 32000-2, 12.5.5,
+  11.6), with `pdf.by_standard`: an opacity, a soft mask or a blend mode in an appearance
+  state (`/AP /N` as a dictionary of states), and the appearance's own group where it is
+  isolated or knockout. Ghostscript does not compose a page for these (measured): on the
+  CMYK and separation devices it paints the opacity and the soft mask opaque and the
+  appearance's group directly. The same values in the resources of a stream `/AP /N` compose
+  the page in both.
+- Where the only transparency of a page stands in `/ExtGState` entries after an entry that
+  refers to a missing object, Ghostscript paints the page opaque on the CMYK and separation
+  devices (measured). The engine reads that entry as null (ISO 32000-2, 7.3.10, 7.3.7),
+  applies the entries after it and composes the page, with `pdf.by_standard`. `pdfwrite`
+  keeps the entry, so Ghostscript draws the engine's output as it draws the input.
 - An `/AS` item of the default optional content configuration that refers to an object
   number with no cross-reference entry is null (ISO 32000-2, 7.3.10): where array items
   are read as Ghostscript reads them, the engine skips it and applies the later entries,
@@ -992,10 +1004,18 @@ what the engine did; what Ghostscript does is listed on this page.
   the two differ (measured). A character without a code is left out, as white
   space where it is one; the annotation is then reported with `render.unmodelled` unless the
   character is white space or invisible, and flattening refuses it (`annots.own_view`).
-- `/CA` and `/ca` of an `Underline`, `StrikeOut`, `Squiggly`, `Text` or `Widget` without `/AP`, of
-  the filled endings of a `PolyLine` and of a `FreeText` callout with an ending, give the opacity
-  of the strokes and of all else, `/ca` absent being `/CA` (ISO 32000-2 Table 166). Ghostscript
-  reads neither key there; the engine gives a `pdf.by_standard` note (measured).
+- On an annotation without `/AP` of every kind but `Popup`, and on the border of a `Link`, `/CA`
+  is the opacity of the strokes and `/ca` that of fills and text, `/ca` absent being `/CA` (ISO
+  32000-2 Table 166). Ghostscript reads one value, `/CA`, else `/ca`, and only for the fill and
+  border of a `Square` or `Polygon` with `/IC`, the fill of a `Circle`, all of a `FreeText` and
+  the filled endings of a `Line`; it draws the rest opaque, `Highlight`, `Ink`, `PolyLine`,
+  `Stamp`, `Link` and shapes without `/IC` among them. The engine gives a `pdf.by_standard` note
+  where the pictures differ (measured).
+- A `/CA` or `/ca` of an annotation without `/AP` that is no number from 0 to 1 is read as absent,
+  each key by itself, and the annotation is drawn, as Ghostscript draws it (measured). A number
+  out of range gives a `pdf.content` note. A value that is no number gives `pdf.gs_repair` and
+  refuses under `-dPDFSTOPONERROR` (Ghostscript exits 1 on a name); on a `Highlight`,
+  `Underline`, `StrikeOut`, `Squiggly`, `Text` or `Widget` it gives `pdf.content` and no stop.
 - `w`, `d` and `J` in the `/DA` of a `FreeText` with a callout do not style the callout line:
   `/DA` formats the text, `/BS` the lines (ISO 32000-2 Table 177). Ghostscript draws the callout
   with them; the engine gives a `pdf.by_standard` note (measured).
@@ -1019,9 +1039,8 @@ what the engine did; what Ghostscript does is listed on this page.
 - A `/CA`, `/ca` or `/BM` of an annotation whose reference chain loops is drawn as Ghostscript
   draws it, with a `pdf.gs_repair` note ([the kinds](codes.md#the-kinds-of-pdfgs_repair)), and
   refuses under `-dPDFSTOPONERROR`, where Ghostscript exits 1. Ghostscript exits 1 and the
-  engine 0 where the engine does not read the key: with `/AP` in a PDF 1.x file, and for `/BM`
-  of an annotation without `/AP` there; and in a PDF 2.0 file for a `/BM` array with a looping
-  item, which the engine reads as `/Normal` with a `pdf.content` note (measured).
+  engine 0 where the engine does not read the key: for `/CA` and `/ca` with `/AP` in a PDF 1.x
+  file, and for a `/BM` array with a looping item, which the engine reads as `/Normal` with a `pdf.content` note (measured).
   Flattening writes what rendering draws, with the same notes and the same exit codes (measure
   `p2_flat`).
 - An appearance stream without `/BBox`, or with a null one, is drawn without scaling and clipped to
@@ -1288,14 +1307,13 @@ what the engine did; what Ghostscript does is listed on this page.
     Ghostscript draws by its own means (a `Square` without `/AP`, a print `Link`, an open
     `Popup`) that the engine does not draw: left out with a record of the reason
     `annotation_appearance`.
-  - In a PDF 2.0 file, `/BM` of an annotation with an appearance is applied to it (ISO
-    32000-2, Table 166); a name outside Tables 134 and 135 is `/Normal` with a `pdf.content`
-    note, and `/CA` and `/ca` are not applied. Ghostscript paints the appearance without
-    `/BM` (288 samples on `tiffsep`, 144 pixels on `png16m` in the measured case). What the
-    engine draws of an annotation without `/AP` takes its `/BM` in a PDF 2.0 file too; in an
-    older file `/BM` is no annotation key and is not applied, and Ghostscript paints in
-    `/Normal` (measured). In a PDF 2.0 file the note that such an annotation
-    is drawn from its other entries is `pdf.gs_repair` (Table 166 requires `/AP` there), in an
+  - `/BM` of an annotation is applied in every PDF version (ISO 32000-2, Table 166, 12.5.5):
+    to an appearance stream, to what the engine draws of an annotation without `/AP` and to
+    the border of a `Link`, each composited as one group. A name outside Tables 134 and 135
+    is `/Normal` with a `pdf.content` note. `/CA` and `/ca` are not applied to an appearance
+    stream. Ghostscript does not read `/BM` of an annotation (measured), and the engine gives
+    a `pdf.by_standard` note. In a PDF 2.0 file the note that an annotation without `/AP` is
+    drawn from its other entries is `pdf.gs_repair` (Table 166 requires `/AP` there), in an
     older file `pdf.gs_reading`. Flattening writes the annotation in its blend mode.
 - A Type 3 glyph with `d0` shown at `/TK false` is one object (ISO 32000-2, 9.3.8): its paints
   compose as a knockout group (11.4.6), each paint with the `ca`, blend mode and soft mask of
@@ -1537,7 +1555,8 @@ what the engine did; what Ghostscript does is listed on this page.
   on a page with transparency the link acts on `tiffsep` too, where Ghostscript ignores
   it. On `tiffsep1` the link takes the 16-bit screen input of the plates, and the 8-bit
   images of the 8-bit plate screen (see `docs/guide/output.md`, 1-bit output) at 8 bits;
-  a page whose resources carry a transparency sign, that paints a `/BM` array or whose
+  a page whose resources carry a transparency sign, that paints a `/BM` array, that has
+  transparency which only the engine finds (under "Differs by the standard") or whose
   page group colour space differs from the output's keeps its 8-bit plates and the 8-bit
   link. A profile that is not a CMYK to CMYK device link stops the run with
   `profile.class` or `profile.space`.
@@ -1645,6 +1664,12 @@ what the engine did; what Ghostscript does is listed on this page.
   Normal or Compatible stops with `version.lower`; Ghostscript copies the key without a
   message (measured). `/UserUnit` below 1.6 and a colour key mask whose values would no
   longer fit the converted image stop the run too.
+- In a PDF 1.x input the engine applies such a `/BM` too, so a version below 1.4 does not
+  drop it from a printed annotation without a word: one that is kept stops the run with
+  `version.lower`, with an appearance stream or without; with `-dPreserveAnnots=false` it is
+  painted into the page, which is then flattened. An annotation that is not printed loses the key,
+  with `flatten.annotation_view`, unless its appearance is transparent. Versions 1.4 to 1.7
+  keep the key.
 - `/VE` at version 1.5, and `/UseBlackPtComp` and a page's `/OutputIntents` of a PDF 2.0
   input at a version below 2, stay with the warning `version.changed`. Ghostscript keeps
   `/VE` and leaves the other two out, without a message (measured).

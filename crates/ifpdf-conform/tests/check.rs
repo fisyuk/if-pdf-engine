@@ -1,10 +1,12 @@
 //! The `check` mechanism on the toy set.
 use ifpdf_conform::testing::toy::{DONE, FULL, TOY, TOY_OLD, Toy};
 use ifpdf_conform::{
-    Cause, Date, Edit, Level, Options, PART_RULE, Part, RULE_RULE, Report, RuleSet, Verdict, check,
+    Cause, Claim, Collector, Date, Edit, Error, Level, Options, PART_RULE, Part, RULE_RULE, Report,
+    Rule, RuleSet, Scope, Verdict, check, check_cancellable,
 };
 use ifpdf_cos::testing::{document, page, paint};
-use ifpdf_model::{Bytes, Dict, Document, Limits, Name, Object, Put};
+use ifpdf_host::Cancel;
+use ifpdf_model::{Batch, Bytes, Dict, Document, Limits, Name, Object, Put};
 
 /// A document with `/Info` from the pairs `info` (a new object, a reference in the trailer).
 fn doc(info: &[(&str, Object)]) -> Document {
@@ -258,4 +260,59 @@ fn maintain_and_drop_claim_edit_info() {
     .unwrap();
     let report = check(&doc, &FULL, &Options::default()).unwrap();
     assert_eq!(report.verdict, Verdict::NotClaimed);
+}
+
+/// The toy set whose walk sets the flag of the check, then returns `end`.
+struct Stops(Cancel, Option<Error>);
+
+impl RuleSet for Stops {
+    fn set(&self) -> &'static str {
+        DONE.set()
+    }
+
+    fn parts(&self) -> &'static [&'static Part] {
+        DONE.parts()
+    }
+
+    fn rules(&self) -> Vec<&'static Rule> {
+        DONE.rules()
+    }
+
+    fn claims(&self, doc: &Document, limits: &ifpdf_conform::Limits) -> Result<Vec<Claim>, Error> {
+        DONE.claims(doc, limits)
+    }
+
+    fn run(
+        &self,
+        _: &Document,
+        _: &'static Part,
+        _: &[Scope],
+        _: &ifpdf_conform::Limits,
+        out: &mut Collector,
+    ) -> Result<(), Error> {
+        assert!(!out.cancel().is_cancelled());
+        self.0.cancel();
+        assert!(out.cancel().is_cancelled(), "the flag of the call");
+        self.1.clone().map_or(Ok(()), Err)
+    }
+
+    fn maintain(&self, _: &mut Batch<'_>, _: &Claim, _: Edit, _: &Date) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn drop_claim(&self, _: &mut Batch<'_>, _: &Claim) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// A flag set during the walk of the set wins over the report and over an error of the set; the
+/// set reads it through the collector.
+#[test]
+fn flag_set_in_the_walk_wins() {
+    for end in [None, Some(Error::new("toy.refused", "an error of the set"))] {
+        let cancel = Cancel::new();
+        let set = Stops(cancel.clone(), end);
+        let found = check_cancellable(&doc(&[claim("Toy-1")]), &set, &Options::default(), &cancel);
+        assert_eq!(found.unwrap_err().code, "conform.cancelled");
+    }
 }

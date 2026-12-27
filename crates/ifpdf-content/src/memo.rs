@@ -379,6 +379,9 @@ pub(crate) struct Memo<'d> {
     gs_decoded: BTreeMap<ObjId, (Arc<[u8]>, Option<GsDecode>)>,
     pub(crate) contexts: Vec<Context<'d>>,
     owners: BTreeMap<Owner, Option<usize>>,
+    /// The names after a missing entry of each `/ExtGState` asked for ([`Memo::after_missing`]): by
+    /// its reference, a direct one by its context.
+    late: BTreeMap<(Option<ObjId>, usize), BTreeSet<Name>>,
     shared: BTreeMap<Shared, usize>,
     visible: BTreeMap<VisibleKey, Evaluation>,
     /// Whether an answer of [`Memo::visible`] was hidden, a cached one included
@@ -456,6 +459,7 @@ impl<'d> Memo<'d> {
             gs_decoded: BTreeMap::new(),
             contexts: Vec::new(),
             owners: BTreeMap::new(),
+            late: BTreeMap::new(),
             shared: BTreeMap::new(),
             visible: BTreeMap::new(),
             hid: false,
@@ -932,6 +936,47 @@ impl<'d> Memo<'d> {
             )),
             _ => None,
         }
+    }
+
+    /// Whether the entry `name` of the `/ExtGState` of `context` stands after its first entry that
+    /// refers to an undefined object ([`crate::compositor::first_missing`]). The names after it
+    /// are found once per sub-dictionary, its entries counted then.
+    pub(crate) fn after_missing(&mut self, context: usize, name: &Name) -> Result<bool, Error> {
+        let Some(found) = self.contexts.get(context) else {
+            return Ok(false);
+        };
+        let holder = found.resources.holder();
+        let key = category_key(Category::ExtGState);
+        let place = match found.resources.dict().get(key) {
+            Some(Object::Ref(id)) => (Some(*id), 0),
+            Some(Object::Dict(_)) => (None, context),
+            _ => return Ok(false),
+        };
+        if let Some(names) = self.late.get(&place) {
+            return Ok(names.contains(name));
+        }
+        let resources = found.resources.clone();
+        let end = place
+            .0
+            .and_then(|id| crate::compositor::chain_end(self.doc, id));
+        let sub = match &end {
+            Some(value) => value.dict(),
+            None => match resources.dict().get(key) {
+                Some(Object::Dict(dict)) => Some(dict),
+                _ => None,
+            },
+        };
+        let mut names = BTreeSet::new();
+        if let Some(sub) = sub {
+            self.charge(sub.len(), holder)?;
+            if let Some(first) = crate::compositor::first_missing(self.doc, sub) {
+                names.extend(sub.iter().skip(first).map(|(name, _)| name.clone()));
+            }
+        }
+        self.retain((names.len() + 1) * ENTRY, holder)?;
+        let late = names.contains(name);
+        self.late.insert(place, names);
+        Ok(late)
     }
 
     /// A subdictionary of a context category and its number, if it is indirect.

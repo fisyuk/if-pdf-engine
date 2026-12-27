@@ -1,7 +1,7 @@
 //! The census of the features above a target version (T303): each with its class, its version
 //! and its places. Read only; the document does not change.
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Body, Dict, Document, ObjId, Object, Page, Version};
+use ifpdf_model::{Annotation, Appearance, Body, Dict, Document, ObjId, Object, Page, Version};
 
 use crate::error::{Error, LOWER};
 use crate::{LOWEST, Limits, V14, V15, V20, dotted, fonts, images, layers, strings};
@@ -26,7 +26,8 @@ pub enum Feature {
     Pdf20,
     /// A text string in UTF-8 (PDF 2.0; ISO 32000-2, 7.9.2.2).
     Utf8,
-    /// The `/BM` of an annotation other than `/Normal` (PDF 2.0; Table 166).
+    /// The `/BM` of an annotation other than `/Normal` (Table 166): a key of PDF 2.0, which the
+    /// renderer applies in every version.
     AnnotationBlend,
     /// `/UseBlackPtComp` of a graphics state other than `/Default` (PDF 2.0; Table 57).
     BlackPoint,
@@ -248,6 +249,16 @@ pub(crate) fn survey(
                     },
                 );
             }
+            // `page_2` has listed the annotations of a PDF 2.0 file.
+            if !two {
+                for found in own_blends(doc, &page, &detection)? {
+                    let place = Place {
+                        page: Some(number),
+                        object: found.or(page.id()),
+                    };
+                    census.add(Feature::AnnotationBlend, Class::Refuse, V14, place);
+                }
+            }
         }
     }
     if target < V15 {
@@ -305,18 +316,47 @@ fn page_2(
         census.add(Feature::PageIntents, Class::Keep, V20, place(page.id()));
     }
     for annotation in page.annotations()?.value {
-        // A `Popup` has no blend mode (Table 166); an unknown mode is `/Normal`.
-        if annotation.subtype.as_bytes() != b"Popup"
-            && resolve(doc, annotation.dict().get(b"BM"))?
-                .as_ref()
-                .and_then(Object::as_name)
-                .is_some_and(blends)
-        {
+        if annotation_blends(doc, &annotation)? {
             let place = place(annotation.id.or(page.id()));
             census.add(Feature::AnnotationBlend, Class::Refuse, V20, place);
         }
     }
     Ok(())
+}
+
+/// Whether an annotation has a blend mode: a `Popup` has none (Table 166); an unknown mode is
+/// `/Normal`.
+fn annotation_blends(doc: &Document, annotation: &Annotation) -> Result<bool, Error> {
+    Ok(annotation.subtype.as_bytes() != b"Popup"
+        && resolve(doc, annotation.dict().get(b"BM"))?
+            .as_ref()
+            .and_then(Object::as_name)
+            .is_some_and(blends))
+}
+
+/// The printed annotations of a page without an appearance stream that have a blend mode, by
+/// number: below PDF 1.4 the key goes, and the detection does not draw what the renderer draws for
+/// them, so nothing would flatten the mode.
+fn own_blends(
+    doc: &Document,
+    page: &Page<'_>,
+    detection: &ifpdf_flatten::Detection,
+) -> Result<Vec<Option<ObjId>>, Error> {
+    let mut out = Vec::new();
+    for (index, annotation) in page.annotations()?.value.iter().enumerate() {
+        let hidden = detection
+            .annotations
+            .get(index)
+            .is_some_and(|found| found.layer_hidden);
+        if annotation.printed()
+            && !hidden
+            && matches!(annotation.appearance(), Appearance::Own)
+            && annotation_blends(doc, annotation)?
+        {
+            out.push(annotation.id);
+        }
+    }
+    Ok(out)
 }
 
 /// A known blend mode (ISO 32000-2, Tables 134 and 135, and `CompatibleOverprint`, which the

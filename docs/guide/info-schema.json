@@ -3,6 +3,128 @@
   "additionalProperties": false,
   "description": "File information without rendering.",
   "properties": {
+    "alternate_configs": {
+      "description": "The alternate configurations of `/OCProperties /Configs` (ISO 32000-2 §8.11.4.2, Tables 98\nand 99) in order: in PDF/X-4 the variants of a job, which a viewer lists beside `/D`; `/D`\nitself is in `layer_config` and `layers` only. Empty without `/Configs` or `/OCProperties`\nand where the core refuses `/OCProperties`. An entry that cannot be read is left out with a\nnote, a null entry without one. Ghostscript does not read them, and nothing is drawn by\nthem.",
+      "items": {
+        "additionalProperties": false,
+        "description": "An alternate configuration: an entry of `/OCProperties /Configs`, read by ISO 32000-2 Table 99.",
+        "properties": {
+          "index": {
+            "description": "The place in `/Configs`, from 0: an entry left out leaves a gap.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "layers": {
+            "description": "The layers under this configuration: one element per element of `layers` of the data, in\nthat order.",
+            "items": {
+              "additionalProperties": false,
+              "description": "A layer under an alternate configuration.",
+              "properties": {
+                "default": {
+                  "description": "The state without `/AS`: by `/BaseState`, `/ON` and `/OFF` of the entry; with `/BaseState`\n`/Unchanged`, over the state of `/D`.",
+                  "enum": [
+                    "on",
+                    "off"
+                  ],
+                  "type": "string"
+                },
+                "locked": {
+                  "description": "The layer is in `/Locked` of the entry; the locks of `/D` do not apply.",
+                  "type": "boolean"
+                },
+                "print": {
+                  "description": "The state in print: `default` with the `/AS` of the entry for `/Print`, applied by the\nstandard (§8.11.4.4). A layer without `/PrintState` keeps its state, where `LayerData` has\nit on, as Ghostscript does: one dictionary can print differently as `/D` and as an\nalternate. Of the categories of `/Category` only `/Print` is evaluated; another one gets a\n`pdf.oc` note. A layer the file lists in both `/ON` and `/OFF`, which Table 99 forbids, is\noff here also where no `/AS` sets it, as under `/D`, while `default` can be on.",
+                  "enum": [
+                    "on",
+                    "off"
+                  ],
+                  "type": "string"
+                },
+                "unchanged": {
+                  "description": "`/BaseState` `/Unchanged` leaves the layer alone, as it is in neither `/ON` nor `/OFF`: a\nviewer that applies the entry over the states its user has set keeps the user's state.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "default",
+                "print",
+                "locked",
+                "unchanged"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "`/Name` as text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order": {
+            "description": "`/Order`, as in `LayerConfig`; without the key that of `/D`.",
+            "items": {
+              "additionalProperties": false,
+              "description": "An entry of `/Order`: exactly one of `layer` and `label` is set.",
+              "properties": {
+                "label": {
+                  "description": "A label: the text string that opens a nested array of `/Order`, as text.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "layer": {
+                  "description": "A layer: an index into `layers`.",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "level": {
+                  "description": "The nesting level: 0 for the elements of `/Order` itself.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "level",
+                "layer",
+                "label"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "rb_groups": {
+            "description": "`/RBGroups`, as in `LayerConfig`; without the key those of `/D`.",
+            "items": {
+              "items": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "index",
+          "name",
+          "order",
+          "rb_groups",
+          "layers"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "color_spaces": {
       "description": "The colour spaces of visible drawing, except Separation and DeviceN (their names are in\n`inks`): by family and component count.",
       "items": {
@@ -644,7 +766,7 @@
         "description": "An ink.",
         "properties": {
           "definitions": {
-            "description": "The distinct ink definitions in order of first registration: the space of\nthe first registration on each page. Equal ones are by value (references resolved, streams\nby decompressed data). Empty for `process` and `all`.",
+            "description": "The distinct ink definitions of every space the pages set with this ink, painted with or\nnot, in order of first registration page by page; within a page the first registration,\nthen the further ones in the order the page sets them. Equal ones are by value (references\nresolved, streams by decompressed data, numbers to 4 decimals). Empty for `process` and\n`all`.\n\nEntries of different `source` are not a conflict by themselves: a Separation X beside a\nDeviceN [X Y] is ordinary production and always gives two entries, for a component is\ndefined by the whole DeviceN function. A conflict in the sense of ISO 15930-7, 6.4.3.4 and\nISO 19005-2, 6.2.4.4 is two entries that are both `separation` or `colorants`.\n\nNot listed: the spaces of soft mask groups, which register no ink; a further `/Colorants`\nentry that holds a resource name inside it (ISO 32000-2, 8.6.3 has the space given\ndirectly); what is past the bounds a note `info.limit` names, among them 256 distinct\ndefinitions of one ink on a page. The first registration of a page is always listed.",
             "items": {
               "additionalProperties": false,
               "description": "An ink definition: the alternate colour space and the tint function.",
@@ -682,7 +804,7 @@
                   ]
                 },
                 "pages": {
-                  "description": "The pages where the ink was first registered on the page by this definition.",
+                  "description": "The pages that set a space with this definition. The pages of two definitions of one ink\nmay overlap: such a page defines the ink both ways.",
                   "items": {
                     "items": {
                       "format": "uint32",
@@ -2810,6 +2932,7 @@
     "output_intents",
     "layers",
     "layer_config",
+    "alternate_configs",
     "pages",
     "inks",
     "color_spaces",

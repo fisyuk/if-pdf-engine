@@ -143,7 +143,8 @@ fn ink(space: &ColorSpace) -> Ink {
 
 /// Note of T3 (15930-7 §6.1.2 is not decided from the file): every page run draws with
 /// exactly one ink — a single-channel space or one colorant; group `/CS` is not drawing.
-fn preseparation(content: &Content, out: &mut Collector) {
+fn preseparation(facts: &Facts<'_>, out: &mut Collector) {
+    let content = facts.content();
     if !content.failed.is_empty() || content.pages.is_empty() {
         return;
     }
@@ -153,7 +154,7 @@ fn preseparation(content: &Content, out: &mut Collector) {
         space,
         painted: p,
         ..
-    } in &content.uses
+    } in facts.polled(&content.uses)
     {
         if *p == Painted::Group {
             continue;
@@ -229,14 +230,15 @@ fn family(space: &ColorSpace) -> &'static str {
 /// 15930-4), so a colour set and never painted is graded as `ri` is (T36).
 /// A painted one is also a DeviceRGB use above, an `error` (under a `/DefaultRGB`,
 /// a `pdfx.color.default_forbidden` one).
-fn device_space_x1a(content: &Content, out: &mut Collector) {
+fn device_space_x1a(facts: &Facts<'_>, out: &mut Collector) {
+    let content = facts.content();
     let mut uses: BTreeMap<(u32, &str), ()> = BTreeMap::new();
     for Use {
         page,
         space,
         painted: p,
         ..
-    } in &content.uses
+    } in facts.polled(&content.uses)
     {
         each(space, false, &mut |space, alternate| {
             if !alternate && matches!(space, ColorSpace::DeviceRGB) {
@@ -252,7 +254,7 @@ fn device_space_x1a(content: &Content, out: &mut Collector) {
             format!("DeviceRGB as {what} (X-1a: only DeviceCMYK and DeviceGray)"),
         );
     }
-    for page in &content.rgb_operators {
+    for page in facts.polled(&content.rgb_operators) {
         out.finding(
             DEVICE_SPACE,
             Level::Warning,
@@ -275,7 +277,7 @@ pub(crate) fn colorimetric_forbidden(facts: &Facts<'_>, out: &mut Collector) {
         space,
         painted: p,
         ..
-    } in &content.uses
+    } in facts.polled(&content.uses)
     {
         each(space, false, &mut |space, alternate| {
             if let (false, Some(name)) = (alternate, colorimetric(space)) {
@@ -313,7 +315,7 @@ pub(crate) fn alt_space(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, ALT_SPACE, out);
     let mut found: BTreeMap<(u32, &str, &str), ()> = BTreeMap::new();
-    for Use { page, space, .. } in &content.uses {
+    for Use { page, space, .. } in facts.polled(&content.uses) {
         alternates(space, &mut |alternate, holder| {
             if !matches!(alternate, ColorSpace::DeviceGray | ColorSpace::DeviceCMYK) {
                 found.insert((*page, family(alternate), holder), ());
@@ -335,7 +337,7 @@ pub(crate) fn alt_space(facts: &Facts<'_>, out: &mut Collector) {
 pub(crate) fn default_forbidden(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, DEFAULT_FORBIDDEN, out);
-    for default in &content.defaults {
+    for default in facts.polled(&content.defaults) {
         out.finding(
             DEFAULT_FORBIDDEN,
             Level::Error,
@@ -377,7 +379,7 @@ pub(crate) fn default_colorimetric(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, DEFAULT_COLORIMETRIC, out);
     let free = free_annotations(facts);
-    for default in &content.defaults {
+    for default in facts.polled(&content.defaults) {
         if free && default.annotation {
             continue;
         }
@@ -406,9 +408,9 @@ pub(crate) fn default_colorimetric(facts: &Facts<'_>, out: &mut Collector) {
 pub(crate) fn device_space(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, DEVICE_SPACE, out);
-    preseparation(content, out);
+    preseparation(facts, out);
     if x1a(facts) {
-        device_space_x1a(content, out);
+        device_space_x1a(facts, out);
         return;
     }
     let free = free_annotations(facts);
@@ -419,7 +421,7 @@ pub(crate) fn device_space(facts: &Facts<'_>, out: &mut Collector) {
         painted: p,
         annotation,
         ..
-    } in &content.uses
+    } in facts.polled(&content.uses)
     {
         if free && *annotation {
             continue;
@@ -433,6 +435,9 @@ pub(crate) fn device_space(facts: &Facts<'_>, out: &mut Collector) {
     // A JPX image without `/ColorSpace` with CMYK data and no profile is DeviceCMYK (15930-7 §6.27;
     // design "P5", step 5).
     for (&id, &page) in &content.jpx {
+        if facts.cancel.is_cancelled() {
+            return;
+        }
         match facts.jpx(id) {
             Ok(summary) if crate::jpx::bare_cmyk(&summary) => {
                 uses.insert((page, "DeviceCMYK", painted(Painted::Image), false), ());
@@ -468,7 +473,8 @@ pub(crate) fn device_space(facts: &Facts<'_>, out: &mut Collector) {
 }
 
 /// ICCBased profiles of uses, first page of each (by stream object, or once per use).
-fn profiles(content: &Content, n: Option<u8>) -> Vec<(u32, Value, Option<u8>)> {
+fn profiles(facts: &Facts<'_>, n: Option<u8>) -> Vec<(u32, Value, Option<u8>)> {
+    let content = facts.content();
     let mut seen = std::collections::BTreeSet::new();
     let mut list = Vec::new();
     for Use {
@@ -477,7 +483,7 @@ fn profiles(content: &Content, n: Option<u8>) -> Vec<(u32, Value, Option<u8>)> {
         overprint,
         painted: p,
         ..
-    } in &content.uses
+    } in facts.polled(&content.uses)
     {
         each(space, false, &mut |space, _| {
             if let ColorSpace::IccBased {
@@ -506,7 +512,7 @@ pub(crate) fn icc_version(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, ICC_VERSION, out);
     let mut done = std::collections::BTreeSet::new();
-    for (page, value, _) in profiles(content, None) {
+    for (page, value, _) in facts.polled(profiles(facts, None)) {
         if !done.insert(
             value
                 .id()
@@ -549,7 +555,7 @@ pub(crate) fn icc_cmyk_opm(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, ICC_CMYK_OPM, out);
     let mut pages = std::collections::BTreeSet::new();
-    for (page, _, overprint) in profiles(content, Some(4)) {
+    for (page, _, overprint) in facts.polled(profiles(facts, Some(4))) {
         if overprint == Some(1) {
             pages.insert(page);
         }
@@ -587,7 +593,7 @@ fn zeroed(mut bytes: Vec<u8>) -> Vec<u8> {
 pub(crate) fn icc_same_as_oi(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, ICC_SAME_AS_OI, out);
-    let list = profiles(content, Some(4));
+    let list = profiles(facts, Some(4));
     if list.is_empty() {
         return;
     }
@@ -621,7 +627,7 @@ pub(crate) fn icc_same_as_oi(facts: &Facts<'_>, out: &mut Collector) {
     // the shared ceiling.
     let mut decided: BTreeMap<_, Result<bool, String>> = BTreeMap::new();
     let mut done = std::collections::BTreeSet::new();
-    for (page, value, _) in list {
+    for (page, value, _) in facts.polled(list) {
         if !done.insert((value.id(), page)) {
             continue;
         }
@@ -662,9 +668,10 @@ pub(crate) fn icc_same_as_oi(facts: &Facts<'_>, out: &mut Collector) {
 }
 
 /// Separation and DeviceN spaces of the uses with their first page.
-fn specials(content: &Content) -> Vec<(u32, &ColorSpace)> {
+fn specials<'f>(facts: &'f Facts<'_>) -> Vec<(u32, &'f ColorSpace)> {
+    let content = facts.content();
     let mut list = Vec::new();
-    for Use { page, space, .. } in &content.uses {
+    for Use { page, space, .. } in facts.polled(&content.uses) {
         let mut stack: Vec<&ColorSpace> = vec![space];
         while let Some(space) = stack.pop() {
             match space {
@@ -700,7 +707,7 @@ pub(crate) fn devicen_colorants(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, DEVICEN_COLORANTS, out);
     let mut found = BTreeMap::new();
-    for (page, space) in specials(content) {
+    for (page, space) in facts.polled(specials(facts)) {
         if let ColorSpace::DeviceN {
             names,
             colorants,
@@ -740,7 +747,7 @@ pub(crate) fn spot_name_confusing(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, SPOT_NAME_CONFUSING, out);
     let mut found = BTreeMap::new();
-    for (page, space) in specials(content) {
+    for (page, space) in facts.polled(specials(facts)) {
         let names: Vec<&[u8]> = match space {
             ColorSpace::Separation { name, .. } => vec![name.as_bytes()],
             ColorSpace::DeviceN { names, process, .. } => spots(names, process),
@@ -854,7 +861,10 @@ pub(crate) fn separation_consistent(facts: &Facts<'_>, out: &mut Collector) {
     failed(content, SEPARATION_CONSISTENT, out);
     let mut forms: BTreeMap<Vec<u8>, (u32, Vec<u8>)> = BTreeMap::new();
     let mut reported = std::collections::BTreeSet::new();
-    for (page, space) in specials(content) {
+    for (page, space) in specials(facts) {
+        if facts.cancel.is_cancelled() {
+            return;
+        }
         let ColorSpace::Separation {
             name,
             alternate,
@@ -909,9 +919,9 @@ pub(crate) fn separation_consistent(facts: &Facts<'_>, out: &mut Collector) {
 }
 
 /// Attributes dictionaries of the NChannel and DeviceN spaces drawn, with their page.
-fn attributes(content: &Content) -> Vec<(u32, Value)> {
+fn attributes(facts: &Facts<'_>) -> Vec<(u32, Value)> {
     let mut list = Vec::new();
-    for (page, space) in specials(content) {
+    for (page, space) in facts.polled(specials(facts)) {
         if let ColorSpace::DeviceN {
             attributes: Some(Src::Value(value)),
             ..
@@ -928,10 +938,10 @@ fn attributes(content: &Content) -> Vec<(u32, Value)> {
 pub(crate) fn process_space(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, PROCESS_SPACE, out);
-    let list = attributes(content);
+    let list = attributes(facts);
     let mut found = BTreeMap::new();
     let mut condition_space = None;
-    for (page, value) in list {
+    for (page, value) in facts.polled(list) {
         let Some(space) = value.key(b"Process").and_then(|p| p.key(b"ColorSpace")) else {
             continue;
         };
@@ -966,7 +976,7 @@ pub(crate) fn mixing_dotgain(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, MIXING_DOTGAIN, out);
     let mut pages = std::collections::BTreeSet::new();
-    for (page, value) in attributes(content) {
+    for (page, value) in facts.polled(attributes(facts)) {
         if value
             .key(b"MixingHints")
             .and_then(|m| m.key(b"DotGain"))
@@ -1006,13 +1016,13 @@ pub(crate) fn mixing_consistent(facts: &Facts<'_>, out: &mut Collector) {
     let mut orders: Vec<(u32, Vec<Vec<u8>>)> = Vec::new();
     let mut solidities: BTreeMap<Vec<u8>, f64> = BTreeMap::new();
     let mut found = BTreeMap::new();
-    for (page, value) in attributes(content) {
+    for (page, value) in facts.polled(attributes(facts)) {
         let Some(hints) = value.key(b"MixingHints") else {
             continue;
         };
         if let Some(order) = hints.key(b"PrintingOrder") {
             let order = names(&order);
-            for (_, other) in &orders {
+            for (_, other) in facts.polled(&orders) {
                 let a: Vec<&Vec<u8>> = order.iter().filter(|n| other.contains(n)).collect();
                 let b: Vec<&Vec<u8>> = other.iter().filter(|n| order.contains(n)).collect();
                 if a != b {

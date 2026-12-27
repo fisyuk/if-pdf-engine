@@ -1,7 +1,9 @@
-//! The render's compositor decision for placing a page as a form, the same as in
-//! [`crate::render`]: the gs sign by the page resources (and by every `/Annots` entry with
-//! `annotations`), a `/BM` array in what is painted, or a page group colour space not equal to the
-//! output: a page placed on a sheet keeps its `/Group` then.
+//! The render's compositor decision for placing a page as a form, the same as in [`crate::render`]:
+//! the gs sign by the page resources (and by every `/Annots` entry with `annotations`), a `/BM`
+//! array in what is painted, a transparency that an annotation's appearance or a state after a
+//! missing `/ExtGState` entry brings (`annotation_composes`, `state_after_missing`), or a page
+//! group colour space not equal to the output: a page placed on a sheet keeps its `/Group` then.
+//!
 use ifpdf_content::Interpreter;
 use ifpdf_model::{Document, Page};
 

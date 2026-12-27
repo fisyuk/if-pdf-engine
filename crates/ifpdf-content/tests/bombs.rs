@@ -366,6 +366,31 @@ fn ocmd_shared_by_reference() {
     assert!(outcome.spent.items > 999_000, "{:?}", outcome.spent);
 }
 
+/// 20,000 `gs` over an `/ExtGState` of 20,000 entries, the first to a missing object: the place of
+/// that entry is found once per dictionary, not per `gs`.
+#[test]
+#[ignore]
+fn many_states_after_a_missing_entry() {
+    let _serial = serial();
+    const COUNT: usize = 20_000;
+    let run = |repeats: usize| {
+        let mut states = String::from("<< /ExtGState << /A 99 0 R ");
+        let mut content = String::new();
+        for index in 0..COUNT {
+            states.push_str(&format!("/G{index} << /ca 0.5 >> "));
+        }
+        states.push_str(">> >>");
+        for index in 0..repeats {
+            content.push_str(&format!("/G{index} gs "));
+        }
+        let page = Page::new(content.as_bytes(), states.as_bytes());
+        run_page(&page.bytes()).expect("Ok").spent.items
+    };
+    let (one, all) = (run(1), run(COUNT));
+    assert!(one >= COUNT, "the dictionary is counted: {one}");
+    assert!(all < one + 4 * COUNT, "once: {one}, {all}");
+}
+
 /// 99,000 different OCMDs with a shared `/OCGs`, `BDC` with each: the weight of `/OCGs` once.
 #[test]
 #[ignore]

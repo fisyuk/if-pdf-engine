@@ -4,7 +4,8 @@ use std::fmt;
 use ifpdf_model::ObjId;
 
 /// A call refusal. The codes of the mechanism: `conform.part` (the part is not from the set),
-/// `conform.guard`, `conform.broken`, `conform.writer`, `conform.date`; core errors keep their own
+/// `conform.guard`, `conform.broken`, `conform.writer`, `conform.date`, `conform.cancelled` (the
+/// caller's flag stopped a check); core errors keep their own
 /// code. Only the mechanism adds new fields, so the structure is built through [`Error::new`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -25,6 +26,11 @@ impl Error {
             object: None,
             broken: Vec::new(),
         }
+    }
+
+    /// The refusal of a check whose flag is set ([`crate::check_cancellable`]).
+    pub fn cancelled() -> Error {
+        Error::new("conform.cancelled", "the check is cancelled")
     }
 
     /// The same error with the list of broken rules ([`Error::broken`]).

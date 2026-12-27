@@ -110,6 +110,9 @@ fn each(
         out.unchecked(rule, text.clone(), Cause::File);
     }
     for &id in &objects.jpx {
+        if facts.cancel.is_cancelled() {
+            return;
+        }
         match facts.jpx(id) {
             Ok(summary) => {
                 if let Some(text) = problem(&summary) {

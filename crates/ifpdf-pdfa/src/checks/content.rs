@@ -38,6 +38,7 @@ use ifpdf_content::{
 };
 use ifpdf_cos::filter::Work;
 use ifpdf_cos::{Body, Dict, ErrorKind, ObjId, Object};
+use ifpdf_host::Cancel;
 use ifpdf_model::{Category, Document, Page, Resources, Step, Value};
 
 use super::fonts::{First, FontFacts};
@@ -381,13 +382,26 @@ pub(crate) fn run(cx: &mut Ctx<'_>, limits: &Limits) {
     let mut meter = Meter {
         budget: &mut cx.budget,
         work: &mut cx.work,
+        cancel: &cx.cancel,
     };
     let pass = timed(cx.doc, cx.number, cx.level, limits, &mut meter, None);
-    judge(cx, &pass, limits);
-    super::graphics::run(cx, &pass);
-    super::color::run(cx, &pass);
-    super::fonts::run(cx, &pass);
-    super::unicode::run(cx, &pass);
+    let judges: [&dyn Fn(&mut Ctx<'_>); 5] = [
+        &|cx| judge(cx, &pass, limits),
+        &|cx| super::graphics::run(cx, &pass),
+        &|cx| {
+            super::color::run(cx, &pass);
+        },
+        &|cx| {
+            super::fonts::run(cx, &pass);
+        },
+        &|cx| super::unicode::run(cx, &pass),
+    ];
+    for judge in judges {
+        if cx.stopped() {
+            return;
+        }
+        judge(cx);
+    }
 }
 
 /// The pass's 'unchecked': one entry per pair 'rule, reason' — the first reason and the number of
@@ -456,6 +470,9 @@ fn judge(cx: &mut Ctx<'_>, pass: &Pass, limits: &Limits) {
     // T47: an owner without its own `/Resources` — the first stream with references.
     let mut owners: BTreeMap<&Owner, (Target, Span, usize)> = BTreeMap::new();
     for (target, lexis) in &pass.lexis {
+        if cx.stopped() {
+            return;
+        }
         let Some(listed) = pass.streams.get(target) else {
             continue;
         };
@@ -704,10 +721,18 @@ fn t27(cx: &mut Ctx<'_>, target: Target, page: usize, lexis: &Lexis) {
 pub(crate) struct Meter<'m> {
     pub budget: &'m mut u64,
     pub work: &'m mut Work,
+    /// The cancel flag of the check (`Ctx::cancel`).
+    pub cancel: &'m Cancel,
 }
 
 impl Meter<'_> {
+    /// As [`Ctx::spend`]: once the check is cancelled both budgets are empty.
     fn spend(&mut self, steps: u64) -> bool {
+        if self.cancel.is_cancelled() {
+            *self.budget = 0;
+            *self.work = Work::new(0);
+            return false;
+        }
         match self.budget.checked_sub(steps) {
             Some(left) => {
                 *self.budget = left;
@@ -807,6 +832,7 @@ pub fn times(doc: &Document, part: &ifpdf_conform::Part) -> ContentTimes {
             doc,
             number,
             level,
+            cancel: Cancel::new(),
             out: &mut silent,
             budget: limits.ceiling.items,
             work: Work::new(usize::try_from(limits.ceiling.decoded).unwrap_or(usize::MAX)),
@@ -820,6 +846,7 @@ pub fn times(doc: &Document, part: &ifpdf_conform::Part) -> ContentTimes {
         let mut meter = Meter {
             budget: &mut cx.budget,
             work: &mut cx.work,
+            cancel: &cx.cancel,
         };
         let mut pages = Vec::new();
         let pass = timed(doc, number, level, &limits, &mut meter, Some(&mut pages));
@@ -897,6 +924,9 @@ fn timed(
     pass.marked.on = level == Conformance::A;
     let mut interpreter: Option<Interpreter<'_>> = None;
     for page_number in 1..=doc.page_count() {
+        if meter.cancel.is_cancelled() {
+            break;
+        }
         let page = match doc.page(page_number) {
             Some(Ok(page)) => page,
             Some(Err(error)) => {
@@ -926,7 +956,10 @@ fn timed(
             .is_none_or(|current| *current.options() != options)
         {
             interpreter = match Interpreter::new(doc, options) {
-                Ok(read) => Some(read.value),
+                Ok(mut read) => {
+                    read.value.set_cancel(meter.cancel.clone());
+                    Some(read.value)
+                }
                 Err(error) => {
                     pass.cut.push((
                         page_number,
@@ -1053,6 +1086,9 @@ fn timed(
         let mut lexed = Vec::new();
         let mut names = BTreeMap::new();
         while let Some(read) = queue.pop_front() {
+            if meter.cancel.is_cancelled() {
+                break;
+            }
             let target = read.target;
             let mut lexis = match pass.lexis.remove(&target) {
                 Some(lexis) => lexis,
@@ -1901,6 +1937,10 @@ fn lex_stream(
                 }
             };
             for (index, part) in parts.iter().enumerate() {
+                if meter.cancel.is_cancelled() {
+                    lexis.halt = Some(Halt::Budget);
+                    return lexis;
+                }
                 let (Some(id), Some(stream)) = (part.id(), part.stream()) else {
                     continue;
                 };
@@ -2005,7 +2045,13 @@ fn lex_stream(
     time.lex += start.elapsed();
     if matches!(lexis.halt, None | Some(Halt::Broken)) {
         let start = Instant::now();
-        lexis.scan = lex::content(&bytes, &walk.skips, bi_after, content_depth(limits));
+        lexis.scan = lex::content(
+            &bytes,
+            &walk.skips,
+            bi_after,
+            content_depth(limits),
+            meter.cancel,
+        );
         time.t27 += start.elapsed();
     }
     lexis

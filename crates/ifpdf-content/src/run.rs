@@ -1526,6 +1526,8 @@ impl<'i, 'd> Run<'i, 'd> {
                 all: self.inks.all,
                 capacity: self.inks.capacity,
                 first: self.inks.first,
+                further: self.inks.recorder.further,
+                further_cut: self.inks.recorder.cut,
             },
         }
     }
@@ -1940,6 +1942,30 @@ impl<'i, 'd> Run<'i, 'd> {
     /// Whether it is visible now: the marked content stack without hiding entries.
     pub(crate) fn visible(&self) -> bool {
         self.hidden == 0
+    }
+
+    /// Whether the features that compose the page where gs finds no sign are given: not under
+    /// `Force::opaque` and not in the gs mode. `Force::opaque` is a second guard: no group, state
+    /// or mask is read under it, so no test tells this condition alone.
+    pub(crate) fn announces(&self) -> bool {
+        !(self.force.opaque || self.it.gs_mode)
+    }
+
+    /// Beside the feature of a transparent paint or state: the features that compose the page where
+    /// gs finds no sign, where [`Run::announces`] them. An annotation frame above the page is always
+    /// second from the bottom, whatever the levels over it. `late`: the state is of an entry after a
+    /// missing one ([`crate::memo::Memo::after_missing`]).
+    pub(crate) fn composes(&mut self, late: bool) {
+        if !self.announces() {
+            return;
+        }
+        let root = self.frames.get(1);
+        if root.is_some_and(|frame| frame.level == Level::Annotation) {
+            self.memo.feature(Feature::AnnotationComposes);
+        }
+        if late {
+            self.memo.feature(Feature::StateAfterMissing);
+        }
     }
 
     /// Enter a region. A repeat skip in `inks` and the sink reply `Skip`: the region is not

@@ -18,6 +18,7 @@ use ifpdf_conform::{
     Verdict,
 };
 use ifpdf_cos::filter::Work;
+use ifpdf_host::Cancel;
 use ifpdf_model::{Batch, Document};
 
 use super::Ctx;
@@ -110,8 +111,9 @@ impl Nest {
 
     /// Checks `doc`, nested in the document being checked, by level B of part `number` (1 or 2;
     /// T19: the rules of B are a subset of those of A and U), within the budget [`Left`]: the
-    /// ceilings of the call are the lesser of the outer ones and of it.
-    fn check(&self, doc: &Document, number: u8) -> Result<Report, Error> {
+    /// ceilings of the call are the lesser of the outer ones and of it. The flag `cancel` of the outer
+    /// check stops it.
+    fn check(&self, doc: &Document, number: u8, cancel: &Cancel) -> Result<Report, Error> {
         let part: &'static Part = if number == 1 {
             &crate::parts::A1B
         } else {
@@ -131,7 +133,7 @@ impl Nest {
             part: Some(part),
             limits,
         };
-        ifpdf_conform::check(doc, &set, &options)
+        ifpdf_conform::check_cancellable(doc, &set, &options, cancel)
     }
 }
 
@@ -153,7 +155,7 @@ pub(crate) fn check(cx: &mut Ctx<'_>, doc: &Document, number: u8) -> Result<Repo
     if lends {
         cx.nest.put(cx.budget, cx.work.left());
     }
-    let report = cx.nest.check(doc, number);
+    let report = cx.nest.check(doc, number, &cx.cancel);
     if lends {
         let (steps, decoded) = cx.nest.take();
         cx.budget = steps;

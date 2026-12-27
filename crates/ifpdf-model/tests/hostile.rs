@@ -435,6 +435,130 @@ fn layer_order_bombs() {
     );
 }
 
+/// The number of configurations in `/Configs`, which `layer_order_bombs` does not cover. (a)
+/// References to one entry are bounded by `Limits::items`: by the layers of each entry, by the
+/// objects read, by the elements taken over from `/D`. (b) The warnings are bounded, and those of
+/// the OCGs are not given again. (c) The bytes of names and of labels taken over from `/D` are
+/// bounded by `Limits::file_bytes`.
+#[test]
+fn alternate_bombs() {
+    let refs = |numbers: std::ops::Range<u32>| {
+        numbers
+            .map(|number| format!("{number} 0 R"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let alternates = |file: Vec<u8>, limits: &Limits| {
+        let document = Document::open(Bytes::from(file), limits).unwrap();
+        let layers = document.layers().unwrap();
+        let default = layers.config().unwrap().value;
+        (layers.warnings().to_vec(), layers.alternates(&default))
+    };
+    let items = 10_000;
+    let limits = Limits {
+        items,
+        ..Limits::default()
+    };
+    let long = |count: usize| format!("[{}]", vec!["100 0 R"; count].join(" "));
+    // A group lists an OCG once, so the groups are many, not long: each counts 1 + its one OCG.
+    let radio = format!("[{}]", "[100 0 R]".repeat(1_000));
+    for (default, entry, array, cost) in [
+        ("<< >>", "<< >>", long(1), 101),
+        ("<< >>", "<< /OFF 12 0 R >>", long(5_000), 5_000),
+        ("<< /Order 12 0 R >>", "<< >>", long(1_000), 1_000),
+        ("<< /RBGroups 12 0 R >>", "<< >>", radio, 2_000),
+    ] {
+        let mut bodies: Vec<_> = (100..200)
+            .map(|number| (number, String::from("<< /Type /OCG /Name (g) >>")))
+            .collect();
+        bodies.extend([
+            (10, String::from(entry)),
+            (11, format!("[{}]", vec!["10 0 R"; 2_000].join(" "))),
+            (12, array),
+        ]);
+        let catalog = format!(
+            "/OCProperties << /OCGs [{}] /D {default} /Configs 11 0 R >>",
+            refs(100..200)
+        );
+        let (_, read) = alternates(with_page(&catalog, "", bodies), &limits);
+        let listed = read.value.len();
+        assert!(listed >= 1 && listed * cost <= items, "{entry}: {listed}");
+        let bounds = read.warnings.iter().filter(|w| w.code == "pdf.limit");
+        assert_eq!(bounds.count(), 1, "{:?}", read.warnings);
+    }
+
+    let mut bodies: Vec<_> = (100..125)
+        .map(|number| (number, String::from("<< /Type /OCG /Name (g) /Name (h) >>")))
+        .collect();
+    bodies.extend([
+        (
+            12,
+            String::from("[<< /Event /Print /Category [/Print] /OCGs 13 0 R >>]"),
+        ),
+        (13, format!("[{}]", refs(100..125))),
+    ]);
+    let catalog = format!(
+        "/OCProperties << /OCGs [{}] /D << >> /Configs [{}] >>",
+        refs(100..125),
+        "<< /BaseState 5 /AS 12 0 R >>".repeat(200)
+    );
+    let (groups, read) = alternates(with_page(&catalog, "", bodies), &Limits::default());
+    let repeated = groups.iter().filter(|w| w.code == "pdf.duplicate_key");
+    assert_eq!(repeated.count(), 25, "{groups:?}");
+    assert_eq!(read.value.len(), 200);
+    assert_eq!(read.warnings.len(), 21, "{:?}", read.warnings);
+    let named = |w: &ifpdf_model::Warning| w.text.contains("/Configs entry ");
+    assert!(
+        read.warnings.iter().take(20).all(named),
+        "{:?}",
+        read.warnings
+    );
+
+    let limits = Limits {
+        file_bytes: 39_999,
+        ..Limits::default()
+    };
+    for (default, entry) in [
+        ("<< >>", "<< /Name 9 0 R >>"),
+        ("<< /Order [[9 0 R 100 0 R]] >>", "<< >>"),
+    ] {
+        let bodies = vec![
+            (100, String::from("<< /Type /OCG /Name (g) >>")),
+            (9, format!("({})", "l".repeat(1_000))),
+        ];
+        let catalog = format!(
+            "/OCProperties << /OCGs [100 0 R] /D {default} /Configs [{}] >>",
+            entry.repeat(40)
+        );
+        let (_, read) = alternates(with_page(&catalog, "", bodies), &limits);
+        assert_eq!(read.value.len(), 39, "{default}: {:?}", read.warnings);
+    }
+
+    // One name of 2,000,000 bytes that are not UTF-8 is the category of every entry. In the text it is
+    // cut at 32 characters; the character at the bytes 125 to 129 is not shown as a broken one.
+    let shown = format!("a{}", "\u{1d11e}".repeat(31));
+    let name = format!("/{shown}\u{1d11e}{}", "#FF".repeat(2_000_000));
+    let bodies = vec![
+        (9, name),
+        (
+            12,
+            String::from("[<< /Event /Print /Category [9 0 R] /OCGs [] >>]"),
+        ),
+    ];
+    let catalog = format!(
+        "/OCProperties << /OCGs [] /D << >> /Configs [{}] >>",
+        "<< /AS 12 0 R >>".repeat(2_000)
+    );
+    let started = Instant::now();
+    let (_, read) = alternates(with_page(&catalog, "", bodies), &Limits::default());
+    let elapsed = started.elapsed();
+    eprintln!("a shared category: {elapsed:?}");
+    assert_eq!(read.value.len(), 2_000);
+    let text = &read.warnings[0].text;
+    assert!(text.contains(&format!("(/{shown}…)")), "{text}");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
 /// 200,000 references in `/Annots` to one widget with a `/Parent` chain of 60 nodes: the annotation
 /// is parsed once.
 #[test]

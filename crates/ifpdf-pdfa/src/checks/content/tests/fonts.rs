@@ -50,6 +50,7 @@ fn judge_fonts(bytes: Vec<u8>, number: u8, budget: Option<u64>) -> Fonted {
     let limits = Limits::default();
     let mut count = Count::default();
     let mut cx = Ctx {
+        cancel: Cancel::new(),
         doc: &doc,
         number,
         level: crate::parts::Conformance::B,
@@ -64,6 +65,7 @@ fn judge_fonts(bytes: Vec<u8>, number: u8, budget: Option<u64>) -> Fonted {
         ends: crate::chain::Ends::default(),
     };
     let mut meter = Meter {
+        cancel: &Cancel::new(),
         budget: &mut cx.budget,
         work: &mut cx.work,
     };
@@ -166,6 +168,7 @@ fn code_sets_of_many_fonts_stay_small() {
     let mut budget = limits.ceiling.items;
     let mut work = Work::new(usize::try_from(limits.ceiling.decoded).unwrap());
     let mut meter = Meter {
+        cancel: &Cancel::new(),
         budget: &mut budget,
         work: &mut work,
     };

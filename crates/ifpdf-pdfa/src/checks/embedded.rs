@@ -53,6 +53,9 @@ pub(super) fn run(cx: &mut Ctx<'_>) {
     let mut kinds = Kinds::default();
     let mut ef_seen = BTreeSet::new();
     for spec in &specs {
+        if cx.stopped() {
+            break;
+        }
         match recognized(cx, spec, &mut kinds) {
             Some(true) => {}
             Some(false) => continue,
@@ -287,6 +290,9 @@ fn nested(cx: &mut Ctx<'_>, id: ObjId, stream: &Stream) {
             format!("more than {NESTED} nested PDFs in one check; {later}"),
             Cause::Engine,
         );
+        return;
+    }
+    if cx.stopped() {
         return;
     }
     let (steps, decoded) = super::nested::left(cx);

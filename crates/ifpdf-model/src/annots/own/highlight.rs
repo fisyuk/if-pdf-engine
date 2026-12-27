@@ -92,8 +92,8 @@ impl OwnPiece {
 impl Reader<'_> {
     /// `Highlight`: per group of 8 numbers of `/QuadPoints` (the rest dropped), Q₀…Q₃ in array
     /// order, the contour `Q₁ m`, the arc Q₁ → Q₃, `Q₂ l`, the arc Q₂ → Q₀, `h`, filled with `/C`
-    /// inside a group whose bbox holds every point, widened by 1 and rounded out. `/CA`, `/ca`
-    /// are not read (A27b); no `/C` or `/C []`: nothing to draw.
+    /// inside a group whose bbox holds every point, widened by 1 and rounded out, under the
+    /// opacity of fills (gs reads none, A27b); no `/C` or `/C []`: nothing to draw.
     pub(super) fn highlight(&self, reads: &mut dyn Resolve) -> Result<Option<OwnDrawing>, Error> {
         // `/RD` is read as absent (`rd_hl`).
         let color = match self.paint(reads, b"C")? {
@@ -117,6 +117,7 @@ impl Reader<'_> {
                 font: None,
             }));
         };
+        let fill = self.opacities(reads)?.fill;
         let mut pieces = Vec::new();
         for &[x0, y0, x1, y1, x2, y2, x3, y3] in numbers.as_chunks::<8>().0 {
             let (q0, q1, q2, q3) = ([x0, y0], [x1, y1], [x2, y2], [x3, y3]);
@@ -147,7 +148,7 @@ impl Reader<'_> {
                 bbox[3].ceil() + 1.0,
             ];
             reads.hold(text.0.len())?;
-            if let Some(piece) = text.piece(None) {
+            if let Some(piece) = text.piece(fill) {
                 pieces.push(OwnPiece {
                     kind: OwnKind::Group {
                         bbox,

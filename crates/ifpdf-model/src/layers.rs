@@ -39,8 +39,10 @@ const BY_STANDARD: &str = "pdf.by_standard";
 static NULL: Object = Object::Null;
 use crate::value::Value;
 
+mod alternates;
 mod config;
 
+pub use alternates::{AlternateConfiguration, AlternateState};
 pub use config::{LayerConfiguration, LayerItem, LayerOrder};
 
 /// Why a reading has no `/OCProperties`: it chooses the text of its absent `pdf.oc` notes.
@@ -150,6 +152,113 @@ impl<'s> Meter<'s> {
     }
 }
 
+/// Which configuration dictionary a reading is of: the place its notes name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Of {
+    /// `/D` of `/OCProperties`.
+    Default,
+    /// The entry of `/Configs` at this index.
+    Alternate(usize),
+}
+
+impl std::fmt::Display for Of {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Of::Default => f.write_str("/D"),
+            Of::Alternate(index) => write!(f, "/Configs entry {index}"),
+        }
+    }
+}
+
+/// `/BaseState` (Table 99).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Base {
+    On,
+    Off,
+    /// The states stay as they were before the configuration; not in `/D`.
+    Unchanged,
+}
+
+/// What a configuration dictionary (Table 99) sets, read once by [`read_configured`]: the states of
+/// the OCGs and the intent rule.
+#[derive(Clone, Debug)]
+struct Configured {
+    base: Base,
+    on: BTreeSet<ObjId>,
+    off: BTreeSet<ObjId>,
+    /// `/AS` states with `/Event /Print` in order: the last one applies.
+    print: BTreeMap<ObjId, bool>,
+    /// The §8.11.2.3 rule applies: there is no `/Intent` or it is exactly `/View` (Table 99).
+    ///
+    intents: bool,
+    /// `/Intent` is null or refers to a null or an undefined object: the absent key, View (Table
+    /// 99, §7.3.7, §7.3.10).
+    intent_passed: bool,
+}
+
+impl Default for Configured {
+    /// An absent dictionary: every OCG is ON, the intent is View.
+    fn default() -> Self {
+        Configured {
+            base: Base::On,
+            on: BTreeSet::new(),
+            off: BTreeSet::new(),
+            print: BTreeMap::new(),
+            intents: true,
+            intent_passed: false,
+        }
+    }
+}
+
+impl Configured {
+    /// The state by the standard (§8.11.4.5 a–b), without `/AS`: [`Layers::is_on_default`].
+    /// `before` is the state that [`Base::Unchanged`] keeps.
+    fn opened(&self, ocg: ObjId, before: bool) -> bool {
+        match self.base {
+            Base::Off => self.on.contains(&ocg),
+            Base::On | Base::Unchanged => self.base(ocg, before),
+        }
+    }
+
+    /// The state as Ghostscript reads it, without `/AS`: [`Layers::base`]. `before` is as in
+    /// [`Configured::opened`].
+    fn base(&self, ocg: ObjId, before: bool) -> bool {
+        let on = match self.base {
+            Base::On => true,
+            Base::Off => self.on.contains(&ocg),
+            Base::Unchanged => before || self.on.contains(&ocg),
+        };
+        on && !self.off.contains(&ocg)
+    }
+
+    /// The state in print, `/AS` applied: [`Layers::is_on`]. `before` is as in
+    /// [`Configured::opened`].
+    fn printed(&self, ocg: ObjId, before: bool) -> bool {
+        self.print
+            .get(&ocg)
+            .copied()
+            .unwrap_or_else(|| self.base(ocg, before))
+    }
+}
+
+/// What the readings of the configurations of one call have read of the OCGs already.
+struct Known {
+    /// The numbers read as objects, as in [`references`].
+    read: BTreeSet<ObjId>,
+    /// The print state of an OCG ([`print_state`]).
+    states: BTreeMap<ObjId, Option<bool>>,
+}
+
+impl Known {
+    /// `listed`: the OCGs of `/OCGs`, read.
+    fn new(listed: &BTreeSet<ObjId>) -> Known {
+        Known {
+            read: listed.clone(),
+            states: BTreeMap::new(),
+        }
+    }
+}
+
 /// Document layers for printing.
 #[derive(Clone, Debug)]
 pub struct Layers<'a> {
@@ -157,18 +266,8 @@ pub struct Layers<'a> {
     declared: bool,
     groups: Vec<ObjId>,
     listed: BTreeSet<ObjId>,
-    /// `/BaseState /OFF` in `/D`.
-    base_off: bool,
-    on: BTreeSet<ObjId>,
-    off: BTreeSet<ObjId>,
-    /// `/AS` states with `/Event /Print` in order: the last one applies.
-    print: BTreeMap<ObjId, bool>,
-    /// The §8.11.2.3 rule applies: there is no `/Intent` in `/D` or it is exactly `/View` (Table
-    /// 99).
-    intents: bool,
-    /// `/Intent` in `/D` is null or refers to a null or an undefined object: the absent key, View
-    /// (Table 99, §7.3.7, §7.3.10).
-    intent_passed: bool,
+    /// What `/D` sets.
+    d: Configured,
     /// OCG intents by number and `/Intent` values by reference — once per document: otherwise the
     /// time is the `/Intent` length × the number of OCMD.
     intent_memo: Arc<Mutex<BTreeMap<IntentKey, Intent>>>,
@@ -180,6 +279,8 @@ pub struct Layers<'a> {
     states: BTreeMap<ObjId, bool>,
     /// `/D` as the reading kept it, where it is a dictionary ([`Layers::config`]).
     config: Option<Value>,
+    /// `/OCProperties` as read; none for an absent reading ([`Layers::alternates`]).
+    properties: Option<Value>,
 }
 
 impl Document {
@@ -256,10 +357,11 @@ impl Document {
         layers.read_groups(&mut reader, &properties)?;
         // The OCGs read by a step are one set for the whole call: `/ON`, `/OFF` and `/OCGs` of each
         // `/AS` entry do not read them again.
-        let mut read = layers.listed.clone();
-        layers.configuration(&mut reader, &properties, &mut read)?;
+        let mut known = Known::new(&layers.listed);
+        layers.configuration(&mut reader, &properties, &mut known)?;
         layers.differences(&mut reader);
         layers.warnings = reader.warnings;
+        layers.properties = Some(properties);
         Ok(layers)
     }
 
@@ -319,17 +421,13 @@ impl Document {
             declared: false,
             groups: Vec::new(),
             listed: BTreeSet::new(),
-            base_off: false,
-            on: BTreeSet::new(),
-            off: BTreeSet::new(),
-            print: BTreeMap::new(),
-            intents: true,
-            intent_passed: false,
+            d: Configured::default(),
             intent_memo: Arc::default(),
             warnings: Vec::new(),
             absence,
             states: BTreeMap::new(),
             config: None,
+            properties: None,
         }
     }
 }
@@ -575,9 +673,432 @@ fn oc_chain_got(
     }
 }
 
+/// A `pdf.oc` note in `object`.
+fn note(reader: &mut Reader<'_>, object: Option<ObjId>, text: impl Into<String>) {
+    reader.warn(warning(reader.file(), "pdf.oc", object, text));
+}
+
+/// The states and the intent rule of the configuration dictionary `config` (Table 99); `of` names it
+/// in the notes. `items` is `Limits::items`. The one reading of such a dictionary.
+fn read_configured(
+    reader: &mut Reader<'_>,
+    config: &Value,
+    of: Of,
+    known: &mut Known,
+    items: usize,
+) -> Result<Configured, Error> {
+    let file = reader.file();
+    let mut out = Configured::default();
+    let place = Some(config.holder());
+    // `/BaseState` that is null or refers to a null or an undefined object is the absent key:
+    // ON (ISO 32000-2 Table 99), then `/OFF` (§7.3.7, §7.3.10).
+    let mut base_passed = None;
+    match reader.key(config, b"BaseState")? {
+        Got::Absent => {}
+        Got::Missing(target) => {
+            reader.missing(place, &format!("/BaseState in {of}"), target, ABSENT);
+            base_passed = Some("refers to a missing object, null (§7.3.10)");
+        }
+        Got::Found(found) if matches!(found.object(), Some(Object::Null)) => {
+            base_passed = Some("is null, an absent key (§7.3.7)");
+        }
+        Got::Found(found) => match found.object().and_then(Object::as_name) {
+            Some(b"ON") => {}
+            Some(b"OFF") => {
+                out.base = Base::Off;
+                if of == Of::Default {
+                    let text =
+                        "/BaseState /OFF in /D (Table 99: ON in /D): all OCGs are OFF, then /ON";
+                    note(reader, place, text);
+                }
+            }
+            Some(b"Unchanged") if of != Of::Default => out.base = Base::Unchanged,
+            _ => {
+                let states = match of {
+                    Of::Default => "not /ON",
+                    Of::Alternate(_) => "none of /ON, /OFF and /Unchanged",
+                };
+                let text = format!("/BaseState in {of} is {states} (Table 99): read as ON");
+                note(reader, place, text);
+            }
+        },
+    }
+    // `/Intent`, `/ON`, `/OFF` that are null or refer to a null or an undefined object are the
+    // absent key: View, no group ON, no group OFF (Table 99; §7.3.7, §7.3.10).
+    let got = reader.key(config, b"Intent")?;
+    let passed = match &got {
+        Got::Missing(_) => true,
+        Got::Found(found) => matches!(found.object(), Some(Object::Null)),
+        Got::Absent => false,
+    };
+    match reader.absent(got, place, &format!("/Intent in {of}")) {
+        Got::Absent => out.intent_passed = passed,
+        Got::Found(found) if found.object().and_then(Object::as_name) == Some(b"View") => {}
+        Got::Found(found) if of != Of::Default && only_view(reader, &found)? => {}
+        Got::Found(_) | Got::Missing(_) => {
+            out.intents = false;
+            let text = match of {
+                Of::Default => String::from(
+                    "/Intent in /D is not /View (Table 99: 'its value shall be View'): OCG intents are not taken into account",
+                ),
+                // A caller draws the states by the rule of `/D`.
+                Of::Alternate(_) => format!(
+                    "/Intent in {of} is not /View: the states are as given, and a drawing of them follows the /Intent of /D (Table 99, §8.11.2.3)"
+                ),
+            };
+            note(reader, place, text);
+        }
+    }
+    // `/ON` with a `/BaseState` not equal to `/OFF` is not read by Ghostscript at all; it adds
+    // nothing to ON.
+    if out.base != Base::On {
+        let got = reader.key(config, b"ON")?;
+        match reader.absent(got, place, &format!("/ON in {of}")) {
+            Got::Absent | Got::Missing(_) => {}
+            Got::Found(found) if is_array(&found) => {
+                let mut wrong = Wrong::default();
+                let mut skip = |index, kind| wrong.add(index, kind);
+                out.on = references(reader, &found, "/ON", true, &mut known.read, &mut skip)?
+                    .into_iter()
+                    .collect();
+                skipped(reader, place, &format!("/ON in {of}"), &wrong);
+            }
+            Got::Found(found) => note(
+                reader,
+                place,
+                format!(
+                    "/ON in {of} is not an array ({}): the key has no effect",
+                    kind_of(found.object())
+                ),
+            ),
+        }
+    }
+    let got = reader.key(config, b"OFF")?;
+    let raw = config.dict().and_then(|dict| dict.get(b"OFF"));
+    oc_chain_got(reader, raw, &got, place, &format!("/OFF in {of}"));
+    match reader.absent(got, place, &format!("/OFF in {of}")) {
+        Got::Absent | Got::Missing(_) => {}
+        Got::Found(found) if is_array(&found) => {
+            let mut wrong = Wrong::default();
+            let mut skip = |index, kind| wrong.add(index, kind);
+            out.off = references(reader, &found, "/OFF", true, &mut known.read, &mut skip)?
+                .into_iter()
+                .collect();
+            skipped(reader, place, &format!("/OFF in {of}"), &wrong);
+        }
+        Got::Found(found) => note(
+            reader,
+            place,
+            format!(
+                "/OFF in {of} is not an array ({}): the key has no effect",
+                kind_of(found.object())
+            ),
+        ),
+    }
+    if let Some(why) = base_passed
+        && !out.off.is_empty()
+    {
+        reader.warn(warning(
+            file,
+            BY_STANDARD,
+            place,
+            format!(
+                "standard: /BaseState in {of} {why}, so it is ON (ISO 32000-2 Table 99) and the groups of /OFF are hidden"
+            ),
+        ));
+    }
+    read_usage(reader, config, of, known, items, &mut out)?;
+    Ok(out)
+}
+
+/// Whether an `/Intent` is `[/View]`, the same as `/View` (Table 99).
+fn only_view(reader: &mut Reader<'_>, intent: &Value) -> Result<bool, Error> {
+    match intent.object() {
+        Some(Object::Array(items)) if items.len() == 1 => {}
+        _ => return Ok(false),
+    }
+    Ok(match reader.item(intent, 0)? {
+        Got::Found(found) => found.object().and_then(Object::as_name) == Some(b"View"),
+        Got::Absent | Got::Missing(_) => false,
+    })
+}
+
+/// Whether the dictionary `entry` of `/Event /Print`, item `index` of the `/AS` of an alternate,
+/// applies by its `/Category` (§8.11.4.4, Table 101): `/Print` is in it, or the required key is
+/// absent or no array, with a note. No other category is evaluated: a note gives their number and
+/// the first.
+fn prints(reader: &mut Reader<'_>, entry: &Value, index: usize) -> Result<bool, Error> {
+    let place = Some(entry.holder());
+    let what = format!("/Category of /AS item {index}");
+    let got = reader.key(entry, b"Category")?;
+    let array = match reader.absent(got, place, &what) {
+        Got::Found(found) if is_array(&found) => found,
+        got => {
+            let why = match &got {
+                Got::Found(found) => format!("not an array ({})", kind_of(found.object())),
+                Got::Absent | Got::Missing(_) => String::from("absent"),
+            };
+            let text = format!("{what} is {why} (Table 101: required): the dictionary applies");
+            note(reader, place, text);
+            return Ok(true);
+        }
+    };
+    let len = match array.object() {
+        Some(Object::Array(items)) => items.len(),
+        _ => 0,
+    };
+    let mut print = false;
+    let mut others = 0usize;
+    let mut first = None;
+    for item in 0..len {
+        let got = reader.item(&array, item)?;
+        let object = match &got {
+            Got::Found(found) => found.object(),
+            Got::Absent | Got::Missing(_) => Some(&NULL),
+        };
+        match object.and_then(Object::as_name) {
+            Some(b"Print") => print = true,
+            name => {
+                others += 1;
+                first.get_or_insert_with(|| match name {
+                    Some(name) => category(name),
+                    None => String::from(kind_of(object)),
+                });
+            }
+        }
+    }
+    if let Some(first) = first {
+        let other = match others {
+            1 => format!("1 item other than /Print ({first})"),
+            count => format!("{count} items other than /Print, the first {first},"),
+        };
+        let tail = if print {
+            ""
+        } else {
+            "; the dictionary is passed over"
+        };
+        let text = format!("{what}: {other} not evaluated (§8.11.4.4){tail}");
+        note(reader, place, text);
+    }
+    Ok(print)
+}
+
+/// The name of a category for a text, at most 32 characters of it. One long name can stand behind
+/// every entry of `/Configs`, so the bytes are cut before they are decoded. A character split by the
+/// cut is never shown: the bytes before it are at least 125, that is 32 characters or more.
+fn category(name: &[u8]) -> String {
+    let cut = name.get(..4 * 32).unwrap_or(name);
+    let text = String::from_utf8_lossy(cut);
+    let mut out = String::from("/");
+    out.extend(text.chars().take(32).flat_map(char::escape_debug));
+    if cut.len() < name.len() || text.chars().nth(32).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// `/AS` with `/Event /Print`: each OCG from `/OCGs` — by its `/Usage /Print /PrintState`. In `/D`
+/// no state is `ON` and `/Category` is not read, as in gs. An alternate follows the standard
+/// (§8.11.4.4, Table 101): no state leaves the OCG unchanged, and [`prints`] reads `/Category`.
+///
+///
+/// The state of an OCG depends only on it, so the order of entries does not matter. A shared
+/// reference does not multiply the work: an indirect `/AS` entry and an indirect `/OCGs` array
+/// are walked once, the state of an OCG is read once; the (entry, OCG) pairs are no more than
+/// `Limits::items`.
+fn read_usage(
+    reader: &mut Reader<'_>,
+    config: &Value,
+    of: Of,
+    known: &mut Known,
+    limit_items: usize,
+    out: &mut Configured,
+) -> Result<(), Error> {
+    let file = reader.file();
+    let place = Some(config.holder());
+    // `/AS` and the `/OCGs` of its entry: null and a reference to a missing object are the
+    // absent key (§7.3.7, §7.3.10).
+    let got = reader.key(config, b"AS")?;
+    let array = match reader.absent(got, place, &format!("/AS in {of}")) {
+        Got::Absent | Got::Missing(_) => return Ok(()),
+        Got::Found(found) if is_array(&found) => found,
+        // Under the gs reading no entry applies.
+        Got::Found(found) if gs_reads(reader) => {
+            let kind = kind_of(found.object());
+            let text = format!("/AS in {of} is not an array: {kind}: no entry applies");
+            repair(reader, place, text);
+            return Ok(());
+        }
+        Got::Found(found) => {
+            return Err(malformed(
+                file,
+                place,
+                format!("/AS in {of} is not an array: {}", kind_of(found.object())),
+            ));
+        }
+    };
+    let len = match array.object() {
+        Some(Object::Array(items)) => items.len(),
+        _ => 0,
+    };
+    let mut entries = BTreeSet::new();
+    let mut arrays = BTreeSet::new();
+    let mut pairs = 0usize;
+    // The null items under the gs reading: skipped, the later entries apply.
+    let mut nulls = Nulls::of_as();
+    // The items that are not dictionaries, the entries whose `/OCGs` is not an array, the items
+    // of such an `/OCGs` that are not references (by entry and index), the OCG keys of another
+    // kind.
+    let mut items = Wrong::default();
+    let mut entry_groups = Wrong::default();
+    let mut group_items = Wrong::default();
+    let mut keys = Keys::default();
+    for index in 0..len {
+        // A repeat of an entry is recognized by number before reading.
+        //
+        let raw = match array.object() {
+            Some(Object::Array(items)) => items.get(index).and_then(Object::as_ref_id),
+            _ => None,
+        };
+        if raw.is_some_and(|id| entries.contains(&id)) {
+            nulls.followed();
+            continue;
+        }
+        let got = reader.item(&array, index)?;
+        if let Some(item) = reader.null_item(&got, raw.is_none()) {
+            nulls.add(index, item);
+            continue;
+        }
+        nulls.followed();
+        let entry = match got {
+            Got::Found(found) if found.stream().is_none() && found.dict().is_some() => found,
+            Got::Found(found) if gs_reads(reader) => {
+                items.add(index, kind_of(found.object()));
+                continue;
+            }
+            Got::Found(found) => {
+                return Err(malformed(
+                    file,
+                    place,
+                    format!("/AS item is not a dictionary: {}", kind_of(found.object())),
+                ));
+            }
+            Got::Missing(target) => {
+                return Err(malformed(
+                    file,
+                    place,
+                    format!("/AS item refers to a missing object {}", number(target)),
+                ));
+            }
+            Got::Absent => continue,
+        };
+        if let Some(id) = entry.id()
+            && !entries.insert(id)
+        {
+            continue;
+        }
+        let at = Some(entry.holder());
+        // The `/Event` name is compared without a copy: by reference it may be shared and
+        // huge. `/Event` null or by reference to a null or an undefined object is the absent
+        // key: the required key is missing, the entry does not apply (Table 101; §7.3.7,
+        // §7.3.10).
+        //
+        let got = reader.key(&entry, b"Event")?;
+        let print = match reader.absent(got, at, "/Event in /AS") {
+            Got::Found(found) => found.object().and_then(Object::as_name) == Some(b"Print"),
+            Got::Absent | Got::Missing(_) => false,
+        };
+        if !print {
+            continue;
+        }
+        if of != Of::Default && !prints(reader, &entry, index)? {
+            continue;
+        }
+        // A shared `/OCGs` array by reference — by number before reading.
+        //
+        let shared = entry
+            .dict()
+            .and_then(|dict| dict.get(b"OCGs"))
+            .and_then(Object::as_ref_id);
+        if shared.is_some_and(|id| arrays.contains(&id)) {
+            continue;
+        }
+        let got = reader.key(&entry, b"OCGs")?;
+        let groups = match reader.absent(got, at, "/OCGs in /AS") {
+            Got::Absent | Got::Missing(_) => continue,
+            Got::Found(found) if is_array(&found) => found,
+            Got::Found(found) if gs_reads(reader) => {
+                entry_groups.add(index, kind_of(found.object()));
+                continue;
+            }
+            Got::Found(found) => {
+                return Err(malformed(
+                    file,
+                    at,
+                    format!("/OCGs in /AS is not an array: {}", kind_of(found.object())),
+                ));
+            }
+        };
+        if let Some(id) = groups.id()
+            && !arrays.insert(id)
+        {
+            continue;
+        }
+        let mut skip = |item, kind| group_items.add((index, item), kind);
+        for id in references(reader, &groups, AS_OCGS, false, &mut known.read, &mut skip)? {
+            pairs += 1;
+            if pairs > limit_items {
+                return Err(limit(
+                    file,
+                    at,
+                    format!("too many pairs 'entry of /AS, OCG' in {of}"),
+                ));
+            }
+            let state = match known.states.get(&id) {
+                Some(state) => *state,
+                None => {
+                    let state = print_state(reader, id, &mut keys)?;
+                    known.states.insert(id, state);
+                    state
+                }
+            };
+            let unstated = (of == Of::Default).then_some(true);
+            if let Some(state) = state.or(unstated) {
+                out.print.insert(id, state);
+            }
+        }
+    }
+    nulls.finish(reader, place, None);
+    let notes = [
+        items.text(
+            "items are not dictionaries",
+            "item is not a dictionary",
+            at_index,
+            |part, _| format!("/AS: {part}: skipped"),
+        ),
+        entry_groups.text(
+            "entries have /OCGs that is not an array",
+            "entry has /OCGs that is not an array",
+            at_index,
+            |part, _| format!("/AS: {part}: the entry affects no group"),
+        ),
+        group_items.text(
+            "items are not references",
+            "item is not a reference",
+            |(entry, item)| format!("in entry {entry} at index {item}"),
+            |part, _| format!("{AS_OCGS}: {part}: skipped"),
+        ),
+    ];
+    for text in notes.into_iter().flatten() {
+        repair(reader, place, text);
+    }
+    keys.finish(reader);
+    Ok(())
+}
+
 impl<'a> Layers<'a> {
     fn note(&self, reader: &mut Reader<'_>, object: Option<ObjId>, text: impl Into<String>) {
-        reader.warn(warning(reader.file(), "pdf.oc", object, text));
+        note(reader, object, text);
     }
 
     /// `/OCGs` (Table 98): a reference to a missing object is skipped.
@@ -661,14 +1182,13 @@ impl<'a> Layers<'a> {
         Ok(())
     }
 
-    /// The default configuration `/D` (Table 99). `read` is as in [`references`].
+    /// The default configuration `/D` (Table 99).
     fn configuration(
         &mut self,
         reader: &mut Reader<'_>,
         properties: &Value,
-        read: &mut BTreeSet<ObjId>,
+        known: &mut Known,
     ) -> Result<(), Error> {
-        let file = reader.file();
         let place = Some(properties.holder());
         let got = reader.key(properties, b"D")?;
         let raw = properties.dict().and_then(|dict| dict.get(b"D"));
@@ -714,300 +1234,8 @@ impl<'a> Layers<'a> {
                 return Ok(());
             }
         };
-        self.config = Some(config.clone());
-        let place = Some(config.holder());
-        // `/BaseState` that is null or refers to a null or an undefined object is the absent key:
-        // ON (ISO 32000-2 Table 99), then `/OFF` (§7.3.7, §7.3.10).
-        let mut base_passed = None;
-        match reader.key(&config, b"BaseState")? {
-            Got::Absent => {}
-            Got::Missing(target) => {
-                reader.missing(place, "/BaseState in /D", target, ABSENT);
-                base_passed = Some("refers to a missing object, null (§7.3.10)");
-            }
-            Got::Found(found) if matches!(found.object(), Some(Object::Null)) => {
-                base_passed = Some("is null, an absent key (§7.3.7)");
-            }
-            Got::Found(found) => match found.object().and_then(Object::as_name) {
-                Some(b"ON") => {}
-                Some(b"OFF") => {
-                    self.base_off = true;
-                    self.note(
-                        reader,
-                        place,
-                        "/BaseState /OFF in /D (Table 99: ON in /D): all OCGs are OFF, then /ON",
-                    );
-                }
-                _ => self.note(
-                    reader,
-                    place,
-                    "/BaseState in /D is not /ON (Table 99): read as ON",
-                ),
-            },
-        }
-        // `/Intent`, `/ON`, `/OFF` that are null or refer to a null or an undefined object are the
-        // absent key: View, no group ON, no group OFF (Table 99; §7.3.7, §7.3.10).
-        let got = reader.key(&config, b"Intent")?;
-        let passed = match &got {
-            Got::Missing(_) => true,
-            Got::Found(found) => matches!(found.object(), Some(Object::Null)),
-            Got::Absent => false,
-        };
-        match reader.absent(got, place, "/Intent in /D") {
-            Got::Absent => self.intent_passed = passed,
-            Got::Found(found) if found.object().and_then(Object::as_name) == Some(b"View") => {}
-            Got::Found(_) | Got::Missing(_) => {
-                self.intents = false;
-                self.note(
-                    reader,
-                    place,
-                    "/Intent in /D is not /View (Table 99: 'its value shall be View'): OCG intents are not taken into account",
-                );
-            }
-        }
-        // `/ON` with a `/BaseState` not equal to `/OFF` is not read by Ghostscript at all.
-        if self.base_off {
-            let got = reader.key(&config, b"ON")?;
-            match reader.absent(got, place, "/ON in /D") {
-                Got::Absent | Got::Missing(_) => {}
-                Got::Found(found) if is_array(&found) => {
-                    let mut wrong = Wrong::default();
-                    let mut skip = |index, kind| wrong.add(index, kind);
-                    self.on = references(reader, &found, "/ON", true, read, &mut skip)?
-                        .into_iter()
-                        .collect();
-                    skipped(reader, place, "/ON in /D", &wrong);
-                }
-                Got::Found(found) => self.note(
-                    reader,
-                    place,
-                    format!(
-                        "/ON in /D is not an array ({}): the key has no effect",
-                        kind_of(found.object())
-                    ),
-                ),
-            }
-        }
-        let got = reader.key(&config, b"OFF")?;
-        let raw = config.dict().and_then(|dict| dict.get(b"OFF"));
-        oc_chain_got(reader, raw, &got, place, "/OFF in /D");
-        match reader.absent(got, place, "/OFF in /D") {
-            Got::Absent | Got::Missing(_) => {}
-            Got::Found(found) if is_array(&found) => {
-                let mut wrong = Wrong::default();
-                let mut skip = |index, kind| wrong.add(index, kind);
-                self.off = references(reader, &found, "/OFF", true, read, &mut skip)?
-                    .into_iter()
-                    .collect();
-                skipped(reader, place, "/OFF in /D", &wrong);
-            }
-            Got::Found(found) => self.note(
-                reader,
-                place,
-                format!(
-                    "/OFF in /D is not an array ({}): the key has no effect",
-                    kind_of(found.object())
-                ),
-            ),
-        }
-        if let Some(why) = base_passed
-            && !self.off.is_empty()
-        {
-            reader.warn(warning(
-                file,
-                BY_STANDARD,
-                place,
-                format!(
-                    "standard: /BaseState in /D {why}, so it is ON (ISO 32000-2 Table 99) and the groups of /OFF are hidden"
-                ),
-            ));
-        }
-        self.usage(reader, &config, read)
-    }
-
-    /// `/AS` with `/Event /Print`: each OCG from `/OCGs` — by its `/Usage /Print /PrintState`; no
-    /// state — `ON`. `/Category` is not read.
-    ///
-    /// The state of an OCG depends only on it, so the order of entries does not matter. A shared
-    /// reference does not multiply the work: an indirect `/AS` entry and an indirect `/OCGs` array
-    /// are walked once, the state of an OCG is read once; the (entry, OCG) pairs are no more than
-    /// `Limits::items`.
-    fn usage(
-        &mut self,
-        reader: &mut Reader<'_>,
-        config: &Value,
-        read: &mut BTreeSet<ObjId>,
-    ) -> Result<(), Error> {
-        let file = reader.file();
-        let place = Some(config.holder());
-        // `/AS` and the `/OCGs` of its entry: null and a reference to a missing object are the
-        // absent key (§7.3.7, §7.3.10).
-        let got = reader.key(config, b"AS")?;
-        let array = match reader.absent(got, place, "/AS in /D") {
-            Got::Absent | Got::Missing(_) => return Ok(()),
-            Got::Found(found) if is_array(&found) => found,
-            // Under the gs reading no entry applies.
-            Got::Found(found) if gs_reads(reader) => {
-                let kind = kind_of(found.object());
-                let text = format!("/AS in /D is not an array: {kind}: no entry applies");
-                repair(reader, place, text);
-                return Ok(());
-            }
-            Got::Found(found) => {
-                return Err(malformed(
-                    file,
-                    place,
-                    format!("/AS in /D is not an array: {}", kind_of(found.object())),
-                ));
-            }
-        };
-        let len = match array.object() {
-            Some(Object::Array(items)) => items.len(),
-            _ => 0,
-        };
-        let mut entries = BTreeSet::new();
-        let mut arrays = BTreeSet::new();
-        let mut states: BTreeMap<ObjId, bool> = BTreeMap::new();
-        let mut pairs = 0usize;
-        // The null items under the gs reading: skipped, the later entries apply.
-        let mut nulls = Nulls::of_as();
-        // The items that are not dictionaries, the entries whose `/OCGs` is not an array, the items
-        // of such an `/OCGs` that are not references (by entry and index), the OCG keys of another
-        // kind.
-        let mut items = Wrong::default();
-        let mut entry_groups = Wrong::default();
-        let mut group_items = Wrong::default();
-        let mut keys = Keys::default();
-        for index in 0..len {
-            // A repeat of an entry is recognized by number before reading.
-            //
-            let raw = match array.object() {
-                Some(Object::Array(items)) => items.get(index).and_then(Object::as_ref_id),
-                _ => None,
-            };
-            if raw.is_some_and(|id| entries.contains(&id)) {
-                nulls.followed();
-                continue;
-            }
-            let got = reader.item(&array, index)?;
-            if let Some(item) = reader.null_item(&got, raw.is_none()) {
-                nulls.add(index, item);
-                continue;
-            }
-            nulls.followed();
-            let entry = match got {
-                Got::Found(found) if found.stream().is_none() && found.dict().is_some() => found,
-                Got::Found(found) if gs_reads(reader) => {
-                    items.add(index, kind_of(found.object()));
-                    continue;
-                }
-                Got::Found(found) => {
-                    return Err(malformed(
-                        file,
-                        place,
-                        format!("/AS item is not a dictionary: {}", kind_of(found.object())),
-                    ));
-                }
-                Got::Missing(target) => {
-                    return Err(malformed(
-                        file,
-                        place,
-                        format!("/AS item refers to a missing object {}", number(target)),
-                    ));
-                }
-                Got::Absent => continue,
-            };
-            if let Some(id) = entry.id()
-                && !entries.insert(id)
-            {
-                continue;
-            }
-            let at = Some(entry.holder());
-            // The `/Event` name is compared without a copy: by reference it may be shared and
-            // huge. `/Event` null or by reference to a null or an undefined object is the absent
-            // key: the required key is missing, the entry does not apply (Table 101; §7.3.7,
-            // §7.3.10).
-            //
-            let got = reader.key(&entry, b"Event")?;
-            let print = match reader.absent(got, at, "/Event in /AS") {
-                Got::Found(found) => found.object().and_then(Object::as_name) == Some(b"Print"),
-                Got::Absent | Got::Missing(_) => false,
-            };
-            if !print {
-                continue;
-            }
-            // A shared `/OCGs` array by reference — by number before reading.
-            //
-            let shared = entry
-                .dict()
-                .and_then(|dict| dict.get(b"OCGs"))
-                .and_then(Object::as_ref_id);
-            if shared.is_some_and(|id| arrays.contains(&id)) {
-                continue;
-            }
-            let got = reader.key(&entry, b"OCGs")?;
-            let groups = match reader.absent(got, at, "/OCGs in /AS") {
-                Got::Absent | Got::Missing(_) => continue,
-                Got::Found(found) if is_array(&found) => found,
-                Got::Found(found) if gs_reads(reader) => {
-                    entry_groups.add(index, kind_of(found.object()));
-                    continue;
-                }
-                Got::Found(found) => {
-                    return Err(malformed(
-                        file,
-                        at,
-                        format!("/OCGs in /AS is not an array: {}", kind_of(found.object())),
-                    ));
-                }
-            };
-            if let Some(id) = groups.id()
-                && !arrays.insert(id)
-            {
-                continue;
-            }
-            let mut skip = |item, kind| group_items.add((index, item), kind);
-            for id in references(reader, &groups, AS_OCGS, false, read, &mut skip)? {
-                pairs += 1;
-                if pairs > self.doc.limits.items {
-                    return Err(limit(file, at, "too many pairs 'entry of /AS, OCG' in /D"));
-                }
-                let state = match states.get(&id) {
-                    Some(state) => *state,
-                    None => {
-                        let state = print_state(reader, id, &mut keys)?;
-                        states.insert(id, state);
-                        state
-                    }
-                };
-                self.print.insert(id, state);
-            }
-        }
-        nulls.finish(reader, place, None);
-        let notes = [
-            items.text(
-                "items are not dictionaries",
-                "item is not a dictionary",
-                at_index,
-                |part, _| format!("/AS: {part}: skipped"),
-            ),
-            entry_groups.text(
-                "entries have /OCGs that is not an array",
-                "entry has /OCGs that is not an array",
-                at_index,
-                |part, _| format!("/AS: {part}: the entry affects no group"),
-            ),
-            group_items.text(
-                "items are not references",
-                "item is not a reference",
-                |(entry, item)| format!("in entry {entry} at index {item}"),
-                |part, _| format!("{AS_OCGS}: {part}: skipped"),
-            ),
-        ];
-        for text in notes.into_iter().flatten() {
-            repair(reader, place, text);
-        }
-        keys.finish(reader);
+        self.d = read_configured(reader, &config, Of::Default, known, self.doc.limits.items)?;
+        self.config = Some(config);
         Ok(())
     }
 
@@ -1016,9 +1244,9 @@ impl<'a> Layers<'a> {
     fn differences(&self, reader: &mut Reader<'_>) {
         let file = reader.file();
         let mut all = self.listed.clone();
-        all.extend(self.on.iter().copied());
-        all.extend(self.off.iter().copied());
-        all.extend(self.print.keys().copied());
+        all.extend(self.d.on.iter().copied());
+        all.extend(self.d.off.iter().copied());
+        all.extend(self.d.print.keys().copied());
         all.remove(&DIRECT);
         for id in all {
             let printed = self.is_on(id);
@@ -1027,7 +1255,7 @@ impl<'a> Layers<'a> {
                 continue;
             }
             let state = |on: bool| if on { "ON" } else { "OFF" };
-            let text = if self.print.contains_key(&id) {
+            let text = if self.d.print.contains_key(&id) {
                 format!(
                     "standard: a printing application does not apply /AS (§8.11.4.5), OCG {}; taken: /AS with /Event /Print is applied, OCG {}",
                     state(standard),
@@ -1062,23 +1290,12 @@ impl<'a> Layers<'a> {
         if let Some(state) = self.states.get(&ocg) {
             return *state;
         }
-        let mut on = !self.base_off || self.on.contains(&ocg);
-        if self.off.contains(&ocg) {
-            on = false;
-        }
-        self.print.get(&ocg).copied().unwrap_or(on)
+        self.d.printed(ocg, true)
     }
 
     /// The OCG state by `/D` and the standard (§8.11.4.5 a–b), without `/AS`.
     pub fn is_on_default(&self, ocg: ObjId) -> bool {
-        if !self.declared {
-            return true;
-        }
-        if self.base_off {
-            self.on.contains(&ocg)
-        } else {
-            !self.off.contains(&ocg)
-        }
+        !self.declared || self.d.opened(ocg, true)
     }
 
     /// Warnings of the `layers` step.
@@ -1110,7 +1327,7 @@ impl<'a> Layers<'a> {
     /// An object that is not a dictionary counts. No warnings; `Err` is a refusal of the
     /// `/Intent` chain (a loop) or of reading the object.
     pub fn counts(&self, ocg: ObjId) -> Result<bool, Error> {
-        if !self.declared || !self.intents {
+        if !self.declared || !self.d.intents {
             return Ok(true);
         }
         let mut reader = self.doc.reader();
@@ -1134,13 +1351,13 @@ impl<'a> Layers<'a> {
         if let Some(state) = self.states.get(&ocg) {
             return *state;
         }
-        (!self.base_off || self.on.contains(&ocg)) && !self.off.contains(&ocg)
+        self.d.base(ocg, true)
     }
 
     /// Whether the OCG has an `/AS` state with `/Event /Print` that applies: not one the caller's
     /// states replace ([`Layers::with_states`]).
     fn printed(&self, ocg: ObjId) -> bool {
-        self.print.contains_key(&ocg) && !self.states.contains_key(&ocg)
+        self.d.print.contains_key(&ocg) && !self.states.contains_key(&ocg)
     }
 
     /// Visibility when printing: `oc` is the value of `/OC` or an entry of `/Properties` as in the
@@ -1315,9 +1532,9 @@ impl<'a> Layers<'a> {
         let gs = self.is_on(id);
         match self.intent(reader, id, dict)? {
             Intent::View => Ok(Seen::both(gs)),
-            Intent::Other if self.intents => {
+            Intent::Other if self.d.intents => {
                 why.intent = true;
-                why.intent_passed = self.intent_passed;
+                why.intent_passed = self.d.intent_passed;
                 Ok(Seen {
                     ours: true,
                     gs: Some(gs),
@@ -1349,7 +1566,7 @@ impl<'a> Layers<'a> {
             return Ok(Some(self.is_on(id)));
         }
         why.intent = true;
-        why.intent_passed = self.intent_passed;
+        why.intent_passed = self.d.intent_passed;
         Ok(None)
     }
 
@@ -1368,7 +1585,7 @@ impl<'a> Layers<'a> {
         }
         Ok(match self.intent(reader, id, group)? {
             Intent::View => true,
-            Intent::Other => !self.intents,
+            Intent::Other => !self.d.intents,
             Intent::Invalid => {
                 reader.warn(warning(
                     file,
@@ -1498,7 +1715,7 @@ impl<'a> Layers<'a> {
                 (_, all) => {
                     if kept.len() < all.len() {
                         why.intent = true;
-                        why.intent_passed = self.intent_passed;
+                        why.intent_passed = self.d.intent_passed;
                     }
                     if kept.is_empty() {
                         // The groups without `View` all dropped out — the OCMD is visible.
@@ -1562,7 +1779,7 @@ impl<'a> Layers<'a> {
         };
         match (shape, groups) {
             (Shape::Absent, _) => true,
-            (_, []) => !self.base_off,
+            (_, []) => self.d.base != Base::Off,
             (Shape::Single, [(group, usage)]) => {
                 usage.unwrap_or_else(|| applies(policy, [self.base(*group)]))
             }
@@ -2654,10 +2871,10 @@ impl Keys {
     }
 }
 
-/// The OCG `id` state in print by its `/Usage /Print /PrintState`; none — `ON`. Under the gs
-/// reading a key of another kind, and a `/PrintState` name other than `/ON` and `/OFF`, is ON as the
-/// absent key, counted in `keys`.
-fn print_state(reader: &mut Reader<'_>, id: ObjId, keys: &mut Keys) -> Result<bool, Error> {
+/// The OCG `id` state in print by its `/Usage /Print /PrintState`; `None` where there is none (ON in
+/// `/D`, as in gs). Under the gs reading a key of another kind, and a `/PrintState` name other than
+/// `/ON` and `/OFF`, is ON, counted in `keys`.
+fn print_state(reader: &mut Reader<'_>, id: ObjId, keys: &mut Keys) -> Result<Option<bool>, Error> {
     let file = reader.file();
     let place = Some(id);
     let group = reader
@@ -2677,36 +2894,36 @@ fn print_state(reader: &mut Reader<'_>, id: ObjId, keys: &mut Keys) -> Result<bo
         return Err(refuse("dictionary", &Got::Found(group)));
     }
     // `/Usage`, `/Print`, `/PrintState`: null and a reference to a missing object are the absent
-    // key, ON (§7.3.7, §7.3.10).
+    // key (§7.3.7, §7.3.10).
     let got = reader.key(&group, b"Usage")?;
     let usage = match reader.absent(got, place, "/Usage OCG") {
-        Got::Absent => return Ok(true),
+        Got::Absent => return Ok(None),
         Got::Found(found) if found.stream().is_none() && found.dict().is_some() => found,
         Got::Found(found) if gs_reads(reader) => {
             keys.usage.add(id, kind_of(found.object()));
-            return Ok(true);
+            return Ok(Some(true));
         }
         other => return Err(refuse("/Usage", &other)),
     };
     let got = reader.key(&usage, b"Print")?;
     let print = match reader.absent(got, place, "/Usage /Print OCG") {
-        Got::Absent => return Ok(true),
+        Got::Absent => return Ok(None),
         Got::Found(found) if found.stream().is_none() && found.dict().is_some() => found,
         Got::Found(found) if gs_reads(reader) => {
             keys.print.add(id, kind_of(found.object()));
-            return Ok(true);
+            return Ok(Some(true));
         }
         other => return Err(refuse("/Usage /Print", &other)),
     };
     let got = reader.key(&print, b"PrintState")?;
     match reader.absent(got, place, "/PrintState OCG") {
-        Got::Absent => Ok(true),
+        Got::Absent => Ok(None),
         Got::Found(found) => match found.object().and_then(Object::as_name) {
-            Some(b"OFF") => Ok(false),
-            Some(b"ON") => Ok(true),
+            Some(b"OFF") => Ok(Some(false)),
+            Some(b"ON") => Ok(Some(true)),
             _ if gs_reads(reader) => {
                 keys.state.add(id, kind_of(found.object()));
-                Ok(true)
+                Ok(Some(true))
             }
             _ => Err(refuse("/PrintState", &Got::Found(found))),
         },

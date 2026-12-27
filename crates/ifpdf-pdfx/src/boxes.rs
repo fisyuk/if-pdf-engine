@@ -166,6 +166,7 @@ pub(crate) fn read(facts: &Facts<'_>) -> Vec<Page> {
         .objects()
         .pages
         .iter()
+        .take_while(|_| !facts.cancel.is_cancelled())
         .map(|leaf| {
             let dict = dict_of(facts, leaf.id);
             let differs = repeated.get(&leaf.id).and_then(|keys| {
@@ -204,7 +205,7 @@ fn each(
     rule: &'static str,
     mut f: impl FnMut(&Page, &Boxes, &mut Collector),
 ) {
-    for page in facts.pages() {
+    for page in facts.polled(facts.pages()) {
         match &page.boxes {
             Ok(boxes) => f(page, boxes, out),
             Err(reason) => out.unchecked(rule, reason.clone(), Cause::File),
@@ -417,7 +418,7 @@ pub(crate) fn viewer_prefs(facts: &Facts<'_>, out: &mut Collector) {
     let old = crate::old(facts.part);
     if old {
         let mut any = false;
-        for page in facts.pages() {
+        for page in facts.polled(facts.pages()) {
             match &page.dict {
                 Ok(dict)
                     if !matches!(got_past(facts.doc, dict.get(b"BleedBox")), Ok(Got::Missing)) =>
@@ -448,7 +449,7 @@ pub(crate) fn viewer_prefs(facts: &Facts<'_>, out: &mut Collector) {
             (_, Some(Object::Name(name))) if old && name.as_bytes() == b"BleedBox" => continue,
             (_, Some(Object::Name(name))) if name.as_bytes() == b"BleedBox" => {
                 let mut lacking = None;
-                for page in facts.pages() {
+                for page in facts.polled(facts.pages()) {
                     match &page.dict {
                         Ok(dict)
                             if matches!(

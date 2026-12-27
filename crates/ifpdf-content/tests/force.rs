@@ -509,6 +509,98 @@ fn opaque_annotation_equals_its_twin() {
     }
 }
 
+/// The features that compose a page where gs finds no sign: an appearance's own isolated group, a
+/// state with `/ca` in it and one after a missing `/ExtGState` entry announce theirs, none of them
+/// under `opaque`; an image with `/SMask` and a form group of an appearance in a layer that is off
+/// announce none. Catches a feature of what is not drawn, and one under `opaque`: the raster of
+/// both is the same.
+#[test]
+fn features_that_compose_the_page() {
+    const NEW: [Feature; 2] = [Feature::AnnotationComposes, Feature::StateAfterMissing];
+    let page = |content: &[u8], states: &str, view: &[u8], resources: &str, group: &str| {
+        let resources = format!("<< {resources} >>");
+        Page::new(
+            content,
+            format!("<< /ExtGState << {states} >> >>").as_bytes(),
+        )
+        .obj(
+            11,
+            b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /F 4 /AP << /N 12 0 R >> >>",
+        )
+        .obj(
+            12,
+            &form(view, Some(resources.as_bytes()), group.as_bytes()),
+        )
+        .obj(
+            13,
+            &stream(
+                b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                      /BitsPerComponent 8 /SMask 14 0 R",
+                b"\x40",
+            ),
+        )
+        .obj(
+            14,
+            &stream(
+                b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                      /BitsPerComponent 8",
+                b"\x80",
+            ),
+        )
+        .obj(
+            15,
+            &form(b"0 0 9 9 re f", None, b" /Group << /S /Transparency >>"),
+        )
+        .obj(20, b"<< /Type /OCG /Name (L) >>")
+        .page_extra(b" /Annots [11 0 R]")
+        .catalog_extra(b" /OCProperties << /OCGs [20 0 R] /D << /OFF [20 0 R] >> >>")
+    };
+    let view = b"0 0 50 50 re f";
+    let objects = "/XObject << /I 13 0 R /F 15 0 R >> /Properties << /L 20 0 R >>";
+    for (name, page, expected) in [
+        (
+            "an off layer",
+            page(b"", "", b"/OC /L BDC /I Do /F Do EMC", objects, ""),
+            None,
+        ),
+        (
+            "the same drawn",
+            page(b"", "", b"/I Do /F Do", objects, ""),
+            Some(NEW[0]),
+        ),
+        (
+            "own group /I",
+            page(b"", "", view, "", " /Group << /S /Transparency /I true >>"),
+            Some(NEW[0]),
+        ),
+        (
+            "a state with /ca",
+            page(
+                b"",
+                "",
+                b"/G gs 0 0 9 9 re f",
+                "/ExtGState << /G << /ca 0.5 >> >>",
+                "",
+            ),
+            Some(NEW[0]),
+        ),
+        (
+            "a state after a missing entry",
+            page(b"/G gs", "/A 99 0 R /G << /ca 0.5 >>", view, "", ""),
+            Some(NEW[1]),
+        ),
+    ] {
+        let seen = |force| -> Vec<Feature> {
+            let outcome = counted(&page, force);
+            let new = NEW.into_iter();
+            new.filter(|feature| outcome.features.contains(feature))
+                .collect()
+        };
+        assert_eq!(seen(Force::default()), Vec::from_iter(expected), "{name}");
+        assert_eq!(seen(OPAQUE), [], "{name}: opaque");
+    }
+}
+
 /// Overprint is unchanged by `opaque`, transparency by `overprint_off`.
 #[test]
 fn opaque_and_overprint_off_are_independent() {

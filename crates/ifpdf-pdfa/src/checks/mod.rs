@@ -22,6 +22,7 @@ use std::sync::Arc;
 use ifpdf_conform::{Cause, Collector, Error, Level, Limits, Part, Place, Scope};
 use ifpdf_cos::filter::Work;
 use ifpdf_cos::{Body, Dict, ErrorKind, ObjId, Object, Parsed, Stream};
+use ifpdf_host::Cancel;
 use ifpdf_model::Document;
 
 use crate::chain::{self, Ends, Held};
@@ -84,6 +85,7 @@ fn run_at(
         doc,
         number,
         level: crate::parts::conformance(part),
+        cancel: out.cancel().clone(),
         out,
         budget,
         work: Work::new(decoded),
@@ -97,7 +99,7 @@ fn run_at(
     if scopes.contains(&Scope::Bytes) || scopes.contains(&Scope::Objects) {
         file::run(&mut cx, limits);
     }
-    if scopes.contains(&Scope::Objects) {
+    if !cx.stopped() && scopes.contains(&Scope::Objects) {
         objects::run(&mut cx);
         xmp::objects(&mut cx);
         embedded::run(&mut cx);
@@ -105,10 +107,10 @@ fn run_at(
             structure::run(&mut cx);
         }
     }
-    if scopes.contains(&Scope::Document) {
+    if !cx.stopped() && scopes.contains(&Scope::Document) {
         xmp::document(&mut cx);
     }
-    if scopes.contains(&Scope::Content) {
+    if !cx.stopped() && scopes.contains(&Scope::Content) {
         content::run(&mut cx, limits);
     }
     xmp::shape_note(&mut cx);
@@ -225,6 +227,9 @@ pub(crate) struct Ctx<'a> {
     /// Conformance level of the part.
     pub level: Conformance,
     pub out: &'a mut dyn Out,
+    /// The cancel flag of the check: read by [`Ctx::spend`] and by the loops outside the step budget.
+    /// What a cut walk leaves is thrown away with the report.
+    pub cancel: Cancel,
     /// The rest of the common step budget of the dictionary pass (`Limits::ceiling.items`).
     pub budget: u64,
     /// The common decompression budget of the check (`Limits::ceiling.decoded`): ICC profiles,
@@ -355,8 +360,19 @@ impl Ctx<'_> {
         crate::entry(&format!("pdfa{}:{tail}", self.number)).map(|entry| entry.rule.id)
     }
 
-    /// Charge `steps` steps to the common budget; not enough — `false` (the budget is zeroed).
+    /// The check is cancelled.
+    pub fn stopped(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    /// Charge `steps` steps to the common budget; not enough — `false` (the budget is zeroed). Once
+    /// the check is cancelled both budgets are empty, so every walk ends as at its step cap.
     pub fn spend(&mut self, steps: u64) -> bool {
+        if self.stopped() {
+            self.budget = 0;
+            self.work = Work::new(0);
+            return false;
+        }
         match self.budget.checked_sub(steps) {
             Some(left) => {
                 self.budget = left;
@@ -500,6 +516,12 @@ impl Ctx<'_> {
     /// a stream in two roles (`/Metadata` and `/EF`) is decompressed in each — against the same
     /// budget `work`.
     pub fn unpack(&mut self, id: ObjId, stream: &Stream, cap: usize) -> Result<Vec<u8>, Stop> {
+        if self.stopped() {
+            return Err(Stop {
+                reason: "the check is cancelled".to_owned(),
+                cause: Cause::Engine,
+            });
+        }
         unpack(self.doc, &mut self.work, id, stream, cap)
     }
 
@@ -563,5 +585,126 @@ pub(crate) fn at_key(object: Option<ObjId>, key: &str) -> Place {
         object,
         key: Some(key.to_owned()),
         ..Place::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ifpdf_cos::Bytes;
+
+    /// Counts the findings. An `unchecked` is no reading: an empty budget gives it too, and the
+    /// collector of a cancelled check takes neither.
+    #[derive(Default)]
+    struct Count(usize);
+
+    impl Out for Count {
+        fn wants(&self, _rule: &str) -> bool {
+            true
+        }
+
+        fn finding(&mut self, _: &'static str, _: Level, _: Place, _: String) {
+            self.0 += 1;
+        }
+
+        fn unchecked(&mut self, _: &'static str, _: String, _: Cause) {}
+
+        fn note(&mut self, _: &'static str, _: String) {}
+    }
+
+    /// One page with a content stream; its `/Metadata` holds an odd hexadecimal string and an
+    /// `/LZWDecode` filter: a finding of the bodies and one of the reachable objects. No object has
+    /// a line end after `obj`: a finding of the bodies that does not need [`lex::scan`].
+    fn small() -> Document {
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for body in [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R /Metadata 5 0 R >>",
+            "<< /Length 4 >>\nstream\nq Q \nendstream",
+            "<< /Odd <0> /Filter /LZWDecode /Length 1 >>\nstream\nx\nendstream",
+        ] {
+            offsets.push(bytes.len());
+            let number = offsets.len();
+            bytes.extend_from_slice(format!("{number} 0 obj {body}\nendobj\n").as_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 6\n0000000000 65535 f\r\n");
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n\r\n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        Document::open(Bytes::from(bytes), &ifpdf_model::Limits::default()).unwrap()
+    }
+
+    /// `phase` on [`small`] under `cancel`: its findings and what it read.
+    fn phase(
+        cancel: &Cancel,
+        phase: impl Fn(&mut Ctx<'_>, &ifpdf_cos::File) -> usize,
+    ) -> (usize, usize) {
+        let doc = small();
+        let limits = Limits::default();
+        let mut out = Count::default();
+        let mut cx = Ctx {
+            doc: &doc,
+            number: 2,
+            level: Conformance::B,
+            cancel: cancel.clone(),
+            out: &mut out,
+            budget: limits.ceiling.items,
+            work: Work::new(usize::MAX),
+            catalog: None,
+            found: Found::default(),
+            shape: Shape::default(),
+            intent: None,
+            nest: Nest::outer(&limits),
+            ends: Ends::default(),
+        };
+        let read = phase(&mut cx, doc.store().file().unwrap());
+        (out.0, read)
+    }
+
+    /// A phase with a loop of its own, entered with a set flag, reads nothing.
+    ///
+    #[test]
+    fn a_set_flag_reads_nothing() {
+        let unset = Cancel::new();
+        let set = Cancel::new();
+        set.cancel();
+        let bodies = |cancel: &Cancel| {
+            phase(cancel, |cx, file| {
+                file::bodies(cx, file);
+                0
+            })
+        };
+        assert!(bodies(&unset).0 > 0);
+        assert_eq!(bodies(&set), (0, 0), "file::bodies");
+        let objects = |cancel: &Cancel| {
+            phase(cancel, |cx, _| {
+                objects::run(cx);
+                cx.found.metadata.len()
+            })
+        };
+        let read = objects(&unset);
+        assert!(read.0 > 0 && read.1 == 1, "{read:?}");
+        assert_eq!(objects(&set), (0, 0), "objects");
+        let content = |cancel: &Cancel| {
+            phase(cancel, |cx, _| {
+                let mut meter = content::Meter {
+                    budget: &mut cx.budget,
+                    work: &mut cx.work,
+                    cancel: &cx.cancel,
+                };
+                let pass = content::pass(cx.doc, 2, &Limits::default(), &mut meter);
+                pass.lexis.len() + pass.streams.len() + pass.cut.len()
+            })
+        };
+        assert_eq!(content(&unset).1, 2, "one stream, listed and lexed");
+        assert_eq!(content(&set), (0, 0), "the content pass");
+        assert!(lex::scan(b"<< /A 1 >>", 0, &unset).bytes > 0);
+        assert_eq!(lex::scan(b"<< /A 1 >>", 0, &set).bytes, 0, "Lexer");
     }
 }

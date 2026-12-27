@@ -93,6 +93,87 @@ fn a_value_by_a_reference_paints_as_the_direct_one() {
     );
 }
 
+/// An `/ExtGState` entry that refers to a missing object is null, and the state after it applies:
+/// the page is the twin without the entry, a spot ink on its plate and through its alternate, with
+/// one note of the cause. The gs mode paints as gs, opaque. A blend mode there composed before:
+/// only its note is of a content mode, not of an array. Catches the reason not found, or not for
+/// the spot plate; a form after a missing `/XObject` entry, its state behind three references,
+/// stays opaque: catches a reason by more than the ruling names.
+#[test]
+fn a_state_after_a_missing_entry_applies() {
+    let mask = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 36 36] \
+         /Group << /S /Transparency /CS /DeviceGray >>",
+        b"0.4 g 0 0 36 36 re f",
+    );
+    let spot = "/ColorSpace << /S [/Separation /Spot /DeviceCMYK << /FunctionType 2 \
+                /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >>";
+    let paint = |states: &str, plate: bool, gs_mode: bool| {
+        let content = "1 0 0 0 k 4 4 20 20 re f /G gs /S cs 1 scn 12 12 20 20 re f";
+        let pdf = page(
+            content,
+            &format!("/ExtGState << {states} >> {spot}"),
+            &[&mask],
+        );
+        let doc = common::open(&pdf.bytes());
+        let first = doc.page(1).expect("page 1").expect("page");
+        let mut options = Options::new(72);
+        options.gs_mode = gs_mode;
+        if !plate {
+            options.unavailable = vec![b"Spot".to_vec()];
+        }
+        let rendered = common::render(&doc, &first, &options).expect("a page that paints");
+        let notes: Vec<String> = rendered
+            .warnings
+            .into_iter()
+            .filter(|warning| warning.code == "pdf.by_standard")
+            .map(|warning| warning.text)
+            .collect();
+        (
+            common::plates_hash(&common::to_gsref(&rendered.plates)),
+            notes,
+        )
+    };
+    for plate in [true, false] {
+        for keys in ["/ca 0.5", "/SMask << /S /Luminosity /G 5 0 R >>"] {
+            let state = format!("/G << {keys} >>");
+            let after = format!("/A 99 0 R {state}");
+            let (drawn, notes) = paint(&after, plate, false);
+            assert_eq!(drawn, paint(&state, plate, false).0, "{keys} {plate}");
+            assert_ne!(drawn, paint("/G << >>", plate, false).0, "{keys} {plate}");
+            assert!(
+                notes.len() == 1 && notes[0].contains("refers to a missing object is null"),
+                "{keys} {plate}: {notes:?}"
+            );
+            let gs = paint(&after, plate, true).0;
+            assert_eq!(gs, paint("/G << >>", plate, true).0, "{keys} {plate}: gs");
+        }
+        let (_, notes) = paint("/A 99 0 R /G << /BM /Multiply >>", plate, false);
+        assert!(
+            notes.len() == 1 && notes[0].contains("a blend mode of the content"),
+            "{plate}: {notes:?}"
+        );
+    }
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 36 36] /Resources << /ExtGState << /G 6 0 R >> >>",
+        SQUARES.as_bytes(),
+    );
+    let of = |last: &[u8]| {
+        let objects: [&[u8]; 4] = [&form, b"7 0 R", b"8 0 R", last];
+        try_paint(&page(
+            "/X Do",
+            "/XObject << /B 99 0 R /X 5 0 R >>",
+            &objects,
+        ))
+        .expect("a page that paints")
+    };
+    assert_eq!(
+        of(b"<< /ca 0.5 >>"),
+        of(b"<< >>"),
+        "a missing /XObject entry"
+    );
+}
+
 /// An item of a `/BM` array that cannot be read is no name: the other items decide. Catches the
 /// page refused for it (`pdf.malformed`).
 #[test]

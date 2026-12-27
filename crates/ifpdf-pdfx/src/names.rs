@@ -37,7 +37,7 @@ fn unread(facts: &Facts<'_>, out: &mut Collector, rule: &'static str) {
 pub(crate) fn utf8(facts: &Facts<'_>, out: &mut Collector) {
     let objects = facts.objects();
     unread(facts, out, UTF8);
-    for held in &objects.names {
+    for held in facts.polled(&objects.names) {
         if std::str::from_utf8(&held.name).is_err() {
             out.finding(
                 UTF8,
@@ -61,7 +61,7 @@ pub(crate) fn escaped(facts: &Facts<'_>, out: &mut Collector) {
     // Per object, the first held name of each spelling after `#xx` (no scan of the
     // held names per raw name).
     let mut by_object: BTreeMap<ObjId, BTreeMap<&[u8], &HeldName>> = BTreeMap::new();
-    for held in &objects.names {
+    for held in facts.polled(&objects.names) {
         by_object
             .entry(held.object)
             .or_default()
@@ -69,6 +69,9 @@ pub(crate) fn escaped(facts: &Facts<'_>, out: &mut Collector) {
             .or_insert(held);
     }
     for (id, held) in by_object {
+        if facts.cancel.is_cancelled() {
+            return;
+        }
         if store.changes().contains_key(&id.num) {
             continue;
         }
@@ -96,7 +99,7 @@ pub(crate) fn escaped(facts: &Facts<'_>, out: &mut Collector) {
             }
         };
         let mut reported: BTreeSet<&[u8]> = BTreeSet::new();
-        for (decoded, spelled) in &raw {
+        for (decoded, spelled) in facts.polled(&raw) {
             let spelled: &[u8] = spelled;
             if !spelled.iter().any(|byte| !(33..=126).contains(byte))
                 || reported.contains(decoded.as_slice())

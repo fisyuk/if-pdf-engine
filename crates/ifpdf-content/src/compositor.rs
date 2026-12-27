@@ -32,9 +32,9 @@
 
 use std::collections::BTreeSet;
 
-use ifpdf_model::{Category, Chain, Document, Name, ObjId, Object, Page, Resources, Value};
+use ifpdf_model::{Category, Chain, Dict, Document, Name, ObjId, Object, Page, Resources, Value};
 
-use crate::Limits;
+use crate::{Feature, Limits};
 
 /// The transparency sign in the resources of the page `page` (§1). `annotations`: the
 /// annotations of the page are looked through too. `array_sign` (rollback A3, V8): `/BM`
@@ -47,6 +47,20 @@ pub fn signs(
     limits: &Limits,
 ) -> Result<Walked, Exceeded> {
     Ok(signs_and_gs(doc, page, annotations, array_sign, limits)?.0)
+}
+
+/// Whether the content run found a reason to compose the page that the walk of [`signs`] need not
+/// find (`features` of the page's census): a blend mode, the transparency an annotation's
+/// appearance paints, a state after a missing entry. The render and the transform ask it alike.
+///
+pub fn content_composes(features: &BTreeSet<Feature>) -> bool {
+    [
+        Feature::BlendMode,
+        Feature::AnnotationComposes,
+        Feature::StateAfterMissing,
+    ]
+    .iter()
+    .any(|feature| features.contains(feature))
 }
 
 /// [`signs`] and whether gs finds a sign too: `false` beside a found one where each sign of the
@@ -126,6 +140,24 @@ pub struct Exceeded {
     pub need: u64,
     /// The limit.
     pub limit: u64,
+}
+
+/// The object at the end of the reference chain of `id` ([`Walk::end`]).
+pub(crate) fn chain_end(doc: &Document, id: ObjId) -> Option<Value> {
+    match doc.follow(id) {
+        Ok(Chain::End(end)) => doc.value(end).ok().flatten(),
+        _ => None,
+    }
+}
+
+/// The place, in file order, of the first entry of a resource sub-dictionary that refers to an
+/// undefined object: gs reads no entry after it; by the standard it is null, as if absent, and the
+/// others apply (ISO 32000-2 7.3.10, 7.3.7).
+pub(crate) fn first_missing(doc: &Document, sub: &Dict) -> Option<usize> {
+    sub.iter().position(|(_, object)| {
+        let value = object.as_ref_id().map(|id| doc.value(id));
+        matches!(value, Some(Ok(None)))
+    })
 }
 
 struct Walk<'d, 'l> {
@@ -221,10 +253,7 @@ impl Walk<'_, '_> {
     /// The object at the end of the reference chain of `id` (§7.3.10); a chain that loops, a
     /// missing object — `None`.
     fn end(&self, id: ObjId) -> Option<Value> {
-        match self.doc.follow(id) {
-            Ok(Chain::End(end)) => self.doc.value(end).ok().flatten(),
-            _ => None,
-        }
+        chain_end(self.doc, id)
     }
 
     /// The value behind a reference, or the value itself; no value there, or one this walk does
@@ -325,12 +354,10 @@ impl Walk<'_, '_> {
             _ => return None,
         };
         let mut names = BTreeSet::new();
-        let mut all = true;
-        for (name, object) in sub.iter() {
+        let missing = first_missing(self.doc, sub);
+        let mut all = missing.is_none();
+        for (name, object) in sub.iter().take(missing.unwrap_or(usize::MAX)) {
             let value = object.as_ref_id().map(|id| self.doc.value(id));
-            if matches!(value, Some(Ok(None))) {
-                return Some(names);
-            }
             let chain = matches!(&value, Some(Ok(Some(value))) if matches!(value.object(), Some(Object::Ref(_))));
             if chain && !self.follows(object) {
                 all = false;

@@ -229,11 +229,22 @@ struct Call {
 /// What a [`Call`] writes.
 #[derive(Debug)]
 enum Drawn {
-    /// The appearance form with the matrix A (§12.5.5).
-    Form { appearance: ObjId, matrix: [f64; 6] },
+    /// The appearance form with the matrix A (§12.5.5). `group`: painted in a mode, and the form
+    /// has no transparency group: called inside a new form that has one, of this `/BBox`.
+    ///
+    Form {
+        appearance: ObjId,
+        matrix: [f64; 6],
+        group: Option<ifpdf_model::Rect>,
+    },
     /// The appearance form without `/BBox` with the matrix the run placed it by: a new form of its
-    /// bytes and dictionary, clipped as the run clips it.
-    Boxed { appearance: ObjId, matrix: [f64; 6] },
+    /// bytes and dictionary, clipped as the run clips it, with a transparency group where the run
+    /// gave it one (`group`).
+    Boxed {
+        appearance: ObjId,
+        matrix: [f64; 6],
+        group: bool,
+    },
     /// The border of a `Link` without `/AP`, the twin operators inline
     /// ([`ifpdf_model::LinkBorder::content`]), after the `cm` of its turn.
     Border(String),
@@ -248,6 +259,8 @@ enum Drawn {
 struct OwnForm {
     content: Vec<u8>,
     bbox: ifpdf_model::Rect,
+    /// A transparency group: the drawing is painted in a blend mode.
+    group: bool,
     /// `/ExtGState`: the opacity of a piece (`/CA`, `/ca`), the Multiply compositing of a group.
     states: Vec<(Name, Dict)>,
     /// The transparency group forms of the grouped pieces: name, `/BBox`, content.
@@ -442,7 +455,7 @@ impl Prepared {
             })?;
         }
         let mut parts = BTreeMap::new();
-        let mut boxed: BTreeMap<ObjId, ObjId> = BTreeMap::new();
+        let mut boxed: BTreeMap<(ObjId, bool), ObjId> = BTreeMap::new();
         for page in &self.stamps {
             let mut list = Vec::new();
             if page.prefix {
@@ -471,18 +484,29 @@ impl Prepared {
                 Vec::with_capacity(page.calls.len());
             for call in &page.calls {
                 let form = match &call.drawn {
+                    Drawn::Form {
+                        appearance,
+                        matrix,
+                        group: Some(bbox),
+                    } => {
+                        let id = add_grouped(edit, *appearance, *matrix, bbox)?;
+                        wanted.push((Category::XObject, Object::Ref(id), None));
+                        Some(wanted.len() - 1)
+                    }
                     Drawn::Form { appearance, .. } => {
                         Some(*forms.entry(*appearance).or_insert_with(|| {
                             wanted.push((Category::XObject, Object::Ref(*appearance), None));
                             wanted.len() - 1
                         }))
                     }
-                    Drawn::Boxed { appearance, .. } => {
-                        let id = match boxed.get(appearance) {
+                    Drawn::Boxed {
+                        appearance, group, ..
+                    } => {
+                        let id = match boxed.get(&(*appearance, *group)) {
                             Some(id) => *id,
                             None => {
-                                let id = add_boxed(edit, *appearance)?;
-                                boxed.insert(*appearance, id);
+                                let id = add_boxed(edit, *appearance, *group)?;
+                                boxed.insert((*appearance, *group), id);
                                 id
                             }
                         };
@@ -549,14 +573,20 @@ impl Prepared {
                     ops.op(&[Operand::Name(named(*mode)?.as_bytes())], "gs")?;
                 }
                 match &call.drawn {
-                    Drawn::Form { matrix, .. } | Drawn::Boxed { matrix, .. } => {
+                    Drawn::Form {
+                        matrix,
+                        group: None,
+                        ..
+                    }
+                    | Drawn::Boxed { matrix, .. } => {
                         // A form call always has its slot: no slot is no name.
                         let name = named(form.unwrap_or(usize::MAX))?;
                         ops.op(&matrix.map(Operand::Num), "cm")?;
                         ops.op(&[Operand::Name(name.as_bytes())], "Do")?;
                         bytes.extend_from_slice(ops.as_bytes());
                     }
-                    Drawn::Own(_) => {
+                    // The matrix of a form in a group is inside it.
+                    Drawn::Own(_) | Drawn::Form { .. } => {
                         let name = named(form.unwrap_or(usize::MAX))?;
                         ops.op(&[Operand::Name(name.as_bytes())], "Do")?;
                         bytes.extend_from_slice(ops.as_bytes());
@@ -607,8 +637,8 @@ fn form_dict(bbox: [f64; 4]) -> Dict {
 
 /// A new form of the bytes and the dictionary of the appearance stream `original`, which has no
 /// `/BBox` (required, ISO 32000-2 Table 93), with the clip of the run, `[0 0 1 1]`; the original
-/// stays as it is, it may be used elsewhere.
-fn add_boxed(edit: &mut PageEdit<'_>, original: ObjId) -> Result<ObjId, Error> {
+/// stays as it is, it may be used elsewhere. `group`: with [`plain_group`].
+fn add_boxed(edit: &mut PageEdit<'_>, original: ObjId, group: bool) -> Result<ObjId, Error> {
     let parsed = edit.batch().get(original)?;
     let Some(Body::Stream(stream)) = parsed.as_deref().map(|parsed| &parsed.body) else {
         return Err(error(
@@ -623,9 +653,45 @@ fn add_boxed(edit: &mut PageEdit<'_>, original: ObjId) -> Result<ObjId, Error> {
     for (key, value) in form_dict([0.0, 0.0, 1.0, 1.0]).iter() {
         dict.insert(key.clone(), value.clone());
     }
+    if group {
+        dict.insert(Name::new("Group"), Object::Dict(plain_group()));
+    }
     edit.batch().add(Put::Stream {
         dict,
         data: StreamData::Encoded(stream.data.clone()),
+    })
+}
+
+/// The `/Group` of a non-isolated, non-knockout transparency group without a colour space (ISO
+/// 32000-2 Tables 94, 145).
+fn plain_group() -> Dict {
+    let mut group = Dict::default();
+    group.insert(Name::new("S"), Object::Name(Name::new("Transparency")));
+    group
+}
+
+/// A new form with a [`plain_group`] that calls the appearance form `original` with `matrix`: the
+/// mode of the annotation is of the appearance as one group (ISO 32000-2 12.5.5). The original
+/// stays as it is.
+fn add_grouped(
+    edit: &mut PageEdit<'_>,
+    original: ObjId,
+    matrix: [f64; 6],
+    bbox: &ifpdf_model::Rect,
+) -> Result<ObjId, Error> {
+    let mut xobjects = Dict::default();
+    xobjects.insert(Name::new("Fm"), Object::Ref(original));
+    let mut resources = Dict::default();
+    resources.insert(Name::new("XObject"), Object::Dict(xobjects));
+    let mut dict = form_dict([bbox.left, bbox.bottom, bbox.right, bbox.top]);
+    dict.insert(Name::new("Group"), Object::Dict(plain_group()));
+    dict.insert(Name::new("Resources"), Object::Dict(resources));
+    let mut ops = Ops::new();
+    ops.op(&matrix.map(Operand::Num), "cm")?;
+    ops.op(&[Operand::Name(b"Fm")], "Do")?;
+    edit.batch().add(Put::Stream {
+        dict,
+        data: StreamData::Plain(Bytes::from(ops.as_bytes().to_vec())),
     })
 }
 
@@ -636,8 +702,7 @@ fn add_own(edit: &mut PageEdit<'_>, own: &OwnForm) -> Result<ObjId, Error> {
     for (name, bbox, content) in &own.groups {
         // A non-isolated, non-knockout transparency group (§11.6.6, Table 94), its initial blend
         // mode Multiply as the run enters it (`own_run::enter`).
-        let mut group = Dict::default();
-        group.insert(Name::new("S"), Object::Name(Name::new("Transparency")));
+        let mut group = plain_group();
         group.insert(Name::new("I"), Object::Bool(false));
         group.insert(Name::new("K"), Object::Bool(false));
         let mut multiply = Dict::default();
@@ -691,6 +756,9 @@ fn add_own(edit: &mut PageEdit<'_>, own: &OwnForm) -> Result<ObjId, Error> {
     }
     let bbox = &own.bbox;
     let mut dict = form_dict([bbox.left, bbox.bottom, bbox.right, bbox.top]);
+    if own.group {
+        dict.insert(Name::new("Group"), Object::Dict(plain_group()));
+    }
     dict.insert(Name::new("Resources"), Object::Dict(resources));
     edit.batch().add(Put::Stream {
         dict,
@@ -699,11 +767,12 @@ fn add_own(edit: &mut PageEdit<'_>, own: &OwnForm) -> Result<ObjId, Error> {
 }
 
 /// The form of a kept drawing: each piece in the initial graphics state; a plain or text piece its
-/// content, its opacity by an `ExtGState`, a text piece's font and size by `Tf` first (the run
-/// sets them in the initial state); a grouped piece a transparency group form, composited by
-/// Multiply where the builder says so, but not where the annotation has a blend mode (`blended`):
-/// the run composites it in that mode, which the call sets. Its `/BBox` is `media`: the run does
-/// not clip an own drawing; so `turn` ([`turned`]) stands inside, before the pieces.
+/// content, its opacity by an `ExtGState`, a text piece's font and size by `Tf` first (the run sets
+/// them in the initial state); a grouped piece a transparency group form of its opacity, composited
+/// by Multiply where the builder says so. Where the annotation has a blend mode (`blended`), which
+/// the call sets, the form is a transparency group and every piece in it is composited by Normal,
+/// as in the run. Its `/BBox` is `media`: the run does not clip an own drawing; so `turn`
+/// ([`turned`]) stands inside, before the pieces.
 fn own_form(
     pieces: &[Ready],
     fonts: &[KeptFont],
@@ -714,6 +783,7 @@ fn own_form(
     let mut form = OwnForm {
         content: turn.as_bytes().to_vec(),
         bbox: media,
+        group: blended,
         states: Vec::new(),
         groups: Vec::new(),
         fonts: Vec::new(),
@@ -807,6 +877,7 @@ fn own_form(
                 out.push_str(&piece.text);
             }
             ReadyKind::Group { bbox, multiply } => {
+                out.push_str(&state(&mut form, piece.opacity));
                 if *multiply && !blended {
                     let name = Name::new("Multiply");
                     if !form.states.iter().any(|(key, _)| *key == name) {
@@ -1475,7 +1546,7 @@ fn page_for_drawing<'g>(
     gauge: Option<&'g mut dyn Sink>,
     occurrences: &BTreeMap<ObjId, usize>,
     budget: &'g mut super::Budget,
-    boxed: &mut BTreeSet<ObjId>,
+    boxed: &mut BTreeSet<(ObjId, bool)>,
 ) -> Result<ForDrawing, Error> {
     let left = |why: &str| {
         error(
@@ -1709,9 +1780,9 @@ struct Context<'d, 'g> {
     /// Appearances already checked for names only from `/DR`: a shared appearance is parsed once.
     dr_seen: BTreeMap<ObjId, bool>,
     dr_count: usize,
-    /// The appearances without `/BBox` whose copy the budget has paid for: one per operation.
-    ///
-    boxed: BTreeSet<ObjId>,
+    /// The appearances without `/BBox` whose copy the budget has paid for: one per operation, one
+    /// with a group beside one without.
+    boxed: BTreeSet<(ObjId, bool)>,
     /// Those of `boxed` without `/Subtype`: the copy has it, the original stays.
     boxed_subtype: BTreeSet<ObjId>,
     /// Appearances on a `/Rect` of zero width or height, stamped as the raster draws them.
@@ -1930,7 +2001,7 @@ impl<'d, 'g> Context<'d, 'g> {
         add(
             "annots.opacity_1x",
             self.opacity_1x,
-            "annotations with /CA or /ca not 1 flattened in PDF 1.x: the appearance is opaque, as the renderer draws it (Table 166 and §12.5.5 disagree)",
+            "annotations with /CA or /ca not 1 flattened in PDF 1.x: an appearance stream does not use them (ISO 32000-2 Table 166)",
         );
         add("annots.order", self.order, order);
         add(
@@ -2306,10 +2377,17 @@ fn choose<'d>(
             };
             ctx.unfit |= answer.is_some_and(|answer| answer.media);
             match answer.map(|answer| (&answer.kept, answer)) {
-                Some((Some(Kept::Placed { matrix, blend }), answer)) => {
+                Some((
+                    Some(Kept::Placed {
+                        matrix,
+                        blend,
+                        grouped,
+                    }),
+                    answer,
+                )) => {
                     told.extend(answer.notes.iter().cloned());
                     ctx.unfit |= answer.omits;
-                    placed = Some((*matrix, mode(blend.as_deref())));
+                    placed = Some((*matrix, mode(blend.as_deref()), *grouped));
                 }
                 Some((Some(Kept::Nothing), answer)) => {
                     if !ctx.drawing {
@@ -2330,7 +2408,7 @@ fn choose<'d>(
             }
         }
         // The clip and the place are those of the run.
-        if let (Some(id), Some((matrix, mode))) = (boxless, &placed) {
+        if let (Some(id), Some((matrix, mode, group))) = (boxless, &placed) {
             let (length, typed) = match doc.get(id)?.as_deref().map(|parsed| &parsed.body) {
                 Some(Body::Stream(stream)) => {
                     (stream.data.len(), stream.dict.contains_key(b"Subtype"))
@@ -2340,7 +2418,7 @@ fn choose<'d>(
             if !typed {
                 ctx.boxed_subtype.insert(id);
             }
-            if ctx.boxed.insert(id) {
+            if ctx.boxed.insert((id, *group)) {
                 ctx.budget
                     .charge(length, Some(id))
                     .map_err(|failure| on_page(failure, number))?;
@@ -2351,6 +2429,7 @@ fn choose<'d>(
                 drawn: Drawn::Boxed {
                     appearance: id,
                     matrix: *matrix,
+                    group: *group,
                 },
                 mode: mode.clone(),
                 oc: annotation.stamp_oc(doc),
@@ -2383,9 +2462,13 @@ fn choose<'d>(
                 }
                 ctx.count_stamped(annotation, appearance, &mut overlap)
                     .map_err(|failure| on_page(failure, number))?;
-                let (matrix, mode) = placed.unwrap_or((matrix, None));
+                let (matrix, mode, grouped) = placed.unwrap_or((matrix, None, false));
                 calls.push(Call {
-                    drawn: Drawn::Form { appearance, matrix },
+                    drawn: Drawn::Form {
+                        appearance,
+                        matrix,
+                        group: grouped.then(|| model_page.media_box()),
+                    },
                     mode,
                     oc,
                 });
@@ -2457,6 +2540,7 @@ fn choose<'d>(
                             [border]
                                 if annotation.subtype.as_bytes() == b"Link"
                                     && border.opacity.is_none()
+                                    && look.blend.is_none()
                                     && border.color.is_none()
                                     && matches!(border.kind, ReadyKind::Plain) =>
                             {

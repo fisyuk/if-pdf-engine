@@ -24,14 +24,16 @@ use crate::plan::{ColorTarget, Model, OutputIntentRule, Plan};
 use crate::report::{Report, Warning};
 use ifpdf_content::{Pos, Span};
 
-/// Whether the render composes the page: only then it builds group spaces, the page group
-/// included, so only then a group kept by `Blend::Keep` takes the keep-black correction away
+/// Whether the render composes the page: only then it builds group spaces, the page group included,
+/// so only then a group kept by `Blend::Keep` takes the keep-black correction away
 /// (`Pass::kept_non_cmyk`). The walk does not find every blend mode: `/BM` as an array is no sign
 /// to it (ISO 32000-1 §11.3.5), and it does not enter an appearance given as a dictionary of
 /// states, which the content run does draw. So the census is not guessed from the resources:
 /// whenever the walk finds no sign the content is run once more, within the interpreter limits.
 /// Asked only where the answer is used: a keep-black mode, a CMYK target, `Blend::Keep`; elsewhere
 /// `true`.
+///
+///
 ///
 ///
 ///
@@ -59,7 +61,7 @@ fn composed<'d>(
         return Ok(true);
     }
     let census = interpreter.inks(page)?;
-    if census.features.contains(&ifpdf_content::Feature::BlendMode) {
+    if ifpdf_content::compositor::content_composes(&census.features) {
         return Ok(true);
     }
     ifpdf_color::page_group_composes(doc, page, census.page_cs.as_deref(), color)

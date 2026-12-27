@@ -23,6 +23,7 @@ ifpdf-content = { workspace = true }
 ifpdf-cos = { workspace = true }
 ifpdf-flatten = { workspace = true }
 ifpdf-font = { workspace = true }
+ifpdf-host = { workspace = true }
 ifpdf-icc = { workspace = true }
 ifpdf-info = { workspace = true }
 ifpdf-jpx = { workspace = true }

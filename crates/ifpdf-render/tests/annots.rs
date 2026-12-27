@@ -1253,12 +1253,10 @@ fn z3_rows() -> Vec<Case> {
             ),
         ),
     );
-    // `/BM /Multiply` over a yellow page: in a PDF 2.0 file Table 166 paints the annotation in
-    // its blend mode (the twin: the `Square`'s own drawing as content under that mode, `/SA
-    // false`). In a PDF 1.7 file `/BM` is no annotation key: drawn as without it, as gs (the twin
-    // without the mode; gs adjusts the strokes below 150 ppi, as for the `Text` icon above).
-    // Each catches its shape left not drawn; the first the mode left out, the second the mode
-    // applied.
+    // `/BM /Multiply` over a yellow page: in a PDF 2.0 and in a PDF 1.7 file Table 166 paints the
+    // annotation in its blend mode (the twin: the `Square`'s own drawing as content under that
+    // mode, `/SA false`). Each catches its shape left not drawn and the mode left out in its
+    // version.
     let yellow = "0 0 1 0 k 0 0 200 100 re f";
     let square = "/F 4 /Rect [110 10 190 90] /Subtype /Square /C [0 0 1] /BS << /W 6 >> \
                   /BM /Multiply";
@@ -1296,10 +1294,11 @@ fn z3_rows() -> Vec<Case> {
             ),
         )
         .standard_as(
-            STROKE_SA,
+            "ISO 32000-2 Table 166",
             built(
                 "1.7",
-                &format!("/MediaBox [0 0 200 100] {sa_false}"),
+                "/MediaBox [0 0 200 100] /Resources << /ExtGState << /S0 << /SA false \
+                 /BM /Multiply >> >> >>",
                 Some(&format!(
                     "{yellow} /S0 gs 0 0 1 RG 6 w [] 0 d 110 10 80 80 re S"
                 )),
@@ -1982,6 +1981,143 @@ fn own_appearance_note_by_version() {
             .map(|warning| warning.code)
             .collect();
         assert_eq!(codes, [code], "PDF {version}");
+    }
+}
+
+/// The transparency of an appearance composes the page also where the resources do not show it, and
+/// `/BM` of the annotation blends below PDF 2.0. Every picture is that of the same form painted by
+/// the page content, and not the opaque one. Catches a place that does not make the page compose,
+/// the reason lost below the annotation, and `/BM` left to PDF 2.0.
+///
+#[test]
+fn transparency_of_an_appearance_composes_the_page() {
+    const GROUND: &str = "1 0 0 0 k 0 0 200 100 re f";
+    const TWICE: &str = "0 1 0 0 k 10 10 60 60 re f 0 0 1 0 k 30 30 60 60 re f";
+    // Overprinting shows the backdrop a group starts from.
+    let over = format!("/O gs {TWICE}");
+    let states = |more: &str| {
+        format!(
+            "/Resources << /ExtGState << /O << /OP true /op true /OPM 1 >> {more} >> \
+             /XObject << /F 6 0 R /H 7 0 R /I 8 0 R >> >>"
+        )
+    };
+    // Without an `/XObject`: the walk reads the resources of a stream `/AP /N`, and the mask of
+    // `/I` there would compose the page without the group.
+    let overprint = "/Resources << /ExtGState << /O << /OP true /op true /OPM 1 >> >> >>";
+    let form = |more: &str| format!("/Type /XObject /Subtype /Form {BBOX} {more}");
+    let image = "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 \
+                 /Filter /ASCIIHexDecode";
+    let isolated = "/Group << /S /Transparency /I true >>";
+    let objects = vec![
+        (6, model::stream(&form(&states("")), "/H Do")),
+        (
+            7,
+            model::stream(&form(&format!("{} {isolated}", states(""))), &over),
+        ),
+        (
+            8,
+            model::stream(
+                &format!("{image} /ColorSpace /DeviceCMYK /SMask 9 0 R"),
+                "00FF000000FF0000>",
+            ),
+        ),
+        (
+            9,
+            model::stream(&format!("{image} /ColorSpace /DeviceGray"), "40C0>"),
+        ),
+        (
+            12,
+            model::stream(
+                &form("/Group << /S /Transparency /CS /DeviceGray >>"),
+                "0.4 g 0 0 100 100 re f",
+            ),
+        ),
+    ];
+    let render = |page: Page<'_>, opaque: bool| {
+        let doc = common::open(&page.pdf());
+        let page = doc.page(1).expect("page 1").expect("page");
+        let mut options = ifpdf_render::Options::new(72);
+        options.keys.force.opaque = opaque;
+        ifpdf_render::render(&doc, &page, &options)
+            .expect("drawn")
+            .plates
+    };
+    let stream = format!("/Subtype /Square /F 4 {R} {AP}");
+    let state = format!("/Subtype /Square /F 4 {R} /AS /On /AP << /N << /On 5 0 R >> >>");
+    let blended = format!("{stream} /BM /Multiply");
+    let hidden = format!("/Subtype /Square /F 2 {R}");
+    let mask = "/G << /SMask << /Type /Mask /S /Luminosity /G 12 0 R >> >>";
+    for (name, annot, view_dict, view, called) in [
+        (
+            "own group /I",
+            &stream,
+            format!("{overprint} {isolated}"),
+            over.as_str(),
+            None,
+        ),
+        (
+            "own group /K",
+            &stream,
+            format!("{overprint} /Group << /S /Transparency /K true >>"),
+            &over,
+            None,
+        ),
+        (
+            "/ca",
+            &state,
+            states("/G << /ca 0.5 >>"),
+            "/G gs 0 1 0 0 k 9 9 50 50 re f",
+            None,
+        ),
+        (
+            "/SMask",
+            &state,
+            states(mask),
+            "/G gs 0 1 0 0 k 9 9 50 50 re f",
+            None,
+        ),
+        (
+            "an image",
+            &state,
+            states(""),
+            "q 80 0 0 80 10 10 cm /I Do Q",
+            None,
+        ),
+        ("a group in a form", &state, states(""), "/F Do", None),
+        (
+            "/BM in 1.7",
+            &blended,
+            String::new(),
+            TWICE,
+            Some("/Group << /S /Transparency >>"),
+        ),
+    ] {
+        let page = |annot, view_dict, content, resources| Page {
+            annot,
+            view_dict,
+            view,
+            content: Some(content),
+            resources,
+            objects: objects.clone(),
+            ..Page::default()
+        };
+        let drawn = render(page(annot, &view_dict, GROUND, ""), false);
+        let content = format!(
+            "{GROUND} q 1 0 0 1 100 0 cm {} /X Do Q",
+            called.map_or("", |_| "/M gs")
+        );
+        let twin = render(
+            page(
+                &hidden,
+                called.unwrap_or(&view_dict),
+                &content,
+                "/XObject << /X 5 0 R >> /ExtGState << /M << /BM /Multiply >> >>",
+            ),
+            false,
+        );
+        assert!(drawn == twin, "{name}: the form of the page content");
+        let opaque = render(page(annot, &view_dict, GROUND, ""), true);
+        assert!(drawn != opaque, "{name}: opaque");
     }
 }
 

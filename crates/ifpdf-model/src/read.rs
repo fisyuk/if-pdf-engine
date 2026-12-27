@@ -513,7 +513,7 @@ pub(crate) struct Reader<'d> {
     pub(crate) warnings: Vec<Warning>,
     /// The step's own warnings: a repeat is looked up in a set, not by scanning `warnings` — the
     /// check is not quadratic in their number. The order is set by `warnings`.
-    own: BTreeSet<(&'static str, String, Option<ObjId>, Option<usize>)>,
+    own: BTreeSet<OwnKey>,
     /// The open view build: memory and budget. For lazy steps — `None`.
     build: Option<Build>,
     /// The document's end memo of reference chains.
@@ -523,15 +523,30 @@ pub(crate) struct Reader<'d> {
     pub(crate) chained: BTreeSet<ObjId>,
 }
 
-/// The state of the open view build. The memory holds the `Arc` of each object read within the
-/// budget, except the objects of leaf pages, until the end of the build: a repeat of a number — the
-/// same `Arc` without `File::get`, at any `cache_items`. The budget is the sum of `Parsed::items`
-/// of each logical read that returned an object, from memory, cache or with a parse; the limit is
-/// `Limits::open_items`.
+/// What tells one own warning of a step from another.
+type OwnKey = (&'static str, String, Option<ObjId>, Option<usize>);
+
+fn own_key(warning: &Warning) -> OwnKey {
+    (
+        warning.code,
+        warning.text.clone(),
+        warning.object,
+        warning.offset,
+    )
+}
+
+/// The state of the open view build, or of a call with a budget of its own ([`Reader::counting`]).
+/// The memory holds the `Arc` of each object read within the budget, except the objects of leaf
+/// pages, until the end of the build: a repeat of a number — the same `Arc` without `File::get`, at
+/// any `cache_items`. The budget is the sum of `Parsed::items` of each logical read that returned
+/// an object, from memory, cache or with a parse; the limit is `Limits::open_items`.
+///
 struct Build {
     memo: BTreeMap<ObjId, Arc<Parsed>>,
     used: usize,
     limit: usize,
+    /// Whose reads the budget bounds and the name of the limit, for the text of the overflow.
+    over: (&'static str, &'static str),
     /// The first overflow: the caller may have swallowed the error (`tree::derefs`), the build will
     /// return it anyway. After it the build reads nothing more: each read is this same overflow.
     ///
@@ -556,14 +571,21 @@ impl<'d> Reader<'d> {
 
     /// The open view build context: the build memory and the budget `limit`.
     pub(crate) fn building(file: &'d Store, limit: usize, ends: &'d Ends) -> Self {
+        Self::new(file, None, ends).counting(limit, ("document view", "Limits::open_items"))
+    }
+
+    /// This context with a memory and the budget `limit` of its own; `over` names in the text of
+    /// the overflow whose reads they are and the limit.
+    pub(crate) fn counting(self, limit: usize, over: (&'static str, &'static str)) -> Self {
         Self {
             build: Some(Build {
                 memo: BTreeMap::new(),
                 used: 0,
                 limit,
+                over,
                 overflow: None,
             }),
-            ..Self::new(file, None, ends)
+            ..self
         }
     }
 
@@ -613,19 +635,29 @@ impl<'d> Reader<'d> {
     /// is within the limit. A sum beyond the limit — `Limit`, the object is not remembered; the
     /// first overflow is remembered. Outside a build — nothing.
     pub(crate) fn settle(&mut self, id: ObjId, parsed: &Arc<Parsed>) -> Result<(), Error> {
+        self.charge(parsed.items, Some(id))?;
+        if let Some(build) = &mut self.build {
+            build.memo.entry(id).or_insert_with(|| parsed.clone());
+        }
+        Ok(())
+    }
+
+    /// Charge `items` to the build budget; beyond the limit `Limit` in `object`, the first one
+    /// remembered. Outside a build — nothing.
+    pub(crate) fn charge(&mut self, items: usize, object: Option<ObjId>) -> Result<(), Error> {
         let Some(build) = &mut self.build else {
             return Ok(());
         };
-        build.used = build.used.saturating_add(parsed.items);
+        build.used = build.used.saturating_add(items);
         if build.used <= build.limit {
-            build.memo.entry(id).or_insert_with(|| parsed.clone());
             return Ok(());
         }
+        let (whose, name) = build.over;
         let error = limit(
             self.file,
-            Some(id),
+            object,
             format!(
-                "document view read more than {} object items (Limits::open_items)",
+                "{whose} read more than {} object items ({name})",
                 build.limit
             ),
         );
@@ -811,15 +843,22 @@ impl<'d> Reader<'d> {
 
     /// Its own warning; a repeat of the same one — once per step.
     pub(crate) fn warn(&mut self, warning: Warning) {
-        let key = (
-            warning.code,
-            warning.text.clone(),
-            warning.object,
-            warning.offset,
-        );
-        if self.own.insert(key) {
+        if self.own.insert(own_key(&warning)) {
             self.warnings.push(warning);
         }
+    }
+
+    /// The warnings so far, each with whether it is the step's own, not one of an object read. Both
+    /// are forgotten; the objects read stay seen.
+    pub(crate) fn take_warnings(&mut self) -> Vec<(Warning, bool)> {
+        let own = std::mem::take(&mut self.own);
+        std::mem::take(&mut self.warnings)
+            .into_iter()
+            .map(|warning| {
+                let own = own.contains(&own_key(&warning));
+                (warning, own)
+            })
+            .collect()
     }
 
     /// A reference to an undefined object read as null (§7.3.10): one `pdf.missing_object` in

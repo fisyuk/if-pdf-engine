@@ -82,6 +82,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
+use ifpdf_content::compositor::content_composes;
 use ifpdf_content::{Feature, Interpreter};
 use ifpdf_model::{BoxKind, Document, Name, Page, Read, Warning};
 
@@ -1203,7 +1204,8 @@ pub const SUBSTITUTE_CJK_BLANK: &str =
 pub struct GsModeRecord {
     /// A short kind code for the stand report.
     pub code: &'static str,
-    /// The text of a `pdf.by_standard` record (`Warning::text`), byte for byte.
+    /// The text of a `pdf.by_standard` record (`Warning::text`), byte for byte; of the kind
+    /// `annotation_blend`, whose record names the mode, its start.
     pub text: &'static str,
 }
 
@@ -1284,6 +1286,19 @@ pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
     GsModeRecord {
         code: "link_rounded",
         text: ifpdf_model::ANNOT_LINK_ROUNDED,
+    },
+    // What gs neither applies nor composes the page for.
+    GsModeRecord {
+        code: "annotation_blend",
+        text: ifpdf_content::ANNOT_BLEND_START,
+    },
+    GsModeRecord {
+        code: "annotation_composes",
+        text: ANNOTATION_COMPOSES_BY_STANDARD,
+    },
+    GsModeRecord {
+        code: "state_after_missing",
+        text: STATE_AFTER_MISSING_BY_STANDARD,
     },
 ];
 
@@ -1521,7 +1536,12 @@ pub fn gs_mode_gate(rendered: &Rendered) -> (u64, Vec<&'static str>) {
         let n = rendered
             .warnings
             .iter()
-            .filter(|w| w.code == ifpdf_content::BY_STANDARD && w.text == record.text)
+            .filter(|w| {
+                w.code == ifpdf_content::BY_STANDARD
+                    && (w.text == record.text
+                        || record.text == ifpdf_content::ANNOT_BLEND_START
+                            && w.text.starts_with(record.text))
+            })
             .count() as u64;
         if n > 0 {
             count = count.saturating_add(n);
@@ -2142,11 +2162,21 @@ const _: fn() = || {
     shared::<Document>();
 };
 
-/// Whether the compositor is on for a page: a transparency sign in the resources by the gs
-/// rule, or by the standard a `/BM` array in what is painted (`features`, the page's census
-/// signs), or by the standard a page group colour space not equal to the output (the page
-/// group is read by an `Interpreter::inks` run of the page when the other signs are absent).
-/// For the corpus census; the render decides the same way.
+/// The `pdf.by_standard` records of a page composed for what gs does not find, a text per cause.
+///
+const BLEND_ARRAY_BY_STANDARD: &str =
+    "by the standard (ISO 32000-1 §11.3.5, §11.6.3): /BM as an array blends";
+const ANNOTATION_COMPOSES_BY_STANDARD: &str = "by the standard (ISO 32000-2 §12.5.5, §11.6): the transparency of an annotation composes the page";
+const STATE_AFTER_MISSING_BY_STANDARD: &str = "by the standard (ISO 32000-2 §7.3.10, §7.3.7): an /ExtGState entry that refers to a missing object is null, and the transparency of an entry after it composes";
+const BLEND_UNFOUND_BY_STANDARD: &str = "by the standard (ISO 32000-2 §11.6.3): a blend mode of the content that the page resources do not show composes the page";
+
+/// Whether the compositor is on for a page: a transparency sign in the resources by the gs rule,
+/// or by the standard a `/BM` array in what is painted (`features`, the page's census signs), or
+/// by the standard a page group colour space not equal to the output (the page group is read by
+/// an `Interpreter::inks` run of the page when the other signs are absent). `features` hold too
+/// the transparency of an appearance and of a state after a missing entry, which gs does not
+/// find ([`ifpdf_content::compositor::content_composes`]). For the corpus census; the render
+/// decides the same way.
 ///
 pub fn compositor_enabled(
     doc: &Document,
@@ -2184,7 +2214,7 @@ pub(crate) fn compositor_enabled_with(
         false,
         &ifpdf_content::Limits::default(),
     )?;
-    if walked.found || features.contains(&Feature::BlendMode) {
+    if walked.found || content_composes(features) {
         return Ok(true);
     }
     let color = color_options(&Options::default());
@@ -3330,7 +3360,7 @@ pub fn passes(
     } else {
         walked.found
     };
-    let blend = census.features.contains(&Feature::BlendMode);
+    let blend = content_composes(&census.features);
     // As the render ([`run`]) decides.
     let page_cs = !found
         && !blend
@@ -3980,11 +4010,12 @@ fn fresh_head<'d>(
     };
     content.items = content.items.max(walked.items);
     content.held = content.held.max(walked.held);
-    // By the standard (ISO 32000-1 §11.3.5, §11.6.3): `/BM` as an array in the content blends,
-    // although gs does not enable the compositor for it (measurement R2). Without a flag in the
-    // resources there is no other transparency on the page: `/AIS`, `/TK`, `/I` and `/K` of groups
-    // without alpha and mode change nothing by the standard (V1, V11, P6).
-    let by_standard = !walked.found && census.features.contains(&Feature::BlendMode);
+    // By the standard: what the content run finds and the walk does not, as `/BM` as an array (ISO
+    // 32000-1 §11.3.5, §11.6.3; gs does not enable the compositor for it; measurement R2), the
+    // transparency of an appearance or of a state after a missing entry. Without any of it there is
+    // no other transparency on the page: `/AIS`, `/TK`, `/I` and `/K` of groups without alpha and
+    // mode change nothing by the standard (V1, V11, P6).
+    let by_standard = !walked.found && content_composes(&census.features);
     // The page group colour space acts by itself ([`page_cs_composes`]); kind `page_cs` in
     // the set — the gs rule, only with transparency in the resources. With another reason
     // to compose the device marks the space as it opens the page group.
@@ -4024,10 +4055,32 @@ fn fresh_head<'d>(
         return Err(Error::NotReady(missing));
     }
     if by_standard && composing {
-        warnings.push(warning(
-            ifpdf_content::BY_STANDARD,
-            "by the standard (ISO 32000-1 §11.3.5, §11.6.3): /BM as an array blends".into(),
-        ));
+        // The array is named only where a walk that takes it as a sign finds it.
+        let array = census.features.contains(&Feature::BlendMode)
+            && gs_compositor::enabled(
+                doc,
+                page,
+                options.annotations,
+                true,
+                options.keys.force.opaque,
+                &options.content,
+            )?
+            .found;
+        let annotation = census.features.contains(&Feature::AnnotationComposes);
+        let missing_entry = census.features.contains(&Feature::StateAfterMissing);
+        for (on, text) in [
+            (array, BLEND_ARRAY_BY_STANDARD),
+            (!array && annotation, ANNOTATION_COMPOSES_BY_STANDARD),
+            (!array && missing_entry, STATE_AFTER_MISSING_BY_STANDARD),
+            (
+                !(array || annotation || missing_entry),
+                BLEND_UNFOUND_BY_STANDARD,
+            ),
+        ] {
+            if on {
+                warnings.push(warning(ifpdf_content::BY_STANDARD, text.into()));
+            }
+        }
     }
     if by_chain && composing {
         warnings.push(warning(

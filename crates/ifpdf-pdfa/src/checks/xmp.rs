@@ -117,7 +117,7 @@ fn catalog(cx: &mut Ctx<'_>) -> Arc<Catalog> {
                     let (state, bytes) = read(cx, id, stream);
                     Catalog {
                         stream: Some((id, stream.dict.clone())),
-                        index: Index::of(Some(&state)),
+                        index: Index::of(Some(&state), &cx.cancel),
                         state: Some(state),
                         bytes,
                     }
@@ -142,7 +142,7 @@ fn catalog(cx: &mut Ctx<'_>) -> Arc<Catalog> {
                 });
                 Catalog {
                     stream: None,
-                    index: Index::of(Some(&state)),
+                    index: Index::of(Some(&state), &cx.cancel),
                     state: Some(state),
                     bytes: None,
                 }
@@ -298,6 +298,9 @@ pub(super) fn objects(cx: &mut Ctx<'_>) {
         .filter(|id| Some(*id) != catalog_id)
         .collect();
     for id in streams {
+        if cx.stopped() {
+            return;
+        }
         let Some(got) = cx.load(id, &rules) else {
             continue;
         };
@@ -307,7 +310,7 @@ pub(super) fn objects(cx: &mut Ctx<'_>) {
         let (state, bytes) = read(cx, id, stream);
         check_packet(cx, id, &state);
         // The stream index over the catalog one (T40).
-        let index = schemas::Layered::new(&catalog.index, Index::of(Some(&state)));
+        let index = schemas::Layered::new(&catalog.index, Index::of(Some(&state), &cx.cancel));
         schemas::check(cx, id, &state, bytes.as_deref(), &index);
         properties::check(cx, id, &state, bytes.as_deref(), &index);
     }

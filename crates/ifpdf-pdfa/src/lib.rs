@@ -63,6 +63,7 @@ mod xmp_lists;
 
 use ifpdf_conform::{Error, Finding, Level, Options, Place, Report, SCHEMA, Verdict};
 use ifpdf_cos::{Bytes, ErrorKind};
+use ifpdf_host::Cancel;
 use ifpdf_model::Document;
 
 pub use claim::{PDFAID, drop_unknown_claim, unknown_claim};
@@ -85,7 +86,22 @@ pub use checks::{ContentTimes, PageTime, times as content_times};
 /// Check the document by the part `options.part`, otherwise by the claim of the file
 /// (`ifpdf_conform::check` with the set [`SET`]).
 pub fn check(doc: &Document, options: &Options) -> Result<Report, Error> {
-    ifpdf_conform::check(doc, &SET, options)
+    check_cancellable(doc, options, &Cancel::new())
+}
+
+/// [`check`] that a flag stops: the caller keeps a clone of `cancel` and sets it from any thread. A
+/// flag set by the time the call returns gives an error of the code `conform.cancelled`, whatever
+/// the check found.
+///
+/// Not interrupted: the decompression of one stream, the parse of one object, of one XMP packet (at
+/// most 16 MiB), of one font program or of one ICC profile, the opening of one embedded PDF, and
+/// the sort of the findings.
+pub fn check_cancellable(
+    doc: &Document,
+    options: &Options,
+    cancel: &Cancel,
+) -> Result<Report, Error> {
+    ifpdf_conform::check_cancellable(doc, &SET, options, cancel)
 }
 
 /// Check the bytes of a file (T4). `Document::open` does not open an encrypted input: with a
@@ -93,8 +109,31 @@ pub fn check(doc: &Document, options: &Options) -> Result<Report, Error> {
 /// do not run, the verdict is `Fails`; without a part, `Err(pdf.encrypted)`: the claim cannot be
 /// read.
 pub fn check_bytes(bytes: Bytes, options: &Options) -> Result<Report, Error> {
+    check_bytes_cancellable(bytes, options, &Cancel::new())
+}
+
+/// [`check_bytes`] that a flag stops, as [`check_cancellable`]. A flag set before the call opens
+/// nothing. `Document::open`, a repair included, is not interrupted: a caller who needs it apart
+/// opens the document and calls [`check_cancellable`].
+pub fn check_bytes_cancellable(
+    bytes: Bytes,
+    options: &Options,
+    cancel: &Cancel,
+) -> Result<Report, Error> {
+    if cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
+    let found = open_and_check(bytes, options, cancel);
+    // The one place that decides, for the ways out without a run too.
+    match cancel.is_cancelled() {
+        true => Err(Error::cancelled()),
+        false => found,
+    }
+}
+
+fn open_and_check(bytes: Bytes, options: &Options, cancel: &Cancel) -> Result<Report, Error> {
     match Document::open(bytes, &ifpdf_model::Limits::default()) {
-        Ok(doc) => check(&doc, options),
+        Ok(doc) => check_cancellable(&doc, options, cancel),
         Err(error) if error.kind == ErrorKind::Encrypted => {
             let Some(part) = options.part else {
                 return Err(error.into());

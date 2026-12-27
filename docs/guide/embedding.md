@@ -70,7 +70,7 @@ and a report of its own; the rustdoc of the crate gives them.
 | Conversion | `ifpdf-version` | `lower` with `Limits::for_ppi`: the PDF version lowered to 1.3–1.6 |
 | Conversion | `ifpdf-pdfx` | `convert`, then `write`: PDF/X-1a, PDF/X-3 and PDF/X-4 |
 | Conversion | `ifpdf-pdfa` | `convert`, then `write` or `write_with` (the cross-reference layout): PDF/A |
-| Conformance checks | `ifpdf-conform` | `check` with `ifpdf_pdfx::SET` or `ifpdf_pdfa::SET`; `Guard::begin` before edits and `Guard::save` after them check the PDF/X and PDF/A claims of a file again when it is written |
+| Conformance checks | `ifpdf-conform` | `check`, or `check_cancellable` (with the cancel flag `ifpdf_host::Cancel`), with `ifpdf_pdfx::SET` or `ifpdf_pdfa::SET`; `ifpdf-pdfx` and `ifpdf-pdfa` have `check`, `check_bytes` and their `_cancellable` forms; `Guard::begin` before edits and `Guard::save` after them check the PDF/X and PDF/A claims of a file again when it is written |
 
 The examples below compile with the engine's own tests, so they follow the current API.
 
@@ -690,6 +690,37 @@ document whose `/OCProperties` is refused), or `LayerChoice::States` (a state pe
 page are those of the drawing. `ifpdf_text::Options::layers` takes the same choice for the text
 list. The engine applies neither radio groups nor locks: the panel keeps those rules and passes
 the states it wants drawn.
+
+### Alternate configurations
+
+`Data::alternate_configs` (the key `alternate_configs` of `ifpdf info`, `[]` without
+`/Configs`) lists the entries of `/OCProperties` `/Configs` in order; in PDF/X-4 they are the
+variants of a job. `/D` is not among them: it stays in `layer_config` and `layers`. Each entry
+has `index`, its place in `/Configs` from 0 (an entry left out leaves a gap, with a note unless
+it is null), `name`, `order`, `rb_groups` and `layers`: one element per element of
+`Data::layers`, in that order, with `default`, `print`, `locked` and `unchanged`. An entry
+without `/Order` or `/RBGroups` has those of `/D`, an explicit `[]` is empty. Without `/Locked`
+nothing is locked: the locks of `/D` do not apply.
+
+To draw an entry, pass its states in `LayerChoice::States`: `default` for the configuration as
+opened, `print` for the picture of a print. `unchanged` is true for a layer that `/BaseState`
+`/Unchanged` leaves alone: where the user has set such a layer, pass the user's state instead
+of `default`. For a print of such a layer, pass `print` where it differs from `default`, and
+the user's state where the two are equal.
+
+The `print` of an alternate follows ISO 32000-2 (8.11.4.4), that of `/D` follows Ghostscript. A
+layer that an `/AS` entry for `/Print` names and that has no `/PrintState` keeps its state in
+an alternate and is on under `/D`, so one dictionary can print differently in the two places. A
+layer that the file lists in both `/ON` and `/OFF`, which Table 99 forbids, is off in `print`
+also where no `/AS` sets it, as under `/D`, while its `default` can be on. Of the categories of
+`/Category` only `/Print` is evaluated; another one gets a `pdf.oc` note. An entry with an
+`/Intent` other than `/View` gets a `pdf.oc` note too: its states are listed as the file gives
+them, but a render by `LayerChoice::States` follows the `/Intent` of `/D`. `counts` of a layer
+stays about `/D`.
+
+Ghostscript does not read `/Configs`, and the engine draws nothing by it unless the host passes
+the states. `ifpdf_model::Layers::alternates` gives the same list without the information
+report.
 
 ### Inks of each layer
 
@@ -1355,3 +1386,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+A PDF/X or PDF/A check takes the flag in `ifpdf_conform::check_cancellable`, and in
+`check_cancellable` and `check_bytes_cancellable` of `ifpdf-pdfx` and of `ifpdf-pdfa`; the
+checks of this engine poll it while they walk the file. A flag set when the call returns
+gives the error `conform.cancelled`, even over a finished report, another error or a
+verdict given without running the rules; with the flag unset the report is that of
+`check`. A flag set before `check_bytes_cancellable` is called opens nothing. A rule set of
+your own reads the flag with `Collector::cancel`.
+
+Not interrupted: `Document::open` in `check_bytes_cancellable`, a repair included (to have
+it apart, open the document yourself and call `check_cancellable`), the opening of one
+embedded PDF, the decompression of one stream, the parse of one object, of one XMP packet
+(at most 16 MiB), of one font program or of one ICC profile, the pass over the numbers of
+the live objects, and the sort of the findings. The checks that a save runs (`Guard`, the
+`write` and `write_with` functions of the conversions, and `-dPDFX` on the command line)
+take no flag.

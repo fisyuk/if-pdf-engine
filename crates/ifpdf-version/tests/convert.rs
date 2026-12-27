@@ -547,13 +547,31 @@ fn annotated(version: &str, annotation: &str, form: &str, more: Vec<(u32, Vec<u8
     file(version, "", &objects)
 }
 
-/// ISO 32000-2, Table 166: `/BM` of an annotation is a key of PDF 2.0.
+/// ISO 32000-2, Table 166: `/BM` of an annotation is a key of PDF 2.0, and the renderer applies it in
+/// every version: the lowering keeps it for a reader that draws the output as the input, or refuses;
+/// a mode that is printed is never lost without a word.
 #[test]
-fn an_annotation_blend_mode_is_refused_in_a_pdf_2_file_only() {
+fn an_annotation_blend_mode_is_kept_or_refused() {
+    const NAME: &str = "an annotation /BM";
     let blend = "/Subtype /Square /F 4 /BM /Multiply";
+    let own = |version: &str| {
+        let mut objects = page("", "/Annots [5 0 R]", "");
+        let annotation = format!("<< /Type /Annot /Rect [10 10 70 50] /C [0 1 1] {blend} >>");
+        objects.push((5, annotation.into_bytes()));
+        file(version, "", &objects)
+    };
     let source = annotated("2.0", blend, "", vec![]);
-    assert_eq!(refused(&source, 6), ["an annotation /BM"]);
+    assert_eq!(refused(&source, 6), [NAME]);
     assert_eq!(refusal(&source, &change(6)).object, Some(id(5)));
+    for source in [source, own("2.0"), own("1.7")] {
+        let found = census(&open(&source), v(3), &limits()).unwrap().features;
+        let places: Vec<_> = (found.iter())
+            .filter(|found| found.feature.name() == NAME)
+            .map(|found| (found.class, found.places.len(), found.places[0].object))
+            .collect();
+        assert_eq!(places, [(Class::Refuse, 1, Some(id(5)))]);
+    }
+    let square = "/Subtype /Square /F 4";
     for (version, keys) in [
         ("1.7", blend),
         ("2.0", "/Subtype /Square /F 4 /BM /Normal /ca 0.5"),
@@ -561,7 +579,20 @@ fn an_annotation_blend_mode_is_refused_in_a_pdf_2_file_only() {
         let source = annotated(version, keys, "", vec![]);
         let (report, out) = lowered(&source, &change(4));
         assert_eq!(report.warnings, [], "{version} {keys}");
-        assert!(picture(&out) == picture(&open(&source)), "{version} {keys}");
+        let drawn = picture(&out);
+        assert!(drawn == picture(&open(&source)), "{version} {keys}");
+        let twin = picture(&open(&annotated(version, square, "", vec![])));
+        assert_eq!(drawn != twin, keys == blend, "{version} {keys}");
+    }
+    for change in to_13() {
+        refusal(&annotated("1.7", blend, "", vec![]), &change);
+        assert_eq!(refusal(&own("1.7"), &change).object, Some(id(5)));
+        let unprinted = blend.replace("/F 4", "/F 0");
+        let (report, out) = lowered(&annotated("1.7", &unprinted, "", vec![]), &change);
+        let codes: Vec<_> = report.warnings.iter().map(|warning| warning.code).collect();
+        assert_eq!(codes, ["flatten.annotation_view"]);
+        let mode = dict(&out, 5).get(b"BM").cloned();
+        assert!(mode.is_none_or(|mode| mode.as_name() == Some(b"Normal")));
     }
 }
 

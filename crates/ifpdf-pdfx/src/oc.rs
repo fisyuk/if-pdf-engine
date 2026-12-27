@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::{Cause, Collector, Level, Place};
+use ifpdf_host::Cancel;
 use ifpdf_model::{Dict, Document, ObjId, Object};
 
-use crate::facts::{Facts, Got, got};
+use crate::facts::{Beat, Facts, Got, got, polled};
 
 pub(crate) const NAME: &str = "pdfx.oc.name";
 pub(crate) const ORDER: &str = "pdfx.oc.order";
@@ -45,12 +46,26 @@ impl Props {
         doc: &Document,
         order: &Got,
     ) -> Result<Vec<(ObjId, ObjId)>, String> {
+        self.missing_until(doc, order, &Cancel::new())
+    }
+
+    /// [`Props::missing`] until the flag is set: then none is missing.
+    fn missing_until(
+        &self,
+        doc: &Document,
+        order: &Got,
+        cancel: &Cancel,
+    ) -> Result<Vec<(ObjId, ObjId)>, String> {
         // The objects at the items' chain ends, and the arrays entered, by that end.
         let mut refs = BTreeSet::new();
         let mut arrays = BTreeSet::new();
         let mut items_seen = BTreeSet::new();
         let mut work: Vec<Object> = order.object().cloned().into_iter().collect();
+        let mut beat = Beat::new(cancel);
         while let Some(object) = work.pop() {
+            if beat.stop() {
+                return Ok(Vec::new());
+            }
             match object {
                 Object::Array(items) => work.extend(items),
                 Object::Ref(id) => {
@@ -74,7 +89,10 @@ impl Props {
                 _ => {}
             }
         }
-        let groups = self.ocgs.iter().copied().zip(self.held.iter().copied());
+        let groups = polled(
+            cancel,
+            self.ocgs.iter().copied().zip(self.held.iter().copied()),
+        );
         Ok(groups.filter(|(end, _)| !refs.contains(end)).collect())
     }
 }
@@ -96,6 +114,11 @@ fn place_of(found: &Got, holder: Option<ObjId>, path: String) -> Place {
 
 /// `/OCProperties` of the catalog; absent or not a dictionary — `None`.
 pub(crate) fn props(doc: &Document) -> Result<Option<Props>, String> {
+    props_until(doc, &Cancel::new())
+}
+
+/// [`props`] until the flag is set.
+fn props_until(doc: &Document, cancel: &Cancel) -> Result<Option<Props>, String> {
     let found = got(doc, doc.catalog().get(b"OCProperties"));
     let (holder, prefix) = match found.id() {
         Some(id) => (Some(id), String::new()),
@@ -133,7 +156,7 @@ pub(crate) fn props(doc: &Document) -> Result<Option<Props>, String> {
     match (&configs, configs.object()) {
         (Got::Broken(reason), _) => out.broken.push(format!("/Configs: {reason}")),
         (_, Some(Object::Array(items))) => {
-            for (index, item) in items.iter().enumerate() {
+            for (index, item) in polled(cancel, items.iter().enumerate()) {
                 let found = got(doc, Some(item));
                 let path = format!("{configs_prefix}{index}");
                 match (&found, found.dict()) {
@@ -154,7 +177,7 @@ pub(crate) fn props(doc: &Document) -> Result<Option<Props>, String> {
         (Got::Broken(reason), _) => out.broken.push(format!("/OCGs: {reason}")),
         (_, Some(Object::Array(items))) => {
             let mut seen = BTreeSet::new();
-            for (index, item) in items.iter().enumerate() {
+            for (index, item) in polled(cancel, items.iter().enumerate()) {
                 let Object::Ref(held) = item else {
                     continue;
                 };
@@ -177,7 +200,7 @@ pub(crate) fn props(doc: &Document) -> Result<Option<Props>, String> {
 
 /// Configurations and the unreadable parts; the latter give `unchecked` `File` of `rule`.
 fn read(facts: &Facts<'_>, out: &mut Collector, rule: &'static str) -> Option<Props> {
-    match props(facts.doc) {
+    match props_until(facts.doc, &facts.cancel) {
         Ok(Some(props)) => {
             for reason in &props.broken {
                 out.unchecked(rule, reason.clone(), Cause::File);
@@ -216,7 +239,7 @@ pub(crate) fn name(facts: &Facts<'_>, out: &mut Collector) {
         return;
     };
     let mut seen: BTreeMap<NameKey, usize> = BTreeMap::new();
-    for (index, config) in props.configs.iter().enumerate() {
+    for (index, config) in facts.polled(props.configs.iter().enumerate()) {
         let found = got(facts.doc, config.dict.get(b"Name"));
         let bytes = match (&found, found.object()) {
             (Got::Broken(reason), _) => {
@@ -267,7 +290,7 @@ pub(crate) fn order(facts: &Facts<'_>, out: &mut Collector) {
         }
         return;
     }
-    for config in &props.configs {
+    for config in facts.polled(&props.configs) {
         let found = got(facts.doc, config.dict.get(b"Order"));
         match (&found, found.object()) {
             (Got::Missing, _) => continue,
@@ -278,7 +301,7 @@ pub(crate) fn order(facts: &Facts<'_>, out: &mut Collector) {
             (_, Some(Object::Array(items))) if items.is_empty() => continue,
             _ => {}
         }
-        let missing = match props.missing(facts.doc, &found) {
+        let missing = match props.missing_until(facts.doc, &found, &facts.cancel) {
             Ok(missing) => missing,
             Err(reason) => {
                 out.unchecked(ORDER, reason, Cause::File);
@@ -311,7 +334,7 @@ pub(crate) fn auto_state(facts: &Facts<'_>, out: &mut Collector) {
     let Some(props) = read(facts, out, AS) else {
         return;
     };
-    for config in &props.configs {
+    for config in facts.polled(&props.configs) {
         match got(facts.doc, config.dict.get(b"AS")) {
             Got::Missing => {}
             Got::Broken(reason) => out.unchecked(AS, format!("/AS: {reason}"), Cause::File),

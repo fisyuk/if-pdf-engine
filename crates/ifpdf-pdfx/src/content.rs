@@ -14,6 +14,7 @@ use ifpdf_content::{
     ColorSpace, Font, Interpreter, Lookup, Operator, Options, Paint, PaintKind, Scope, Sink,
     StreamRef,
 };
+use ifpdf_host::Cancel;
 use ifpdf_model::{Category, Dict, Document, ObjId, Object};
 
 use crate::facts::{Got, got};
@@ -121,9 +122,9 @@ pub(crate) struct Content {
 /// an entry that cannot be read.
 ///
 /// `all` (the old parts, T2): non-printing appearances run too, for every rule but colour.
-pub(crate) fn read(doc: &Document, all: bool) -> Content {
+pub(crate) fn read(doc: &Document, all: bool, cancel: &Cancel) -> Content {
     let mut content = Content::default();
-    let interpreter = match Interpreter::new(doc, Options::default()) {
+    let mut interpreter = match Interpreter::new(doc, Options::default()) {
         Ok(read) => read.value,
         Err(error) => {
             content
@@ -132,9 +133,13 @@ pub(crate) fn read(doc: &Document, all: bool) -> Content {
             return content;
         }
     };
+    interpreter.set_cancel(cancel.clone());
     let mut plain: Option<Interpreter<'_>> = None;
     let mut seen = BTreeMap::new();
     for number in 1..=doc.page_count() {
+        if cancel.is_cancelled() {
+            break;
+        }
         let page_no = u32::try_from(number).unwrap_or(u32::MAX);
         let page = match doc.page(number) {
             Some(Ok(page)) => page,
@@ -194,7 +199,10 @@ pub(crate) fn read(doc: &Document, all: bool) -> Content {
                     ..Options::default()
                 };
                 match Interpreter::new(doc, options) {
-                    Ok(read) => plain = Some(read.value),
+                    Ok(mut read) => {
+                        read.value.set_cancel(cancel.clone());
+                        plain = Some(read.value);
+                    }
                     Err(error) => {
                         content
                             .failed

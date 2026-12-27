@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use ifpdf_host::Cancel;
 use ifpdf_model::{Document, ObjId};
 use schemars::JsonSchema;
 use serde::{Serialize, Serializer};
@@ -167,9 +168,17 @@ pub struct Collector {
     findings: Vec<Finding>,
     unchecked: Vec<Unchecked>,
     notes: Vec<Note>,
+    cancel: Cancel,
 }
 
 impl Collector {
+    /// The cancel flag of the check ([`check_cancellable`]), for the loops of [`RuleSet::run`] to
+    /// poll: once it is set the report is thrown away, so a walk may end where it stands. Under
+    /// [`check`] it is never set.
+    pub fn cancel(&self) -> &Cancel {
+        &self.cancel
+    }
+
     /// The part being checked.
     pub fn part(&self) -> &'static Part {
         self.part
@@ -195,7 +204,7 @@ impl Collector {
     }
 
     /// A violation of the rule `rule`. The level of a rule of strength `Should` is always
-    /// `Warning`.
+    /// `Warning`. Nothing is taken once the check is cancelled.
     pub fn finding(
         &mut self,
         rule: &'static str,
@@ -203,7 +212,7 @@ impl Collector {
         place: Place,
         text: impl Into<String>,
     ) {
-        if self.unknown(rule) {
+        if self.cancel.is_cancelled() || self.unknown(rule) {
             return;
         }
         let Some(&(strength, clause)) = self.active.get(rule) else {
@@ -222,9 +231,9 @@ impl Collector {
         });
     }
 
-    /// The rule `rule` was not checked on this file.
+    /// The rule `rule` was not checked on this file. Nothing is taken once the check is cancelled.
     pub fn unchecked(&mut self, rule: &'static str, reason: impl Into<String>, cause: Cause) {
-        if !self.unknown(rule) && self.wants(rule) {
+        if !self.cancel.is_cancelled() && !self.unknown(rule) && self.wants(rule) {
             self.unchecked.push(Unchecked {
                 rule,
                 reason: reason.into(),
@@ -273,7 +282,38 @@ impl Collector {
 /// }
 /// ```
 pub fn check(doc: &Document, set: &dyn RuleSet, options: &Options) -> Result<Report, Error> {
-    check_scopes(doc, set, options.part, &Scope::ALL, &options.limits)
+    check_cancellable(doc, set, options, &Cancel::new())
+}
+
+/// [`check`] that a flag stops: the caller keeps a clone of `cancel` and sets it from any thread.
+///
+/// A flag set by the time the call returns gives an error of the code `conform.cancelled`, whatever
+/// the check found; the report of an unset flag is that of [`check`]. The walks of the rule sets of
+/// this engine poll the flag; what is not interrupted: the decompression of one stream, the parse
+/// of one object, of one XMP packet (at most 16 MiB), of one font program or of one ICC profile,
+/// the opening of one embedded PDF, the pass over the numbers of the live objects, and the sort of
+/// the findings.
+pub fn check_cancellable(
+    doc: &Document,
+    set: &dyn RuleSet,
+    options: &Options,
+    cancel: &Cancel,
+) -> Result<Report, Error> {
+    let scopes = &Scope::ALL;
+    let found = check_polled(doc, set, options.part, scopes, &options.limits, cancel);
+    // The one place that decides: the polls below only end the work early.
+    match cancel.is_cancelled() {
+        true => Err(Error::cancelled()),
+        false => found,
+    }
+}
+
+/// `Err` once `cancel` is set.
+fn poll(cancel: &Cancel) -> Result<(), Error> {
+    match cancel.is_cancelled() {
+        true => Err(Error::cancelled()),
+        false => Ok(()),
+    }
 }
 
 /// [`check`] by the traversals `scopes`: the part — `part`, otherwise the file's first claim.
@@ -284,7 +324,21 @@ pub(crate) fn check_scopes(
     scopes: &[Scope],
     limits: &Limits,
 ) -> Result<Report, Error> {
+    check_polled(doc, set, part, scopes, limits, &Cancel::new())
+}
+
+/// [`check_scopes`] that ends early once `cancel` is set.
+fn check_polled(
+    doc: &Document,
+    set: &dyn RuleSet,
+    part: Option<&'static Part>,
+    scopes: &[Scope],
+    limits: &Limits,
+    cancel: &Cancel,
+) -> Result<Report, Error> {
+    poll(cancel)?;
     let mut identified = set.identify(doc, limits)?;
+    poll(cancel)?;
     if doc.repaired() {
         identified.notes.insert(
             0,
@@ -295,7 +349,7 @@ pub(crate) fn check_scopes(
         );
     }
     let part = part.or_else(|| identified.claims.first().map(|claim| claim.part));
-    let mut report = evaluate(doc, set, identified, part, scopes, limits)?;
+    let mut report = evaluate(doc, set, identified, part, scopes, limits, cancel)?;
     // The rules ran on the pages found in a page tree with skipped `/Kids` items, where gs may
     // print pages the check never saw: a rule that cannot decide is never a pass.
     //
@@ -324,6 +378,7 @@ fn evaluate(
     part: Option<&'static Part>,
     scopes: &[Scope],
     limits: &Limits,
+    cancel: &Cancel,
 ) -> Result<Report, Error> {
     let mut report = Report {
         schema: SCHEMA,
@@ -367,6 +422,7 @@ fn evaluate(
         findings: Vec::new(),
         unchecked: Vec::new(),
         notes: Vec::new(),
+        cancel: cancel.clone(),
     };
     for rule in &rules {
         let Some(clause) = rule.clause(part) else {
@@ -390,6 +446,7 @@ fn evaluate(
         }
     }
     set.run(doc, part, scopes, limits, &mut out)?;
+    poll(cancel)?;
     report.findings = out.findings;
     report.unchecked.extend(out.unchecked);
     report.notes.extend(out.notes);
@@ -405,22 +462,24 @@ pub(crate) fn strength(rules: &[&'static Rule], id: &str) -> Strength {
         .map_or(Strength::Shall, |known| known.strength)
 }
 
+/// The place of a finding in the report. By reference: nothing caps the number of the findings,
+/// and the sort runs after the last poll of a cancel.
+fn order(finding: &Finding) -> impl Ord + '_ {
+    let place = &finding.place;
+    (
+        place.page,
+        place.object,
+        finding.rule,
+        place.span.as_ref().map(|span| (span.start, span.end)),
+        place.key.as_deref(),
+        finding.level,
+        finding.text.as_str(),
+    )
+}
+
 /// Order of findings and `unchecked` and the verdict (R3) by the rules of the set `rules`.
 fn finish(report: &mut Report, rules: &[&'static Rule]) {
-    report.findings.sort_by(|a, b| {
-        let key = |f: &Finding| {
-            (
-                f.place.page,
-                f.place.object,
-                f.rule,
-                f.place.span.as_ref().map(|span| (span.start, span.end)),
-                f.place.key.clone(),
-                f.level,
-                f.text.clone(),
-            )
-        };
-        key(a).cmp(&key(b))
-    });
+    report.findings.sort_by(|a, b| order(a).cmp(&order(b)));
     report
         .unchecked
         .sort_by(|a, b| (a.rule, a.cause, &a.reason).cmp(&(b.rule, b.cause, &b.reason)));
