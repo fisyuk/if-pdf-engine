@@ -198,6 +198,9 @@ pub(crate) struct Filler<'c, 'a, 'd> {
     pub(crate) colors: Colors<'a, 'd>,
     /// `R` in `fixed`: x0, y0, x1, y1.
     pub(crate) r: [i64; 4],
+    /// The culling rectangle in `fixed`, read by [`Self::touches`] alone: `R`, in the coverage pass
+    /// of a type 1 shading the drawing rectangle ([`super::func::cover`]).
+    pub(crate) cull: [i64; 4],
     pub(crate) fl: i64,
     pub(crate) pieces: u64,
     pub(crate) piece_limit: u64,
@@ -211,6 +214,10 @@ pub(crate) struct Filler<'c, 'a, 'd> {
     /// Drawn by the standard against gs (decision of 2026-11-29 'The standard is stronger than
     /// gs'): `pdf.by_standard` with this text.
     pub(crate) by_standard: Option<&'static str>,
+    /// An Indexed index of a mesh vertex was not the truncated number of gs: `pdf.by_standard` with
+    /// [`super::mesh::INDEX_BY_STANDARD`], beside the one text of [`Self::by_standard`].
+    ///
+    pub(crate) index_by_standard: bool,
     /// The lists of side division points of the pieces (§19.4 item 2).
     pub(crate) lists: Lists,
     /// The nesting of shading recursions ([`Filler::enter`]).
@@ -298,7 +305,7 @@ impl Filler<'_, '_, '_> {
         saved
     }
 
-    /// The point frame extended by `pad` touches `R`.
+    /// The point frame extended by `pad` touches the culling rectangle.
     fn touches(&self, pts: impl IntoIterator<Item = P>, pad: i64) -> bool {
         let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
         for p in pts {
@@ -307,7 +314,7 @@ impl Filler<'_, '_, '_> {
             x1 = x1.max(p.x);
             y1 = y1.max(p.y);
         }
-        let [rx0, ry0, rx1, ry1] = self.r;
+        let [rx0, ry0, rx1, ry1] = self.cull;
         x1 + pad > rx0 && x0 - pad < rx1 && y1 + pad > ry0 && y0 - pad < ry1
     }
 

@@ -269,7 +269,6 @@ pub(crate) struct Colors<'a, 'd> {
     /// `None` — every call evaluates.
     memo: Option<HashMap<u64, Kept, BuildHasherDefault<KeyHash>>>,
     out: Vec<u16>,
-    work: Vec<f32>,
 }
 
 impl<'a, 'd> Colors<'a, 'd> {
@@ -324,7 +323,6 @@ impl<'a, 'd> Colors<'a, 'd> {
             cache: BTreeMap::new(),
             memo: Some(HashMap::default()),
             out: vec![0; planes],
-            work: Vec::new(),
         }
     }
 
@@ -381,8 +379,6 @@ impl<'a, 'd> Colors<'a, 'd> {
             let mut quirks = Few::filled(list.len(), Quirks::NONE);
             for (k, f) in list.iter().enumerate() {
                 let call = if many {
-                    self.work.clear();
-                    self.work.push(0.0);
                     let mut one = [0f32];
                     let call = self.conv.shading_eval(f, args, &mut one);
                     if let (Ok(Ok(_)), Some(slot)) = (&call, c.get_mut(k)) {

@@ -259,6 +259,34 @@ fn family(name: &str) -> Pdf {
             pdf
         }
         "shadings" => shadings(),
+        // A type 1 shading defined in a disc in each half of the page, by `sh` under a clip with
+        // slanted sides and as a pattern fill turned by its `/Matrix`: every window has pixels
+        // where the function faults above it, beside it or in it.
+        "shadings-fault" => {
+            let mut pdf = Pdf::new(
+                MEDIA,
+                "q 5.2 8.4 m 70.3 3.1 l 66.7 101.6 l 2.3 92.8 l h W n /Sh0 sh Q \
+                 /Pattern cs /P0 scn 72.6 3.3 68.5 100.2 re f",
+            );
+            pdf.resources = "/Shading << /Sh0 5 0 R >> \
+                /Pattern << /P0 << /PatternType 2 /Shading 6 0 R /Matrix [50 30 -30 50 98 14] >> >>"
+                .into();
+            pdf.objects = ["72 0 0 108 0 0", "1 0 0 1 0 0"]
+                .map(|matrix| {
+                    format!(
+                        "<< /ShadingType 1 /ColorSpace /DeviceCMYK /Domain [0 1 0 1] \
+                         /Matrix [{matrix}] /Function 7 0 R >>"
+                    )
+                    .into_bytes()
+                })
+                .to_vec();
+            pdf.objects.push(stream(
+                "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+                b"{ 0.5 sub dup mul exch 0.5 sub dup mul add 0.1 exch sub sqrt \
+                  3 mul dup 1 exch sub 0.1 0 }",
+            ));
+            pdf
+        }
         "tiling" => tiling(),
         "tiling-groups" => tiling_groups(),
         "transparency" => transparency(),
@@ -1009,6 +1037,12 @@ fn window_shadings() {
     check_family("shadings");
 }
 
+//
+#[test]
+fn window_shadings_fault() {
+    check_family("shadings-fault");
+}
+
 #[test]
 fn window_tiling() {
     check_family("tiling");
@@ -1126,20 +1160,14 @@ fn unpainted_of(pdf: &Pdf, options: &Options) -> Vec<(Vec<u8>, u16)> {
 /// On C0 and C2 the window's warnings, repairs and skipped kinds equal the page's, and its plates
 /// the page's crop. `want`: a text the page's notes hold on C0.
 fn check_notes(name: &str, pdf: &Pdf, window: Window, want: &str) {
-    check_notes_in(name, pdf, window, want, false);
+    check_notes_ref(name, (pdf, pdf), window, want, (false, &["C0", "C2"]));
 }
 
-/// [`check_notes`] with the 'draft' `draft` on C0 and C2 (outside the draft a shading's function
-/// fault refuses the render).
-fn check_notes_in(name: &str, pdf: &Pdf, window: Window, want: &str, draft: bool) {
-    check_notes_ref(name, (pdf, pdf), window, want, (draft, &["C0", "C2"]));
-}
-
-/// [`check_notes_in`] against the reference page `reference`, the page less what the window does
-/// not process (D0), on the configurations `names`: the window's records over the page equal
-/// those of the whole reference page without their numbers (a window of the reference would hide
-/// what every window loses or adds); the page holds `want` on C0, and the window's plates equal
-/// the crop of the page's.
+/// [`check_notes`] against the reference page `reference`, the page less what the window does not
+/// process (D0), on the configurations `names`: the window's records over the page equal those of
+/// the whole reference page without their numbers (a window of the reference would hide what
+/// every window loses or adds); the page holds `want` on C0, and the window's plates equal the
+/// crop of the page's.
 fn check_notes_ref(
     name: &str,
     (pdf, reference): (&Pdf, &Pdf),
@@ -2253,12 +2281,11 @@ fn image_notes_tint_fault() {
                 b"<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N -1 >>".to_vec(),
             ],
         );
-        check_notes_in(
+        check_notes(
             name,
             &pdf,
             NOTES_WINDOW,
             "error evaluating the tint function",
-            false,
         );
     }
 }
@@ -4832,31 +4859,98 @@ fn shading_notes_refused() {
     assert_eq!(notes(&got), notes(&whole), "the window's notes, the page's");
 }
 
-/// A type 1 shading over the page whose type 4 function takes the square root of 0.8 − y: it
-/// faults for the parameters of the page's rows above device row 30 (above the window) and
-/// paints elsewhere. The page stops at its first pixel; the window keeps its repair and paints
-/// nothing either (D2 (i)). In the draft: outside it the fault refuses.
+/// A type 1 shading over the page (its parameters run 0 to 1 along the width and the height) and
+/// its type 4 function `program`, objects 5 and 6.
+fn type1_objects(program: &str) -> Vec<Vec<u8>> {
+    vec![
+        b"<< /ShadingType 1 /ColorSpace /DeviceCMYK /Domain [0 1 0 1] \
+           /Matrix [144 0 0 108 0 0] /Function 6 0 R >>"
+            .to_vec(),
+        stream(
+            "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+            program.as_bytes(),
+        ),
+    ]
+}
+
+/// The page of [`shading_notes_edge`] with the pattern of [`type1_objects`].
+fn type1_edge_page(program: &str) -> Pdf {
+    shading_page(
+        "/G gs /Pattern cs /P0 scn 14.904 7.2 114.696 93.6 re f",
+        "/Pattern << /P0 << /PatternType 2 /Shading 5 0 R >> >> /ExtGState << /G << /ca 0.5 >> >>",
+        type1_objects(program),
+    )
+}
+
+/// The function of a type 1 shading that faults nowhere.
+const PLAIN: &str = "{ pop dup 1 exch sub 0 0 }";
+
+/// (a) An `sh` whose function takes the square root of 0.8 − y: it faults in the rows above device
+/// row 30, above the window, which has no note of them. (b) A pattern fill whose function faults
+/// left of device x 60 in every row, so nothing is painted in the edge column 20, the one outside
+/// the frame of the group: the page and the window have the edge note all the same.
+///
 #[test]
 fn shading_notes_type1() {
-    let pdf = shading_page(
-        "/Sh0 sh",
-        "/Shading << /Sh0 5 0 R >>",
-        vec![
-            b"<< /ShadingType 1 /ColorSpace /DeviceCMYK /Domain [0 1 0 1] \
-               /Matrix [144 0 0 108 0 0] /Function 6 0 R >>"
-                .to_vec(),
-            stream(
-                "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
-                b"{ 0.8 exch sub sqrt pop dup 1 exch sub 0 0 }",
-            ),
-        ],
-    );
-    check_notes_in(
+    let sheet = |program: &str| {
+        shading_page(
+            "/Sh0 sh",
+            "/Shading << /Sh0 5 0 R >>",
+            type1_objects(program),
+        )
+    };
+    check_notes_ref(
         "type 1",
-        &pdf,
+        (
+            &sheet("{ 0.8 exch sub sqrt pop dup 1 exch sub 0 0 }"),
+            &sheet(PLAIN),
+        ),
         NOTES_WINDOW,
         "function evaluation error",
-        true,
+        (false, &["C0", "C2"]),
+    );
+    check_notes_ref(
+        "type 1, the edge",
+        (
+            &type1_edge_page("{ pop dup 0.3 sub sqrt pop dup 1 exch sub 0 0 }"),
+            &type1_edge_page(PLAIN),
+        ),
+        NOTES_WINDOW,
+        "the coverage is as for a fill",
+        (false, &["C0", "C2"]),
+    );
+}
+
+/// Under a limit of twice the pieces the window itself walks, it has the edge note, so the probe
+/// walks the parts outside the frame alone; one that walked the layout rectangle would meet the
+/// limit, and its error is dropped with the note. The axes of the shading are swapped: it is
+/// divided by rows from the bottom of the page, so such a walk has the parts below the window
+/// before the edge column in the window's rows.
+#[test]
+fn shading_probe_type1() {
+    let mut pdf = type1_edge_page(PLAIN);
+    let turned = String::from_utf8_lossy(&pdf.objects[0])
+        .replace("/Matrix [144 0 0 108 0 0]", "/Matrix [0 108 144 0 0 0]");
+    assert_ne!(turned.as_bytes(), pdf.objects[0]);
+    pdf.objects[0] = turned.into_bytes();
+    let doc = open(&pdf.bytes());
+    let page = doc.page(1).expect("page 1").expect("page");
+    let mut options = Options::new(PPI);
+    options.window = Some(Window {
+        x: 60,
+        y: 20,
+        width: 40,
+        height: 40,
+    });
+    let (result, spent, _) = ifpdf_render::render_measured(&doc, &page, &options);
+    result.unwrap_or_else(|e| panic!("{e}"));
+    options.limits.shade_pieces = 2 * spent.shade_pieces;
+    let r = ifpdf_render::render(&doc, &page, &options).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        served_notes(&r).contains("the coverage is as for a fill"),
+        "{} pieces: {}",
+        spent.shade_pieces,
+        served_notes(&r)
     );
 }
 
@@ -4957,8 +5051,9 @@ fn shading_notes_far() {
 /// reference with the window's own rectangle `79.2 36 43.2 43.2`. (a) At the window their
 /// `Spent::pixels` differ by less than one window area: an uncut draw counts its pixels outside the
 /// window, which the reference lacks. (b) The window's `Spent::shade_pieces` is the whole page's:
-/// no piece is culled by the window.
-fn check_shading_cut(name: &str, page: impl Fn(&str) -> Pdf) {
+/// no piece is culled by the window; with `culled` it is under half of it.
+///
+fn check_shading_cut(name: &str, culled: bool, page: impl Fn(&str) -> Pdf) {
     let spent = |pdf: &Pdf, window: Option<Window>| {
         let doc = open(&pdf.bytes());
         let page = doc.page(1).expect("page 1").expect("page");
@@ -4978,17 +5073,39 @@ fn check_shading_cut(name: &str, page: impl Fn(&str) -> Pdf) {
         got.pixels,
         reference.pixels
     );
-    let whole = spent(&pdf, None);
-    assert_eq!(
-        got.shade_pieces, whole.shade_pieces,
-        "{name}: the window's pieces, the page's"
-    );
+    let (pieces, whole) = (got.shade_pieces, spent(&pdf, None).shade_pieces);
+    if culled {
+        assert!(
+            2 * pieces < whole,
+            "{name}: the window's pieces {pieces}, the page's {whole}"
+        );
+    } else {
+        assert_eq!(pieces, whole, "{name}: the window's pieces, the page's");
+    }
+}
+
+/// A type 1 shading by `sh` under the rectangle as a clip and by a pattern fill of it.
+///
+#[test]
+fn shading_cut_type1() {
+    check_shading_cut("type 1, sh", true, |rect| {
+        shading_page(
+            &format!("q {rect} re W n /Sh0 sh Q"),
+            "/Shading << /Sh0 5 0 R >>",
+            type1_objects(PLAIN),
+        )
+    });
+    check_shading_cut("type 1, fill", true, |rect| {
+        let mut pdf = shading_fill_page(rect);
+        pdf.objects = type1_objects(PLAIN);
+        pdf
+    });
 }
 
 /// An axial `sh` under the rectangle as a clip.
 #[test]
 fn shading_cut_sh() {
-    check_shading_cut("sh", |rect| {
+    check_shading_cut("sh", false, |rect| {
         shading_page(
             &format!("q {rect} re W n /Sh0 sh Q"),
             "/Shading << /Sh0 5 0 R >>",
@@ -5009,14 +5126,14 @@ fn shading_fill_page(rect: &str) -> Pdf {
 /// An axial pattern fill of the rectangle.
 #[test]
 fn shading_cut_fill() {
-    check_shading_cut("fill", shading_fill_page);
+    check_shading_cut("fill", false, shading_fill_page);
 }
 
 /// The pattern fill on a page with a CMYK transparency group at `ca` 1: composed on CMYK
 /// plates.
 #[test]
 fn shading_cut_group() {
-    check_shading_cut("group", |rect| {
+    check_shading_cut("group", false, |rect| {
         let mut pdf = shading_fill_page(rect);
         pdf.page
             .push_str(" /Group << /S /Transparency /CS /DeviceCMYK >>");
@@ -5028,7 +5145,7 @@ fn shading_cut_group() {
 /// frame: the draw is cut all the same (D1).
 #[test]
 fn shading_cut_edge() {
-    check_shading_cut("edge", |rect| {
+    check_shading_cut("edge", false, |rect| {
         let mut pdf = shading_fill_page(rect);
         let mut content = b"/G gs ".to_vec();
         content.extend_from_slice(&pdf.content);
@@ -7467,8 +7584,9 @@ fn strips_of_one_new_level_at_once() {
 /// A page holds a fill by a shading that misses the row's window and breaks one condition of the
 /// rule: the window tells what the page without a window does, the note the row names among it, and
 /// its plates are the page's crop. The fill of a `QUIET` row breaks none, so the window evaluates
-/// nothing of it. `TALL` holds at least half of the page's rows, so an area outside it is built
-/// whole there.
+/// nothing of it; a page of a `WITHOUT` row has no such note. `TALL` holds at least half of the
+/// page's rows, so an area outside it is built whole there.
+///
 #[test]
 fn shading_cull_quiet() {
     const AXIS: &str = "/ShadingType 2 /Coords [0 0 144 0] /Extend [true true]";
@@ -7671,7 +7789,7 @@ fn shading_cull_quiet() {
                     fill.as_bytes(),
                 ),
             ],
-            "/SM in the /ExtGState of a pattern",
+            "WITHOUT /SM in the /ExtGState of a pattern",
         ),
         (
             "indexed",
@@ -7691,7 +7809,7 @@ fn shading_cull_quiet() {
             plain(&format!(
                 "/ShadingType 2 /Coords [9 0 9 0] /Extend [true true] {CMYK} {F}"
             )),
-            "pdf.gs_reading",
+            "WITHOUT pdf.gs_reading",
         ),
         (
             "far axis",
@@ -7826,6 +7944,10 @@ fn shading_cull_quiet() {
             if whole_ops == 0 || ops != 0 {
                 wrong.push(format!("{name}: ops {ops} of {whole_ops}"));
             }
+        } else if let Some(text) = want.strip_prefix("WITHOUT ") {
+            if whole.contains(text) {
+                wrong.push(format!("{name}: the page holds {text}: {whole}"));
+            }
         } else if !whole.contains(want) {
             wrong.push(format!("{name}: the page lacks {want}: {whole}"));
         } else if !got.contains(want) {
@@ -7880,6 +8002,27 @@ fn shading_cull_served() {
         assert_eq!(got, fresh, "{name}");
         assert_eq!(after.prepared_hits, before.prepared_hits + 1, "{name}");
     }
+    // The pattern is a mesh over Indexed, its indices 1.7: no record of the draw is kept, since
+    // one has no place for the note of the index.
+    let vertices = [[0, 0, 0, 217], [0, 255, 0, 217], [0, 0, 255, 217]];
+    let mesh = shading_page(
+        "0 1 0 0 k 90 50 20 20 re f /Pattern cs /P0 scn 14.904 84 60 20 re f",
+        "/Pattern << /P0 << /PatternType 2 /Shading 5 0 R >> >>",
+        vec![stream(
+            "/ShadingType 4 /ColorSpace [/Indexed /DeviceCMYK 2 <00000000 FF000000 00FF0000>] \
+             /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [14 75 84 104 0 2]",
+            &vertices.concat(),
+        )],
+    );
+    let doc = Arc::new(open(&mesh.bytes()));
+    let (fresh, got, before, after) = put_then_serve(&doc, NOTES_WINDOW, below, |_| {});
+    assert!(fresh.contains("an Indexed index is rounded"), "{fresh}");
+    assert_eq!(got, fresh, "an adjusted index");
+    assert_eq!(
+        after.prepared_hits,
+        before.prepared_hits + 1,
+        "an adjusted index"
+    );
 }
 
 /// A page of `media` (`0 0 w h`) with what the pages of the random windows

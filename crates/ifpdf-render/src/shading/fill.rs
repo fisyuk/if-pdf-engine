@@ -33,11 +33,11 @@ pub(crate) struct Canvas<'a> {
     pub(crate) pixels: u64,
     /// The remainder of the page `pixels` limit.
     pub(crate) left: u64,
-    /// The 'smooth colour' mask: writing a shading of types 2 and 3 clears the bit, of types 1, 4–7
-    /// — sets its own source. Under the compositor — `None`: the segments go into its buffer, it
-    /// does not keep the mask (as for images, `image::write`).
+    /// The 'smooth colour' mask is kept: writing a shading of any type sets its source. Under the
+    /// compositor — `None`: the segments go into its buffer, it does not keep the mask (as for
+    /// images, `image::write`).
     pub(crate) smooth: bool,
-    /// The 'smooth colour' source of this shading's writing; `None` — types 2 and 3.
+    /// The 'smooth colour' source of this shading's writing, set for every type.
     pub(crate) source: Option<crate::Smooth>,
     pub(crate) error: Option<Error>,
     /// The page `pixels` limit (for the error text).
@@ -67,9 +67,10 @@ pub(crate) struct Canvas<'a> {
     /// segments here instead of writing, and count no pixels.
     pub(crate) coverage: Option<Coverage>,
     /// The probe mode of a cut shading draw: the writers take the branch of the coverage mode (no
-    /// count, no write), and the first region-clipped segment that leaves [`Canvas::frame`] (the
-    /// test of [`Canvas::compose_span`]) sets [`Canvas::outside`] and stops the probe without an
-    /// error ([`Canvas::stopped`]).
+    /// count, no write; a type 1 shading runs its coverage pass alone), and the first
+    /// region-clipped segment that leaves [`Canvas::frame`] (the test of [`Canvas::compose_span`])
+    /// sets [`Canvas::outside`] and stops the probe without an error ([`Canvas::stopped`]).
+    ///
     pub(crate) probe: bool,
 }
 
@@ -256,8 +257,9 @@ impl Canvas<'_> {
     }
 
     /// Coverage mode: the device segment `[x0, x1)` of the device row `row` goes into the coverage
-    /// (one cancel poll per segment); probe mode: a segment leaving the frame sets `outside`;
-    /// `false` — stop.
+    /// (one cancel poll per segment); in it as in the probe mode a segment leaving the frame sets
+    /// `outside`, whatever its pixels are painted, and ends the probe; `false` — stop.
+    ///
     fn record(&mut self, row: i32, x0: i32, x1: i32) -> bool {
         if self.stopped() {
             return false;
@@ -266,12 +268,11 @@ impl Canvas<'_> {
             self.error = Some(Error::Cancelled);
             return false;
         }
+        if self.leaves_frame(row, x0, x1) {
+            self.outside = true;
+        }
         if self.probe {
-            if self.leaves_frame(row, x0, x1) {
-                self.outside = true;
-                return false;
-            }
-            return true;
+            return !self.outside;
         }
         if let Some(coverage) = self.coverage.as_mut() {
             coverage.record(row, x0, x1);

@@ -492,34 +492,32 @@ fn palette_comps(p: &Palette, index: usize, ranges: &[(f32, f32)]) -> Vec<f32> {
         .collect()
 }
 
-/// The `Background` colour of Indexed (gs measurement): the index — the `trunc` of the number,
-/// clamped to [0, `hival`] (for a vertex outside the table — an error, §10.2).
-///
-pub(crate) fn palette_entry(p: &Palette, value: f32, ranges: &[(f32, f32)]) -> Vec<f32> {
-    let index = value.trunc().clamp(0.0, f32::from(p.hival)) as usize;
-    palette_comps(p, index, ranges)
+/// The `Background` colour of Indexed by the index `value`, and whether the index is not the
+/// truncated number ([`palette_index`]).
+pub(crate) fn palette_entry(p: &Palette, value: f32, ranges: &[(f32, f32)]) -> (Vec<f32>, bool) {
+    let (index, adjusted) = palette_index(p, value);
+    (palette_comps(p, index, ranges), adjusted)
 }
 
 /// The `pdf.by_standard` text: the function value at a mesh vertex is clamped to the space.
 const VERTEX_BY_STANDARD: &str = "shading: the colour of a mesh vertex is limited by the space per ISO 32000-1 Tables 82, 83, also for type 5 and for an array of functions";
 
-/// Indexed: a vertex index outside the table (§10.2).
-const OUTSIDE_PALETTE: &str = "Indexed: the vertex index is outside the table";
+/// The `pdf.by_standard` text: an Indexed index of a mesh or of a `/Background` that is not the
+/// truncated number of gs.
+pub(crate) const INDEX_BY_STANDARD: &str = "shading: by the standard (ISO 32000-2 8.6.6.3, 8.7.4.4): an Indexed index is rounded to the nearest integer and adjusted to the nearest one in the range 0 to hival";
 
-/// The Indexed index (§10.2): the `trunc` of the number; outside [0, `hival`] — `None`.
-fn palette_index(p: &Palette, first: f32) -> Option<usize> {
-    let index = first.trunc();
-    (index >= 0.0 && index <= f32::from(p.hival)).then_some(index as usize)
+/// The Indexed index by the standard (ISO 32000-2 8.6.6.3), as at a solid fill: rounded to the
+/// nearest integer, adjusted into [0, `hival`]; and whether it is not the truncated number.
+///
+fn palette_index(p: &Palette, value: f32) -> (usize, bool) {
+    let index = ifpdf_color::indexed_index(f64::from(value), p.hival);
+    (usize::from(index), f32::from(index) != value.trunc())
 }
 
 /// The vertex colour (§11.2, §10.2): with `Function` — `t` clamped into the function domain, and
-/// the colour by the function; Indexed — the `trunc` of the number, outside the table — an error;
-/// otherwise the components with the clamp to the space.
-fn vertex_col(
-    f: &mut Filler<'_, '_, '_>,
-    c: &[f32],
-    palette: Option<&Palette>,
-) -> Result<Col, &'static str> {
+/// the colour by the function; Indexed — the entry of the index by the standard; otherwise the
+/// components with the clamp to the space.
+fn vertex_col(f: &mut Filler<'_, '_, '_>, c: &[f32], palette: Option<&Palette>) -> Col {
     let first = c.first().copied().unwrap_or(0.0);
     if f.colors.funcs.some() {
         let t = match f.colors.funcs.domain() {
@@ -533,21 +531,20 @@ fn vertex_col(
         if f.colors.changed && f.colors.free_vertices && f.by_standard.is_none() {
             f.by_standard = Some(VERTEX_BY_STANDARD);
         }
-        return Ok(col);
+        return col;
     }
     if let Some(p) = palette {
-        let Some(index) = palette_index(p, first) else {
-            return Err(OUTSIDE_PALETTE);
-        };
+        let (index, adjusted) = palette_index(p, first);
+        f.index_by_standard |= adjusted;
         let mut comps = palette_comps(p, index, &f.colors.standard);
         if !p.raw {
             f.colors.restrict(&mut comps);
         }
-        return Ok(Col::direct(comps));
+        return Col::direct(comps);
     }
     let mut comps = c.to_vec();
     f.colors.restrict(&mut comps);
-    Ok(Col::direct(comps))
+    Col::direct(comps)
 }
 
 /// A mesh point in `fixed` (§11.2, §1.1); outside `fixed` — saturated, outside the reference (R13).
@@ -591,16 +588,8 @@ pub(crate) fn draw(
                     Next::Item(tri) => {
                         let [a, b, c] = &tri;
                         let p = [a, b, c].map(|v| point(f, m, v.x, v.y));
-                        let mut cols = Vec::with_capacity(3);
-                        for v in &tri {
-                            match vertex_col(f, &v.c, palette) {
-                                Ok(c) => cols.push(c),
-                                Err(kind) => return Some(kind),
-                            }
-                        }
-                        if let [a, b, c] = cols.as_slice() {
-                            f.grid_triangle(p, [a, b, c]);
-                        }
+                        let [a, b, c] = [a, b, c].map(|v| vertex_col(f, &v.c, palette));
+                        f.grid_triangle(p, [&a, &b, &c]);
                     }
                     Next::End => return None,
                     Next::Broken(kind) => return Some(kind),
@@ -618,7 +607,6 @@ pub(crate) fn draw(
             let mut prev = Row::with_capacity(mesh.row_vertices, n);
             let mut cur = Row::with_capacity(mesh.row_vertices, n);
             let mut first = true;
-            let check = !f.colors.funcs.some() && palette.is_some();
             loop {
                 if f.stopped() {
                     return None;
@@ -628,23 +616,12 @@ pub(crate) fn draw(
                     Next::End => return None,
                     Next::Broken(kind) => return Some(kind),
                 }
-                // An index outside the table — before drawing the cells of a row (§10.2).
-                if let Some(p) = palette.filter(|_| check)
-                    && (0..cur.points.len()).any(|i| {
-                        let first = cur.color(i, n).first().copied().unwrap_or(0.0);
-                        palette_index(p, first).is_none()
-                    })
-                {
-                    return Some(OUTSIDE_PALETTE);
-                }
                 if first {
                     // The colours of the first row — in order, as for other rows in cells (a
                     // function complaint — at the first vertex of the stream, also for a lattice of
                     // one row).
                     for i in 0..cur.points.len() {
-                        if let Err(kind) = vertex_col(f, cur.color(i, n), palette) {
-                            return Some(kind);
-                        }
+                        vertex_col(f, cur.color(i, n), palette);
                     }
                 } else {
                     // §11.4: the cell between rows r and r + 1, columns i − 1 and i — the diagonal
@@ -654,14 +631,8 @@ pub(crate) fn draw(
                         if f.stopped() {
                             return None;
                         }
-                        let top = match vertex_col(f, prev.color(i, n), palette) {
-                            Ok(c) => c,
-                            Err(kind) => return Some(kind),
-                        };
-                        let bottom = match vertex_col(f, cur.color(i, n), palette) {
-                            Ok(c) => c,
-                            Err(kind) => return Some(kind),
-                        };
+                        let top = vertex_col(f, prev.color(i, n), palette);
+                        let bottom = vertex_col(f, cur.color(i, n), palette);
                         if let Some((pa, pc, a, c)) = &left {
                             f.grid_triangle([*pa, up, *pc], [a, &top, c]);
                             f.grid_triangle([up, *pc, down], [&top, c, &bottom]);
@@ -690,16 +661,7 @@ pub(crate) fn draw(
                 if !given {
                     coons(&mut p);
                 }
-                let mut cols = Vec::with_capacity(4);
-                for c in &raw.colors {
-                    match vertex_col(f, c, palette) {
-                        Ok(c) => cols.push(c),
-                        Err(kind) => return Some(kind),
-                    }
-                }
-                let Ok([c0, c1, c2, c3]) = <[Col; 4]>::try_from(cols) else {
-                    return None;
-                };
+                let [c0, c1, c2, c3] = raw.colors.each_ref().map(|c| vertex_col(f, c, palette));
                 // The vertex colours 0…3 (§6.1): C[0][0], C[1][0], C[1][1], C[0][1].
                 f.patch(&Patch {
                     p,

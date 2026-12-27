@@ -4,10 +4,6 @@ use super::color::Col;
 use super::num::{Inverse, P, mid, to_fixed};
 use super::patch::{Filler, Patch, coons, thirds};
 
-/// The text `pdf.gs_reading`: a zero axis.
-const GS_ZERO_AXIS: &str =
-    "axial shading: a zero-length axis draws nothing (the standard does not define the result)";
-
 /// A type 2 dictionary by the gs reading.
 #[derive(Clone, Debug)]
 pub(crate) struct Axial {
@@ -80,9 +76,8 @@ pub(crate) fn draw(
         t1,
     }) = strip(a, rect_user)
     else {
-        // A zero axis (§7.5): nothing even with `Extend`, as gs; the standard does not define the
-        // result (x' in ISO 32000-1 §8.7.4.5.3 is a division by zero).
-        f.gs_reading = Some(GS_ZERO_AXIS);
+        // A zero axis (§7.5): nothing, even with `Extend` (ISO 32000-2 Table 79, `Coords`: where
+        // the starting and ending coordinates coincide, nothing shall be painted), as gs.
         return;
     };
     let [d0, d1] = a.domain;

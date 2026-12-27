@@ -54,9 +54,6 @@ pub(crate) struct Page {
     pub(crate) warnings: Vec<(&'static str, String)>,
     /// Pieces per page (`shade_pieces`).
     pub(crate) pieces: u64,
-    /// The kinds drawn without an exact rule: kind and count (`render.shade_approx`).
-    ///
-    approx: BTreeMap<String, u64>,
     /// The decompressed meshes of the page (R13).
     meshes: Meshes,
     /// The draw in hand, whose record is kept.
@@ -86,7 +83,6 @@ impl Page {
             refused: Vec::new(),
             warnings: Vec::new(),
             pieces: 0,
-            approx: BTreeMap::new(),
             meshes: Meshes::default(),
             put: None,
             leaves: false,
@@ -264,14 +260,7 @@ impl Page {
 
     /// The warnings to issue.
     pub(crate) fn take_warnings(&mut self) -> Vec<(&'static str, String)> {
-        let mut out = std::mem::take(&mut self.warnings);
-        for (kind, count) in std::mem::take(&mut self.approx) {
-            out.push((
-                "render.shade_approx",
-                format!("'draft': a shading without an exact rule ({kind}) is drawn by the nearest rule, {count} times"),
-            ));
-        }
-        out
+        std::mem::take(&mut self.warnings)
     }
 }
 
@@ -811,20 +800,23 @@ fn pattern_framed(
         }
         None => &pattern.start,
     };
-    let smoothness = match &ext {
+    let own = match &ext {
         Some(ext) => number_key(doc, ext, b"SM")?,
         None => None,
-    }
-    .or(base.smoothness);
+    };
     // As `/SM` in `gs` (R7): outside [0, 1] the standard is violated, gs is silent — the number as
-    // is.
-    if smoothness.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+    // is. A number of the page's state has its note from its own `gs`.
+    if own.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
         dev.shading.warn(
             "pdf.content",
             "/SM in the /ExtGState of a pattern is outside [0, 1] (ISO 32000-1 §10.6.3): the number as it is; the effective value is at least 1/255"
                 .into(),
         );
     }
+    let smoothness = own.or(base.smoothness);
+    // ISO 32000-2 11.6.7 leaves out the parameters of path painting; `/FL` also sets how `sh`
+    // divides the curves of a mesh, and gs applies the pattern's key there, so it is used.
+    //
     let flatness = match &ext {
         Some(ext) => number_key(doc, ext, b"FL")?,
         None => None,
@@ -1426,14 +1418,18 @@ fn draw(
             dev.shading.warn("pdf.content", INDEXED_ICC.into());
         }
     }
-    // Indexed: the background — the table colour by index; the index — the `trunc` of the first
-    // number, clamped to [0, hival] (measurement).
+    // Indexed: the background — the table colour by the index of the first number; its note only
+    // where it is painted.
     let background = match (background, &palette) {
-        (Some(b), Some(p)) => Some(mesh::palette_entry(
-            p,
-            b.first().copied().unwrap_or(0.0),
-            &limits.standard,
-        )),
+        (Some(b), Some(p)) => {
+            let first = b.first().copied().unwrap_or(0.0);
+            let (color, adjusted) = mesh::palette_entry(p, first, &limits.standard);
+            if adjusted && t.background {
+                dev.shading
+                    .warn(ifpdf_color::BY_STANDARD, mesh::INDEX_BY_STANDARD.into());
+            }
+            Some(color)
+        }
         // The converter takes a shading value inside [0, 1] as it is, so an ICCBased
         // `Background` is clamped into `/Range` here, as before.
         (Some(b), None) if icc => Some(
@@ -1483,11 +1479,10 @@ fn draw(
     if let Some(run) = run {
         return kept_run(dev, run, &parsed.funcs, (&space, intent), composed);
     }
-    // A draw of types 2 to 7 (type 1 stops at a faulting pixel, so the window's pixels depend on
-    // those outside it) that paints page device pixels draws only inside the window's held area.
-    // A group that notes spans leaving its frame does not keep the draw uncut: the cut draw's
-    // probe gives the note (`edge`).
-    let eligible = parsed.kind >= 2 && dev.cuttable();
+    // A draw that paints page device pixels draws only inside the window's held area. A group that
+    // notes spans leaving its frame does not keep the draw uncut: the cut draw's probe gives the
+    // note (`edge`).
+    let eligible = dev.cuttable();
     let edge = composed && t.frame.is_some() && dev.compose_shading_edge();
     let offset = dev.offset();
     // The CTM already ends on the raster in the cell raster of an axis-aligned lattice (the tile
@@ -1526,9 +1521,11 @@ fn draw(
         full,
     );
     // A draw by a cubic table keeps no record: the function's first evaluation alone is charged
-    // the scan of its nodes, so a draw's sum depends on which draw evaluates it first.
+    // the scan of its nodes, so a draw's sum depends on which draw evaluates it first. Nor does one
+    // of type 1, whose pieces and function calls depend on the window.
     let cubic = parsed.funcs.cubic(parsed.kind);
-    colors.log = (eligible && !cubic && dev.shading.put.is_some()).then(record::Log::default);
+    colors.log = (eligible && parsed.kind >= 2 && !cubic && dev.shading.put.is_some())
+        .then(record::Log::default);
     let left = dev.limits.pixels.saturating_sub(dev.spent.pixels);
     let (smooth, compose) = if composed {
         (false, dev.compose.as_mut())
@@ -1583,15 +1580,12 @@ fn draw(
     // The exact chain of type 1 to the raster of the geometry.
     let to_raster = func::chain(&t.full.exact, &device);
     let fl = ifpdf_raster::flat_tolerance(t.flatness);
+    let layout = [laid.x0, laid.y0, laid.x1, laid.y1].map(|v| i64::from(v) * 256);
     let mut filler = Filler {
         canvas,
         colors,
-        r: [
-            i64::from(laid.x0) * 256,
-            i64::from(laid.y0) * 256,
-            i64::from(laid.x1) * 256,
-            i64::from(laid.y1) * 256,
-        ],
+        r: layout,
+        cull: layout,
         fl,
         pieces: 0,
         piece_limit: dev.limits.shade_pieces.saturating_sub(dev.shading.pieces),
@@ -1600,6 +1594,7 @@ fn draw(
         far: false,
         gs_reading: None,
         by_standard: None,
+        index_by_standard: false,
         lists: patch::Lists::default(),
         nesting: Default::default(),
         inside: false,
@@ -1629,6 +1624,7 @@ fn draw(
     let far = filler.far;
     let gs_reading = filler.gs_reading;
     let by_standard = filler.by_standard;
+    let index_by_standard = filler.index_by_standard;
     let canvas_error = filler.canvas.error.take();
     let error = filler.error.take();
     let color_error = filler.colors.error.take();
@@ -1696,12 +1692,8 @@ fn draw(
                     probe: true,
                 },
                 colors,
-                r: [
-                    i64::from(laid.x0) * 256,
-                    i64::from(laid.y0) * 256,
-                    i64::from(laid.x1) * 256,
-                    i64::from(laid.y1) * 256,
-                ],
+                r: layout,
+                cull: layout,
                 fl,
                 pieces: 0,
                 piece_limit,
@@ -1710,6 +1702,7 @@ fn draw(
                 far: false,
                 gs_reading: None,
                 by_standard: None,
+                index_by_standard: false,
                 lists: patch::Lists::default(),
                 nesting: Default::default(),
                 inside: false,
@@ -1749,14 +1742,20 @@ fn draw(
     if let Some(text) = by_standard {
         dev.shading.warn(ifpdf_color::BY_STANDARD, text.into());
     }
+    if index_by_standard {
+        dev.shading
+            .warn(ifpdf_color::BY_STANDARD, mesh::INDEX_BY_STANDARD.into());
+    }
     if let Some(text) = limited {
         dev.shading.warn("pdf.gs_limit", text.into());
     }
     if let Some(error) = canvas_error.or(error).or(color_error).or(probe_error) {
         return Err(error);
     }
-    // A put keeps what the draw did beside its pixels.
-    if broken.is_none() && fault.is_none() && refused.is_none() && !uncut_drew {
+    // A put keeps what the draw did beside its pixels; a record has no place for the note of an
+    // adjusted index.
+    if broken.is_none() && fault.is_none() && refused.is_none() && !index_by_standard && !uncut_drew
+    {
         let facts = Facts {
             page,
             far,
@@ -1902,7 +1901,7 @@ const INDEXED_LAB: &str = "by the standard (ISO 32000-1 §8.6.6.3): Indexed with
 
 //
 //
-const INDEXED_ICC: &str = "Indexed with an ICCBased base for a mesh: /Range is not by the profile (the standard requires them to match, ISO 32000-1 §8.6.5.5): the entry b/255";
+const INDEXED_ICC: &str = "Indexed with an ICCBased base for a mesh (its own or /DefaultRGB in place of DeviceRGB, ISO 32000-1 §8.6.5.6): /Range of the ICCBased is not by the profile (the standard requires them to match, §8.6.5.5): the entry is b/255";
 
 /// The `pdf.gs_limit` text: Lab with a `Range` of a or b wider than [−128, 127].
 const LAB_LIMIT: &str =
@@ -2012,13 +2011,15 @@ fn ranges(doc: &Document, space: &ColorSpace, n: usize) -> Result<Vec<(f32, f32)
             }
         }
         ColorSpace::IccBased { profile, .. } => {
+            // The first 2·n numbers, as the converter reads them.
             if let Some(r) = from(profile, b"Range")?
-                && r.len() == 2 * n
+                && r.len() >= 2 * n
             {
                 out = r
                     .as_chunks::<2>()
                     .0
                     .iter()
+                    .take(n)
                     .map(|[a, b]| (*a as f32, *b as f32))
                     .collect();
             }

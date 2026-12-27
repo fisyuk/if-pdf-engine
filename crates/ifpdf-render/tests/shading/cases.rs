@@ -1038,7 +1038,7 @@ pub fn research26() -> Vec<Case> {
     // R7 and the decision of 2026-11-29 'The standard is stronger than gs'.
     for c in &mut out {
         match c.name.as_str() {
-            "r26-032" | "r26-033" | "r26-064" => c.warning = Some("pdf.gs_reading"),
+            "r26-064" => c.warning = Some("pdf.gs_reading"),
             "r26-152" => {
                 c.expect = Expect::Standard {
                     equivalent: page(s3x("100 100 50 100 100 1000", ff, FL)),

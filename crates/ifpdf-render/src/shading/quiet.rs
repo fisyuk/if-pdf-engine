@@ -47,12 +47,7 @@ fn proved(
         return Ok(false);
     };
     // 6.
-    if resolve(doc, pattern.pattern.key(b"ExtGState"))?.is_some()
-        || pattern
-            .start
-            .smoothness
-            .is_some_and(|v| !(0.0..=1.0).contains(&v))
-    {
+    if resolve(doc, pattern.pattern.key(b"ExtGState"))?.is_some() {
         return Ok(false);
     }
     // 7. An Indexed space, which `parse` takes by its base, is refused by 9.

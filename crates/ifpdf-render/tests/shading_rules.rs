@@ -670,27 +670,105 @@ fn tri(colors: [Vec<f64>; 3]) -> Vec<meshes::Record> {
     meshes::triangles(&[[((20.0, 20.0), a), ((180.0, 30.0), b), ((100.0, 180.0), c)]])
 }
 
-/// Indexed in meshes (§10.2): the index is the `trunc` of the decoded number. The code 217 at
-/// `Decode [0 2]` and 8 bits is 1.70…: drawn as index 1, not 2.
+/// An Indexed index of a mesh vertex and of a `/Background` is rounded to the nearest integer, a
+/// half up, and adjusted into 0 to `hival`: the render equals that of the whole index, the parts
+/// after the vertex too, with one `pdf.by_standard` note, the twin without. A bent patch keeps its
+/// note of the wedges beside it.
 #[test]
-fn mesh_indexed_index_is_truncated() {
-    let space = "[/Indexed /DeviceCMYK 2 <00000000 FF000000 00FF0000>]";
-    let mesh = |top: f64| meshes::Mesh {
-        space: space.into(),
-        bpcm: 8,
-        cdec: vec![(0.0, top)],
-        ..meshes::Mesh::cmyk(4)
+fn mesh_indexed_index_by_standard() {
+    // The codes step by 1/8 from −2, so every index below is exact in the data.
+    let mesh = |kind: u8, extra: &str| meshes::Mesh {
+        space: "[/Indexed /DeviceRGB 3 <FF0000 00FF00 0000FF 80C040>]".into(),
+        cdec: vec![(-2.0, -2.0 + 65535.0 / 8.0)],
+        extra: extra.into(),
+        ..meshes::Mesh::cmyk(kind)
     };
-    let page = |top: f64, index: f64| {
-        let m = mesh(top);
-        meshes::sh_page(
-            m.stream(&tri([vec![index], vec![index], vec![index]])),
-            Vec::new(),
-        )
+    // Three parts from the left, the middle one with the index `index`.
+    let parts = |kind: u8, index: f64| {
+        let column = |x: f64, index: f64| {
+            [30.0, 170.0].map(|y| meshes::Record {
+                flag: None,
+                points: vec![(x, y)],
+                colors: vec![vec![index]],
+            })
+        };
+        let records: Vec<_> = if kind == 5 {
+            [(20.0, 1.0), (80.0, index), (120.0, index), (180.0, 2.0)]
+                .iter()
+                .flat_map(|&(x, index)| column(x, index))
+                .collect()
+        } else {
+            let part = |x: f64, index: f64| {
+                [(x, 30.0), (x + 50.0, 30.0), (x, 170.0)].map(|p| (p, vec![index]))
+            };
+            meshes::triangles(&[part(20.0, 1.0), part(75.0, index), part(130.0, 2.0)])
+        };
+        let extra = if kind == 5 { " /VerticesPerRow 2" } else { "" };
+        meshes::sh_page(mesh(kind, extra).stream(&records), Vec::new())
     };
-    let fraction = mesh_hash(&page(2.0, 1.7));
-    assert_eq!(fraction, mesh_hash(&page(255.0, 1.0)));
-    assert_ne!(fraction, mesh_hash(&page(255.0, 2.0)));
+    let ground = |index: &str| {
+        let mut pdf = Pdf::new("0 0 200 200", "/Pattern cs /P0 scn 5 5 190 190 re f");
+        pdf.resources = "/Pattern << /P0 << /PatternType 2 /Shading 5 0 R >> >>".into();
+        let mesh = mesh(4, &format!(" /Background [{index}]"));
+        pdf.objects = vec![mesh.stream(&tri([vec![1.0], vec![1.0], vec![2.0]]))];
+        pdf.bytes()
+    };
+    // The bent patch of `shading_notes_list` (`window.rs`), its sides bent by 20.
+    let bent = |index: f64| {
+        let points = [
+            (0, 0),
+            (-10, 85),
+            (20, 170),
+            (0, 255),
+            (85, 245),
+            (170, 261),
+            (255, 255),
+            (235, 170),
+            (265, 85),
+            (255, 0),
+            (170, 10),
+            (85, -6),
+        ];
+        let record = meshes::Record {
+            flag: Some(0),
+            points: points
+                .map(|(x, y)| (30.0 + f64::from(x) / 2.0, 30.0 + f64::from(y) / 2.0))
+                .to_vec(),
+            colors: vec![vec![0.0], vec![index], vec![1.0], vec![3.0]],
+        };
+        meshes::sh_page(mesh(6, "").stream(&[record]), Vec::new())
+    };
+    let count = |r: &Rendered, text: &str| {
+        notes(r)
+            .iter()
+            .filter(|(code, note)| code == "pdf.by_standard" && note.contains(text))
+            .count()
+    };
+    let mut pairs = Vec::new();
+    for kind in [4, 5] {
+        for (index, whole) in [(1.75, 2.0), (0.5, 1.0), (5.0, 3.0), (-2.0, 0.0)] {
+            pairs.push((
+                format!("type {kind}, {index}"),
+                parts(kind, index),
+                parts(kind, whole),
+                0,
+            ));
+        }
+    }
+    pairs.push(("background".into(), ground("1.7"), ground("2"), 0));
+    pairs.push(("bent".into(), bent(1.75), bent(2.0), 1));
+    for (name, own, twin, wedges) in pairs {
+        let (own, twin) = (drawn(&own), drawn(&twin));
+        assert_eq!(hash_of(&own), hash_of(&twin), "{name}");
+        for (r, index) in [(&own, 1), (&twin, 0)] {
+            let got = (
+                count(r, "an Indexed index is rounded"),
+                count(r, "wedges at the joints"),
+            );
+            assert_eq!(got, (index, wedges), "{name}: {:?}", r.warnings);
+        }
+        assert!(own.repairs.is_empty(), "{name}: {:?}", own.repairs);
+    }
 }
 
 /// A mesh `Decode` shorter by a pair (measurement Z2): a component without a pair is 0, as in
@@ -1035,6 +1113,26 @@ fn icc_wide_range_clamps_like_twin() {
     assert!(!gs_limit(&twin), "{:?}", twin.warnings);
     let inside = axial_in(space, "0 0 0", "1 1 1", "", profile());
     assert!(!gs_limit(&inside), "{:?}", inside.warnings);
+}
+
+/// Of an ICCBased `/Range` of 2·n + 1 numbers the first 2·n are read, as the converter reads them:
+/// the render and its notes are those of the twin without the last one.
+#[test]
+fn icc_range_with_a_number_over() {
+    let page = |range: &str| {
+        let profile = stream(&format!("/N 3 /Range [{range}]"), SRGB);
+        axial_in(
+            "[/ICCBased 6 0 R]",
+            "-0.5 0 1.5",
+            "1.5 1 -0.5",
+            "",
+            vec![profile],
+        )
+    };
+    let twin = page("-0.5 1.5 -0.5 1.5 -0.5 1.5");
+    let own = page("-0.5 1.5 -0.5 1.5 -0.5 1.5 7");
+    assert!(gs_limit(&twin), "{:?}", twin.warnings);
+    assert_eq!((hash_of(&own), notes(&own)), (hash_of(&twin), notes(&twin)));
 }
 
 /// The limit to [0, 1] acts not only on the colour of the vertices but also on the division. At
@@ -1772,5 +1870,91 @@ fn type1_charges_each_pixel() {
             ..
         }) => assert_eq!(need - spent.color.function_ops, cost),
         other => panic!("expected the function_ops limit, got {:?}", other.err()),
+    }
+}
+
+/// A type 1 shading faults for the pixels of the middle of the page's top half, by its function,
+/// by the tint transform of its space, and by its function in a pattern with a `/Background`. The
+/// render equals its twin, the function without a fault under a clip of the rest (over the
+/// background): the pixels right of a fault and below it are painted in place. The fault is noted
+/// once.
+#[test]
+fn type1_fault_pixels() {
+    // The rest of the page: its bottom half and the two sides of the top one.
+    const REST: &str = "0 0 100 50 re 0 50 20 50 re 70 50 30 50 re W n";
+    const FAULTS: &str = "2 copy 0.5 gt exch dup 0.2 gt exch 0.7 lt and and";
+    let four = "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]";
+    let cmyk = |fault: &str| {
+        let program = format!("{{ {fault} 2 copy mul 0.2 }}");
+        ("/DeviceCMYK", vec![stream(four, program.as_bytes())])
+    };
+    let spot = |fault: &str| {
+        let program = format!("{{ {fault} mul 0.4 mul }}");
+        let tint = "{ dup 0.5 gt { -1 sqrt pop } if dup 0.5 mul 0 0 }";
+        let objects = vec![
+            stream(
+                "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1]",
+                program.as_bytes(),
+            ),
+            stream(
+                "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+                tint.as_bytes(),
+            ),
+        ];
+        ("[/Separation /Spot /DeviceCMYK 7 0 R]", objects)
+    };
+    let page = |content: &str, (space, functions): (&str, Vec<Vec<u8>>), background: &str| {
+        let mut pdf = Pdf::new(MB, content);
+        pdf.resources = "/Shading << /Sh0 5 0 R >> /Pattern << /P0 << /PatternType 2 \
+                         /Shading 5 0 R >> >>"
+            .into();
+        pdf.objects = vec![
+            format!(
+                "<< /ShadingType 1 /ColorSpace {space} /Domain [0 1 0 1] \
+                 /Matrix [100 0 0 100 0 0]{background} /Function 6 0 R >>"
+            )
+            .into_bytes(),
+        ];
+        pdf.objects.extend(functions);
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).unwrap().unwrap();
+        let mut o = Options::new(72);
+        o.draft = true;
+        o.unavailable = vec![b"Spot".to_vec()];
+        render(&doc, &page, &o).unwrap()
+    };
+    let fault = format!("{FAULTS} {{ -1 sqrt pop }} if");
+    let beyond = format!("{FAULTS} {{ pop pop 5 1 }} if");
+    let fill = "/Pattern cs /P0 scn 0 0 100 100 re f";
+    let shaded = format!("{REST} /Sh0 sh");
+    let filled = format!("0 0.6 0 0 k 0 0 100 100 re f {REST} {fill}");
+    let ground = " /Background [0 0.6 0 0]";
+    for (name, own, twin) in [
+        (
+            "function",
+            page("/Sh0 sh", cmyk(&fault), ""),
+            page(&shaded, cmyk(""), ""),
+        ),
+        (
+            "tint",
+            page("/Sh0 sh", spot(&beyond), ""),
+            page(&shaded, spot(""), ""),
+        ),
+        (
+            "background",
+            page(fill, cmyk(&fault), ground),
+            page(&filled, cmyk(""), ""),
+        ),
+    ] {
+        assert_eq!(hash_of(&own), hash_of(&twin), "{name}");
+        let repairs = |r: &Rendered| {
+            r.repairs
+                .iter()
+                .filter(|w| w.code == "pdf.gs_repair")
+                .map(|w| w.text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(repairs(&own).len(), 1, "{name}: {:?}", repairs(&own));
+        assert!(repairs(&twin).is_empty(), "{name}: {:?}", repairs(&twin));
     }
 }

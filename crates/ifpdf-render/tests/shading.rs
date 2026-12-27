@@ -261,6 +261,15 @@ fn all_cases() -> Vec<Case> {
 //
 fn drawn_since_p5(mut case: Case) -> Case {
     const LEFT_OUT: &[&str] = &["r26-167", "r26-168", "r26-169", "ос-024"];
+    //
+    //
+    //
+    const INDEX_BY_STANDARD: &[&str] = &["ос-022", "ос-023", "рв-idx-1.5"];
+    if INDEX_BY_STANDARD.contains(&case.name.as_str()) {
+        case.expect = Expect::MatchOrStandard;
+        case.draft = false;
+        return case;
+    }
     if matches!(case.expect, Expect::NotReady("gs-repair")) {
         case.expect = if LEFT_OUT.contains(&case.name.as_str()) {
             Expect::LeftOut

@@ -324,6 +324,14 @@ same synthetic files, recorded in the repository:
   `-dPDFSTOPONERROR` the engine refuses the page for both, also where Ghostscript exits 0: a
   short table in a shading pattern or a soft mask, where it leaves the shading out (`ix_pat`,
   `ix_mask`), and a cut lattice at `sh` (`l5_after`).
+- A function-based (type 1) shading whose function fails in a part of its domain, at `sh`
+  and in a shading pattern: painted where the function is defined, as Ghostscript paints
+  it, with `pdf.gs_repair`, which Ghostscript does not give (measured). Under
+  `-dPDFSTOPONERROR` the engine refuses the page. A failing tint transform is treated the
+  same way by the engine, also under the switch, while Ghostscript stops with an error,
+  and whether it has painted the good part by then depends on where the failure lies
+  (measured). Where the tint transform also fails with every tint 0, the engine leaves the
+  shading out whole.
 
 A case in these tests where the engine follows the standard instead is marked as such.
 
@@ -371,6 +379,16 @@ what the engine did; what Ghostscript does is listed on this page.
   A type 1 shading may also differ from Ghostscript in the colour at the end of one of
   its division lists (measured: one pixel, 20 of 255 levels against
   Ghostscript at `/SM 0`).
+- Where the function of a type 1 shading in a shading pattern fails, the pixels keep the
+  `/Background` of the shading (ISO 32000-2, Table 77: first the background colour, then
+  the shading); Ghostscript leaves them unpainted, without the background (measured).
+- A mesh shading (types 4 to 7) over an `/Indexed` space: the index of a vertex, and of
+  the `/Background` of the shading, is rounded to the nearest integer (0.5 up) and
+  adjusted into the range 0 to `hival` (ISO 32000-2, 8.6.6.3, 8.7.4.4), with a
+  `pdf.by_standard` note where this differs from cutting the fraction off. Ghostscript
+  cuts the fraction off; with a vertex index outside the range it stops a shading of
+  types 5 to 7 with an error there and, in type 4, leaves out the triangles that use the
+  vertex, without a message (measured).
 - DeviceGray on CMYK plates: Ghostscript passes the gray level through a tone curve
   before it becomes K; the engine writes K = 1 − gray and leaves C, M and Y empty,
   whatever the rendering intent (ISO 32000-2, 10.4.2.3).

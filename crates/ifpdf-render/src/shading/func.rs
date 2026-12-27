@@ -2,9 +2,12 @@
 //! with the colour of the function at its centre.
 //!
 
+use ifpdf_color::Painted;
+use ifpdf_raster::{Area, PixelRect};
+
 use super::axial::straight;
 use super::color::{Args, Col};
-use super::fill::Coverage;
+use super::fill::{Canvas, Coverage};
 use super::num::{self, Inverse, P};
 use super::patch::Filler;
 
@@ -17,6 +20,9 @@ pub(crate) struct Functional {
 }
 
 /// Drawing: the coverage pass, then the paint pass.
+///
+/// The probe of the group edge (`Canvas::probe`) runs the coverage pass alone, on the parts of the
+/// drawing rectangle outside the frame.
 ///
 ///
 ///
@@ -56,6 +62,16 @@ pub(crate) fn draw(
     // Vertices 0…3 — the corners of §9 item 3 in their order: curve 0 (v) goes along x.
     let params = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
     let corners = params.map(|(x, y)| point(f, &full.gs, x, y));
+    if f.canvas.probe {
+        for strip in strips(&f.canvas) {
+            f.canvas.r = strip;
+            cover(f, corners);
+            if f.stopped() {
+                return;
+            }
+        }
+        return;
+    }
     let coverage = cover(f, corners);
     if f.stopped() {
         return;
@@ -74,10 +90,62 @@ pub(crate) fn chain(ctm: &[f64; 6], device: &[f64; 6]) -> [f64; 6] {
         .exact
 }
 
+/// The parts of the drawing rectangle outside the frame of the shading group, in the rows in which
+/// the region is known: above it, below it, left and right of it.
+fn strips(canvas: &Canvas<'_>) -> impl Iterator<Item = PixelRect> + use<> {
+    let r = canvas.r;
+    let shift = canvas.shift;
+    let raster = |p: PixelRect| PixelRect {
+        x0: p.x0.saturating_sub(shift.0),
+        y0: p.y0.saturating_sub(shift.1),
+        x1: p.x1.saturating_sub(shift.0),
+        y1: p.y1.saturating_sub(shift.1),
+    };
+    let f = canvas.frame.map_or(r, raster);
+    let (top, bottom) = match canvas.region {
+        Area::Cut { held, .. } => {
+            let held = raster(*held);
+            (r.y0.max(held.y0), r.y1.min(held.y1))
+        }
+        _ => (r.y0, r.y1),
+    };
+    let strip = |x0: i32, y0: i32, x1: i32, y1: i32| PixelRect {
+        x0: x0.max(r.x0),
+        y0: y0.max(top),
+        x1: x1.min(r.x1),
+        y1: y1.min(bottom),
+    };
+    [
+        strip(r.x0, r.y0, r.x1, f.y0),
+        strip(r.x0, f.y1, r.x1, r.y1),
+        strip(r.x0, f.y0, f.x0, f.y1),
+        strip(f.x1, f.y0, r.x1, f.y1),
+    ]
+    .into_iter()
+    .filter(|p| !p.is_empty())
+}
+
 /// The coverage pass (D3): the patch with a constant colour without a function, the writers in
 /// coverage mode; the covered pixels, in device coordinates.
+///
+/// Only the pieces near the drawing rectangle are walked: the culling rectangle is that one
+/// widened by a pixel, since a row of crossed edges paints one pixel past its edge (`row_end` in
+/// `fill.rs`), within the layout rectangle. The layout rectangle itself stays, so a piece that is
+/// walked covers the pixels it covers on the page.
 fn cover(f: &mut Filler<'_, '_, '_>, corners: [P; 4]) -> Coverage {
     let r = f.canvas.r;
+    if r.is_empty() {
+        return Coverage::new(0, 0);
+    }
+    let [x0, y0, x1, y1] = f.r;
+    let cull = [
+        x0.max((i64::from(r.x0) - 1) * 256),
+        y0.max((i64::from(r.y0) - 1) * 256),
+        x1.min((i64::from(r.x1) + 1) * 256),
+        y1.min((i64::from(r.y1) + 1) * 256),
+    ];
+    let cull = std::mem::replace(&mut f.cull, cull);
+    let uncut = std::mem::replace(&mut f.canvas.uncut, r);
     let shift = f.canvas.shift.1;
     f.canvas.coverage = Some(Coverage::new(
         r.y0.saturating_add(shift),
@@ -93,6 +161,8 @@ fn cover(f: &mut Filler<'_, '_, '_>, corners: [P; 4]) -> Coverage {
     ));
     f.colors.args = args;
     f.colors.coverage = false;
+    f.canvas.uncut = uncut;
+    f.cull = cull;
     f.canvas
         .coverage
         .take()
@@ -100,8 +170,11 @@ fn cover(f: &mut Filler<'_, '_, '_>, corners: [P; 4]) -> Coverage {
 }
 
 /// The paint pass (D1, D2, D5, D6): row by row, each covered pixel once, per segment first the
-/// count of its pixels; per pixel one function call, the clamp, the conversion. A function fault or
-/// a refusal stops at that pixel; the pixels before it are written.
+/// count of its pixels; per pixel one function call, the clamp, the conversion. A pixel whose
+/// function or tint transform faults stays unpainted and the drawing goes on, so a pixel does not
+/// depend on the others; the first fault and the first refusal are left in
+/// [`Colors`](super::color::Colors) for the notes of the draw. An error and a space that is not
+/// ready stop.
 fn paint(f: &mut Filler<'_, '_, '_>, back: &[f64; 6], domain: [f64; 4], coverage: Coverage) {
     let [d0, d1, d2, d3] = domain;
     let clamp = |v: f64, lo: f64, hi: f64| {
@@ -125,15 +198,18 @@ fn paint(f: &mut Filler<'_, '_, '_>, back: &[f64; 6], domain: [f64; 4], coverage
     let mut keys = vec![0u32; SLOTS * n];
     let mut kept = vec![0u16; SLOTS * planes];
     let mut full = vec![false; SLOTS];
-    for (y, spans) in coverage.rows() {
+    let mut fault = None;
+    let mut refused = None;
+    'rows: for (y, spans) in coverage.rows() {
         // The raster row of the device row, its centre.
         let j = f64::from(y) - f64::from(shift.1) + 0.5;
         for (x0, x1) in spans {
             if !f.canvas.count(u64::try_from(x1 - x0).unwrap_or(0)) {
-                return;
+                break 'rows;
             }
+            // The run of painted pixels `[start, x)`, its values in `values`.
             values.clear();
-            let mut end = x0;
+            let mut start = x0;
             for x in x0..x1 {
                 let i = f64::from(x) - f64::from(shift.0) + 0.5;
                 let [a, b, c, d, e, g] = *back;
@@ -141,7 +217,13 @@ fn paint(f: &mut Filler<'_, '_, '_>, back: &[f64; 6], domain: [f64; 4], coverage
                 let (u, v) = (clamp(u, d0, d1) as f32, clamp(v, d2, d3) as f32);
                 let col = f.colors.at2(u, v);
                 if f.colors.stopped() {
-                    break;
+                    f.canvas.pixel_row(y, start, x, &values);
+                    if !skipped(f, &mut fault, &mut refused) {
+                        break 'rows;
+                    }
+                    values.clear();
+                    start = x + 1;
+                    continue;
                 }
                 let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
                 for v in col.c.iter() {
@@ -155,7 +237,13 @@ fn paint(f: &mut Filler<'_, '_, '_>, back: &[f64; 6], domain: [f64; 4], coverage
                 if !hit {
                     f.colors.convert(&col.c, &mut out);
                     if f.colors.stopped() {
-                        break;
+                        f.canvas.pixel_row(y, start, x, &values);
+                        if !skipped(f, &mut fault, &mut refused) {
+                            break 'rows;
+                        }
+                        values.clear();
+                        start = x + 1;
+                        continue;
                     }
                     for (slot, v) in key.iter_mut().zip(col.c.iter()) {
                         *slot = v.to_bits();
@@ -168,16 +256,31 @@ fn paint(f: &mut Filler<'_, '_, '_>, back: &[f64; 6], domain: [f64; 4], coverage
                     }
                 }
                 values.extend_from_slice(kept.get(at).unwrap_or_default());
-                end = x + 1;
             }
-            if end > x0 {
-                f.canvas.pixel_row(y, x0, end, &values);
-            }
+            f.canvas.pixel_row(y, start, x1, &values);
             if f.stopped() {
-                return;
+                break 'rows;
             }
         }
     }
+    f.colors.fault = f.colors.fault.or(fault);
+    f.colors.painted = f.colors.painted.or(refused);
+}
+
+/// The pixel at which the colours stopped is skipped: its fault or refusal is kept in `fault` or
+/// `refused` if it is the first and taken off the colours. `false`: the drawing stops, an error or
+/// a space that is not ready.
+fn skipped(
+    f: &mut Filler<'_, '_, '_>,
+    fault: &mut Option<&'static str>,
+    refused: &mut Option<Painted>,
+) -> bool {
+    if f.colors.error.is_some() || matches!(f.colors.painted, Some(Painted::Unready)) {
+        return false;
+    }
+    *fault = fault.or(f.colors.fault.take());
+    *refused = refused.or(f.colors.painted.take());
+    true
 }
 
 /// The slots of the device values of the paint pass (lever (b)).
