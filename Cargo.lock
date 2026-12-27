@@ -480,6 +480,7 @@ dependencies = [
  "ifpdf-model",
  "ifpdf-pdfa",
  "ifpdf-pdfx",
+ "ifpdf-plates",
  "ifpdf-preview",
  "ifpdf-raster",
  "ifpdf-render",

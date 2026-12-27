@@ -472,12 +472,15 @@ fn per_page_files() {
     );
 }
 
-/// `%d` checks each input once: a many-page X-4 against its twin without the claim. The
-/// guard adds one full check of the input and a check of each one-page output, a cost per
-/// page like the write itself; a full check of the input per page would add `PAGES` full
-/// checks, quadratic in pages. Measured ratio (debug build): 3.0 with one check per input,
-/// 80 with one per page; the bound 10 sits between. A time ratio, not seconds: it holds
-/// under any load that slows both runs alike.
+/// `%d` checks each input once: a many-page X-4 against its twin without the claim. The guard
+/// adds one full check of the input and a check of each one-page output, a cost per page like
+/// the write itself; a full check of the input per page would add `PAGES` full checks,
+/// quadratic in pages. Measured ratio (debug build): 3.0 with one check per input, 80 with one
+/// per page; the bound 10 sits between. A time ratio, not seconds: it holds under any load
+/// that slows both runs alike. A burst of load that hits only the guarded run does not, so the
+/// pair (twin, claimed) is measured up to three times and the first pair under the bound ends
+/// the test: a quadratic guard gives a ratio far above 10 in every pair (55 to 172 measured
+/// under load), a burst of load does not.
 ///
 #[test]
 fn per_page_guard_checks_each_input_once() {
@@ -507,14 +510,18 @@ fn per_page_guard_checks_each_input_once() {
         assert_eq!(ran.code, 0, "{}", ran.err);
         at.elapsed()
     };
-    let plain = time("{d}/twin.pdf", "t");
-    let guarded = time("{d}/x4.pdf", "g");
-    assert_eq!(claims(&read(&d, &format!("g{PAGES}.pdf"))), ["PDF/X-4"]);
-    no_claims(&read(&d, &format!("t{PAGES}.pdf")), true);
-    assert!(
-        guarded < plain * 10,
-        "%d over {PAGES} pages: guarded {guarded:?}, without the claim {plain:?}"
-    );
+    let mut pairs = Vec::new();
+    for _ in 0..3 {
+        let plain = time("{d}/twin.pdf", "t");
+        let guarded = time("{d}/x4.pdf", "g");
+        assert_eq!(claims(&read(&d, &format!("g{PAGES}.pdf"))), ["PDF/X-4"]);
+        no_claims(&read(&d, &format!("t{PAGES}.pdf")), true);
+        pairs.push((guarded, plain));
+        if guarded < plain * 10 {
+            return;
+        }
+    }
+    panic!("%d over {PAGES} pages, every pair (guarded, without the claim) over 10: {pairs:?}");
 }
 
 /// Check 6: Merge: the claim and dates — from the first part.

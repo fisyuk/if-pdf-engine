@@ -108,7 +108,8 @@ pub(super) fn save(store: &Store, options: &SaveOptions) -> Result<Saved, Error>
 
 /// The save with the structural decompression `base` that a file of any length has.
 fn save_from(store: &Store, options: &SaveOptions, base: usize) -> Result<Saved, Error> {
-    // What the reader allows follows the length of the output, known only when it is written: first
+    // With `Limits::by_length` what the reader allows follows the length of the output, known only
+    // when it is written; without it, it is `structural` (`structural_of` reads the field). First
     // the ceiling, on a miss the part every output is allowed.
     let most = store.limits.structural;
     if let Some(saved) = attempt(store, options, base, most)? {
@@ -1530,19 +1531,26 @@ mod tests {
             layout: Layout::Compact,
             ..SaveOptions::default()
         };
-        let packed = |base: usize| {
-            let saved = save_from(&Store::from_file(file_again(&file)), &options, base).unwrap();
+        let packed = |base: usize, by_length: bool| {
+            let source = file_again(&file, by_length);
+            let saved = save_from(&Store::from_file(source), &options, base).unwrap();
             let output = File::open(saved.bytes, &Limits::default()).unwrap();
             let entries = output.index().entries.range(5..200);
             entries
                 .filter(|(_, entry)| matches!(entry, Entry::Packed { .. }))
                 .count()
         };
-        assert_eq!(packed(STRUCTURAL_BASE), 195);
-        assert!((1..195).contains(&packed(4 * 1024)));
+        assert_eq!(packed(STRUCTURAL_BASE, true), 195);
+        assert!((1..195).contains(&packed(4 * 1024, true)));
+        // The save of a file opened without the share of the length is not held to it.
+        assert_eq!(packed(4 * 1024, false), 195);
     }
 
-    fn file_again(file: &File) -> File {
-        File::open(file.bytes().clone(), &Limits::default()).unwrap()
+    fn file_again(file: &File, by_length: bool) -> File {
+        let limits = Limits {
+            by_length,
+            ..Limits::default()
+        };
+        File::open(file.bytes().clone(), &limits).unwrap()
     }
 }

@@ -58,6 +58,7 @@ and a report of its own; the rustdoc of the crate gives them.
 | Plates | `ifpdf-render` | `Options::new`, `geometry` (page geometry by render options), `device_link` |
 | Preview | `ifpdf-preview` | `preview_max_k`, `device_max_k`, `screen_page`, `gray_from_composite` |
 | Preview plates | `ifpdf-preview` | `preview_plates_max_k` and `SrgbLink`: the plates `preview_max_k` averages onto its output grid, before the composite, and one sRGB link built once for many composites; at the same k, `compose` of all the plates at k = 1 is `Preview::cmyk`, and `SrgbLink::convert` of it is `Preview::rgb` without a transparent background |
+| Composite of chosen inks, 16 bits | `ifpdf-preview` | `spot_colours`, `ScreenLink::new`, `ScreenLink::compose` and `wide_profile`: [inks hidden and recoloured](#inks-hidden-and-recoloured) |
 | Print-proof image | `ifpdf-preview` | `proof_image_max_k`: the RGB, RGBA or gray image of `preview_max_k` (`Preview::rgb`, `Preview::image`, `gray_from_composite`), filled row by row without a whole composite; the command line's proof devices of other formats than PNG and `preview_file`'s JPEG use it |
 | Page image by rows | `ifpdf-preview` | `proof_rows_max_k` and `device_rows_max_k`: the image of `proof_image_max_k` and `device_max_k`, the same k, warnings and skips, its rows handed to an `ImageRows` consumer as each finishes, so the image is never held whole; each attempt at a k starts with `ImageRows::begin`, and the rows of an earlier attempt are void |
 | PNG by rows | `ifpdf-preview` | `PngRows`: an `ImageRows` consumer that writes a PNG file row by row, `PngRows::finish` gives the file; every 8-bit PNG of the crate (`Preview::png`, `Image::png`, `preview_file`) and of the command line's PNG devices comes from it |
@@ -445,7 +446,9 @@ those of `preview_max_k` at the same k. The plates function reserves its whole r
 before the render, so its render may take more passes and, near a limit summed over
 passes, fall back one k earlier: `PreviewPlates::k` gives the k taken. An ink's display
 colour given in Lab D50 goes to the same sRGB by `SrgbLink::from_lab`, and `SrgbLink::to_lab`
-gives the Lab of a swatch.
+gives the Lab of a swatch. A viewer that also recolours inks, or shows spot inks in the
+colours the file gives them, takes the composite of [inks hidden and
+recoloured](#inks-hidden-and-recoloured).
 
 Refusals: `render.options` refuses a window with a side of 0 or above
 `ifpdf_raster::MAX_SIDE`, or an origin beyond that size in either direction; a window
@@ -504,6 +507,54 @@ met exactly on a value of `/Bounds`, which then does not arise
 ([Objects left out](omitted.md#the-contract)). The command line makes no window:
 `-c "<</PageOffset [x y]>> setpagedevice" -f` gives a translated page on its canvas, as
 Ghostscript does ([Ghostscript compatibility](compatibility.md#matches)).
+
+## Inks hidden and recoloured
+
+`ScreenLink` of `ifpdf-preview` composes chosen inks in 16 bits of a wide RGB: the primaries of
+Rec.2020, the white D50 relative to paper, the curve of sRGB. The process planes go together
+through the output profile, and each spot ink then multiplies what is there by its own colour. A
+page without spot inks is thus its ICC conversion, and a spot ink alone is what the file defines,
+also outside the gamut of the output profile. `preview_max_k`, `compose` and `SrgbLink` give what
+they gave. The calls, in this order:
+
+1. `preview_plates_max_k` once a region and `spot_colours` once a page, with one `KeptDocument`
+   in `o.render.kept` of both ([repeated renders](#repeated-renders)). `SpotColours::colours`
+   pairs the name of each spot plate with its `SpotColour`, or with `None` where the file gives
+   the ink no colour; `SpotColours::warnings` then has a `preview.equivalent` for it.
+2. `ScreenLink::new(&o.render.profiles, threads)` once an output profile.
+3. `ScreenLink::compose(&plates, &show, &mut out)` on every change of an ink, with no new render.
+   `show` has one `Show` a plane, in the order of `plates.planes`: `Process` for `Cyan`,
+   `Magenta`, `Yellow` and `Black` (for any other plane it is an error), `Colour` for a spot ink
+   or a recoloured process ink (a process plane shown so counts as 0 in the output profile), or
+   `Hidden`. `out` has four words a pixel, row by row: the wide RGB and 65535. The plates may be
+   of 8 or 16 bits, planes shown as colours join in the order given, and `Plates::shared` stays
+   out.
+4. For the display, one link of `ifpdf-icc` from `wide_profile` to the display's profile, one a
+   display; the rustdoc of `wide_profile` shows it.
+
+A colour of your own: `ScreenLink::recipe` takes CMYK in the units of `Plane::equivalent`
+(0 to 32760); `SpotColour::with_solid` puts another solid on the tint curve of an ink, with the
+curve of a second ink, normally process Black, where the first is too pale to have one;
+`wide_from_srgb` converts a colour a person picks; `SpotColour::tints` and
+`SpotColour::from_tints` keep a colour in a cache. The swatch of an ink is the last of its
+`tints`.
+
+Ask `spot_colours` again when the output profile or the choice of layers (`o.render.layers`)
+changes; `ifpdf_render::OutputDependence` does not tell. The window and k are not read, so the
+tiles of a page share one set.
+
+The output profile in `o.render.profiles` is the caller's choice. A suggested order: the profile
+the user chose; the page's own output intent (`Document::page_output_intents` of `ifpdf-model`,
+an empty list where the page has none; ISO 32000-2, 14.11.5, uses it for that page in place of
+the document's); the document's (`Document::output_intents`); your default, shown as assumed.
+Pass over a step without a CMYK profile. Where the page names an intent and it was passed over,
+mark the picture as assumed too, whatever serves after it. Among several intents of one list the
+standard leaves the choice open; one rule is the first `GTS_PDFX` intent with a CMYK profile,
+else the first with one.
+
+What the picture is good for: on average it is nearer to print than the sum of CMYK recipes of
+`compose`. That is not claimed for solids, spot inks over black, coloured substrates, or pale,
+covering and metallic inks. A known limit: orange with cyan comes out green where print is brown.
 
 ## Errors
 
@@ -577,7 +628,7 @@ more of the threads it is given. This applies to draws that paint at least 32,76
 samples, whose decoded rows are already in memory (`Options::kept` holds them), in a gray,
 RGB, CMYK or ICC-based space or an `Indexed` space over one. The calling thread converts
 images in Separation, DeviceN or Lab (an ICC-based space with a Lab profile or a `/Range`
-other than [0 1] too), `Indexed` images with a short table, JPX `colr` 17 images, 8-bit
+other than [0 1] too), `Indexed` images with a short table, 8-bit
 `Indexed` DeviceRGB images screened to `tiffsep1` plates (`Options::screen`), images smoothed
 by `/Interpolate`, and rows decoded in the call itself. It also converts images whose color
 conversions raise a count of `Spent::color`: an image under a `/UseBlackPtComp` ON or OFF that
@@ -593,6 +644,9 @@ thread counts.
 `preview_plates_max_k` also averages its k × k blocks on up to `threads` threads, with the
 same plates as one thread. Where it renders in several passes, it may keep up to 32 MiB of
 rows, not charged to `limits.memory`, while the next pass renders.
+
+`ScreenLink::compose` runs on up to the `threads` given to `ScreenLink::new`, the calling one
+among them, with the same bytes at any number; every thread may share one `ScreenLink`.
 
 The engine keeps no thread pool: a call spawns its worker threads and joins them before it
 returns. A new thread starts at the system's default class, whatever its creator's class; on
@@ -977,6 +1031,14 @@ valid (it is placed through the resolution), for a document that reads external 
 served) and for one opened with `Document::open_gs_reading_stop`. `KeptStats::census` counts the
 ink lists held, among `KeptStats::items`, and `KeptStats::census_hits` the censuses taken from
 them, one per pass of a render.
+
+`spot_colours` of `ifpdf-preview` takes and leaves the same ink list, so one store in
+`o.render.kept` serves it and `preview_plates_max_k` with the other options equal, but not
+`preview_max_k`; the rustdoc of `spot_colours` lists where each reads the content for itself. A
+call after the window adds 0.001 of the window's time, and the colours before the window cost as
+much in all as after it. Without a store the content is read once for the colours, and that
+reading serves nothing: on the heavy page measured the call then adds 0.27 of the time of the
+cheapest window.
 
 Several calls may be the first at a new zoom level at once, such as the strips of one screen on
 threads of their own. None waits for another: one of them records the prepared page of the level,

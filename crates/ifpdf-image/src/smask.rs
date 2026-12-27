@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 use ifpdf_content::{ColorSpace, Image, Src};
 use ifpdf_cos::filter::Work;
-use ifpdf_model::{Document, Object};
+use ifpdf_model::{Chain, Dict, Document, Object};
 
-use crate::{Error, Limits, Opened};
+use crate::{Error, Limits, Opened, dict};
 
 /// The note of an image `/SMask` that is a name ([`Soft::Dropped`]).
 pub const SMASK_NAME: &str =
@@ -38,13 +38,16 @@ pub const MATTE_TYPE: &str =
 /// The own mask of an image, as the render reads it.
 #[derive(Clone, Debug)]
 pub enum Soft {
-    /// Absent or not a stream, and an inline image's `/SMask` (8.9.7): gs ignores it (§8.6).
+    /// Absent or not a stream, and an inline image's `/SMask` (8.9.7): gs ignores it (§8.6). A
+    /// renderer reads the opacity of a JPX image then, as without the key, where [`in_data`] is
+    /// not 0; so with [`Soft::Dropped`].
     Ignored,
     /// A name, which ISO 32000-2 Table 87 forbids (a stream): the image is drawn without a soft
     /// mask, as gs draws it, with the `pdf.content` note ([`SMASK_NAME`]) and a `mask_dropped`
     /// record.
     Dropped(&'static str),
-    /// A kind without a model (`R10+`): JPX `/SMaskInData`.
+    /// The soft mask is the opacity channel of the JPX data itself (`/SMaskInData`): a renderer
+    /// reads it by [`crate::opacity`], a transform leaves such an image as it is.
     Unmodeled(&'static str),
     /// A soft-mask image the standard forbids (Tables 143, 87, 5): the image is not drawn, the
     /// note names the clause (`pdf.content`).
@@ -55,10 +58,54 @@ pub enum Soft {
     Image(Box<Image>, Option<Vec<f64>>, Vec<String>),
 }
 
+/// The `/SMaskInData` of a JPX image (ISO 32000-2, 7.4.9, Table 87), past a reference chain, a real
+/// without a fraction as that integer; 0 — absent, no such number, or an image that is no JPX.
+pub fn in_data(doc: &Document, image: &Image) -> Result<i64, ifpdf_model::Error> {
+    let jpx = (image.filters.last()).is_some_and(|name| name.as_bytes() == b"JPXDecode");
+    match dict::of(&image.dict) {
+        Some(dict) if jpx => flag(doc, dict),
+        _ => Ok(0),
+    }
+}
+
+/// [`in_data`] of the dictionary of a JPX image.
+pub(crate) fn flag(doc: &Document, dict: &Dict) -> Result<i64, ifpdf_model::Error> {
+    let number = match dict.get(b"SMaskInData") {
+        Some(Object::Ref(id)) => match doc.follow(*id)? {
+            Chain::End(end) => doc
+                .value(end)?
+                .and_then(|value| value.object().and_then(dict::number)),
+            Chain::Loop(_) => None,
+        },
+        Some(object) => dict::number(object),
+        None => None,
+    };
+    Ok(number
+        .filter(|v| v.fract() == 0.0 && v.abs() < 9.0e15)
+        .map_or(0, |v| v as i64))
+}
+
+/// Whether the `/SMask` of `image` is a stream, past a reference chain: only then it acts, and the
+/// opacity of [`in_data`] is left unread; null and a reference to no object are an absent key (ISO
+/// 32000-2, 7.3.9, 7.3.10), any other value gs passes over. An object that cannot be read counts
+/// as one: [`read`] gives its error.
+pub fn is_stream(doc: &Document, image: &Image) -> bool {
+    let Some(Object::Ref(id)) = dict::of(&image.dict).and_then(|dict| dict.get(b"SMask")) else {
+        return false;
+    };
+    match doc.follow(*id) {
+        Ok(Chain::End(end)) => match doc.value(end) {
+            Ok(value) => value.is_some_and(|value| value.stream().is_some()),
+            Err(_) => true,
+        },
+        Ok(Chain::Loop(_)) | Err(_) => true,
+    }
+}
+
 /// The `/SMask` of `image` (§8.6): a stream — the mask image in DeviceGray with its own `/Width`,
 /// `/Height`, `/BitsPerComponent`, `/Filter`, `/Decode`; a name — drawn without the soft mask,
-/// as gs; anything else — gs ignores it. `SMaskInData` — `R10+`. An error is that of reading
-/// objects ([`Error::Pdf`]).
+/// as gs; anything else — gs ignores it. No `/SMask`: `/SMaskInData` ([`Soft::Unmodeled`]). An
+/// error is that of reading objects ([`Error::Pdf`]).
 ///
 pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
     // ISO 32000-2 8.9.7: an inline image's entries other than those of Table 91 "shall be
@@ -79,9 +126,7 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
     let entry = match dict.get(b"SMask") {
         Some(entry) => entry,
         None => {
-            return Ok(Soft::Unmodeled(
-                "SMaskInData of JPX (the JPEG 2000 decoder does not output the alpha channel)",
-            ));
+            return Ok(Soft::Unmodeled("SMaskInData of JPX"));
         }
     };
     let stream = match entry {
@@ -248,6 +293,20 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
     smask.declared_device = None;
     smask.dict = Src::Value(stream.clone());
     Ok(Soft::Image(Box::new(smask), matte, notes))
+}
+
+/// The event of the opacity channel of `image` ([`crate::opacity`]): a DeviceGray image of the
+/// parent's size and `/Interpolate`, whose dictionary stays the parent's.
+pub fn opacity_event(image: &Image) -> Image {
+    let mut event = image.clone();
+    event.space = Some(Arc::new(ColorSpace::DeviceGray));
+    event.masks = ifpdf_content::Masks::default();
+    event.decode = false;
+    event.data = None;
+    event.default_rgb = None;
+    event.default_cmyk = None;
+    event.declared_device = None;
+    event
 }
 
 /// Opens the mask event of a [`Soft::Image`] as [`crate::open`] does, its `/Default*` spaces and

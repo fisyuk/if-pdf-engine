@@ -109,7 +109,7 @@ fn headers() {
     }
     b16.extend(0u32.to_le_bytes());
     assert_eq!(frames(Kind::Tiff, &b16), Some(vec![(4099, 65_537)]));
-    // BigTIFF (signature 43; our `tiffsep` at 60, 008 × 60): 8-byte offsets, an IFD entry is
+    // BigTIFF (signature 43; our `tiffsep` over 2³² − 1 bytes): 8-byte offsets, an IFD entry is
     // 20 bytes, W is LONG8 (type 16), H is LONG.
     let mut big = b"II".to_vec();
     for x in [43u16, 8, 0] {

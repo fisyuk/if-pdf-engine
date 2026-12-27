@@ -72,12 +72,14 @@ mod targets;
 #[cfg(test)]
 mod testing;
 pub mod transform_api;
+#[doc(hidden)]
+pub mod wide;
 
 pub use convert::fork::{Event, ImageFork};
 pub use convert::{
     Converter, Equivalent, Linearity, LinkKey, LinkStore, LinkTable, Op, Options, Painted,
-    SHORT_TABLE, ShadeSpace, SharedLink, Spent, blend_process, held_profile, indexed_index,
-    intent_of,
+    SHORT_TABLE, ShadeSpace, SharedLink, Spent, SpotNodes, blend_process, held_profile,
+    indexed_index, intent_of,
 };
 pub use dependence::{CmykSource, OutputDependence};
 pub use icc_cmyk::IccCmyk;

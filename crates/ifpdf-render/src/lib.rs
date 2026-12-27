@@ -73,6 +73,7 @@ mod keys;
 mod list;
 mod prepared;
 mod shading;
+mod spots;
 // The tiling pattern lattice: the gs axis model; tiles on the device — `device/tiles.rs`.
 //
 mod tiling;
@@ -98,6 +99,9 @@ pub use ifpdf_color::{
     COLOR_KINDS, CmykSource, ColorGs, ColorKind, IccCmyk, KeepBlack, KeepCmyk, KeepGray, KeepRgb,
     OutputDependence,
 };
+/// The wide RGB of the 16-bit composite, for `ifpdf-preview`.
+#[doc(hidden)]
+pub use ifpdf_color::{SpotNodes, wide};
 /// The records of the objects a drawn page leaves out, draws with a repair or notes.
 pub use ifpdf_model::{
     NOTE_REASONS, Omissions, Omitted, Painted, REASONS, REPAIR_REASONS, Repaired, RepairedSet,
@@ -106,6 +110,9 @@ pub use kept::{KeptDocument, KeptStats};
 pub use kept_record::{ImageRecord, ImageRecords, RecordKey, Rejected, records_identity};
 pub use keys::{DeviceLink, DeviceLinkError, Keys, device_link};
 pub use shading::SHADE_DEPTH;
+/// The colours of a page's spot inks, for `ifpdf-preview`.
+#[doc(hidden)]
+pub use spots::spot_nodes;
 
 /// The plate bit depth (decision of 2026-11-27: 8 bits by default, 16 by the ticket).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
@@ -161,7 +168,9 @@ pub struct Limits {
     /// The data or codec output of one image, bytes: 1 GiB.
     pub image_bytes: u64,
     /// The image codec memory: OpenJPEG, the libjpeg coefficient buffer, the JBIG2 raster,
-    /// the CCITT rows. 1 GiB.
+    /// the CCITT rows. 1 GiB. A JPX image is refused only when its decoded samples (4 bytes each),
+    /// or what the decoder holds beside them if above 512 KiB, pass this limit and all its decode
+    /// holds, the output too, passes this limit and `image_bytes` together.
     pub codec_memory: u64,
     /// The bytes decompressed by images per page, with repeats. 2^35.
     pub image_work: u64,
@@ -463,15 +472,12 @@ const BUILTIN_GRAY: &[u8] = ifpdf_color::builtin_gray_profile();
 pub(crate) struct Recipe {
     /// RGB — the recipe `sRGB.icc`.
     pub(crate) rgb: bool,
-    /// Output — the recipe `ISOcoated_v2_bas.ICC`.
-    pub(crate) output: bool,
 }
 
 impl Profiles {
     pub fn new(gray: Arc<[u8]>, rgb: Arc<[u8]>, cmyk: Arc<[u8]>, output: Arc<[u8]>) -> Profiles {
         let recipe = Recipe {
-            rgb: *rgb == *image::sgray::RECIPE_RGB,
-            output: *output == *image::sgray::RECIPE_OUTPUT,
+            rgb: *rgb == *ifpdf_color::builtin_rgb_profile(),
         };
         let bytes = Arc::new([
             Arc::clone(&gray),
@@ -500,9 +506,9 @@ impl Profiles {
             }
             None => ProfileBytes {
                 gray: BUILTIN_GRAY,
-                rgb: image::sgray::RECIPE_RGB,
-                cmyk: image::sgray::RECIPE_OUTPUT,
-                output: image::sgray::RECIPE_OUTPUT,
+                rgb: ifpdf_color::builtin_rgb_profile(),
+                cmyk: ifpdf_color::builtin_cmyk_profile(),
+                output: ifpdf_color::builtin_cmyk_profile(),
             },
         }
     }
@@ -514,14 +520,7 @@ impl Profiles {
 
 impl Default for Profiles {
     fn default() -> Self {
-        Profiles(
-            ifpdf_color::Profiles::builtin(),
-            Recipe {
-                rgb: true,
-                output: true,
-            },
-            None,
-        )
+        Profiles(ifpdf_color::Profiles::builtin(), Recipe { rgb: true }, None)
     }
 }
 

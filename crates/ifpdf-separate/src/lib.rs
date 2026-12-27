@@ -14,8 +14,8 @@
 //! 3. Without 'draft', anything not ready on at least one page is `render.not_ready` as a list by
 //!    page, and no raster is allocated.
 //! 4. The exact check of `samples` against the spot inks of the census and the worst-case sizes
-//!    (the JPEG side) happen before the first raster. A TIFF over 2³² − 1 bytes by the worst-case
-//!    estimate is BigTIFF.
+//!    (the JPEG side) happen before the first raster. A TIFF over 2³² − 1 bytes is BigTIFF.
+//!
 //! 5. Page by page: the render, then the plate and composite files of the page as a stream
 //!    (`ifpdf_plates::PageWriter`): the TIFF bands of all files are compressed on the `threads`
 //!    resource threads, the files are written through the sink `ifpdf_host::OutputSink` and

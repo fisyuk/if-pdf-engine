@@ -1056,15 +1056,38 @@ what the engine did; what Ghostscript does is listed on this page.
   or the content part is skipped, as in Ghostscript (measures `m_*`, `form_*`, `part_*`). `/F null` and a reference to no object are no `/F` (7.3.9, 7.3.10): the
   engine reads the stream from the input, where Ghostscript takes it as external and draws
   nothing of it (64 to 1136 pixels in the measured cases).
-- A JPEG 2000 image without `/ColorSpace` whose `colr` boxes are all of EnumCS 19
-  (CIEJab, which ISO 32000-2, 7.4.9 excludes), of a method other than 1, 2 and 3 (method 4
-  is a vendor space) or with an ICC profile of a data space other than gray, RGB, CMYK or
-  Lab (ISO 32000-2, 8.6.5.5, Table 65): the engine passes those boxes over and, when no other box decides, reads the image as DeviceGray,
-  DeviceRGB or DeviceCMYK by its 1, 3 or 4 colour channels (7.4.9), with the
-  `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` of the resources applied (8.6.5.6), and
-  `pdf.by_standard`; Ghostscript draws nothing for EnumCS 19 and method 4 (measured) and applies a profile of another data space. With
-  another channel count the image is left out, with an omitted-object
-  record of the reason `image_data` and `pdf.gs_repair`.
+- The opacity channel of a JPEG 2000 image with `/SMaskInData` 1 or 2 is drawn (ISO 32000-2, 7.4.9,
+  Table 87), as an `/SMask` of the same samples: it overrides `/Mask` and the soft mask of the
+  graphics state (11.6.4.3), and with 2 the colour samples are read as premultiplied by it (over
+  `Indexed`, the colour table is, 11.6.5.2). Under `-dNOTRANSPARENCY` the image is drawn opaque, the
+  samples not divided, as in Ghostscript. Some kinds the standard does not allow are drawn as
+  Ghostscript draws them (measured), with `pdf.gs_repair`: without an opacity channel the image is
+  opaque; of two opacity channels of the whole image the last one counts; the opacity of one colour
+  is that of the image; a value of `/SMaskInData` other than 0, 1 and 2 is read as 1; beside an
+  `/SMask` stream, a non-zero key is left and the `/SMask` is drawn (an `/SMask` that is no stream
+  leaves the opacity channel in force, a name with `pdf.content`); where the opacity type in `cdef`
+  and the key disagree, the key counts. Any other arrangement of opacity channels leaves the image
+  out (`unmodelled`). Two kinds differ from Ghostscript by the standard, with `pdf.by_standard`: an
+  opacity channel before the colour channels is read by `cdef`, and sYCC (EnumCS 18) with an opacity
+  channel is converted as without one, where Ghostscript draws Y, Cb and Cr as R, G and B (measured
+  with `/SMaskInData` 2).
+- A JPEG 2000 image without `/ColorSpace` takes the first `colr` box the engine can draw (ISO
+  32000-2, 7.4.9). In a JPX file (`jpx ` or `jpxb` as the brand or in the compatibility list of
+  `ftyp`) the boxes are tried by their precedence (PREC) and then their approximation (APPROX); in a
+  plain JP2 file both fields are reserved and the file order holds. Ghostscript takes the first box
+  (measured). The engine passes over a box of EnumCS 19 (CIEJab, which 7.4.9 excludes) or of another
+  EnumCS it does not draw, of a method other than 1, 2 and 3 (method 4 is a vendor space), of bytes
+  that are no ICC profile, or with an ICC profile of a data space other than gray, RGB, CMYK or Lab
+  (ISO 32000-2, 8.6.5.5, Table 65). Without any box it can draw, or without any `colr` box in a JP2
+  file or a bare codestream, the engine reads the image as DeviceGray, DeviceRGB or DeviceCMYK by
+  its 1, 3 or 4 colour channels (7.4.9), with the `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` of
+  the resources applied (8.6.5.6). A box passed over, a box read out of file order and a reading by
+  the channel count are reported as `pdf.by_standard`. Ghostscript draws nothing for an unknown
+  EnumCS, also before a box it supports, for EnumCS 19 and method 4, and for a file without a `colr`
+  box or a bare codestream (measured); it applies a profile of another data space. With another
+  channel count the image is left out, with an omitted-object record of the reason `image_data` and
+  `pdf.gs_repair`. EnumCS 20 and 24, and a CIELab box the engine does not draw (below), leave the
+  image out only where no other box can be drawn.
 - A JPEG 2000 image without `/ColorSpace` whose `colr` box is of EnumCS 18 (sYCC, allowed
   by 7.4.9) is drawn: Y, Cb and Cr are converted into sRGB by IEC 61966-2-1 Amd. 1, Annex F,
   then the image goes the way of EnumCS 16. Ghostscript converts it too; on the measured
@@ -1080,7 +1103,7 @@ what the engine did; what Ghostscript does is listed on this page.
   of ITU-T T.801 (ISO 32000-2, 7.4.9). Ghostscript reads L\* 0 to 100 and a\*, b\* -128 to
   127 whatever the box says (measured); where the ranges differ from these, the
   page reports `pdf.by_standard`. A box with another illuminant is left out (`unmodelled`),
-  as are EnumCS 20 and 24.
+  as are EnumCS 20 and 24, where the file has no other `colr` box the engine can draw.
 - A soft mask `/G` group whose `/BBox` comes out turned or skewed on the page clips to the
   transformed rectangle (ISO 32000-2, 10.7.4, 11.6.5.1). Ghostscript cuts by the upright
   rectangle around it and so paints more. The page reports `pdf.by_standard`.
@@ -1098,14 +1121,15 @@ what the engine did; what Ghostscript does is listed on this page.
 - A soft mask whose group `/CS` is a Separation space over a `CalGray` without
   `/WhitePoint`: the object under the mask is not drawn, as for every Separation `/CS` there
   (ISO 32000-2, 11.6.6). Ghostscript drops the mask and paints the object in full.
-- A JPEG 2000 image without `/ColorSpace` that Ghostscript's own tables do not cover is drawn
-  in its own space (7.4.9): `colr` method 2 with the profile of the file, EnumCS 16 as sRGB
-  also under a default RGB profile that is not the recipe's, EnumCS 17 as gray of the sRGB
-  curve at any bit depth and under any output profile, with a `pdf.by_standard` note where
-  Ghostscript departs. A `/Decode` of such an image has no effect (7.4.9). Before, these were
-  left out (`unmodelled`). Ghostscript draws the 12-bit and the 4-bit EnumCS 17 images as a
-  blank page; an 8-bit one on `png16m` differs from the engine in 144 pixels, by up to 19
-  levels (measure `m4_jpx2`, `c17`).
+- A JPEG 2000 image without `/ColorSpace` is drawn in its own space (7.4.9): `colr` method 2 with
+  the profile of the file, EnumCS 16 as sRGB also under a default RGB profile that is not the
+  recipe's, EnumCS 17 as gray of the sRGB curve at any bit depth and under any output profile, as
+  the same samples in `/ICCBased` with the built-in gray profile, in the group of a luminosity soft
+  mask too, with a `pdf.by_standard` note where Ghostscript departs. A `/Decode` of such an image
+  has no effect; the engine applies the `/Decode` of a JPEG 2000 image that has `/ColorSpace` (ISO
+  32000-2, 7.4.9). Ghostscript draws the 12-bit and the 4-bit EnumCS 17 images as a blank page; an
+  8-bit one on `png16m` differs from the engine in 144 pixels, by up to 19 levels (measure
+  `m4_jpx2`, `c17`).
 - A JBIG2 image with a pattern dictionary and a halftone region, a refinement region or a
   table segment is drawn; it was left out (`unmodelled`). A halftone region equals the
   generic-region image of the same bitmap, as Ghostscript draws it (measure `i4_jbig2`,
@@ -1458,6 +1482,12 @@ what the engine did; what Ghostscript does is listed on this page.
   reduced fraction (100.7 ppi is 1007/10), Ghostscript writes its whole part (100/1);
   TIFF 6.0 defines the tag as the number of pixels per resolution unit. The same holds
   for the resolution divided by `-dDownScaleFactor`.
+- TIFF pages (`tiff32nc`, `tiff64nc`, `tiffscaled32`, `tiffscaled4`, `tiff24nc`,
+  `tiffgray`, `tiffscaled24`, `tiffscaled8`, `tiffscaled` without a number in the output
+  name): in a file of several pages PageNumber holds the page index from 0 and the number
+  of pages of the run, where Ghostscript writes 0 as that number (measured; TIFF 6.0
+  gives 0 for a total that is not available). A file of one page has neither
+  NewSubfileType nor PageNumber, where Ghostscript writes both (measured).
 - `-dDownScaleFactor` above 8, a resolution below the factor and a page side shorter
   than the factor in pixels stop the run before anything is written; Ghostscript writes
   a garbage page, a TIFF resolution of 0 or a broken file there, with exit code 0.
@@ -1592,10 +1622,6 @@ what the engine did; what Ghostscript does is listed on this page.
 - `/VE` at version 1.5, and `/UseBlackPtComp` and a page's `/OutputIntents` of a PDF 2.0
   input at a version below 2, stay with the warning `version.changed`. Ghostscript keeps
   `/VE` and leaves the other two out, without a message (measured).
-- A lowered file can render differently from its input in two cases of JPEG 2000, where
-  the written image follows ISO 32000-2, 7.4.9 and the engine does not yet draw the input
-  so: `/Decode` beside `/ColorSpace`, which the renderer ignores in the input, and an
-  image in the gray space of its data, without `/ColorSpace`, on a CMYK device.
 - `-dCompatibilityLevel=2` on a file with transfer functions stops with `version.lower`;
   Ghostscript applies them and writes the colour under them as DeviceRGB.
 - Encrypted input is refused with `pdf.encrypted`. Ghostscript draws files encrypted

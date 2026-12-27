@@ -14,11 +14,14 @@ output. A number in the name (`%d`, `%0Nd`, `%Nd`, `%ld` or `%x`; `%%` for a per
 sign) is replaced by the number of the output page, counted from 1 across all inputs of
 the command line.
 
-Without a number in the name, a device that writes TIFF or PSD takes one page only: more
-pages are an `output.template` error before anything is rendered, on standard output as
-well. The other devices write the pages one after another into the same file, or to
-standard output. TIFF devices cannot write to standard output (`output.stdout`): the
-file is finished by going back to its header.
+Without a number in the name, `tiff32nc`, `tiff64nc`, `tiffscaled32`, `tiffscaled4`,
+`tiff24nc`, `tiffgray`, `tiffscaled24`, `tiffscaled8` and `tiffscaled` write the pages
+into one TIFF (see [Several pages in one TIFF](#several-pages-in-one-tiff) below).
+`tiffsep`, `tiffsep1`, `psdcmyk` and `psdcmyk16` take one page only: more pages are an
+`output.template` error before anything is rendered, on the PSD devices for standard
+output as well. The other devices write the pages one after another into the same file,
+or to standard output. TIFF devices cannot write to standard output (`output.stdout`):
+the file is finished by going back to its header.
 
 When a run fails, the files it has written are removed.
 
@@ -37,6 +40,30 @@ number for both axes. Without `-r` the devices render at 72 ppi, `inkcov` and
 `ink_cov` at 75 ppi, and `tiffscaled32`, `tiffscaled24`, `tiffscaled8`, `tiffscaled` and
 `tiffscaled4` at 600 ppi, as in gs. The raster covers the MediaBox,
 or the box chosen with `-dUseCropBox`, `-dUseTrimBox`, `-dUseBleedBox` or `-dUseArtBox`.
+
+## Several pages in one TIFF
+
+On the nine devices named above, a run of more than one page with no number in the output
+name writes one TIFF, as gs does: one image file directory per page, in output order,
+over all inputs.
+
+- Each page has the size, samples, compression and resolution of the file the device
+  writes for that page with a number in the name, and its own copy of the ICC profile
+  where the device embeds one.
+- Each page records NewSubfileType 2 (one page of a multi-page image) and PageNumber:
+  its index from 0 and the number of pages of the run; gs writes 0 as that number. Over
+  65,535 pages PageNumber is left out.
+- A run of one page, or a number in the name, writes files without these two tags.
+- The output must be a regular file or not exist yet; `/dev/null` with more than one
+  page is an `output.template` error.
+- Pages are added to the file as they are done, so memory does not grow with the number
+  of pages. A failed or cancelled run removes the file. A process that is killed leaves a
+  file whose header points to no page.
+
+```sh
+# every page in one CMYK TIFF with LZW compression
+ifpdf -q -sDEVICE=tiff32nc -r72 -sCompression=lzw -o cmyk.tif input.pdf
+```
 
 ## CMYK devices
 
@@ -80,7 +107,7 @@ ifpdf -q -sDEVICE=tiffsep -r72 -o sep%d.tif input.pdf
 
 ### `tiff32nc`
 
-- One CMYK TIFF per page, four 8-bit channels, without plates. Spot colours are drawn
+- One CMYK image per page, four 8-bit channels, without plates. Spot colours are drawn
   through their alternate colour space.
 - An ink value is the nearest of the 256 levels to the 16-bit ink amount, as gs on this
   device: 7 % gives 18 where a `tiffsep` plate's ink amount is 17; shadings on a page
@@ -89,7 +116,6 @@ ifpdf -q -sDEVICE=tiffsep -r72 -o sep%d.tif input.pdf
 - The file carries the output profile as its ICC profile: the built-in print profile,
   the profile given with `-sOutputICCProfile`, or the output intent profile with
   `-dUsePDFX3Profile`. It records its resolution in ppi.
-- More than one page needs a number in the output name.
 
 ```sh
 # page 1 as one CMYK TIFF with LZW compression
@@ -110,12 +136,11 @@ ifpdf -q -sDEVICE=tiffscaled32 -r144 -dDownScaleFactor=2 -o cmyk%d.tif input.pdf
 
 ### `tiff64nc`
 
-- One CMYK TIFF per page, four 16-bit channels, without plates. Spot colours are drawn
+- One CMYK image per page, four 16-bit channels, without plates. Spot colours are drawn
   through their alternate colour space.
 - The files are uncompressed; `-sCompression=lzw` writes LZW.
 - The file carries the output profile, as on `tiff32nc`, and records its resolution in
   ppi.
-- More than one page needs a number in the output name.
 
 ### `pamcmyk32`
 
@@ -181,13 +206,12 @@ ifpdf -q -sDEVICE=psdcmyk -r72 -o page%d.psd input.pdf
 
 ### `tiffscaled4`
 
-- One 1-bit CMYK TIFF per page: the `tiff32nc` composite of the page put through the
+- One 1-bit CMYK image per page: the `tiff32nc` composite of the page put through the
   error diffusion (see 1-bit output below), 1 is ink. Spot colours are drawn through
   their alternate colour space.
 - `-sCompression` takes `none` (the default), `lzw` and `pack`; CCITT `g3`, `g4` and
   `crle` are refused, because TIFF 6.0 defines them for bilevel images only.
-- The file carries the output profile, as on `tiff32nc`. More than one page needs a
-  number in the output name.
+- The file carries the output profile, as on `tiff32nc`.
 
 ### `inkcov` and `ink_cov`
 
@@ -290,8 +314,7 @@ profile is embedded in APP2 `ICC_PROFILE` markers.
 
 TIFF with three 8-bit channels (RGB). The files are uncompressed; `-sCompression=lzw`
 writes LZW. The file carries the device profile (sRGB by default) and records its
-resolution in ppi. More
-than one page needs a number in the output name.
+resolution in ppi.
 
 ### `tiffscaled24`
 
@@ -319,8 +342,7 @@ in APP2 `ICC_PROFILE` markers.
 
 TIFF with one 8-bit gray channel where 255 is white. Compression is as on `tiff24nc`.
 The file carries the device profile (sGrey by default) and records its resolution in
-ppi. More than one
-page needs a number in the output name.
+ppi.
 
 ### `tiffscaled8`
 
@@ -532,11 +554,12 @@ name, are refused with `device.unsupported` and exit code 1.
 
 ## Large TIFF files
 
-A TIFF file is written as BigTIFF, with 64-bit offsets, when the largest size the file
-could have exceeds 4 GiB minus one byte. That size is worked out before writing from the
-raster size, the channels, the bits, the compression and the embedded profile, never
-from the content, so the same page and switches always give the same choice. A reader
-of such a file must support BigTIFF.
+A TIFF file is classic TIFF while it is at most 4 GiB minus one byte, and BigTIFF, with
+64-bit offsets, above that. The choice follows the size of the file as written, so with
+compression it depends on the content; the same input and switches always give the same
+choice. A 1-bit file is BigTIFF already just below the limit, within 1,024 bytes and one
+byte a strip of it. For a TIFF of several pages the size is that of the whole file. A
+reader of a BigTIFF file must support it.
 
 ## Colour profiles in files
 

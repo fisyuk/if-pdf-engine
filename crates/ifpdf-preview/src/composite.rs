@@ -17,6 +17,19 @@ use ifpdf_render::{Plates, Samples};
 /// than outputs: it is not part of the composite (R5 item 2).
 pub const NO_EQUIVALENT: &str = "preview.equivalent";
 
+/// The [`NO_EQUIVALENT`] warning of the plate `name`.
+pub(crate) fn no_equivalent(name: &ifpdf_model::Name) -> Warning {
+    Warning {
+        code: NO_EQUIVALENT,
+        text: format!(
+            "plate {} has no CMYK equivalent: it is not included in the composite and the preview",
+            String::from_utf8_lossy(name.as_bytes())
+        ),
+        object: None,
+        offset: None,
+    }
+}
+
 /// The size of a group of raster rows in bytes: [`Composer::with_threads`] averages the rows of a
 /// consumer of planes ([`Out::PLANES`]) group by group, since starting the threads for a single
 /// render band would cost as much as averaging it. A group is consecutive bands, closed once
@@ -517,15 +530,7 @@ impl<O: Out> Composer<O> {
             .planes
             .iter()
             .filter(|plane| plane.equivalent.is_none())
-            .map(|plane| Warning {
-                code: NO_EQUIVALENT,
-                text: format!(
-                    "plate {} has no CMYK equivalent: it is not included in the composite and the preview",
-                    String::from_utf8_lossy(plane.name.as_bytes())
-                ),
-                object: None,
-                offset: None,
-            })
+            .map(|plane| no_equivalent(&plane.name))
             .collect();
         Composer {
             k: usize::from(k8),

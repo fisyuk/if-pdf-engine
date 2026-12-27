@@ -77,6 +77,11 @@ pub(crate) struct Info {
     pub numcomps: u32,
     pub color_space: i32,
     pub icc_len: u32,
+    /// The nominal tile size and the tiles across and down; by [`read_header`] only.
+    pub tdx: u32,
+    pub tdy: u32,
+    pub tw: u32,
+    pub th: u32,
 }
 
 #[repr(C)]
@@ -145,12 +150,13 @@ unsafe extern "C" {
         budget: u64,
         raw_palette: c_int,
         strict: c_int,
+        component: *const u32,
         info: *mut Info,
         comps: *mut Comp,
         cap: u32,
         report: *mut Report,
     ) -> *mut c_void;
-    fn pdfe_jpx_copy(handle: *mut c_void, comp: u32, dst: *mut i32, len: usize) -> c_int;
+    fn pdfe_jpx_plane(handle: *const c_void, comp: u32, len: usize) -> *const i32;
     fn pdfe_jpx_release(handle: *mut c_void);
     #[cfg(test)]
     fn pdfe_jpx_alloc_begin(budget: u64);
@@ -212,32 +218,42 @@ pub(crate) fn read_header(
     Ok((info, comps, report))
 }
 
-/// The decompression result: the information, the components, the samples by planes, the report.
-pub(crate) type Planes = (Info, Vec<Comp>, Vec<Vec<i32>>, Box<Report>);
+/// What [`decode`] decompresses and how.
+pub(crate) struct Request<'a> {
+    pub data: &'a [u8],
+    pub is_jp2: bool,
+    /// The OpenJPEG memory.
+    pub budget: u64,
+    pub raw_palette: bool,
+    pub strict: bool,
+    /// One codestream component alone.
+    pub component: Option<u32>,
+    /// The largest number of components.
+    pub cap: usize,
+}
 
-/// Decompression and the component copy: `budget` is the OpenJPEG memory; `limit` is called with
-/// the information after decompression and before the copy (the output check).
-pub(crate) fn decode(
-    data: &[u8],
-    is_jp2: bool,
-    budget: u64,
-    raw_palette: bool,
-    strict: bool,
-    cap: usize,
-    limit: impl FnOnce(&Info, &[Comp]) -> Result<(), Error>,
-) -> Result<Planes, Result<Box<Report>, Error>> {
+/// Decompression; `view` gets the information, the components, their planes in OpenJPEG's own
+/// memory, without a copy, and the report. The image is freed after it.
+pub(crate) fn decode<R>(
+    request: &Request<'_>,
+    view: impl FnOnce(&Info, &[Comp], &[&[i32]], &Report) -> Result<R, Error>,
+) -> Result<R, Result<Box<Report>, Error>> {
+    let cap = request.cap;
     let mut report = Report::new();
     let mut info = Info::default();
     let mut comps = vec![Comp::default(); cap];
-    // SAFETY: as in `read_header`; the result is an OpenJPEG image or NULL.
+    let component = request.component;
+    // SAFETY: as in `read_header`; `component` lives for the call; the result is an OpenJPEG image
+    // or NULL.
     let handle = unsafe {
         pdfe_jpx_decode(
-            data.as_ptr(),
-            data.len(),
-            c_int::from(is_jp2),
-            budget,
-            c_int::from(raw_palette),
-            c_int::from(strict),
+            request.data.as_ptr(),
+            request.data.len(),
+            c_int::from(request.is_jp2),
+            request.budget,
+            c_int::from(request.raw_palette),
+            c_int::from(request.strict),
+            component.as_ref().map_or(std::ptr::null(), |c| c),
             &mut info,
             comps.as_mut_ptr(),
             u32::try_from(cap).unwrap_or(u32::MAX),
@@ -247,7 +263,7 @@ pub(crate) fn decode(
     if handle.is_null() {
         return Err(Ok(report));
     }
-    let release = Release(handle);
+    let image = Release(handle);
     if info.numcomps as usize > cap {
         return Err(Err(Error::new(
             ErrorKind::Limit,
@@ -258,33 +274,38 @@ pub(crate) fn decode(
         )));
     }
     comps.truncate(info.numcomps as usize);
-    limit(&info, &comps).map_err(Err)?;
     let mut planes = Vec::with_capacity(comps.len());
     for (index, comp) in comps.iter().enumerate() {
-        let len = (comp.w as usize)
-            .checked_mul(comp.h as usize)
-            .ok_or_else(|| {
-                Err(Error::new(
-                    ErrorKind::Limit,
-                    "JPX components exceed the address space",
-                ))
-            })?;
-        let mut plane = vec![0i32; len];
-        // SAFETY: `plane` is `len` samples; the shim checks w·h == len.
-        let rc = unsafe { pdfe_jpx_copy(release.0, index as u32, plane.as_mut_ptr(), len) };
-        if rc != 0 {
-            return Err(Err(Error::new(
-                ErrorKind::Malformed,
-                format!("JPX component {index} has no data"),
-            )));
-        }
-        planes.push(plane);
+        planes.push(image.plane(index as u32, comp).map_err(Err)?);
     }
-    drop(release);
-    Ok((info, comps, planes, report))
+    view(&info, &comps, &planes, &report).map_err(Err)
 }
 
+/// An OpenJPEG image, freed on drop.
 struct Release(*mut c_void);
+
+impl Release {
+    /// The samples of the component `index`, described by `comp`; they live as long as the image.
+    fn plane(&self, index: u32, comp: &Comp) -> Result<&[i32], Error> {
+        let len = (comp.w as usize)
+            .checked_mul(comp.h as usize)
+            .filter(|len| isize::try_from(len.saturating_mul(size_of::<i32>())).is_ok())
+            .ok_or_else(|| {
+                Error::new(ErrorKind::Limit, "JPX components exceed the address space")
+            })?;
+        // SAFETY: the image is alive; the shim checks the index and w·h == len.
+        let samples = unsafe { pdfe_jpx_plane(self.0, index, len) };
+        if samples.is_null() {
+            return Err(Error::new(
+                ErrorKind::Malformed,
+                format!("JPX component {index} has no data"),
+            ));
+        }
+        // SAFETY: `len` samples of an aligned OpenJPEG block, written by the decode, which nothing
+        // writes to or frees before the drop of `self`, whose borrow the slice holds.
+        Ok(unsafe { std::slice::from_raw_parts(samples, len) })
+    }
+}
 
 impl Drop for Release {
     fn drop(&mut self) {

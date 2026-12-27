@@ -15,7 +15,6 @@ include = [
     "/src/**/*.rs",
     "/LICENSE",
     "/NOTICE",
-    "/data/jpx-sgray.tsv",
 ]
 
 [dependencies]

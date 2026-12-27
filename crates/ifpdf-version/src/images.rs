@@ -721,6 +721,8 @@ mod tests {
     /// 16 MiB of zeros in a box after the codestream, under 2 KiB in the file. The precision of
     /// `/Decode` reads the data a second time, and the document counts it: where one reading fits
     /// in what is left and two do not, the image without `/Decode` passes and the other does not.
+    /// One reading is twice the data, what the filters give and what the decoder holds of it
+    /// ([`ifpdf_jpx::working_memory`]); the second adds four times the data.
     #[test]
     fn data_decoded_twice_are_counted_twice() {
         const BOX: u64 = 16 << 20;
@@ -780,7 +782,7 @@ mod tests {
             let doc = Document::open(Bytes::from(builder.0), &ifpdf_model::Limits::default());
             let doc = doc.unwrap();
             let reader = Reader::new(&doc, &Limits::for_ppi(72)).map_err(|_| "reader");
-            let spent = AtomicU64::new(IMAGE_WORK - BOX * 3 / 2);
+            let spent = AtomicU64::new(IMAGE_WORK - BOX * 3);
             let id = ObjId::new(4, 0);
             let room = Room::default();
             reader

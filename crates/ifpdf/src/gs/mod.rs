@@ -5,6 +5,7 @@ pub mod boxes;
 pub mod cond;
 pub mod devices;
 pub mod exec;
+mod joined;
 pub mod keys;
 pub mod omitted;
 pub mod output;
@@ -510,7 +511,7 @@ pub fn help() -> String {
          a page within 0.032 pt of a gs paper size, or, on the raster devices, of the -sPAPERSIZE, -dDEVICEWIDTHPOINTS, -dDEVICEWIDTH size without -dFIXEDMEDIA, -g or -dPDFFitPage, keeps its own size with a warning (gs resizes it to that size)\n  \
          pdfwrite with %d builds each page file from the whole input: on large files it is slower than gs\n  \
          tiff32nc, tiffscaled32, tiff64nc, psdcmyk, psdcmyk16 and jpegcmyk embed our output profile (ISO Coated v2 or -sOutputICCProfile), not the gs default profile\n  \
-         tiffsep, tiff32nc, tiffscaled32, tiff64nc, tiff24nc, tiffscaled24, tiffgray and tiffscaled8 with more than one page need %d in the output name (gs: tiffsep writes page 1, the others a multi-page TIFF)\n  \
+         tiffsep and tiffsep1 with more than one page need %d in the output name (gs: the plates of page 1); the other TIFF devices write one TIFF, as in gs\n  \
          psdcmyk and psdcmyk16 with more than one page need %d in the output name, also with -o - (gs: an empty file, exit 0)\n  \
          psdcmyk and psdcmyk16: a side over 30000 px, more than 52 spot colours or a spot name over 255 bytes is an error before rendering (gs writes a file outside the PSD format)\n  \
          psdcmyk and psdcmyk16: every spot colour is a channel without -dMaxSpots (gs: 10 channels, the rest merged into CMYK); a spot colour declared but not painted has no channel (gs: an unnamed empty channel)\n  \

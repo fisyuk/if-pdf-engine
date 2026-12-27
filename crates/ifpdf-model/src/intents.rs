@@ -1,4 +1,4 @@
-//! Output intents of the catalog (§14.11.5, Table 365).
+//! Output intents of the catalog and of a page (§14.11.5, Table 365; §7.7.3.3, Table 31).
 use std::collections::BTreeMap;
 
 use ifpdf_cos::filter::Work;
@@ -8,13 +8,14 @@ use sha2::{Digest, Sha256};
 use crate::Read;
 use crate::document::Document;
 use crate::layers::Wrong;
+use crate::page::Page;
 use crate::read::{
     Copies, GS_REPAIR, Got, Nulls, Reader, kind_of, malformed, null_items, number, warning,
 };
 use crate::transfer;
 use crate::value::Value;
 
-/// An element of the catalog's `/OutputIntents`.
+/// An element of the `/OutputIntents` of the catalog or of a page.
 #[derive(Clone, Debug)]
 pub struct OutputIntent {
     /// `None` — a direct dictionary in the array.
@@ -77,10 +78,32 @@ impl Document {
     /// read as `None`, the intent kept. [`Document::open`] and [`Document::open_with`] refuse an
     /// `/OutputIntents` that is not an array at open and the others here, with `pdf.malformed`.
     pub fn output_intents(&self) -> Result<Read<Vec<OutputIntent>>, Error> {
+        self.intents_of(self.catalog_value(), true)
+    }
+
+    /// The elements of the page's own `/OutputIntents` (PDF 2.0; §7.7.3.3, Table 31, and §14.11.5):
+    /// where a page has them, they are used for it in place of those of the document. The key is
+    /// not inherited through the page tree, and the array of the catalog
+    /// ([`Document::output_intents`]) is not mixed in: a page without the key gives an empty list,
+    /// and the caller goes on to the document's.
+    ///
+    /// Nothing of the array is read when the document or the page is opened, and a render does not
+    /// ask for it: a broken array costs this call alone, not the page. A document opened with
+    /// [`Document::open_gs_reading`] or its stop variant reads a malformed part as
+    /// [`Document::output_intents`] does, and gives the `pdf.gs_repair` warning of an
+    /// `/OutputIntents` that is not an array here. [`Document::open`] and [`Document::open_with`]
+    /// refuse every such part here with `pdf.malformed`.
+    pub fn page_output_intents(&self, page: &Page<'_>) -> Result<Read<Vec<OutputIntent>>, Error> {
+        self.intents_of(page.value(), false)
+    }
+
+    /// The `/OutputIntents` of `owner`, the catalog or a page dictionary. `noted`: opening has
+    /// given the warning of an array of another kind (`output_intents_kind`), so it is not given
+    /// again.
+    fn intents_of(&self, owner: &Value, noted: bool) -> Result<Read<Vec<OutputIntent>>, Error> {
         let file = &self.store;
         let mut reader = self.reader();
-        let catalog = self.catalog_value();
-        let array = match reader.key(catalog, b"OutputIntents")? {
+        let array = match reader.key(owner, b"OutputIntents")? {
             // Null is the absent key; a missing object — absent with a warning.
             Got::Found(array) if matches!(array.object(), Some(Object::Null)) => {
                 return Ok(reader.finish(Vec::new()));
@@ -91,7 +114,7 @@ impl Document {
                 reader.warn(warning(
                     file,
                     "pdf.output_intent",
-                    Some(catalog.holder()),
+                    Some(owner.holder()),
                     format!(
                         "/OutputIntents refers to a missing object {}: null (§7.3.10), the key is absent",
                         number(target)
@@ -102,8 +125,18 @@ impl Document {
         };
         let len = match array.object() {
             Some(Object::Array(items)) => items.len(),
-            // No output intents, noted at open (`output_intents_kind`).
-            _ if gs_reads(&reader) => return Ok(reader.finish(Vec::new())),
+            // No output intents. For the catalog noted at open (`output_intents_kind`); for a page
+            // here (gs draws the page).
+            other if gs_reads(&reader) => {
+                if !noted {
+                    let text = format!(
+                        "/OutputIntents is not an array: {}: no output intents",
+                        kind_of(other)
+                    );
+                    reader.warn(warning(file, GS_REPAIR, Some(owner.holder()), text));
+                }
+                return Ok(reader.finish(Vec::new()));
+            }
             other => {
                 return Err(malformed(
                     file,

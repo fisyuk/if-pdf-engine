@@ -5,7 +5,7 @@ use std::fs;
 
 use super::{decode_fixture, describe, fixture_files, fixtures};
 use crate::jp2h::{self, Ihdr};
-use crate::{ChannelDef, Colr, ErrorKind, Header, Limits, read_header};
+use crate::{ChannelDef, Colr, ErrorKind, Header, Limits, read_header, stands_alone};
 
 /// The OpenJPEG `color_space` by its own parse (jp2.c reduces `colr` so: 16 → SRGB 1, 17 → GRAY 2,
 /// 18 → SYCC 3, 24 → EYCC 4, 12 → CMYK 5, anything else → UNKNOWN −1; a raw J2K is UNSPECIFIED 0).
@@ -90,8 +90,12 @@ fn ihdr(w: u32, h: u32, nc: u16, bpc: u8) -> Vec<u8> {
 }
 
 fn file(header_boxes: &[Vec<u8>]) -> Vec<u8> {
+    branded(b"jp2 \0\0\0\0jp2 ", header_boxes)
+}
+
+fn branded(ftyp: &[u8], header_boxes: &[Vec<u8>]) -> Vec<u8> {
     let mut out = jp2h::SIGNATURE.to_vec();
-    out.extend(boxed(b"ftyp", b"jp2 \0\0\0\0jp2 "));
+    out.extend(boxed(b"ftyp", ftyp));
     out.extend(boxed(b"jp2h", &header_boxes.concat()));
     out.extend(boxed(b"jp2c", &[0xFF, 0x4F, 0xFF, 0x51]));
     out
@@ -166,6 +170,55 @@ fn t800_annex_i_boxes() {
             }
         ]
     );
+}
+
+/// The order of several `colr` boxes (ISO 32000-2, 7.4.9; ITU-T T.801, M.11.7.2, Tables M.23 and
+/// M.24): PREC, a signed byte, from the highest; APPROX 1 to 4, then 0; the file order at a tie; and
+/// the file order in a plain JP2, whose fields are reserved. Each row: (PREC, APPROX) of the boxes
+/// in the file, and their order.
+#[test]
+fn colr_boxes_by_precedence() {
+    const JPX: &[u8] = b"jpx \0\0\0\0jp2 jpxb";
+    const LISTED: &[u8] = b"jp2 \0\0\0\0jp2 jpxb";
+    // The version number is no brand.
+    const JP2: &[u8] = b"jp2 jpx jp2 ";
+    type Row<'a> = (&'a [u8], &'a [(i8, u8)], &'a [usize]);
+    let rows: [Row; 6] = [
+        (JPX, &[(0, 1), (2, 1), (-1, 1)], &[1, 0, 2]),
+        (JPX, &[(1, 0), (1, 4), (1, 1), (1, 2)], &[2, 3, 1, 0]),
+        (JPX, &[(-3, 1), (0, 4)], &[1, 0]),
+        (LISTED, &[(0, 2), (1, 2)], &[1, 0]),
+        (JPX, &[(5, 3), (5, 3), (5, 3)], &[0, 1, 2]),
+        (JP2, &[(0, 1), (2, 1), (-1, 1)], &[0, 1, 2]),
+    ];
+    for (ftyp, ranks, order) in rows {
+        let mut boxes = vec![ihdr(1, 1, 1, 7)];
+        for (at, &(prec, approx)) in ranks.iter().enumerate() {
+            let body = [1, prec.cast_unsigned(), approx, 0, 0, 0, at as u8];
+            boxes.push(boxed(b"colr", &body));
+        }
+        let parsed = jp2h::parse(&branded(ftyp, &boxes)).unwrap();
+        let want: Vec<Colr> = (order.iter().map(|&at| Colr::Enumerated(at as u32))).collect();
+        assert_eq!(parsed.colr, want, "{ranks:?}");
+        assert_eq!(parsed.colr[parsed.colr_first], Colr::Enumerated(0));
+    }
+}
+
+/// Rsiz is the two bytes after Lsiz (T.800, A.5.1); its highest bit says Part 2 (T.801, Table A.2).
+/// Set here in a JP2 and in a bare codestream, it keeps a component from being decoded alone.
+#[test]
+fn rsiz_names_part_2() {
+    for name in ["cmyk8_53.jp2", "gray8_raw.j2k"] {
+        let mut data = fs::read(fixtures().join(name)).unwrap();
+        let siz = data.windows(4).position(|w| w == jp2h::SOC_SIZ).unwrap() + 4;
+        // Lsiz is 38 + 3 · components (T.800, Table A.9).
+        let components = if name == "cmyk8_53.jp2" { 4 } else { 1 };
+        assert_eq!(data[siz..siz + 2], [0, 38 + 3 * components as u8]);
+        let header = read_header(&data, &Limits::default()).unwrap();
+        assert!(!header.part2 && stands_alone(&header, components - 1));
+        data[siz + 2] |= 0x80;
+        assert_eq!(jp2h::rsiz(&data).map(|rsiz| rsiz >> 15), Some(1), "{name}");
+    }
 }
 
 #[test]

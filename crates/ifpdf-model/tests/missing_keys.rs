@@ -3716,7 +3716,18 @@ type Placed = (Vec<String>, Vec<(&'static str, String)>);
 
 /// [`Placed`] of `doc`, or the refusal's text.
 fn placed(doc: &Document) -> Result<Placed, String> {
-    let read = doc.output_intents().map_err(|error| error.message)?;
+    placed_of(doc.output_intents())
+}
+
+/// [`Placed`] of the page's own array.
+fn placed_page(doc: &Document) -> Result<Placed, String> {
+    placed_of(doc.page_output_intents(&first(doc)))
+}
+
+fn placed_of(
+    read: Result<ifpdf_model::Read<Vec<ifpdf_model::OutputIntent>>, ifpdf_model::Error>,
+) -> Result<Placed, String> {
+    let read = read.map_err(|error| error.message)?;
     let value = read
         .value
         .iter()
@@ -3744,6 +3755,58 @@ fn placed(doc: &Document) -> Result<Placed, String> {
         .map(|warning| (warning.code, warning.text.clone()))
         .collect();
     Ok((value, warnings))
+}
+
+/// The page's own intents and those of the document are two lists. A page's list comes from its own
+/// dictionary alone, an RGB intent (`/N 3`) included; a page without the key has none, whatever the
+/// root of the page tree or the catalog hold. A broken array costs the call, not the page: under
+/// the gs reading it gives the warning here, the default reading refuses here and opens the
+/// document.
+#[test]
+fn page_output_intents_are_the_pages_own() {
+    let array = |condition: &str, profile: u32| {
+        format!(
+            "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier \
+             ({condition}) /DestOutputProfile {profile} 0 R >>]"
+        )
+    };
+    let intent = |condition, profile| {
+        Ok((
+            vec![placed_intent(
+                0,
+                Some("GTS_PDFX"),
+                Some(condition),
+                Some(profile),
+            )],
+            vec![],
+        ))
+    };
+    let (cmyk, rgb) = (stream("/N 4", ""), stream("/N 3", ""));
+    let build = |root: &str, page: &str| {
+        let page = format!("/Resources << >> {page}");
+        doc(&array("doc", 7), root, &page, &[(7, &cmyk), (8, &rgb)])
+    };
+
+    let own = open(build("", &array("page", 8)));
+    assert_eq!(placed_page(&own), intent("page", 8), "the page's own");
+    assert_eq!(placed(&own), intent("doc", 7), "the document's");
+
+    let none = open(build(&array("root", 8), ""));
+    assert_eq!(placed_page(&none), Ok((vec![], vec![])), "not inherited");
+
+    let broken = || build("", "/OutputIntents 12");
+    let note = "/OutputIntents is not an array: integer: no output intents";
+    assert_eq!(
+        placed_page(&open_gs(broken()).expect("opens")),
+        Ok((vec![], vec![("pdf.gs_repair", note.to_string())])),
+        "the gs reading"
+    );
+    let kind = "/OutputIntents is not an array: integer";
+    assert_eq!(
+        placed_page(&open(broken())),
+        Err(kind.to_string()),
+        "default"
+    );
 }
 
 //

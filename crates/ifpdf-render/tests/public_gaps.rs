@@ -2297,6 +2297,34 @@ fn dg_jpx_page(data: &[u8], (w, h): (u32, u32), cmyk: bool, kind: Dg, twin: bool
     )
 }
 
+/// A JPX `colr` 17 without `/ColorSpace`: its space is the gray of the sRGB curve, which no
+/// `/DefaultGray` replaces.
+const JPX_GREY: &str = "§7.4.9, colr 17";
+
+/// The gray [`dgc_jpx`] of `kind` whose image has its own space, `sGrey-v4.icc`, as `/ColorSpace`.
+/// The year of the profile's creation date (ICC.1:2022, 7.2, bytes 24 and 25) differs: over the
+/// bytes of its own gray profile gs draws DeviceGray, the K curve (`images.rs`, `WHY_JPX17`).
+fn dgc_jpx17_grey(kind: Dg) -> Vec<u8> {
+    let mut d = Doc::default();
+    let default = dg_value(&mut d, false, kind).expect("a /DefaultGray");
+    let mut profile = common::GREY.to_vec();
+    profile[25] ^= 1;
+    let own = dr_icc(&mut d, &profile, 1, "");
+    let im = d.add(stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width 37 /Height 23 /Filter /JPXDecode /ColorSpace {own}"
+        ),
+        JPX17,
+    ));
+    d.finish(
+        b"q 80 0 0 60 10 20 cm /Im Do Q",
+        &format!("/ColorSpace << /DefaultGray {default} >> /XObject << /Im {im} 0 R >>"),
+        (100, 100),
+        "",
+        "",
+    )
+}
+
 const JPX17: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/gray8_53.jp2");
 const JPX12: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/cmyk8_53.jp2");
 
@@ -2818,10 +2846,18 @@ fn default_gray_cmyk() -> Vec<Case> {
             &[Dg::Icc, Dg::Sep]
         };
         for &kind in jpx {
-            out.push(case(
+            let c = case(
                 format!("dgc-jpx-{k}-{kind:?}").to_lowercase(),
                 dgc_jpx(cmyk, kind, false),
-            ));
+            );
+            //
+            //
+            //
+            out.push(if cmyk {
+                c
+            } else {
+                c.standard_as(JPX_GREY, dgc_jpx17_grey(kind))
+            });
         }
         // Forms: their own `/Resources` without `/Default*` — by the standard without replacement,
         // gs — the page one; without `/Resources` and with their own — 'matched'.
@@ -3509,7 +3545,8 @@ fn with_gs() {
 /// Cases `/DefaultRGB` 'by the standard': gs takes another space. Except `dr-smask-own-none` and
 /// `dr-smask-nores`: there the gs mode takes the page DeviceN in a soft mask group and draws it by
 /// the standard with the note ([`MASK_DEFAULT`], measurement Sh0.9). An alternate used as written
-/// ([`ALT_AS_WRITTEN`]) is by the standard in the gs mode too. The two mask `-page` cases of
+/// ([`ALT_AS_WRITTEN`]) is by the standard in the gs mode too, and a JPX `colr` 17 ([`JPX_GREY`]) is
+/// no case of a default space: its own space differs from gs. The two mask `-page` cases of
 /// [`GS_MODE_ILYA`] come in for their gap (drawn by the standard, [`MASK_DEFAULT`]).
 fn gs_differs_cases() -> Vec<Case> {
     all()
@@ -3522,7 +3559,7 @@ fn gs_differs_cases() -> Vec<Case> {
                 && !c.name.starts_with("dr-smask-own-none")
                 && c.name != "dr-smask-nores"
                 && (page || !GS_MODE_ILYA.iter().any(|n| c.name.starts_with(n)))
-                && matches!(c.expect, Expect::StandardAs(clause) if clause != ALT_AS_WRITTEN)
+                && matches!(c.expect, Expect::StandardAs(clause) if clause != ALT_AS_WRITTEN && clause != JPX_GREY)
         })
         .collect()
 }

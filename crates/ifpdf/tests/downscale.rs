@@ -500,9 +500,8 @@ fn k4_cli() {
 }
 
 /// K4: `tiffscaled32` without the switch writes the bytes of `tiff32nc`: one page and five
-/// pages with `%d` (five files), also with `-sCompression=lzw`; five pages without `%d`
-/// are the same refusal on both (code 1, `output.template`, no file: the engine writes no
-/// multi-page TIFF); a page side shorter than N is `separate.size` with no file left.
+/// pages with `%d` (five files) and without it (one file), also with `-sCompression=lzw`; a page
+/// side shorter than N is `separate.size` with no file left.
 /// Without `-r` `tiffscaled32` renders at 600 ppi, so `tiff32nc` takes `-r600`.
 ///
 #[test]
@@ -518,17 +517,14 @@ fn k4_tiffscaled32_is_tiff32nc() {
         for (input, output, files) in [
             ("spot.pdf", "o.tif", 1),
             ("five.pdf", "o%d.tif", 5),
-            ("five.pdf", "o.tif", 0),
+            ("five.pdf", "o.tif", 1),
         ] {
             let a = run_to(&bin(), &d, "ts", "tiffscaled32", args, input, output);
             let r600 = [args, &["-r600"][..]].concat();
             let b = run_to(&bin(), &d, "nc", "tiff32nc", &r600, input, output);
             let case = format!("{args:?} {input} -o {output}");
-            assert_eq!(a.0, Some(if files == 0 { 1 } else { 0 }), "{case}: {}", a.1);
+            assert_eq!(a.0, Some(0), "{case}: {}", a.1);
             assert_eq!(a.2.len(), files, "{case}: {:?}", a.2.keys());
-            if files == 0 {
-                assert!(a.1.contains("output.template"), "{case}: {}", a.1);
-            }
             assert_eq!((a.0, &a.2), (b.0, &b.2), "{case}: {}", a.1);
             assert_eq!(a.1.replace("tiffscaled32", "tiff32nc"), b.1, "{case}");
         }

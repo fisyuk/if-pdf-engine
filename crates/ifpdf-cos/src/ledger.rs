@@ -1,6 +1,7 @@
 //! The memory of the cross-reference index of one open, reckoned and charged before it is
 //! allocated. A row costs a file a fraction of a byte and the reader hundreds, so the counts of
-//! [`Limits`] do not bound the memory; the allowance here grows with the length of the file.
+//! [`Limits`] do not bound the memory; the allowance here grows with the length of the file, unless
+//! [`Limits::by_length`] is off.
 //!
 //! The constants cover the peak of [`crate::File::open_with`], not what stays after it. The test
 //! `reckoned_memory_covers_the_open` (`tests/memory.rs`) proves them.
@@ -49,6 +50,8 @@ const PER_BYTE: usize = 64;
 #[derive(Debug)]
 pub(crate) struct Ledger {
     allowance: usize,
+    /// [`Limits::by_length`]: the text of a refusal names the length only then.
+    by_length: bool,
     used: Cell<usize>,
     #[cfg(any(test, feature = "testing"))]
     highest: Cell<usize>,
@@ -57,9 +60,15 @@ pub(crate) struct Ledger {
 impl Ledger {
     /// The ledger of a file of `length` bytes.
     pub(crate) fn new(limits: &Limits, length: usize) -> Self {
-        let allowance = length.saturating_mul(PER_BYTE).saturating_add(BASE);
+        let share = length.saturating_mul(PER_BYTE).saturating_add(BASE);
+        let allowance = if limits.by_length {
+            share.min(limits.index_bytes)
+        } else {
+            limits.index_bytes
+        };
         Self {
-            allowance: allowance.min(limits.index_bytes),
+            allowance,
+            by_length: limits.by_length,
             used: Cell::new(0),
             #[cfg(any(test, feature = "testing"))]
             highest: Cell::new(0),
@@ -70,11 +79,13 @@ impl Ledger {
     pub(crate) fn charge(&self, bytes: usize, count: usize, at: usize) -> Result<(), Error> {
         let used = bytes.saturating_mul(count).saturating_add(self.used.get());
         if used > self.allowance {
-            return Err(limit(
+            let text = if self.by_length {
                 "the cross-reference index needs more memory than index_bytes or the file length \
-                 allows",
-            )
-            .offset(at));
+                 allows"
+            } else {
+                "the cross-reference index needs more memory than index_bytes allows"
+            };
+            return Err(limit(text).offset(at));
         }
         self.used.set(used);
         #[cfg(any(test, feature = "testing"))]

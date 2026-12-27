@@ -8,10 +8,10 @@
 //!
 //! Writing is [`PageWriter`]: the rows of all plates in order, at once or in bands, into the
 //! caller's `Write + Seek`; the TIFF bands of all files are compressed in parallel; a TIFF over 2³²
-//! − 1 bytes by the worst-case estimate is BigTIFF. The cap `cap` is the sum of the bytes of the
-//! page files: exceeding it is [`Error::Cap`] by the actual size. The single-file functions
-//! ([`tiff_gray`], [`png_gray`], [`jpeg_gray`], [`tiff_composite`]) are the same path into a buffer
-//! with a cap, one thread.
+//! − 1 bytes is BigTIFF. The cap `cap` is the sum of the bytes of the page files: exceeding it is
+//! [`Error::Cap`] by the actual size. The single-file functions ([`tiff_gray`], [`png_gray`],
+//! [`jpeg_gray`], [`tiff_composite`]) are the same path into a buffer with a cap, one thread.
+//!
 #![deny(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -44,6 +44,7 @@ mod psd;
 mod screen;
 mod size;
 mod tiff;
+mod tiff_pages;
 
 pub use composite::{FULL, composite_row8};
 pub use diffuse::{Diffuse, Diffusion};
@@ -51,7 +52,8 @@ pub use downscale::{downscale_add, downscale_mean, downscale_side};
 pub use error::Error;
 pub use jpeg_gray::{JPEG_MAX_SIDE, jpeg_gray, jpeg_gray_with_icc};
 pub use onebit::{
-    OneBitCompression, onebit_strip, pbm, png_mono, png_mono_with_icc, tiff_bilevel, tiff_cmyk1,
+    OneBitCompression, onebit_strip, pbm, png_mono, png_mono_with_icc, tiff_bilevel,
+    tiff_bilevel_to, tiff_cmyk1, tiff_cmyk1_to,
 };
 pub use page::{FileContent, FileFormat, FileSpec, PageWriter, PlateSpec};
 pub use pam::pam_header;
@@ -62,6 +64,7 @@ pub use psd::{
 pub use screen::{Screen, ScreenInk};
 pub use size::{TIFF_MAX, jpeg_cmyk_worst, worst_size};
 pub use tiff::{TiffSamples, tiff_composite, tiff_gray, tiff_image, tiff_image_at};
+pub use tiff_pages::TiffPages;
 
 /// Plate bit depth.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

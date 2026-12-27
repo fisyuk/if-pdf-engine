@@ -95,8 +95,8 @@ fn jpeg(b: &[u8]) -> Option<(u32, u32)> {
 
 /// TIFF: tags 256, 257 of every IFD of the chain, `II` and `MM`; classic TIFF (signature 42) and
 /// BigTIFF (signature 43: 8-byte offsets, the IFD entry count is 8 bytes, an entry — 20 bytes, type
-/// 16 — LONG8; https://www.awaresystems.be/imaging/tiff/bigtiff.html). Our `tiffsep` at 60 008 × 60
-/// 008 writes BigTIFF (measured).
+/// 16 — LONG8; https://www.awaresystems.be/imaging/tiff/bigtiff.html). Our `tiffsep` writes BigTIFF
+/// when a file is over 2³² − 1 bytes.
 fn tiff(b: &[u8]) -> Option<Vec<(u32, u32)>> {
     let le = match b.get(..2)? {
         b"II" => true,

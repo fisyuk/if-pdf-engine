@@ -36,7 +36,7 @@ pub struct PlateSpec {
 /// File format.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileFormat {
-    /// TIFF; BigTIFF by the worst-case size estimate.
+    /// TIFF; BigTIFF when the file is larger than 2³² − 1 bytes.
     Tiff(TiffCompression),
     /// PNG gray.
     Png,

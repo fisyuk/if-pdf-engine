@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 use ifpdf_color::{Converter, ImageFork, Ink, Intent, Painted, indexed_index, intent_of};
 use ifpdf_content::{ColorSpace, Flow, GState, Image, Paint, Src};
-use ifpdf_image::smask::Soft;
+use ifpdf_image::Opacity;
+use ifpdf_image::smask::{self, Soft};
 use ifpdf_image::{Decode, Layout, Opened};
 use ifpdf_model::filter::Work as Data;
 use ifpdf_model::{Document, Object};
@@ -38,8 +39,6 @@ use crate::device::compose::{
 use crate::device::{Device, Gather, plate_screen, space_feature};
 use crate::list::{Cmd, RowDraw, SourceRow};
 use crate::{Error, Features, ImageFilter, Process, Smooth};
-
-pub(crate) mod sgray;
 
 /// The largest number of different records of image kinds per page (as for the colour conversion).
 const NOTES: usize = 1024;
@@ -165,14 +164,14 @@ enum R7Class {
     Unmodelled,
 }
 
-/// A JPX `colr` 17 image outside the gs table drawn in its space.
-const JPX_GRAY_SPACE: &str = "image: by the standard (ISO 32000-2 §7.4.9): a JPX colr 17 image of other than 8 bits or under an output profile other than the default drawn in its space, the gray of the sRGB curve (sGrey)";
+/// A JPX `colr` 17 image drawn in its space (8 bits too).
+const JPX_GRAY_SPACE: &str = "image: by the standard (ISO 32000-2 §7.4.9): a JPX colr 17 image drawn in its space, the gray of the sRGB curve (sGrey)";
 /// A JPX `colr` 18 image on a page with `/DefaultRGB`, which gs substitutes.
 const JPX_SYCC_DEFAULT: &str = "image: by the standard (ISO 32000-2 §8.6.5.6, §7.4.9): a JPX colr 18 (sYCC) image is not replaced by /DefaultRGB, which replaces DeviceRGB only";
-/// The `pdf.by_standard` note of an image drawn without its `/Interpolate`: a JPX `colr` 17
-/// image or a 16-bit `Indexed` one; an `Indexed` image over a Lab or ICCBased base and a stencil
-/// mask in the compositor, its smoothing by the document filter too.
-const INTERPOLATE_OFF: &str = "image: by the standard (ISO 32000-2 §8.9.5.3, Table 87: /Interpolate is a hint): a JPX colr 17 image, a 16-bit Indexed image, an Indexed image over a Lab or ICCBased base or an ImageMask in the compositor drawn without interpolation";
+/// The `pdf.by_standard` note of an image drawn without its `/Interpolate`: a 16-bit `Indexed`
+/// image; an `Indexed` image over a Lab or ICCBased base and a stencil mask in the compositor, its
+/// smoothing by the document filter too.
+const INTERPOLATE_OFF: &str = "image: by the standard (ISO 32000-2 §8.9.5.3, Table 87: /Interpolate is a hint): a 16-bit Indexed image, an Indexed image over a Lab or ICCBased base or an ImageMask in the compositor drawn without interpolation";
 
 /// A record of the divergence of the `Indexed` index of an image from gs.
 ///
@@ -535,7 +534,9 @@ impl<'a> Reader<'a> {
     /// `image_bytes` and the record fits into `memory`.
     ///
     /// With the store of kept page parts: an XObject stream with any codec and without `/F`,
-    /// asked after the pass record missed; `mask` — the stream is decoded as a mask.
+    /// asked after the pass record missed; `mask` — the stream is decoded as a mask (the opacity
+    /// channel of JPX data too: with its layout, whose space no `/SMask` has, it is told from
+    /// the colour of the stream).
     fn new(
         dev: &mut Device<'_>,
         src: &Src,
@@ -1359,6 +1360,7 @@ fn draw_event(dev: &mut Device<'_>, paint: &Paint<'_>, image: &Image) -> Result<
                 dev.images.mend("image_dict", "pdf.content", text.clone());
                 dev.images.content(text);
             }
+            Forbidden::Drawn(text) => dev.images.add(drawn_note(text)),
         }
     }
     // The spot colourant registration event: the image space is established at drawing, as `cs` —
@@ -1543,6 +1545,8 @@ enum Forbidden {
     Twin(String),
     /// Drawn with the key left unread: a repair of the image.
     Unused(String),
+    /// Drawn as its twin, as gs draws a measured kind: `pdf.gs_repair`.
+    Drawn(String),
 }
 
 /// A key of the image dictionary past a reference chain; an inline image by its long or short key.
@@ -1600,7 +1604,6 @@ fn stream_number(doc: &Document, id: ifpdf_model::ObjId, key: &[u8]) -> Result<O
 fn forbidden(doc: &Document, image: &Image) -> Result<Vec<Forbidden>, Error> {
     let mut out = Vec::new();
     let names: Vec<&[u8]> = image.filters.iter().map(|n| n.as_bytes()).collect();
-    let jpx = names.last() == Some(&&b"JPXDecode"[..]);
     if image.inline() {
         // 8.9.7: "the JBIG2Decode filter shall not be used with inline images", nor JPXDecode.
         if names.contains(&&b"JPXDecode"[..]) {
@@ -1645,17 +1648,26 @@ fn forbidden(doc: &Document, image: &Image) -> Result<Vec<Forbidden>, Error> {
         }
     }
     // 7.4.9 and Table 87: with SMaskInData other than 0 the SMask entry shall not be present.
-    if jpx
-        && has_key(image, b"SMask", b"SMask")
-        && matches!(key_of(doc, image, b"SMaskInData", b"SMaskInData")?,
-            Some(Object::Int(n)) if n != 0)
-    {
-        // The rule the site applies is Table 87's (`SMaskInData`); 7.4.9 is the filter's.
-        out.push(Forbidden::Skip(
-            "image: both /SMask and /SMaskInData (ISO 32000-2 7.4.9, Table 87): not drawn".into(),
-            Some("ISO 32000-2 Table 87"),
-        ));
-        return Ok(out);
+    if smask::in_data(doc, image)? != 0 {
+        if smask::is_stream(doc, image) {
+            // gs draws the `/SMask` and leaves the opacity channel unread.
+            //
+            out.push(Forbidden::Drawn(
+                "both /SMask and /SMaskInData (ISO 32000-2 7.4.9, Table 87): drawn by /SMask"
+                    .into(),
+            ));
+        } else if image.masks.soft
+            && matches!(
+                key_of(doc, image, b"SMask", b"SMask")?,
+                Some(Object::Name(_))
+            )
+        {
+            // The note of [`Soft::Dropped`], which the opacity channel takes the place of.
+            out.push(Forbidden::Unused(
+                "image /SMask is a name (ISO 32000-2 Table 87: a stream): drawn by /SMaskInData"
+                    .into(),
+            ));
+        }
     }
     if image.masks.stencil {
         // Table 87, Mask: "shall not be specified" with ImageMask true.
@@ -1677,6 +1689,42 @@ fn forbidden(doc: &Document, image: &Image) -> Result<Vec<Forbidden>, Error> {
         return Ok(out);
     }
     Ok(out)
+}
+
+/// The notes of a measured repair kind drawn as gs draws it, `text` alone.
+fn drawn_note(text: String) -> ifpdf_image::Notes {
+    ifpdf_image::Notes {
+        drawn: vec![ifpdf_image::DrawnNote { text, was: None }],
+        ..Default::default()
+    }
+}
+
+/// Whether the colour samples of a JPX image are stored multiplied by its opacity channel and
+/// divided by the decoder: `/SMaskInData 2` (ISO 32000-2, Table 87) with no `/SMask` stream beside
+/// it. Not over Indexed, whose colour table is multiplied ([`dematted`]).
+fn premultiplied(doc: &Document, image: &Image) -> Result<bool, Error> {
+    Ok(
+        !matches!(image.space.as_deref(), Some(ColorSpace::Indexed { .. }))
+            && smask::in_data(doc, image)? == 2
+            && !smask::is_stream(doc, image),
+    )
+}
+
+/// The reading of the own samples of `image`: divided by the opacity channel where they are stored
+/// so ([`premultiplied`]). With transparency switched off (`Force::opaque`) the image is drawn
+/// undivided, as gs draws it, and past the store, whose key does not name the switch.
+fn own_reader<'a>(
+    dev: &mut Device<'_>,
+    image: &Image,
+    opened: Opened<'a>,
+) -> Result<Reader<'a>, Error> {
+    let divided = premultiplied(dev.doc, image)?;
+    let opened = match divided && image.masks.soft {
+        true => opened.divided_by_opacity(),
+        false => opened,
+    };
+    let inline = image.inline_data().is_some() || (divided && !image.masks.soft);
+    Ok(Reader::new(dev, &image.dict, inline, false, opened))
 }
 
 /// An image for the `ifpdf_image` parse: for a `/ColorSpace` DeviceGray, DeviceRGB or DeviceCMYK
@@ -1707,13 +1755,7 @@ fn consume(dev: &mut Device<'_>, image: &Image, work: &mut Data) -> Result<(), E
             Ok(opened) => opened.with_threads(dev.threads()),
             Err(error) => return refused(dev, error),
         };
-    let mut opened = Reader::new(
-        dev,
-        &image.dict,
-        image.inline_data().is_some(),
-        false,
-        opened,
-    );
+    let mut opened = own_reader(dev, image, opened)?;
     let layout = opened.layout();
     let notes = match hold(dev, 0, codec_output(&layout)) {
         Ok(()) => {
@@ -1780,16 +1822,46 @@ fn composed(
     let space = dev.read_space(space)?;
     // The `/Mask` of the image, read before a de-matte replaces the image by one without it.
     let image_mask = image.masks.explicit || image.masks.color_key;
+    // Its own soft mask is the opacity channel of its JPX data.
+    let mut in_data = false;
     // An image de-matted before the compositor ([`dematted`]) and its space.
     let plain;
     let mut image = image;
     let mut space = space;
     let own = if image.masks.soft {
-        let soft = match ifpdf_image::smask::read(dev.doc, image) {
+        let mut soft = match ifpdf_image::smask::read(dev.doc, image) {
             Ok(soft) => soft,
             // Only an error reading objects ([`refused`] gives it back).
             Err(error) => return refused(dev, error),
         };
+        // The opacity channel of the JPX data, a soft mask of the parent's size (ISO 32000-2,
+        // Table 87), also beside an `/SMask` that is no stream.
+        let mut opacity = None;
+        let coded = match soft {
+            Soft::Unmodeled(_) => true,
+            Soft::Ignored | Soft::Dropped(_) => smask::in_data(dev.doc, image)? != 0,
+            Soft::Forbidden(_) | Soft::Image(..) => false,
+        };
+        if coded {
+            let limits = image_limits(dev);
+            soft = match ifpdf_image::opacity(dev.doc, image, &limits, work) {
+                Ok(Opacity::Channel(opened)) => {
+                    opacity = Some(opened);
+                    let event = ifpdf_image::smask::opacity_event(image);
+                    Soft::Image(Box::new(event), table_matte(dev, image, work)?, Vec::new())
+                }
+                Ok(Opacity::Absent(text)) => {
+                    dev.images.add(drawn_note(text));
+                    Soft::Ignored
+                }
+                Err(ifpdf_image::Error::NotReady(kind)) => {
+                    dev.compose_unmodeled(&kind);
+                    return consume(dev, image, work);
+                }
+                Err(error) => return refused(dev, error),
+            };
+        }
+        in_data = opacity.is_some();
         match soft {
             Soft::Ignored => None,
             Soft::Dropped(text) => {
@@ -1798,6 +1870,7 @@ fn composed(
                 None
             }
             Soft::Unmodeled(kind) => {
+                // Read above.
                 dev.compose_unmodeled(kind);
                 return consume(dev, image, work);
             }
@@ -1827,7 +1900,17 @@ fn composed(
                     + dev.images.not_drawn;
                 let target = dev.compose_smask_begin(frame)?;
                 let own = std::mem::replace(&mut dev.images.own, false);
-                let drawn = draw_in_as(dev, state, &smask, area, visible, work, true, true, false);
+                let open = match opacity {
+                    Some(opened) => Open::Opacity(opened),
+                    None => Open::Smask,
+                };
+                let held = dev.images.held;
+                let drawn = draw_in_as(dev, state, &smask, area, visible, work, true, open, false);
+                if in_data {
+                    // The decode of the opacity is over before the one of the colour begins.
+                    let own = dev.images.held.saturating_sub(held);
+                    release(dev, own);
+                }
                 dev.images.own = own;
                 let mask = dev.compose_smask_end(target)?;
                 drawn?;
@@ -1855,7 +1938,8 @@ fn composed(
                     if let Some(held) = matte_in_group(dev, &space, intent)? {
                         group = held;
                     } else {
-                        let Some(dematted) = dematted(dev, image, &smask, numbers, work)? else {
+                        let smask = (!in_data).then_some(&*smask);
+                        let Some(dematted) = dematted(dev, image, smask, numbers, work)? else {
                             if let (Some(mask), Some(compose)) = (mask, dev.compose.as_mut()) {
                                 mask.release(&mut compose.work);
                             }
@@ -1885,7 +1969,12 @@ fn composed(
     // — there is a difference only if such an object comes.
     let masks = own.is_none();
     if own.is_some() && image_mask {
-        push(&mut dev.images.notes.standard, SMASK_OVER_MASK.into());
+        let text = if in_data {
+            OPACITY_OVER_MASK
+        } else {
+            SMASK_OVER_MASK
+        };
+        push(&mut dev.images.notes.standard, text.into());
     }
     // An image has OPM 0 for the time of drawing.
     if !dev.compose_image_begin(state, &space, false, frame, own, image_mask)? {
@@ -1898,6 +1987,32 @@ fn composed(
 
 /// The 'by the standard' records of its own `/SMask`.
 const SMASK_OVER_MASK: &str = "image: by the standard (ISO 32000-1, Table 89, SMask): its own /SMask cancels the /Mask of the image";
+
+const OPACITY_OVER_MASK: &str = "image: by the standard (ISO 32000-2, 11.6.4.3): the opacity channel of the JPX data (/SMaskInData) cancels the /Mask of the image";
+
+/// The matte of a JPX image with `/SMaskInData 2` over Indexed: "the colour table (not the index
+/// values themselves)" is multiplied (ISO 32000-2, 11.6.5.2), so the matte is what its byte 0 stands
+/// for, the low ends of the default `/Decode` of the base; gs draws so. `None` for another image,
+/// whose samples the decoder divides ([`premultiplied`]).
+fn table_matte(
+    dev: &mut Device<'_>,
+    image: &Image,
+    work: &mut Data,
+) -> Result<Option<Vec<f64>>, Error> {
+    let Some(ColorSpace::Indexed { base, .. }) = image.space.as_deref() else {
+        return Ok(None);
+    };
+    if smask::in_data(dev.doc, image)? != 2 {
+        return Ok(None);
+    }
+    match ifpdf_image::default_decode(dev.doc, base, work) {
+        Ok(pairs) => Ok(Some(pairs.iter().map(|&(low, _)| f64::from(low)).collect())),
+        Err(ifpdf_image::Error::Limit { what, need, limit }) => {
+            Err(Error::Limit { what, need, limit })
+        }
+        Err(_) => Ok(None),
+    }
+}
 
 /// m₁₆ of `/Matte` per buffer channel (§8.6, §19.13): ⌊65535·v + ½⌋ per component of the image
 /// space, extra channels — 0; an 8-bit stack takes m₈ = m₁₆ ≫ 8.
@@ -1970,11 +2085,12 @@ fn matte_in_group(
 /// one in the base space. The values go by the default `/Decode` of that space, the matte too (the
 /// de-matte commutes with that affine map), clipped to it. The result is a 16-bit image, drawn with
 /// the same `/SMask` and no `/Matte`; `None` when a refusal of a reading took it (noted). The
-/// memory is held till the end of [`draw`].
+/// memory is held till the end of [`draw`], that of a JPX decode till its end. `smask`: `None` for
+/// the opacity channel of the JPX data of `image` itself.
 fn dematted(
     dev: &mut Device<'_>,
     image: &Image,
-    smask: &Image,
+    smask: Option<&Image>,
     matte: &[f64],
     work: &mut Data,
 ) -> Result<Option<Image>, Error> {
@@ -2016,19 +2132,33 @@ fn dematted(
     // α after the mask's Filter and Decode; a row the mask does not deliver stays 0.
     let mut alpha = vec![0f32; pixels];
     let own = std::mem::replace(&mut dev.images.own, false);
-    let read = ifpdf_image::open(doc, smask, None, &limits, work).and_then(|opened| {
-        let mut opened = opened.marked_mask();
-        let decode = opened.decode().clone();
-        let mut one = [0f32; 1];
-        opened.rows(work, |y, row| {
-            let at = y as usize * w;
-            for (x, a) in alpha.iter_mut().skip(at).take(w).enumerate() {
-                decode.numbers(row, x as u32, &mut one);
-                *a = one[0].clamp(0.0, 1.0);
-            }
-            Flow::Continue
-        })
-    });
+    let mask = match smask {
+        Some(smask) => ifpdf_image::open(doc, smask, None, &limits, work)
+            .map(|opened| Some(opened.marked_mask())),
+        None => ifpdf_image::opacity(doc, image, &limits, work).map(|opacity| match opacity {
+            Opacity::Channel(opened) => Some(*opened),
+            Opacity::Absent(_) => None,
+        }),
+    };
+    let read = match mask {
+        Ok(Some(mut opened)) => {
+            let decode = opened.decode().clone();
+            let mut one = [0f32; 1];
+            let codec = hold_jpx(dev, &mut opened)?;
+            let read = opened.rows(work, |y, row| {
+                let at = y as usize * w;
+                for (x, a) in alpha.iter_mut().skip(at).take(w).enumerate() {
+                    decode.numbers(row, x as u32, &mut one);
+                    *a = one[0].clamp(0.0, 1.0);
+                }
+                Flow::Continue
+            });
+            release(dev, codec);
+            read
+        }
+        Ok(None) => return Ok(None),
+        Err(error) => Err(error),
+    };
     dev.images.own = own;
     match read {
         Ok(notes) => dev.images.add(notes),
@@ -2036,12 +2166,13 @@ fn dematted(
     }
     let declared = as_declared(image);
     let mut samples = vec![0u8; pixels.saturating_mul(n).saturating_mul(2)];
-    let read = ifpdf_image::open(doc, &declared, image.inline_data(), &limits, work).and_then(
-        |mut opened| {
+    let read = match ifpdf_image::open(doc, &declared, image.inline_data(), &limits, work) {
+        Ok(mut opened) => {
+            let codec = hold_jpx(dev, &mut opened)?;
             let decode = opened.decode().clone();
             let mut numbers = vec![0f32; usize::from(opened.layout().components).max(1)];
             let mut value = vec![0f64; n];
-            opened.rows(work, |y, row| {
+            let read = opened.rows(work, |y, row| {
                 let y = y as usize;
                 if y >= h {
                     return Flow::Stop;
@@ -2073,14 +2204,31 @@ fn dematted(
                     }
                 }
                 Flow::Continue
-            })
-        },
-    );
+            });
+            release(dev, codec);
+            read
+        }
+        Err(error) => Err(error),
+    };
     match read {
         Ok(notes) => dev.images.add(notes),
         Err(error) => return refused(dev, error).map(|()| None),
     }
     Ok(Some(image.with_samples(Arc::new(target), samples.into())))
+}
+
+/// Holds what the decode of a JPX image keeps and gives it the room left; the bytes to release after
+/// its rows, 0 for another codec.
+fn hold_jpx(dev: &mut Device<'_>, opened: &mut Opened<'_>) -> Result<u64, Error> {
+    let layout = opened.layout();
+    if layout.codec != ifpdf_image::Codec::Jpx {
+        return Ok(0);
+    }
+    let need = codec_output(&layout);
+    hold(dev, 0, need)?;
+    let used = dev.memory_now().saturating_add(dev.images.held);
+    opened.set_room(used, dev.limits.memory);
+    Ok(need)
 }
 
 /// The sampling place. Under a soft mask of the state, with its own `/SMask`, in a group under one
@@ -2392,13 +2540,23 @@ fn draw_in(
         visible,
         work,
         masks,
-        false,
+        Open::Own,
         used_before,
     )
 }
 
-/// [`draw_in`]; `soft` for an image's own `/SMask`, opened marked as a mask so that its decoding
-/// faults keep the refusing kinds.
+/// What [`draw_in_as`] reads of its image.
+enum Open<'a> {
+    /// Its samples.
+    Own,
+    /// The samples of the image of an own `/SMask`, opened marked as a mask so that its decoding
+    /// faults keep the refusing kinds.
+    Smask,
+    /// The opacity channel of its JPX data, opened already.
+    Opacity(Box<Opened<'a>>),
+}
+
+/// [`draw_in`] of what `open` names.
 #[allow(clippy::too_many_arguments)]
 fn draw_in_as(
     dev: &mut Device<'_>,
@@ -2408,25 +2566,26 @@ fn draw_in_as(
     visible: PixelRect,
     work: &mut Data,
     masks: bool,
-    soft: bool,
+    open: Open<'_>,
     used_before: bool,
 ) -> Result<(), Error> {
     let doc: &Document = dev.doc;
     let limits = image_limits(dev);
     let declared = as_declared(image);
-    let opened =
-        match ifpdf_image::open_deferred(doc, &declared, image.inline_data(), &limits, work) {
-            Ok(opened) if soft => opened.marked_mask().with_threads(dev.threads()),
-            Ok(opened) => opened.with_threads(dev.threads()),
-            Err(error) => return refused(dev, error),
-        };
-    let mut opened = Reader::new(
-        dev,
-        &image.dict,
-        image.inline_data().is_some(),
-        soft,
-        opened,
-    );
+    let mut opened = match open {
+        Open::Opacity(opened) => Reader::new(dev, &image.dict, false, true, *opened),
+        open => {
+            let inline = image.inline_data();
+            let opened = match ifpdf_image::open_deferred(doc, &declared, inline, &limits, work) {
+                Ok(opened) => opened.with_threads(dev.threads()),
+                Err(error) => return refused(dev, error),
+            };
+            match open {
+                Open::Own => own_reader(dev, image, opened)?,
+                _ => Reader::new(dev, &image.dict, false, true, opened.marked_mask()),
+            }
+        }
+    };
     let result = draw_opened(
         dev,
         state,
@@ -2476,9 +2635,7 @@ fn draw_opened(
         );
     }
     let intent = image_intent(doc, image, state);
-    // A JPX `/Decode` has no effect but for an image mask (ISO 32000-2 §7.4.9; `ifpdf-image`
-    // drops it): the `colr` 17 table never meets an arbitrary one.
-    let Some((space, sgray)) = image_space(dev, image, &layout, intent) else {
+    let Some(space) = image_space(dev, image, &layout) else {
         return Ok(());
     };
     // After the lookup of the image's record, whose key keeps the file's space.
@@ -2521,11 +2678,11 @@ fn draw_opened(
     let off = key || uninterpolated(mask_src.is_some(), &space, layout.bits, opened.decode());
     let interp = placement_filter(filter, image, &placement, off);
     // `/Interpolate` is a hint (ISO 32000-2 8.9.5.3, Table 87: a "should"): the kinds the filter
-    // has no model for are drawn without it, by the standard: JPX `colr` 17, a 16-bit `Indexed`
-    // image, and an `Indexed` image over a Lab or ICCBased base (a record byte is scaled to the
-    // range of the base component, ISO 32000-1 §8.6.6.3, and the filter output is in [0, 1]);
-    // `gray: KOnly` replaces such a base by DeviceGray, which the filter draws, and
-    // `Options::icc_cmyk` one by DeviceCMYK.
+    // has no model for are drawn without it, by the standard: a 16-bit `Indexed` image and an
+    // `Indexed` image over a Lab or ICCBased base (a record byte is scaled to the range of the
+    // base component, ISO 32000-1 §8.6.6.3, and the filter output is in [0, 1]); `gray: KOnly`
+    // replaces such a base by DeviceGray, which the filter draws, and `Options::icc_cmyk` one by
+    // DeviceCMYK.
     let indexed16 = matches!(*space, ColorSpace::Indexed { .. }) && layout.bits > 8;
     let ranged_base = match (&interp, &*space) {
         (Some(_), ColorSpace::Indexed { base, .. })
@@ -2536,7 +2693,7 @@ fn draw_opened(
         _ => false,
     };
     let interp = match interp {
-        Some(_) if sgray.is_some() || indexed16 || ranged_base => {
+        Some(_) if indexed16 || ranged_base => {
             push(&mut dev.images.notes.standard, INTERPOLATE_OFF.into());
             None
         }
@@ -2546,15 +2703,15 @@ fn draw_opened(
         placement_filter(filter, image, placement, off)
     });
     // The area the loops sample, cut to the window's held area for an eligible draw (a colour key
-    // and `sgray` are not cut; an output of it does not depend on the range it is asked in). A
-    // draw is cut from its first row over `held` in any placement and with any number of
-    // components (no warm evaluation, no values pass), unless its space can evaluate a tint
-    // function (D5 (c)). A tint image whose function is proven fault-free on `[0, 1]^m`
-    // (`tint_safe`) is cut in exact mode too; draws whose visible bounds miss `held` paint
-    // nothing and cut eagerly.
+    // is not cut; an output of it does not depend on the range it is asked in). A draw is cut
+    // from its first row over `held` in any placement and with any number of components (no warm
+    // evaluation, no values pass), unless its space can evaluate a tint function (D5 (c)). A tint
+    // image whose function is proven fault-free on `[0, 1]^m` (`tint_safe`) is cut in exact mode
+    // too; draws whose visible bounds miss `held` paint nothing and cut eagerly.
+    //
     let bounds = (interp.as_ref()).map_or_else(|| placement.bounds(), |interp| interp.rect);
     let vis = visible.intersect(&bounds);
-    let guards = !key && sgray.is_none() && dev.cuttable();
+    let guards = !key && dev.cuttable();
     let cut = if !guards {
         false
     } else if dev.image_cut.rough() || !tinted(&space) || dev.image_cut.misses(&vis) {
@@ -2592,8 +2749,7 @@ fn draw_opened(
     // data (ISO 32000-2 Table 66) holds Lab numbers, not RGB ones: rule B is measured on RGB
     // samples and does not take them. The profile is loaded only where rule B would act.
     //
-    let floors = sgray.is_none()
-        && interp.is_none()
+    let floors = interp.is_none()
         && floors(dev, &space, &layout, opened.decode())
         && !match (&*space, dev.converter.as_mut()) {
             (ColorSpace::IccBased { n: 3, .. }, Some(converter)) => converter.lab_based(&space)?,
@@ -2639,7 +2795,6 @@ fn draw_opened(
             let mut colors = Colors::new(
                 dev,
                 Arc::new((**base).clone()),
-                None,
                 intent,
                 state.overprint.fill,
                 &layout,
@@ -2662,7 +2817,6 @@ fn draw_opened(
         let mut colors = Colors::new(
             dev,
             space,
-            sgray,
             intent,
             state.overprint.fill,
             &layout,
@@ -2687,7 +2841,6 @@ fn draw_opened(
     let mut colors = Colors::new(
         dev,
         space,
-        sgray,
         intent,
         state.overprint.fill,
         &layout,
@@ -2735,19 +2888,11 @@ fn draw_opened(
     //
     let exact_low = layout.bits < 8 && hival.is_none() && dev.screen_input() && !floors;
     // The 16-bit sample read as the 8-bit sample round(v/257).
-    let round16 = layout.bits == 16
-        && !exact16
-        && !eight
-        && sgray.is_none()
-        && rounds16(dev, &colors.space, &decode);
+    let round16 = layout.bits == 16 && !exact16 && !eight && rounds16(dev, &colors.space, &decode);
     // The other 16-bit Device images of a gray or RGB device enter the transform with their
     // 16-bit sample, and the device byte comes from its 16-bit output.
-    let raw16 = layout.bits == 16
-        && !exact16
-        && !eight
-        && sgray.is_none()
-        && !round16
-        && takes16(dev, &colors.space, &decode);
+    let raw16 =
+        layout.bits == 16 && !exact16 && !eight && !round16 && takes16(dev, &colors.space, &decode);
     colors.exact = raw16;
     let mut sampler = Sampler {
         decode: &decode,
@@ -2999,8 +3144,7 @@ fn draw_opened(
         let rec = ahead.as_mut().and_then(|ahead| ahead.take(j, left));
         // The converter holds the space's record over the row, as over [`Palette::build`]'s: the
         // painting of a span takes its values and does not use the converter.
-        let holds = colors.sgray.is_none();
-        if holds && let Some(converter) = dev.converter.as_mut() {
+        if let Some(converter) = dev.converter.as_mut() {
             converter.image_row_begin();
         }
         let spans = crate::ahead::spans(&placement, rec, j, &vis, left, |y, x0, x1, i| {
@@ -3021,7 +3165,7 @@ fn draw_opened(
                 }
             }
         });
-        if holds && let Some(converter) = dev.converter.as_mut() {
+        if let Some(converter) = dev.converter.as_mut() {
             converter.image_row_end();
         }
         let result = match (spans, inner) {
@@ -3442,13 +3586,12 @@ impl Palette {
         len: usize,
         planes: usize,
     ) -> Palette {
-        let held = colors.sgray.is_none();
-        if held && let Some(converter) = dev.converter.as_mut() {
+        if let Some(converter) = dev.converter.as_mut() {
             converter.image_row_begin();
         }
         let mut palette = Palette::empty(len, planes);
         palette.failed = palette.fill(dev, colors, sampler, row, order).err();
-        if held && let Some(converter) = dev.converter.as_mut() {
+        if let Some(converter) = dev.converter.as_mut() {
             converter.image_row_end();
         }
         palette
@@ -4132,8 +4275,7 @@ impl SkewComposed {
         let mut memo_entry: Option<u32> = None;
         let mut failed: Option<(usize, Error)> = None;
         // The converter holds the space's record over the loop, as over [`Palette::build`]'s.
-        let held = colors.sgray.is_none();
-        if held && let Some(converter) = dev.converter.as_mut() {
+        if let Some(converter) = dev.converter.as_mut() {
             converter.image_row_begin();
         }
         for (at, p) in self.paints.iter_mut().enumerate() {
@@ -4176,7 +4318,7 @@ impl SkewComposed {
                 }
             }
         }
-        if held && let Some(converter) = dev.converter.as_mut() {
+        if let Some(converter) = dev.converter.as_mut() {
             converter.image_row_end();
         }
         if let Some((at, error)) = failed {
@@ -4735,20 +4877,15 @@ fn branch(layout: &Layout) -> Branch {
 /// The image space: the dictionary overrides; JPX without `/ColorSpace` — by `colr` (R11, M4): 12 —
 /// DeviceCMYK, 16 — DeviceRGB under the recipe `sRGB.icc` (in gs equal to DeviceRGB with it, M4),
 /// 14 — a `/Lab` space of D50 in the range of the box, 21 — ROMM RGB of a profile the engine holds,
-/// 17 — the table [`sgray`] (8 bit, the recipe output profile); elsewhere in its JPX space by ISO
-/// 32000-2 §7.4.9, an ICCBased of a profile the engine holds ([`held_space`]): sRGB, the gray of
-/// the sRGB curve, the file's `colr` profile (method 2); without a supported `colr` box (§7.4.9)
-/// DeviceGray, DeviceRGB or DeviceCMYK by the channel count, each replaced by the `/Default*` of
-/// the stream (§8.6.5.6). Not ready — kind R7+ and `None`.
-fn image_space(
-    dev: &mut Device<'_>,
-    image: &Image,
-    layout: &Layout,
-    intent: Intent,
-) -> Option<(Arc<ColorSpace>, Option<&'static sgray::Table>)> {
+/// 17 and elsewhere — its JPX space by ISO 32000-2 §7.4.9, an ICCBased of a profile the engine
+/// holds ([`held_space`]): sRGB, the gray of the sRGB curve, the file's `colr` profile (method 2);
+/// without a supported `colr` box (§7.4.9) DeviceGray, DeviceRGB or DeviceCMYK by the channel
+/// count, each replaced by the `/Default*` of the stream (§8.6.5.6). Not ready — kind R7+ and
+/// `None`.
+fn image_space(dev: &mut Device<'_>, image: &Image, layout: &Layout) -> Option<Arc<ColorSpace>> {
     use ifpdf_image::JpxColor;
     let space = match (&image.space, &layout.jpx) {
-        (Some(space), _) => return Some((space.clone(), None)),
+        (Some(space), _) => return Some(space.clone()),
         // `colr` 12 — DeviceCMYK: `/DefaultCMYK` of the stream replaces it.
         //
         (None, Some(JpxColor::Cmyk)) => match &image.default_cmyk {
@@ -4757,14 +4894,14 @@ fn image_space(
                 if !images.default_cmyk.iter().any(|s| Arc::ptr_eq(s, space)) {
                     images.default_cmyk.push(space.clone());
                 }
-                return Some((space.clone(), None));
+                return Some(space.clone());
             }
             None => ColorSpace::DeviceCMYK,
         },
         // DeviceRGB: `/DefaultRGB` of the stream replaces it, `colr` 16 — does not (gs measurement
         // Sh0.6).
         (None, Some(JpxColor::Rgb)) => match &image.default_rgb {
-            Some(space) => return Some((space.clone(), None)),
+            Some(space) => return Some(space.clone()),
             None => ColorSpace::DeviceRGB,
         },
         // DeviceGray of ISO 32000-2 §7.4.9: `/DefaultGray` of the stream replaces it (§8.6.5.6),
@@ -4779,7 +4916,7 @@ fn image_space(
                 {
                     images.gray_default_spaces.push(space.clone());
                 }
-                return Some((space.clone(), None));
+                return Some(space.clone());
             }
             None => ColorSpace::DeviceGray,
         },
@@ -4790,25 +4927,10 @@ fn image_space(
             return image_space_srgb(dev);
         }
         (None, Some(JpxColor::SRgb | JpxColor::SYcc)) => return image_space_srgb(dev),
-        (None, Some(JpxColor::SGray)) if dev.recipe.output && layout.bits == 8 => {
-            // The choice is the output's, for a soft mask too.
-            if let Some(converter) = dev.converter.as_mut() {
-                converter.mark_plates();
-            }
-            return Some((Arc::new(ColorSpace::DeviceGray), Some(sgray::table(intent))));
-        }
-        // Outside the table gs departs from the 7.4.9 space (`m4_jpx` `c17w`, `m4_jpx2` `c17`).
+        // gs departs from the 7.4.9 space (`m4_jpx` `c17w`, `m4_jpx2` `c17`).
         (None, Some(JpxColor::SGray)) => {
             push(&mut dev.images.notes.standard, JPX_GRAY_SPACE.into());
-            if layout.bits == 8
-                && let Some(converter) = dev.converter.as_mut()
-            {
-                converter.mark_plates();
-            }
-            return Some((
-                held_space(dev, ifpdf_color::builtin_gray_profile(), 1),
-                None,
-            ));
+            return Some(held_space(dev, ifpdf_color::builtin_gray_profile(), 1));
         }
         // `colr` 14 under D50: its numbers are the /Lab ones of this /Range.
         (None, Some(JpxColor::Lab(range))) => {
@@ -4820,18 +4942,18 @@ fn image_space(
         // `colr` 21: gs draws ROMM RGB too.
         (None, Some(JpxColor::RommRgb)) => {
             let profile = ifpdf_color::builtin_romm_rgb_profile();
-            return Some((held_space(dev, profile, 3), None));
+            return Some(held_space(dev, profile, 3));
         }
         // The file profile: gs draws it so (`m4_jpx` `icc2`).
         (None, Some(JpxColor::Icc(profile))) => {
-            return Some((held_space(dev, profile, layout.components), None));
+            return Some(held_space(dev, profile, layout.components));
         }
         (None, None) => {
             dev.images.not_ready("image without a space");
             return None;
         }
     };
-    Some((Arc::new(space), None))
+    Some(Arc::new(space))
 }
 
 /// A dictionary of arrays of numbers; a number that is not finite is left out.
@@ -4849,13 +4971,11 @@ fn numbers_dict(entries: &[(&[u8], &[f64])]) -> Object {
 
 /// The space of JPX `colr` 16 (and 18 after its conversion): DeviceRGB under the recipe `sRGB.icc`,
 /// else sRGB held by the engine; gs draws it so too.
-fn image_space_srgb(
-    dev: &mut Device<'_>,
-) -> Option<(Arc<ColorSpace>, Option<&'static sgray::Table>)> {
+fn image_space_srgb(dev: &mut Device<'_>) -> Option<Arc<ColorSpace>> {
     if dev.recipe.rgb {
-        return Some((Arc::new(ColorSpace::DeviceRGB), None));
+        return Some(Arc::new(ColorSpace::DeviceRGB));
     }
-    Some((held_space(dev, ifpdf_color::builtin_rgb_profile(), 3), None))
+    Some(held_space(dev, ifpdf_color::builtin_rgb_profile(), 3))
 }
 
 /// The ICCBased space of `n` components over the profile `bytes` the engine holds
@@ -4999,8 +5119,6 @@ fn mask_source(doc: &Document, image: &Image) -> Result<Option<Src>, Error> {
 /// numbers).
 struct Colors {
     space: Arc<ColorSpace>,
-    /// JPX `colr` 17: a table instead of a conversion (R11).
-    sgray: Option<&'static sgray::Table>,
     intent: Intent,
     flag: bool,
     comps: usize,
@@ -5335,7 +5453,6 @@ impl Colors {
     fn new(
         dev: &mut Device<'_>,
         space: Arc<ColorSpace>,
-        sgray: Option<&'static sgray::Table>,
         intent: Intent,
         flag: bool,
         layout: &Layout,
@@ -5350,7 +5467,6 @@ impl Colors {
         let ink = dev.ink.clone();
         Ok(Colors {
             space,
-            sgray,
             intent,
             flag,
             comps,
@@ -5364,7 +5480,6 @@ impl Colors {
             // Only the mask's gray (in a mask group with `/CS` — the channels of its space, the
             // rule of the colour conversion).
             mask16: (compose_sixteen(dev)
-                && sgray.is_none()
                 && dev
                     .converter
                     .as_ref()
@@ -5382,12 +5497,11 @@ impl Colors {
     }
 
     /// An empty map of `slots` places with the settings of this one, for a draw whose colours
-    /// go ahead: neither `colr` 17 nor the 8-bit `Indexed` screen palette.
+    /// go ahead: without the 8-bit `Indexed` screen palette.
     fn fresh(&self, slots: usize) -> Colors {
         let (comps, planes) = (self.comps, self.planes);
         Colors {
             space: Arc::clone(&self.space),
-            sgray: None,
             intent: self.intent,
             flag: self.flag,
             comps,
@@ -5523,27 +5637,8 @@ impl InkSource for Device<'_> {
         if let Some(converter) = self.converter.as_mut() {
             converter.take_tint_fault();
         }
-        let painted = match (self.converter.as_mut(), colors.sgray) {
-            // `colr` 17: the drawn mask — as for a DeviceCMYK image (OPM 0), the process values —
-            // from the table (16 bit of the device; 8 bit — `>> 8`, M4).
-            (Some(converter), Some(table)) => {
-                let painted = image_color(
-                    converter,
-                    &Arc::new(ColorSpace::DeviceCMYK),
-                    &[0.0; 4],
-                    colors.intent,
-                    colors.flag,
-                    false,
-                    &mut colors.ink,
-                )?;
-                let input = sgray::input(colors.scratch.first().copied().unwrap_or(0.0));
-                let row = table.get(input).copied().unwrap_or([0; 4]);
-                for (slot, &v) in colors.ink.values.iter_mut().zip(&row) {
-                    *slot = v;
-                }
-                painted
-            }
-            (Some(converter), None) if colors.palette.is_some() => {
+        let painted = match self.converter.as_mut() {
+            Some(converter) if colors.palette.is_some() => {
                 let (bytes, base) = colors
                     .palette
                     .as_ref()
@@ -5571,7 +5666,7 @@ impl InkSource for Device<'_> {
                 }
                 painted
             }
-            (Some(converter), None) if colors.exact => converter.image_exact(
+            Some(converter) if colors.exact => converter.image_exact(
                 &colors.space,
                 &colors.scratch,
                 colors.intent,
@@ -5580,7 +5675,7 @@ impl InkSource for Device<'_> {
                 colors.padded,
                 &mut colors.ink,
             )?,
-            (Some(converter), None) => image_color(
+            Some(converter) => image_color(
                 converter,
                 &colors.space,
                 &colors.scratch,
@@ -5589,7 +5684,7 @@ impl InkSource for Device<'_> {
                 colors.padded,
                 &mut colors.ink,
             )?,
-            (None, _) => Painted::Nothing,
+            None => Painted::Nothing,
         };
         if painted == Painted::Unready {
             self.unready.insert(space_feature(&colors.space));
@@ -5699,7 +5794,7 @@ impl RowColors {
         form: Option<(Arc<ImageDraw>, EntryForm)>,
         (placement, vis, rows): (&Placement, &PixelRect, (u32, u32)),
     ) -> Option<crate::ahead::colors::Ahead<RowColors>> {
-        if colors.plain != Some(true) || colors.sgray.is_some() || colors.palette.is_some() {
+        if colors.plain != Some(true) || colors.palette.is_some() {
             return None;
         }
         // The log is kept where the window misses the image, and then no row paints (D5).

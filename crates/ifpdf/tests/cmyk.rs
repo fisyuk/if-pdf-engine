@@ -369,8 +369,8 @@ fn k4_coverage() {
     assert_eq!(one, two);
 }
 
-/// K5, R7, R10: several pages without `%d` for TIFF devices and stdout for them — an error before
-/// the render, nothing written; without `-q` the progress lines on stdout; two runs — the same
+/// K5, R7, R10: several pages without `%d` for `tiffsep` and stdout for TIFF devices — an error
+/// before the render, nothing written; without `-q` the progress lines on stdout; two runs — the same
 /// bytes.
 #[test]
 fn k5_codes_and_determinism() {
@@ -378,9 +378,11 @@ fn k5_codes_and_determinism() {
     std::fs::write(d.join("sp.pdf"), spot_pdf()).expect("input");
     for dev in ["tiffsep", "tiff32nc"] {
         let device = format!("-sDEVICE={dev}");
-        let out = run(&d, &["-q", &device, "-o", "x.tif", "sp.pdf"]);
-        assert_eq!(out.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("output.template"));
+        if dev == "tiffsep" {
+            let out = run(&d, &["-q", &device, "-o", "x.tif", "sp.pdf"]);
+            assert_eq!(out.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&out.stderr).contains("output.template"));
+        }
         let out = run(&d, &["-q", &device, "-o", "-", "sp.pdf"]);
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stdout.is_empty());

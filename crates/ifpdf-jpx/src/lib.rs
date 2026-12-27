@@ -5,7 +5,8 @@
 //! OpenJPEG type is exposed.
 //!
 //! Decompression uses the OpenJPEG defaults: all layers, no `reduce`. The output is all components
-//! (alpha too) as `i32` samples by planes. The output size is checked against the
+//! (alpha too) as `i32` samples by planes, read in OpenJPEG's memory ([`decode_view`]) or copied
+//! ([`decode`]), or one component alone ([`decode_component`]). The output size is checked against the
 //! header before decompression, OpenJPEG memory by the `Limits::max_memory` budget.
 #![deny(unsafe_code)]
 #![cfg_attr(
@@ -187,8 +188,12 @@ pub struct ChannelDef {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Boxes {
     pub ihdr: Option<Ihdr>,
-    /// All `colr` boxes in order; OpenJPEG and gs take the first (measurement M4).
+    /// The `colr` boxes in the order a PDF processor tries them (ISO 32000-2, 7.4.9): by PREC and
+    /// APPROX in a file with the `ftyp` brand `jpx ` or `jpxb`, in file order in another one, where
+    /// both fields are reserved (ITU-T T.801, M.11.7.2).
     pub colr: Vec<Colr>,
+    /// The place in `colr` of the file's first box, the one OpenJPEG and gs take.
+    pub colr_first: usize,
     pub pclr: Option<Palette>,
     pub cdef: Vec<ChannelDef>,
 }
@@ -205,6 +210,15 @@ pub struct Header {
     pub height: u32,
     pub components: Vec<Component>,
     pub boxes: Boxes,
+    /// The nominal tile size (T.800, B.3), and whether the image has several tiles.
+    pub tile: (u32, u32),
+    pub tiled: bool,
+    /// The bytes of the whole stream.
+    pub coded: u64,
+    /// The memory OpenJPEG took to read this header, tables for every tile among it.
+    pub memory: u64,
+    /// Rsiz (T.800, A.5.1) names an extension of Part 2, or cannot be read.
+    pub part2: bool,
 }
 
 /// Decompression parameters.
@@ -233,6 +247,20 @@ pub struct Decoded {
     pub header: Header,
     /// All components, alpha too: samples by rows.
     pub planes: Vec<Vec<i32>>,
+    /// The first 16 OpenJPEG warnings.
+    pub warnings: Vec<String>,
+    pub warning_count: u64,
+    /// Largest OpenJPEG memory during decompression, in bytes.
+    pub peak_memory: u64,
+}
+
+/// Result of decompression in OpenJPEG's own memory ([`decode_view`]).
+#[derive(Clone, Debug)]
+pub struct View<'a> {
+    /// Components by the output, as in [`Decoded`].
+    pub header: Header,
+    /// Their samples by rows, not copied.
+    pub planes: &'a [&'a [i32]],
     /// The first 16 OpenJPEG warnings.
     pub warnings: Vec<String>,
     pub warning_count: u64,
@@ -280,18 +308,6 @@ fn components(comps: &[ffi::Comp]) -> Vec<Component> {
         .collect()
 }
 
-fn header_of(info: &ffi::Info, comps: &[ffi::Comp], jp2: bool, boxes: Boxes) -> Header {
-    Header {
-        codestream_only: !jp2,
-        x0: info.x0,
-        y0: info.y0,
-        width: info.x1.saturating_sub(info.x0),
-        height: info.y1.saturating_sub(info.y0),
-        components: components(comps),
-        boxes,
-    }
-}
-
 fn own_boxes(data: &[u8], jp2: bool) -> Result<Boxes, Error> {
     if !jp2 {
         return Ok(Boxes::default());
@@ -300,6 +316,7 @@ fn own_boxes(data: &[u8], jp2: bool) -> Result<Boxes, Error> {
     Ok(Boxes {
         ihdr: parsed.ihdr,
         colr: parsed.colr,
+        colr_first: parsed.colr_first,
         pclr: parsed.pclr,
         cdef: parsed.cdef,
     })
@@ -313,7 +330,7 @@ pub fn read_header(data: &[u8], limits: &Limits) -> Result<Header, Error> {
     let jp2 = kind_of(data)?;
     let boxes = own_boxes(data, jp2)?;
     let cap = usize::from(limits.max_components);
-    let (info, comps, _) =
+    let (info, comps, report) =
         ffi::read_header(data, jp2, limits.max_memory, cap).map_err(|r| Error::from_report(&r))?;
     if info.numcomps > u32::from(limits.max_components) {
         return Err(Error::new(
@@ -324,7 +341,20 @@ pub fn read_header(data: &[u8], limits: &Limits) -> Result<Header, Error> {
             ),
         ));
     }
-    Ok(header_of(&info, &comps, jp2, boxes))
+    Ok(Header {
+        codestream_only: !jp2,
+        x0: info.x0,
+        y0: info.y0,
+        width: info.x1.saturating_sub(info.x0),
+        height: info.y1.saturating_sub(info.y0),
+        components: components(&comps),
+        boxes,
+        tile: (info.tdx, info.tdy),
+        tiled: u64::from(info.tw) * u64::from(info.th) > 1,
+        coded: data.len() as u64,
+        memory: report.peak(),
+        part2: jp2h::rsiz(data).is_none_or(|rsiz| rsiz & jp2h::PART2 != 0),
+    })
 }
 
 /// Estimate of the output by the header: Σ w·h·4 over the components; with a palette and without
@@ -336,83 +366,184 @@ pub fn planes_memory(header: &Header, options: &Options) -> u64 {
     u64::try_from(estimate(header, options)).unwrap_or(u64::MAX)
 }
 
-/// The decode's working memory by the header: OpenJPEG's, the planes ([`planes_memory`]) plus 256
-/// KiB plus an eighth of a byte per component sample, and the planes [`decode`] copies out while
-/// OpenJPEG's image lives, [`planes_memory`] again. Counted runs: OpenJPEG's peak beyond the
-/// planes is 90 to 130 KiB on the fixtures of at most 12 288 samples a component and 3.4 MiB on
-/// 8192 × 4096 (0.10 a sample), the counted peak of the whole decode twice the planes and that; an
-/// image of many tiles may pass it (`TO MEASURE`), where the budget refuses at the allocation.
-///
+/// The decode's working memory by the header: what OpenJPEG holds, for its planes are read in place
+/// ([`decode_view`]). The planes of the decoded components ([`planes_memory`]), 256 KiB, an eighth
+/// of a byte per sample of them, the coded stream (with interleaved tile-parts all of it can be
+/// alive), the planes of one tile when the image has several (a single one is moved into the image,
+/// several are copied) and [`Header::memory`], the tables of every tile. Counted on 31 streams of 1
+/// to 4 components, 1 to 4,096 tiles and code blocks of 64 × 64: 1 to 19 % above the peak. With
+/// smaller code blocks or precincts the peak can be above it: the tables OpenJPEG keeps for every
+/// block are not counted.
 pub fn working_memory(header: &Header, options: &Options) -> u64 {
-    let samples: u64 = header
-        .components
-        .iter()
-        .map(|c| u64::from(c.width).saturating_mul(u64::from(c.height)))
-        .fold(0, u64::saturating_add);
-    planes_memory(header, options)
-        .saturating_mul(2)
+    working(header, planes_memory(header, options), &header.components)
+}
+
+/// [`working_memory`] of [`decode_component`]: the planes and the tile are those of the component
+/// alone, the eighth of a byte per sample counts all components of the header, for OpenJPEG's peak
+/// grows with the skipped ones too.
+pub fn component_memory(header: &Header, component: usize) -> u64 {
+    let planes = component_planes(header, component);
+    let decoded = header.components.get(component..).unwrap_or_default();
+    working(header, planes, decoded.get(..1).unwrap_or_default())
+}
+
+/// [`planes_memory`] of [`decode_component`].
+pub fn component_planes(header: &Header, component: usize) -> u64 {
+    let plane = header.components.get(component).map_or(0, |c| plane(c, 1));
+    u64::try_from(plane).unwrap_or(u64::MAX)
+}
+
+/// W with `planes` bytes of output, `decoded` being the components of `header` that are decoded.
+fn working(header: &Header, planes: u64, decoded: &[Component]) -> u64 {
+    let samples = header.components.iter().fold(0u64, |sum, c| {
+        sum.saturating_add(u64::from(c.width).saturating_mul(u64::from(c.height)))
+    });
+    let mut tile = 0u64;
+    for c in decoded {
+        if header.tiled {
+            let side =
+                |tile: u32, image: u32, step: u32| u64::from(tile.min(image).div_ceil(step.max(1)));
+            let (w, h) = (
+                side(header.tile.0, header.width, c.dx),
+                side(header.tile.1, header.height, c.dy),
+            );
+            tile = tile.saturating_add(w.saturating_mul(h).saturating_mul(4));
+        }
+    }
+    planes
         .saturating_add(256 << 10)
         .saturating_add(samples / 8)
+        .saturating_add(header.coded)
+        .saturating_add(tile)
+        .saturating_add(header.memory)
+}
+
+/// The bytes of `count` planes of the size of `c`.
+fn plane(c: &Component, count: u128) -> u128 {
+    u128::from(c.width) * u128::from(c.height) * 4 * count
 }
 
 fn estimate(header: &Header, options: &Options) -> u128 {
-    let plane = |c: &Component| c.width as u128 * c.height as u128 * 4;
+    let all = header.components.iter().map(|c| plane(c, 1));
     match (&header.boxes.pclr, options.raw_palette) {
         (Some(palette), false) => {
-            let biggest = header.components.iter().map(plane).max().unwrap_or(0);
+            let biggest = all.clone().max().unwrap_or(0);
             let columns = palette.columns.len().max(palette.cmap.len()) as u128;
-            biggest * columns + header.components.iter().map(plane).sum::<u128>()
+            biggest * columns + all.sum::<u128>()
         }
-        _ => header.components.iter().map(plane).sum(),
+        _ => all.sum(),
     }
+}
+
+/// Whether [`decode_component`] gives the codestream component `component` as the whole decode
+/// does: no component transform takes it (T.800, Annex G: the first three; T.801 has transforms of
+/// any).
+pub fn stands_alone(header: &Header, component: usize) -> bool {
+    let count = header.components.len();
+    !header.part2 && component < count && (component >= 3 || count < 3)
 }
 
 /// Decompression. An output above `max_output_bytes` gives [`ErrorKind::Limit`] before
 /// decompression;
-/// OpenJPEG memory above `max_memory` gives [`ErrorKind::Limit`].
+/// OpenJPEG memory above `max_memory` gives [`ErrorKind::Limit`]. The planes are copied:
+/// [`decode_view`] reads them in place.
 pub fn decode(data: &[u8], limits: &Limits, options: &Options) -> Result<Decoded, Error> {
+    decode_view(data, limits, options, |view| Decoded {
+        planes: view.planes.iter().map(|plane| plane.to_vec()).collect(),
+        header: view.header,
+        warnings: view.warnings,
+        warning_count: view.warning_count,
+        peak_memory: view.peak_memory,
+    })
+}
+
+/// [`decode`] whose planes `view` reads in OpenJPEG's memory, which is freed after it.
+pub fn decode_view<R>(
+    data: &[u8],
+    limits: &Limits,
+    options: &Options,
+    view: impl FnOnce(View<'_>) -> R,
+) -> Result<R, Error> {
     let header = read_header(data, limits)?;
     let need = estimate(&header, options);
-    if need > limits.max_output_bytes as u128 {
-        return Err(Error::new(
-            ErrorKind::Limit,
-            format!(
-                "image_bytes: JPX output {need} bytes, limit {}",
-                limits.max_output_bytes
-            ),
-        ));
-    }
-    let jp2 = !header.codestream_only;
-    let cap = usize::from(limits.max_components);
+    run(data, limits, options, header, need, None, view)
+}
+
+/// The codestream component `component` alone, the only one of [`View::planes`]: strict mode,
+/// without `pclr`, `cmap` and `cdef`. Only for one that [`stands_alone`]; another gives
+/// [`ErrorKind::Usage`].
+pub fn decode_component<R>(
+    data: &[u8],
+    limits: &Limits,
+    component: usize,
+    view: impl FnOnce(View<'_>) -> R,
+) -> Result<R, Error> {
+    let header = read_header(data, limits)?;
+    let index = u32::try_from(component)
+        .ok()
+        .filter(|_| stands_alone(&header, component))
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::Usage,
+                format!("JPX component {component} is not decoded alone"),
+            )
+        })?;
+    let need = u128::from(component_planes(&header, component));
+    let options = Options {
+        raw_palette: true,
+        strict: true,
+    };
+    run(data, limits, &options, header, need, Some(index), view)
+}
+
+/// The decompression: `need` is the output by the header.
+fn run<R>(
+    data: &[u8],
+    limits: &Limits,
+    options: &Options,
+    header: Header,
+    need: u128,
+    component: Option<u32>,
+    view: impl FnOnce(View<'_>) -> R,
+) -> Result<R, Error> {
     let max_output = limits.max_output_bytes;
-    let result = ffi::decode(
+    let check = |bytes: u128| match bytes > u128::from(max_output) {
+        true => Err(Error::new(
+            ErrorKind::Limit,
+            format!("image_bytes: JPX output {bytes} bytes, limit {max_output}"),
+        )),
+        false => Ok(()),
+    };
+    check(need)?;
+    let request = ffi::Request {
         data,
-        jp2,
-        limits.max_memory,
-        options.raw_palette,
-        options.strict,
-        cap,
-        |_, comps| {
-            let total: u128 = comps.iter().map(|c| c.w as u128 * c.h as u128 * 4).sum();
-            if total > max_output as u128 {
-                Err(Error::new(
-                    ErrorKind::Limit,
-                    format!("image_bytes: JPX output {total} bytes, limit {max_output}"),
-                ))
-            } else {
-                Ok(())
-            }
-        },
-    );
-    match result {
-        Ok((info, comps, planes, report)) => Ok(Decoded {
-            header: header_of(&info, &comps, jp2, header.boxes),
+        is_jp2: !header.codestream_only,
+        budget: limits.max_memory,
+        raw_palette: options.raw_palette,
+        strict: options.strict,
+        component,
+        cap: usize::from(limits.max_components),
+    };
+    ffi::decode(&request, |info, comps, planes, report| {
+        let components = components(comps);
+        check(components.iter().map(|c| plane(c, 1)).sum())?;
+        Ok(view(View {
+            header: Header {
+                x0: info.x0,
+                y0: info.y0,
+                width: info.x1.saturating_sub(info.x0),
+                height: info.y1.saturating_sub(info.y0),
+                components,
+                ..header
+            },
             planes,
             warnings: report.warnings(),
             warning_count: report.warning_count(),
             peak_memory: report.peak(),
-        }),
-        Err(Ok(report)) => Err(Error::from_report(&report)),
-        Err(Err(error)) => Err(error),
-    }
+        }))
+    })
+    .map_err(|failure| match failure {
+        Ok(report) => Error::from_report(&report),
+        Err(error) => error,
+    })
 }

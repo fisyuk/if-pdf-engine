@@ -1,5 +1,5 @@
 //! The memory of one open. A binary of its own: the counting allocator is global. The counters
-//! are of the calling thread, so the two tests do not disturb each other.
+//! are of the calling thread, so the tests do not disturb each other.
 use std::alloc::{GlobalAlloc, Layout as Shape, System};
 use std::cell::Cell;
 use std::io::Write;
@@ -10,7 +10,7 @@ mod cpu_time;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use ifpdf_cos::testing::{Builder, RED, Row, object_stream, stream_object};
-use ifpdf_cos::{Bytes, ErrorKind, File, Limits, Repair};
+use ifpdf_cos::{Bytes, ErrorKind, File, Limits, ObjId, Repair};
 
 struct Counting;
 
@@ -226,4 +226,107 @@ fn small_file_with_millions_of_claims() {
         assert!(peak < 160 << 20, "{name}: the peak is {peak}");
         assert!(spent < Duration::from_secs(5), "{name}: {spent:?}");
     }
+}
+
+/// As [`claims`], with the pages of [`Builder::base`] and the stream itself in the first rows:
+/// the file has its `/Root`, so it opens where the index is allowed.
+fn claims_of_pages(size: usize) -> Bytes {
+    let mut file = Builder::new("1.7");
+    let base = file.base(RED);
+    let mut offsets: Vec<usize> = base
+        .iter()
+        .filter_map(|(_, row)| match row {
+            Row::At(at, _) => Some(*at),
+            _ => None,
+        })
+        .collect();
+    let own = offsets.len() + 1;
+    offsets.push(file.0.len());
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&[0, 0, 0]).unwrap();
+    for at in offsets {
+        let [high, low] = u16::try_from(at).unwrap().to_be_bytes();
+        encoder.write_all(&[1, high, low]).unwrap();
+    }
+    for _ in own + 1..size {
+        encoder.write_all(&[0, 0, 0]).unwrap();
+    }
+    let data = encoder.finish().unwrap();
+    let dict = format!("/Type /XRef /Size {size} /W [1 2 0] /Root 1 0 R /Filter /FlateDecode");
+    let at = file.obj(own as u32, 0, &stream_object(&data, &dict));
+    file.startxref(at);
+    Bytes::from(file.0)
+}
+
+/// `by_length: false` lifts the share of the length for the index: the file the default refuses
+/// opens, and `index_bytes` alone still bounds it, with a text that does not name the length.
+///
+#[test]
+fn claims_open_without_the_share_of_the_length() {
+    let bytes = claims_of_pages(1_000_000);
+    assert!(bytes.len() < 20_000, "{} bytes", bytes.len());
+    let limits = Limits::default();
+    let refused = File::open(bytes.clone(), &limits).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Limit, "{refused}");
+    assert!(refused.message.contains("file length"), "{refused}");
+    let trusted = Limits {
+        by_length: false,
+        ..limits
+    };
+    let file = File::open(bytes.clone(), &trusted).unwrap();
+    assert_eq!(file.index().size, 1_000_000);
+    let small = Limits {
+        index_bytes: 64 << 20,
+        ..trusted
+    };
+    let refused = File::open(bytes, &small).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Limit, "{refused}");
+    assert!(refused.message.contains("index_bytes"), "{refused}");
+    assert!(!refused.message.contains("file length"), "{refused}");
+}
+
+/// A file with one `/ObjStm` of the object 6, which unpacks to `space` blanks and a few bytes.
+fn padded(space: usize) -> Bytes {
+    let mut file = Builder::new("1.7");
+    let mut rows = file.base(RED);
+    let directory = b"6 0 ";
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(directory).unwrap();
+    let blanks = vec![b' '; space];
+    encoder.write_all(&blanks).unwrap();
+    encoder.write_all(b"true").unwrap();
+    let data = encoder.finish().unwrap();
+    let first = directory.len() + space;
+    let dict = format!("/Type /ObjStm /N 1 /First {first} /Filter /FlateDecode");
+    let at = file.obj(5, 0, &stream_object(&data, &dict));
+    rows.extend([(5, Row::At(at, 0)), (6, Row::Packed(5, 0))]);
+    let xref = file.stream(7, &rows, "/Size 8 /Root 1 0 R", true);
+    file.startxref(xref);
+    Bytes::from(file.0)
+}
+
+/// The same for the decompression: 66 MiB from a file of some 70 kB are above 64 MiB and 16 bytes
+/// per byte of it.
+#[test]
+fn object_stream_opens_without_the_share_of_the_length() {
+    const SPACE: usize = 66 << 20;
+    let bytes = padded(SPACE);
+    assert!(bytes.len() < 100_000, "{} bytes", bytes.len());
+    let limits = Limits::default();
+    let refused = File::open(bytes.clone(), &limits).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Limit, "{refused}");
+    let trusted = Limits {
+        by_length: false,
+        ..limits
+    };
+    let file = File::open(bytes.clone(), &trusted).unwrap();
+    assert!(file.structural_used() > SPACE);
+    assert!(file.get(ObjId::new(6, 0)).unwrap().is_some());
+    drop(file);
+    let small = Limits {
+        structural: 32 << 20,
+        ..trusted
+    };
+    let refused = File::open(bytes, &small).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Limit, "{refused}");
 }

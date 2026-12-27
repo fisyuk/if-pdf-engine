@@ -728,11 +728,7 @@ fn options_check() {
 fn pages_stdout_threads() {
     let d = dir("s178_pages");
     std::fs::write(d.join("g.pdf"), gold_pdf()).unwrap();
-    for (device, out) in [
-        ("psdcmyk", "x.psd"),
-        ("psdcmyk", "-"),
-        ("tiff64nc", "x.tif"),
-    ] {
+    for (device, out) in [("psdcmyk", "x.psd"), ("psdcmyk", "-")] {
         fails(
             &run(
                 &d,

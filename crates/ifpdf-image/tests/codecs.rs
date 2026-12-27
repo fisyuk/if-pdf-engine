@@ -746,9 +746,12 @@ fn jpx_broken_boxes_and_raw_codestream() {
 
     // `colr` with bytes that are no profile; then with the header of one of a space that ICCBased
     // does not allow (XYZ): the device space of the count.
+    //
     let mut jp2 = fixture("icc_colr.jp2");
-    let got = run(&jp2, "");
-    assert!(matches!(got, Err(Error::Repair(text)) if text.contains("no ICC profile")));
+    let got = run(&jp2, "").unwrap();
+    assert_eq!(got.layout.jpx, Some(ifpdf_image::JpxColor::Rgb));
+    let standard = &got.notes.standard;
+    assert!(standard.iter().any(|t| t.contains("no ICC profile")));
     let profile = find(&jp2, b"colr") + 4 + 3;
     jp2[profile + 16..profile + 20].copy_from_slice(b"XYZ ");
     jp2[profile + 36..profile + 40].copy_from_slice(b"acsp");
@@ -1617,32 +1620,255 @@ impl Drop for Cleanup {
     }
 }
 
-/// The decode's counted peak within the layout's W (`Layout::codec_memory`): peak ≤ W ≤ 1.25 ·
-/// peak + 256 KiB, on a CMYK fixture of under 1 MP. The peak is OpenJPEG's
-/// (`ifpdf_jpx::Decoded::peak_memory`, the options of the facade) and the planes the decode
-/// copies out of it while its image lives. Catches a W of the planes alone.
+/// The decode's counted peak within the layout's W (`Layout::codec_memory`): peak ≤ W ≤ 1.25 · peak +
+/// 256 KiB. The tiled images hold the terms of W that the small fixtures hide under its 256 KiB:
+/// several tiles are copied into the image, and 64 of them have tables of their own. Of the first
+/// two the peak is also below two sets of planes: nothing copies them. The last image, 8192 × 4096
+/// gray with opacity, is that of the opacity channel decoded alone: OpenJPEG's tables grow with the
+/// samples of the skipped component too.
 #[test]
 fn jpx_codec_memory_bounds_the_counted_peak() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../ifpdf-jpx/tests/fixtures/cmyk8_97.jp2");
-    let data = std::fs::read(path).unwrap();
-    let header = ifpdf_jpx::read_header(&data, &Default::default()).unwrap();
-    assert!(u64::from(header.width) * u64::from(header.height) <= 1 << 20);
-    let dict = format!(
-        "/Width {} /Height {} /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /JPXDecode",
-        header.width, header.height
-    );
-    let got = xobject(dict.as_bytes(), &data).unwrap();
-    let options = ifpdf_jpx::Options {
-        raw_palette: false,
-        strict: true,
-    };
-    let decoded = ifpdf_jpx::decode(&data, &Default::default(), &options).unwrap();
-    let copied: u64 = decoded.planes.iter().map(|p| 4 * p.len() as u64).sum();
-    let peak = decoded.peak_memory + copied;
-    let w = got.layout.codec_memory;
+    for (name, copied) in [
+        ("../../../ifpdf-jpx/tests/fixtures/cmyk8_97.jp2", false),
+        ("tiles_1.jp2", true),
+        ("tiles_2.jp2", true),
+        ("tiles_64.jp2", false),
+    ] {
+        let data = std::fs::read(fixtures().join(name)).unwrap();
+        let header = ifpdf_jpx::read_header(&data, &Default::default()).unwrap();
+        let space = ["Gray", "CMYK"][usize::from(header.components.len() > 1)];
+        let dict = format!(
+            "/Width {} /Height {} /ColorSpace /Device{space} /Filter /JPXDecode",
+            header.width, header.height
+        );
+        let got = xobject(dict.as_bytes(), &data).unwrap();
+        let options = ifpdf_jpx::Options {
+            raw_palette: false,
+            strict: true,
+        };
+        let peak = ifpdf_jpx::decode_view(&data, &Default::default(), &options, |view| {
+            view.peak_memory
+        })
+        .unwrap();
+        let w = got.layout.codec_memory;
+        assert!(
+            peak <= w && w <= peak + peak / 4 + (256 << 10),
+            "{name}: peak {peak}, W {w}"
+        );
+        let planes = ifpdf_jpx::planes_memory(&header, &options);
+        assert!(!copied || peak < 2 * planes, "{name}: peak {peak}");
+    }
+    let data = std::fs::read(fixtures().join(GRAY_ALPHA)).unwrap();
+    let peak = ifpdf_jpx::decode_component(&data, &Default::default(), 1, |view| view.peak_memory)
+        .unwrap();
+    let (layout, _) = opacity_rows(&data, &Limits::default()).unwrap();
+    let w = layout.codec_memory;
     assert!(
         peak <= w && w <= peak + peak / 4 + (256 << 10),
-        "peak {peak}, W {w}"
+        "{GRAY_ALPHA}: peak {peak}, W {w}"
     );
+}
+
+/// 8192 × 4096 gray with an opacity channel.
+const GRAY_ALPHA: &str = "../../../ifpdf-render/tests/fixtures/jpx_gray_alpha_8192x4096.jp2";
+
+/// The layout of the opacity channel of a gray JPX image and the number of its rows, decoded.
+fn opacity_rows(data: &[u8], limits: &Limits) -> Result<(ifpdf_image::Layout, usize), Error> {
+    let header = ifpdf_jpx::read_header(data, &Default::default()).unwrap();
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray \
+         /SMaskInData 1 /Filter /JPXDecode",
+        header.width, header.height
+    );
+    let bytes = pdf(
+        b"q 10 0 0 10 0 0 cm /Im1 Do Q",
+        b"<</XObject <</Im1 11 0 R>>>>",
+        &[(11, stream(dict.as_bytes(), data))],
+    );
+    let doc = open(&bytes);
+    let image = images(&doc).into_iter().next().expect("the image is drawn");
+    let mut work = Work::new(usize::MAX);
+    let ifpdf_image::Opacity::Channel(mut opened) =
+        ifpdf_image::opacity(&doc, &image, limits, &mut work)?
+    else {
+        panic!("the opacity");
+    };
+    let mut rows = 0;
+    opened.rows(&mut work, |_, _| {
+        rows += 1;
+        ifpdf_content::Flow::Continue
+    })?;
+    Ok((opened.layout(), rows))
+}
+
+/// The least `codec_memory` that lets an image pass is the `need` of the refusal one byte below
+/// it, and the image then decodes. `image_bytes` picks the clause: beside the output alone the
+/// planes count, with W less half the planes more the sum of both limits. The opacity channel
+/// decoded alone keeps to it too: by the first clause OpenJPEG has only W, and what W holds beside
+/// the planes counts like them, or a header of many components would raise OpenJPEG's budget past
+/// both limits.
+#[test]
+fn jpx_least_codec_memory_is_the_need() {
+    let path = fixtures().join("../../../ifpdf-jpx/tests/fixtures/cmyk8_97.jp2");
+    let data = std::fs::read(path).unwrap();
+    let run = |limits: &Limits| {
+        let dict = b"/Width 64 /Height 48 /ColorSpace /DeviceCMYK /Filter /JPXDecode";
+        xobject_with(dict, &data, &[], limits)
+    };
+    let w = run(&Limits::default()).unwrap().layout.codec_memory;
+    let output = 64 * 48 * 4;
+    let planes = 4 * output;
+    for (image_bytes, least) in [(output, planes), (output + w - planes / 2, planes / 2)] {
+        let limits = |codec_memory| Limits {
+            image_bytes,
+            codec_memory,
+        };
+        assert_eq!(run(&limits(least)).unwrap().rows.len(), 48);
+        match run(&limits(least - 1)) {
+            Err(Error::Limit { what, need, limit }) => {
+                assert_eq!((what, need, limit), ("codec_memory", least, least - 1));
+            }
+            other => panic!("{:?}", other.map(|got| got.rows.len())),
+        }
+    }
+    let data = std::fs::read(fixtures().join(GRAY_ALPHA)).unwrap();
+    let output = 8192 * 4096;
+    let least = 4 * output;
+    let run = |codec_memory| {
+        let limits = Limits {
+            image_bytes: output,
+            codec_memory,
+        };
+        opacity_rows(&data, &limits).map(|(_, rows)| rows)
+    };
+    assert!(matches!(run(least), Ok(4096)), "{:?}", run(least));
+    let refused = run(least - 1);
+    assert!(
+        matches!(refused, Err(Error::Limit { what: "codec_memory", need, .. }) if need == least),
+        "{refused:?}"
+    );
+    // A small opacity beside 31 full-size components: OpenJPEG's tables count, not the planes.
+    let data = std::fs::read(fixtures().join("alpha_small_of_32.jp2")).unwrap();
+    let image_bytes = 512 * 512;
+    let planes = 64 * 64 * 4;
+    let (layout, _) = opacity_rows(&data, &Limits::default()).unwrap();
+    let least = layout.codec_memory - planes;
+    let run = |codec_memory| {
+        let limits = Limits {
+            image_bytes,
+            codec_memory,
+        };
+        opacity_rows(&data, &limits).map(|(_, rows)| rows)
+    };
+    assert!(matches!(run(least), Ok(512)), "{:?}", run(least));
+    for codec_memory in [least - 1, planes] {
+        let refused = run(codec_memory);
+        assert!(
+            matches!(refused, Err(Error::Limit { what: "codec_memory", need, .. }) if need == least),
+            "{refused:?}"
+        );
+    }
+}
+
+/// The colour of a JPX image with the dictionary entries `keys`, divided by the opacity or not, and
+/// its opacity channel.
+fn both(data: &[u8], keys: &str, divided: bool) -> (Got, Got) {
+    let header = ifpdf_jpx::read_header(data, &Default::default()).unwrap();
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /Width {} /Height {} {keys} /Filter /JPXDecode",
+        header.width, header.height
+    );
+    let bytes = pdf(
+        b"q 10 0 0 10 0 0 cm /Im1 Do Q",
+        b"<</XObject <</Im1 11 0 R>>>>",
+        &[(11, stream(dict.as_bytes(), data))],
+    );
+    let doc = open(&bytes);
+    let image = images(&doc).into_iter().next().expect("the image is drawn");
+    let mut work = Work::new(usize::MAX);
+    let mut read = |mut opened: ifpdf_image::Opened| {
+        let layout = opened.layout();
+        let mut rows = Vec::new();
+        let notes = opened
+            .rows(&mut work, |_, row| {
+                rows.push(row.to_vec());
+                ifpdf_content::Flow::Continue
+            })
+            .unwrap();
+        Got {
+            layout,
+            rows,
+            notes,
+        }
+    };
+    let limits = Limits::default();
+    let mut work = Work::new(usize::MAX);
+    let Ok(ifpdf_image::Opacity::Channel(opacity)) =
+        ifpdf_image::opacity(&doc, &image, &limits, &mut work)
+    else {
+        panic!("the opacity");
+    };
+    let opacity = read(*opacity);
+    let mut colour = ifpdf_image::open(&doc, &image, None, &limits, &mut work).unwrap();
+    if divided {
+        colour = colour.divided_by_opacity();
+    }
+    (read(colour), opacity)
+}
+
+/// The rows of the opacity channel are its samples, whether the component is decoded alone or not,
+/// in its own depth and past a palette, whose indices the colour then holds alone. Its layout has a
+/// space of its own though the dictionary names one: the store of kept rows tells the two readings
+/// of a stream apart by it.
+#[test]
+fn jpx_opacity_channel_rows() {
+    let jpx = |name: &str| {
+        let path = fixtures().join("../../../ifpdf-jpx/tests/fixtures");
+        std::fs::read(path.join(name)).unwrap()
+    };
+    for (name, component) in [("gray_alpha_cdef.jp2", 1), ("alpha_first_cdef.jp2", 0)] {
+        let data = jpx(name);
+        // The components as they stand in the stream, without `cdef`.
+        let raw = ifpdf_jpx::Options {
+            raw_palette: true,
+            strict: true,
+        };
+        let planes = ifpdf_jpx::decode(&data, &Default::default(), &raw).unwrap();
+        let samples = |c: usize| -> Vec<u8> { planes.planes[c].iter().map(|&v| v as u8).collect() };
+        let (colour, opacity) = both(&data, "/ColorSpace /DeviceGray /SMaskInData 1", false);
+        assert_eq!(opacity.rows.concat(), samples(component), "{name}");
+        assert_eq!(colour.rows.concat(), samples(1 - component), "{name}");
+        assert_eq!(opacity.layout.jpx, Some(ifpdf_image::JpxColor::Gray));
+        assert_ne!(opacity.layout, colour.layout);
+        let first = opacity.notes.standard.iter();
+        let first = first.filter(|t| t.contains("before the colour")).count();
+        assert_eq!(first, 1 - component, "{name}");
+    }
+
+    let grid = || (0..6u32).flat_map(|y| (0..8u32).map(move |x| (x, y)));
+    let fixture = |name: &str| std::fs::read(fixtures().join(name)).unwrap();
+    let (_, opacity) = both(&fixture("alpha16.jp2"), "/SMaskInData 1", false);
+    let want: Vec<u8> = grid()
+        .flat_map(|(x, y)| ((x * 7001 + y * 313 + 5) as u16).to_be_bytes())
+        .collect();
+    assert_eq!((opacity.layout.bits, opacity.rows.concat()), (16, want));
+
+    let space = "/ColorSpace [/Indexed /DeviceRGB 2 <000000808080FFFFFF>] /SMaskInData 1";
+    let (indices, opacity) = both(&fixture("alpha_palette.jp2"), space, false);
+    let want: Vec<u8> = grid().map(|(x, y)| (30 * x + y) as u8).collect();
+    assert_eq!(opacity.rows.concat(), want);
+    let want: Vec<u8> = grid().map(|(x, y)| ((x + y) % 3) as u8).collect();
+    assert_eq!(indices.rows.concat(), want);
+    assert!(indices.notes.repairs.is_empty() && indices.notes.drawn.is_empty());
+}
+
+/// sYCC multiplied by its opacity equals the conversion of the samples before it: the division
+/// comes first (ITU-T T.800, Table I.16, multiplies the stored samples).
+#[test]
+fn jpx_division_before_sycc() {
+    let fixture = |name: &str| std::fs::read(fixtures().join(name)).unwrap();
+    let (plain, one) = both(&fixture("sycc_plain.jp2"), "/SMaskInData 1", false);
+    let (divided, two) = both(&fixture("sycc_premultiplied.jp2"), "/SMaskInData 2", true);
+    assert_eq!(one.rows, two.rows);
+    assert_eq!(plain.rows, divided.rows);
 }

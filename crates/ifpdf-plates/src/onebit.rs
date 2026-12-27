@@ -9,19 +9,20 @@
 //!   1, 1, Photometric 5, InkSet 1, chunky (C, M, Y, K bits of a pixel side by side), 1 = ink.
 //!   The other tags, the strip rule (⌊65 536 / row bytes⌋ rows) and an ICC profile only when
 //!   given follow the 8-bit writers ([`crate::tiff_image`]); BigTIFF when the encoded strips do
-//!   not fit in 2³² − 1 bytes.
+//!   not fit in 2³² − 1 bytes. The file is written strip by strip.
 //! - PBM: Netpbm P4 (<https://netpbm.sourceforge.net/doc/pbm.html>), `P4\n<W> <H>\n` and the
 //!   rows, 1 = black; no comment line.
 //! - PNG: PNG 3rd edition, bit depth 1, colour type 0, 0 = black; `pHYs` and `iCCP` as
 //!   [`crate::png_gray_with_icc`].
 
+use std::io::{Seek, SeekFrom, Write};
 use std::sync::Arc;
 
 use crate::buf::Capped;
 use crate::ccitt::{g3_strip, g4_strip, mh_strip};
 use crate::error::Error;
 use crate::lzw::Lzw;
-use crate::out::{Budget, Out};
+use crate::out::{Budget, Out, io_error};
 use crate::packbits::packbits_strip;
 use crate::png_gray::{PngIcc, pixels_per_meter, png_iccp};
 use crate::size::{TIFF_MAX, rows_per_strip};
@@ -128,61 +129,100 @@ fn clear_padding(data: &mut [u8], bytes: usize, w: u32) {
     }
 }
 
-/// A plane in file polarity: 0 = ink, padding 0.
-fn inverted(plane: &[u8], bytes: usize, w: u32) -> Vec<u8> {
-    let mut data: Vec<u8> = plane.iter().map(|b| !b).collect();
-    clear_padding(&mut data, bytes, w);
-    data
+/// Rows of a plane in file polarity into the empty `out`: 0 = ink, padding 0.
+fn invert(rows: &[u8], bytes: usize, w: u32, out: &mut Vec<u8>) {
+    out.extend(rows.iter().map(|b| !b));
+    clear_padding(out, bytes, w);
 }
 
-/// A 1-bit TIFF of `samples` samples per pixel from file rows `data`.
-#[allow(clippy::too_many_arguments)]
-fn tiff_file(
-    (w, h, samples, photometric): (u32, u32, u16, u16),
-    data: &[u8],
+/// The tags of a 1-bit TIFF that depend on the caller, and where its size limits lie.
+struct OneBitFile<'a> {
+    /// Width, height, samples per pixel, Photometric.
+    shape: (u32, u32, u16, u16),
     resolution: [f64; 2],
     compression: OneBitCompression,
-    icc: Option<&[u8]>,
+    icc: Option<&'a [u8]>,
     cap: u64,
-) -> Result<Vec<u8>, Error> {
-    let layout = Layout {
-        w,
-        h,
-        samples,
-        bits: Bits::Eight,
-        photometric,
-        compression: TiffCompression::None,
-        ppi: resolution,
-        inkset: samples == 4,
-        one_bit: Some(compression.tag()),
-    };
-    let bytes = layout.row_bytes();
-    let rps = rows_per_strip(bytes as u64, h) as usize;
-    let width = w.saturating_mul(u32::from(samples));
-    let strips = data
-        .chunks(rps.saturating_mul(bytes).max(1))
-        .map(|rows| onebit_strip(compression, width, rows))
-        .collect::<Result<Vec<_>, _>>()?;
-    // Strips with their fill bytes, the profile, the IFD with two longs per strip.
-    let size = strips
-        .iter()
-        .map(|s| s.len() as u64 + 1 + 8)
-        .sum::<u64>()
-        .saturating_add(icc.map_or(0, |icc| icc.len() as u64))
-        .saturating_add(1024);
-    let mut out = Out::new(Capped::new(cap), Budget::new(cap));
-    let mut file = TiffFile::start(layout, icc.map(Arc::from), size > TIFF_MAX, &mut out)?;
-    for strip in &strips {
-        file.strip(&mut out, strip)?;
+    /// The size over which the file is BigTIFF: [`TIFF_MAX`] but in the tests.
+    limit: u64,
+}
+
+impl OneBitFile<'_> {
+    /// The file into `out` strip by strip: `rows(from, bytes, strip)` appends the file rows that
+    /// lie at `from..from + bytes` of the whole raster. The strips are not kept, so the size is
+    /// known at the end only: the file starts classic, and where the sum of the strips with their
+    /// fill bytes, two longs a strip, the profile and 1,024 bytes of the IFD passes the limit, it
+    /// is written again from offset 0 as BigTIFF. The second file is longer, so nothing of the
+    /// first one stays.
+    fn write<W: Write + Seek>(
+        &self,
+        mut rows: impl FnMut(usize, usize, &mut Vec<u8>),
+        out: &mut W,
+    ) -> Result<u64, Error> {
+        let extra = self.icc.map_or(0, |icc| icc.len() as u64);
+        for big in [false, true] {
+            let mut size = extra.saturating_add(1024);
+            if !big && size > self.limit {
+                continue;
+            }
+            let budget = Budget::new(self.cap);
+            out.seek(SeekFrom::Start(0))
+                .map_err(|err| io_error(&err, &budget))?;
+            let mut out = Out::new(&mut *out, budget);
+            if self.strips(&mut rows, big, &mut size, &mut out)? {
+                return Ok(out.finish()?.1);
+            }
+        }
+        Err(Error::Codec("1-bit TIFF: no form fits".into()))
     }
-    file.finish(&mut out)?;
-    let (buf, _) = out.finish()?;
-    Ok(buf.into_vec())
+
+    /// One pass of [`OneBitFile::write`]; `false`: a classic file over the limit.
+    fn strips<W: Write + Seek>(
+        &self,
+        rows: &mut impl FnMut(usize, usize, &mut Vec<u8>),
+        big: bool,
+        size: &mut u64,
+        out: &mut Out<W>,
+    ) -> Result<bool, Error> {
+        let (w, h, samples, photometric) = self.shape;
+        let layout = Layout {
+            w,
+            h,
+            samples,
+            bits: Bits::Eight,
+            photometric,
+            compression: TiffCompression::None,
+            ppi: self.resolution,
+            inkset: samples == 4,
+            one_bit: Some(self.compression.tag()),
+        };
+        let bytes = layout.row_bytes();
+        let total = bytes.saturating_mul(h as usize);
+        let strip_bytes = (rows_per_strip(bytes as u64, h) as usize)
+            .saturating_mul(bytes)
+            .max(1);
+        let width = w.saturating_mul(u32::from(samples));
+        let mut file = TiffFile::start(layout, self.icc.map(Arc::from), big, out)?;
+        let mut data = Vec::new();
+        for from in (0..total).step_by(strip_bytes) {
+            data.clear();
+            rows(from, strip_bytes.min(total - from), &mut data);
+            let strip = onebit_strip(self.compression, width, &data)?;
+            *size = size.saturating_add(strip.len() as u64 + 1 + 8);
+            if !big && *size > self.limit {
+                return Ok(false);
+            }
+            file.strip(out, &strip)?;
+        }
+        file.finish(out)?;
+        Ok(true)
+    }
 }
 
 /// TIFF bilevel (`tiffsep1` plates, `tiffscaled`): one plane `plane`, 1 = ink, written with
 /// Photometric 1 as 0 = ink; the resolution per axis (rx, ry) in ppi, to 1/1000 as the 8-bit
-/// files; ICC profile `icc` in tag 34675 only when given; file cap `cap`.
+/// files; ICC profile `icc` in tag 34675 only when given; file cap `cap`. The bytes of
+/// [`tiff_bilevel_to`].
 pub fn tiff_bilevel(
     w: u32,
     h: u32,
@@ -192,16 +232,56 @@ pub fn tiff_bilevel(
     icc: Option<&[u8]>,
     cap: u64,
 ) -> Result<Vec<u8>, Error> {
+    let mut out = Capped::new(cap);
+    tiff_bilevel_to(w, h, plane, resolution, compression, icc, cap, &mut out)?;
+    Ok(out.into_vec())
+}
+
+/// [`tiff_bilevel`] into the sink `out`, an empty file, strip by strip: one strip is in memory
+/// at a time. The result is the file length. After an error the sink holds a part of a file.
+///
+#[allow(clippy::too_many_arguments)]
+pub fn tiff_bilevel_to<W: Write + Seek>(
+    w: u32,
+    h: u32,
+    plane: &[u8],
+    resolution: [f64; 2],
+    compression: OneBitCompression,
+    icc: Option<&[u8]>,
+    cap: u64,
+    out: &mut W,
+) -> Result<u64, Error> {
+    let file = OneBitFile {
+        shape: (w, h, 1, 1),
+        resolution,
+        compression,
+        icc,
+        cap,
+        limit: TIFF_MAX,
+    };
+    bilevel(&file, plane, out)
+}
+
+/// [`tiff_bilevel_to`] by the parameters of `file`.
+fn bilevel<W: Write + Seek>(
+    file: &OneBitFile<'_>,
+    plane: &[u8],
+    out: &mut W,
+) -> Result<u64, Error> {
+    let (w, h, ..) = file.shape;
     let bytes = check(w, h, plane)?;
-    let data = inverted(plane, bytes, w);
-    tiff_file((w, h, 1, 1), &data, resolution, compression, icc, cap)
+    let rows = |from: usize, len: usize, strip: &mut Vec<u8>| {
+        let rows = plane.get(from..from + len).unwrap_or_default();
+        invert(rows, bytes, w, strip);
+    };
+    file.write(rows, out)
 }
 
 /// TIFF 1-bit CMYK (`tiffsep -dBitsPerComponent=1` composite, `tiffscaled4`): planes C, M, Y,
 /// K, 1 = ink each, interleaved into chunky rows of 4·w bits, 1 = ink; the rest as
 /// [`tiff_bilevel`]. G3, G4 and Modified Huffman are refused (`Error::Usage`): TIFF 6.0 sections
 /// 10 and 11 define the CCITT compressions for bilevel images, and gs is not measured with them
-/// on these devices.
+/// on these devices. The bytes of [`tiff_cmyk1_to`].
 pub fn tiff_cmyk1(
     w: u32,
     h: u32,
@@ -211,6 +291,24 @@ pub fn tiff_cmyk1(
     icc: Option<&[u8]>,
     cap: u64,
 ) -> Result<Vec<u8>, Error> {
+    let mut out = Capped::new(cap);
+    tiff_cmyk1_to(w, h, planes, resolution, compression, icc, cap, &mut out)?;
+    Ok(out.into_vec())
+}
+
+/// [`tiff_cmyk1`] into the sink `out`, as [`tiff_bilevel_to`]: one interleaved strip is in memory
+/// at a time.
+#[allow(clippy::too_many_arguments)]
+pub fn tiff_cmyk1_to<W: Write + Seek>(
+    w: u32,
+    h: u32,
+    planes: [&[u8]; 4],
+    resolution: [f64; 2],
+    compression: OneBitCompression,
+    icc: Option<&[u8]>,
+    cap: u64,
+    out: &mut W,
+) -> Result<u64, Error> {
     if matches!(
         compression,
         OneBitCompression::G3 | OneBitCompression::G4 | OneBitCompression::Mh
@@ -224,21 +322,33 @@ pub fn tiff_cmyk1(
     for plane in planes {
         bytes = check(w, h, plane)?;
     }
-    let out_bytes = row_bytes(w.saturating_mul(4));
-    let mut data = vec![0u8; out_bytes.saturating_mul(h as usize)];
-    for (y, row) in data.chunks_mut(out_bytes).enumerate() {
-        for (k, plane) in planes.iter().enumerate() {
-            let source = plane.get(y * bytes..(y + 1) * bytes).unwrap_or_default();
-            for x in 0..w as usize {
-                let on = source.get(x / 8).is_some_and(|b| b >> (7 - x % 8) & 1 == 1);
-                let at = 4 * x + k;
-                if let (true, Some(byte)) = (on, row.get_mut(at / 8)) {
-                    *byte |= 0x80 >> (at % 8);
+    let file = OneBitFile {
+        shape: (w, h, 4, 5),
+        resolution,
+        compression,
+        icc,
+        cap,
+        limit: TIFF_MAX,
+    };
+    let out_bytes = (w as usize * 4).div_ceil(8);
+    let rows = |from: usize, len: usize, strip: &mut Vec<u8>| {
+        strip.resize(len, 0);
+        let first = from / out_bytes;
+        for (y, row) in strip.chunks_mut(out_bytes).enumerate() {
+            let y = first + y;
+            for (k, plane) in planes.iter().enumerate() {
+                let source = plane.get(y * bytes..(y + 1) * bytes).unwrap_or_default();
+                for x in 0..w as usize {
+                    let on = source.get(x / 8).is_some_and(|b| b >> (7 - x % 8) & 1 == 1);
+                    let at = 4 * x + k;
+                    if let (true, Some(byte)) = (on, row.get_mut(at / 8)) {
+                        *byte |= 0x80 >> (at % 8);
+                    }
                 }
             }
         }
-    }
-    tiff_file((w, h, 4, 5), &data, resolution, compression, icc, cap)
+    };
+    file.write(rows, out)
 }
 
 /// PBM P4 (`pbmraw`): `P4\n<W> <H>\n`, then the rows of `plane`, 1 = black, padding 0. One
@@ -279,7 +389,8 @@ pub fn png_mono_with_icc(
     let bytes = check(w, h, plane)?;
     crate::page::check_resolution(resolution)?;
     let iccp = icc.map(|i| png_iccp(i.name, i.profile)).transpose()?;
-    let data = inverted(plane, bytes, w);
+    let mut data = Vec::with_capacity(plane.len());
+    invert(plane, bytes, w, &mut data);
     let codec = |e: png::EncodingError| Error::Codec(e.to_string());
     let mut buf = Vec::new();
     {
@@ -306,4 +417,82 @@ pub fn png_mono_with_icc(
         return Err(Error::Cap { cap });
     }
     Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    /// The limit by the sum of today's rule: a file whose sum is the limit stays classic; one byte
+    /// less, and the file is the one started as BigTIFF with the same strips, without a byte of
+    /// the classic start.
+    #[test]
+    fn bigtiff_restart_at_the_sum() {
+        // 16 rows of 4,096 bytes are a strip: three strips, the last one short.
+        let (w, h) = (32_765u32, 37u32);
+        let bytes = row_bytes(w);
+        let mut state = 0x5346_0001u32;
+        let plane: Vec<u8> = (0..bytes * h as usize)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        let icc = [7u8; 333];
+        for (compression, icc) in [
+            (OneBitCompression::None, None),
+            (OneBitCompression::None, Some(icc.as_slice())),
+            (OneBitCompression::G4, Some(icc.as_slice())),
+        ] {
+            let mut data = Vec::new();
+            invert(&plane, bytes, w, &mut data);
+            let strips: Vec<Vec<u8>> = data
+                .chunks(16 * bytes)
+                .map(|rows| onebit_strip(compression, w, rows).unwrap())
+                .collect();
+            assert_eq!(strips.len(), 3);
+            let sum = strips.iter().map(|s| s.len() as u64 + 9).sum::<u64>()
+                + icc.map_or(0, |icc| icc.len() as u64)
+                + 1024;
+            let file = |limit| OneBitFile {
+                shape: (w, h, 1, 1),
+                resolution: [300.0; 2],
+                compression,
+                icc,
+                cap: u64::MAX,
+                limit,
+            };
+            let written = |limit| {
+                let mut out = Cursor::new(Vec::new());
+                let len = bilevel(&file(limit), &plane, &mut out).unwrap();
+                assert_eq!(len, out.get_ref().len() as u64);
+                out.into_inner()
+            };
+            let started = |big| {
+                let layout = Layout {
+                    w,
+                    h,
+                    samples: 1,
+                    bits: Bits::Eight,
+                    photometric: 1,
+                    compression: TiffCompression::None,
+                    ppi: [300.0; 2],
+                    inkset: false,
+                    one_bit: Some(compression.tag()),
+                };
+                let mut out = Out::new(Cursor::new(Vec::new()), Budget::new(u64::MAX));
+                let mut file = TiffFile::start(layout, icc.map(Arc::from), big, &mut out).unwrap();
+                for strip in &strips {
+                    file.strip(&mut out, strip).unwrap();
+                }
+                file.finish(&mut out).unwrap();
+                out.finish().unwrap().0.into_inner()
+            };
+            let case = format!("{compression:?}, icc {}", icc.is_some());
+            assert!(written(sum) == started(false), "{case}: classic");
+            assert!(written(sum - 1) == started(true), "{case}: BigTIFF");
+        }
+    }
 }

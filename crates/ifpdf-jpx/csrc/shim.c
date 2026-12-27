@@ -39,6 +39,8 @@ typedef struct {
     uint32_t numcomps;
     int32_t color_space;
     uint32_t icc_len;
+    /* The nominal tile size and the number of tiles (T.800, A.5.1, B.3); by the header only. */
+    uint32_t tdx, tdy, tw, th;
 } pdfe_jpx_info;
 
 typedef struct {
@@ -257,6 +259,7 @@ int pdfe_jpx_read_header(const uint8_t *data, size_t len, int is_jp2, uint64_t b
                          pdfe_jpx_report *report)
 {
     pdfe_session s;
+    opj_codestream_info_v2_t *cstr;
     memset(report, 0, sizeof(*report));
     pdfe_jpx_alloc_begin(budget);
     if (pdfe_open(&s, data, len, is_jp2, 1, 1, report) != 0) {
@@ -264,15 +267,29 @@ int pdfe_jpx_read_header(const uint8_t *data, size_t len, int is_jp2, uint64_t b
         report->peak = pdfe_jpx_alloc_peak();
         return -1;
     }
-    pdfe_describe(s.image, info, comps, cap);
-    pdfe_close(&s);
+    /* The peak of reading the header alone, before the tile size is asked for. */
     report->peak = pdfe_jpx_alloc_peak();
+    pdfe_describe(s.image, info, comps, cap);
+    cstr = opj_get_cstr_info(s.codec);
+    if (cstr == NULL) {
+        pdfe_fail(report, PDFE_KIND_MALFORMED, "OpenJPEG: opj_get_cstr_info");
+        pdfe_close(&s);
+        return -1;
+    }
+    info->tdx = cstr->tdx;
+    info->tdy = cstr->tdy;
+    info->tw = cstr->tw;
+    info->th = cstr->th;
+    opj_destroy_cstr_info(&cstr);
+    pdfe_close(&s);
     return 0;
 }
 
-/* Decompression. The result is an OpenJPEG image (freed by pdfe_jpx_release) or NULL. */
+/* Decompression; `component` not NULL: of that codestream component alone, which OpenJPEG gives
+ * without pclr, cmap, cdef and the component transform. The result is an OpenJPEG image (freed by
+ * pdfe_jpx_release) or NULL. */
 void *pdfe_jpx_decode(const uint8_t *data, size_t len, int is_jp2, uint64_t budget,
-                      int raw_palette, int strict, pdfe_jpx_info *info, pdfe_jpx_comp *comps,
+                      int raw_palette, int strict, const uint32_t *component, pdfe_jpx_info *info, pdfe_jpx_comp *comps,
                       uint32_t cap, pdfe_jpx_report *report)
 {
     pdfe_session s;
@@ -280,6 +297,12 @@ void *pdfe_jpx_decode(const uint8_t *data, size_t len, int is_jp2, uint64_t budg
     memset(report, 0, sizeof(*report));
     pdfe_jpx_alloc_begin(budget);
     if (pdfe_open(&s, data, len, is_jp2, raw_palette, strict, report) != 0) {
+        pdfe_close(&s);
+        report->peak = pdfe_jpx_alloc_peak();
+        return NULL;
+    }
+    if (component != NULL && !opj_set_decoded_components(s.codec, 1, component, OPJ_FALSE)) {
+        pdfe_fail(report, PDFE_KIND_MALFORMED, "OpenJPEG: opj_set_decoded_components");
         pdfe_close(&s);
         report->peak = pdfe_jpx_alloc_peak();
         return NULL;
@@ -298,20 +321,19 @@ void *pdfe_jpx_decode(const uint8_t *data, size_t len, int is_jp2, uint64_t budg
     return image;
 }
 
-/* Copy a component: len is the number of samples w·h of the component. */
-int pdfe_jpx_copy(void *handle, uint32_t comp, int32_t *dst, size_t len)
+/* The samples of a component, w·h == len of them, alive until pdfe_jpx_release; NULL: no data. */
+const int32_t *pdfe_jpx_plane(const void *handle, uint32_t comp, size_t len)
 {
-    opj_image_t *image = (opj_image_t *)handle;
+    const opj_image_t *image = (const opj_image_t *)handle;
     const opj_image_comp_t *c;
     if (image == NULL || comp >= image->numcomps) {
-        return -1;
+        return NULL;
     }
     c = &image->comps[comp];
     if (c->data == NULL || (uint64_t)c->w * (uint64_t)c->h != (uint64_t)len) {
-        return -1;
+        return NULL;
     }
-    memcpy(dst, c->data, len * sizeof(int32_t));
-    return 0;
+    return c->data;
 }
 
 void pdfe_jpx_release(void *handle)

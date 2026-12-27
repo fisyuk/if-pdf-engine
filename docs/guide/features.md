@@ -16,8 +16,9 @@ instead: the error or warning code it reports. Every code is described in
   bytes (`ifpdf-cos`); a stream over the budget stops reading with `pdf.limit`.
 - The document model: pages, page boxes, resources and their inheritance, annotations,
   optional content (`ifpdf-model`).
-- Print settings of the document: output intents, which annotations are printed, PDF 2.0
-  files (`ifpdf-model`).
+- Print settings of the document: output intents, those of a page too (library call
+  `Document::page_output_intents`), which annotations are printed, PDF 2.0 files
+  (`ifpdf-model`).
 - Damaged input gives an error, never a crash: `pdf.malformed` when the file cannot be
   read. Encrypted PDF is refused with `pdf.encrypted`.
 - The content interpreter: graphics state, drawing events and the inks a page uses
@@ -120,6 +121,10 @@ Every raster device of the command line draws pages with this renderer
   On the command line `-c "<</PageOffset [x y]>> setpagedevice" -f` makes no window: it
   moves the page on its canvas by any fraction of a pixel, as Ghostscript does, on the
   contone raster devices (`Options::translate` of `ifpdf-render` and `ifpdf-separate`).
+- Inks hidden and recoloured on screen without a new render: the composite of chosen plates
+  in 16 bits of a wide RGB, the spot inks in the colours the file gives them (`spot_colours`
+  and `ScreenLink` of `ifpdf-preview`;
+  [using the engine as a library](embedding.md#inks-hidden-and-recoloured)).
 - Render keys on the CMYK raster devices: `-dFILTERIMAGE`, `-dFILTERTEXT` and
   `-dFILTERVECTOR` leave out the objects of a kind; `-dOverprint=/disable` paints
   every object without overprint; `-dNOTRANSPARENCY` paints without opacity, blend

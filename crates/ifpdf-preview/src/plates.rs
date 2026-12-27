@@ -1182,7 +1182,7 @@ fn finish(
 
 /// The render options of the preview's loop over k: `o.render` with 8 bits and no 'smooth colour'
 /// mask (the preview's own).
-fn base_options(o: &PreviewOptions) -> Options {
+pub(crate) fn base_options(o: &PreviewOptions) -> Options {
     let mut base = o.render.clone();
     base.bits = Bits::Eight;
     base.smooth_mask = false;

@@ -48,6 +48,7 @@ mod file;
 mod image;
 mod onebit;
 mod plates;
+mod screen;
 mod srgb;
 pub use composite::{Composed, NO_EQUIVALENT, block_average, compose, shift};
 pub use encode::{EncodeError, PngRows, pixels_per_meter};
@@ -65,6 +66,9 @@ pub use plates::{
     DevicePage, ImageRows, NO_AA, PageRows, Preview, PreviewOptions, PreviewPlates, device_max_k,
     device_memory, device_rows_max_k, own_memory, preview, preview_max_k, preview_plates_max_k,
     proof_image_max_k, proof_rows_max_k, screen_page,
+};
+pub use screen::{
+    ScreenLink, Show, SpotColour, SpotColours, spot_colours, wide_from_srgb, wide_profile,
 };
 pub use srgb::{SrgbLink, gray_from_composite, narrow, srgb_from_composite};
 

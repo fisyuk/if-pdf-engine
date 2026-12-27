@@ -203,6 +203,17 @@ Decoding of one image (JPEG, JPEG 2000, JBIG2, CCITT and the other filters). A h
 | `image_bytes` | 1073741824 (2^30) | bytes of one image's data or decoded output |
 | `codec_memory` | 1073741824 (2^30) | bytes of codec memory for one image |
 
+A JPEG 2000 image is refused by `codec_memory` only when both hold: its decoded samples (4 bytes
+each), or what the decoder holds beside them if above 512 KiB, pass `codec_memory` with the rows and
+the mask the decode builds, and all its decode holds, the output too, passes `codec_memory` and
+`image_bytes` together. The decoder's memory can so be larger than `codec_memory`. The need such a
+refusal names is the least `codec_memory` that lets the image pass; only an image with code blocks
+or precincts smaller than 64 × 64 can need more, and is then refused again in the decode. Reading
+the header may take 256 KiB under a smaller `codec_memory`; a refusal there names only the limit in
+force plus one byte, not what the header needs, so raise `codec_memory` by a larger step. With the
+default limits an A3 CMYK sheet of 8 bits at 600 ppi (7016 × 9921 samples) passes, with an opacity
+channel too.
+
 ## `ifpdf_info::Limits`
 
 The `info` report. A hit is a note `info.limit`, not an error: the report names the limit and what was left unread.
@@ -248,20 +259,21 @@ The JPEG 2000 decoder (OpenJPEG). A hit gives the `.limit` code of the calling o
 
 ## `ifpdf_model::Limits`
 
-The file reader: every operation opens its input with it. A hit gives `pdf.limit`. `entries` and `chain_entries` are ceilings only: the memory of the cross-reference index is bounded by `index_bytes` and the length of the file, and the streams that `structural` counts by the length of the file too, so a small file that claims millions of entries is refused before they are allocated. Counts that repeat one object do not follow `entries` above 100000: in the page tree (pages, nodes, `/Kids` references) they may reach the number of objects of the file where that is more, the `/Annots` references of a page transfer four times that number. A save is held to the bounds of an open, also with `SaveOptions::verify` off. It is refused too when its cross-reference table would list more than 100000 numbers without an object, and more than four times both the objects of the output and the entries of the input; and `Store::add` refuses a number that a reference of the input names more than 100000 above the input's numbers, as a save with object streams does for the numbers of its own new streams.
+The file reader: every operation opens its input with it. A hit gives `pdf.limit`. `entries` and `chain_entries` are ceilings only: the memory of the cross-reference index is bounded by `index_bytes`, and the streams it opens by `structural`. While `by_length` is true (the default) the length of the file bounds both further, so a small file that claims millions of entries is refused before they are allocated. Set it to false only for a file the user has chosen to trust: these two are then bounded by `index_bytes` and `structural` alone, so a file of a few kilobytes may take all of them. A file saved this way may exceed the two bounds itself and then opens only with `by_length` set to false. Counts that repeat one object do not follow `entries` above 100000: in the page tree (pages, nodes, `/Kids` references) they may reach the number of objects of the file where that is more, the `/Annots` references of a page transfer four times that number. A save is held to the bounds of an open, also with `SaveOptions::verify` off. It is refused too when its cross-reference table would list more than 100000 numbers without an object, and more than four times both the objects of the output and the entries of the input; and `Store::add` refuses a number that a reference of the input names more than 100000 above the input's numbers, as a save with object streams does for the numbers of its own new streams.
 
 | Field | Default | Meaning |
 |---|---|---|
 | `file_bytes` | 268435456 (2^28) | bytes of the input file |
 | `entries` | 8388607 | cross-reference entries in one section, and live entries of the file |
 | `chain_entries` | 33554428 | cross-reference entries over all sections of the chain |
-| `index_bytes` | 2147483648 (2^31) | bytes of memory reckoned for the cross-reference index at open; one open has at most 2^27 + 64 × the file length |
+| `index_bytes` | 2147483648 (2^31) | bytes of memory reckoned for the cross-reference index at open; while `by_length` is true, one open has at most 2^27 + 64 × the file length |
 | `sections` | 256 | cross-reference sections: tables and streams |
 | `depth` | 64 | nesting depth of arrays and dictionaries; levels of one visibility expression (`/VE`), across its references, at most 256 |
 | `items` | 1000000 | elements of one array or pairs of one dictionary |
 | `value_items` | 1000000 | elements and pairs of one value read in full; elements of one visibility expression |
 | `cache_items` | 4000000 | elements and pairs of values kept in the object cache; 0 turns the cache off |
-| `structural` | 1073741824 (2^30) | decoded bytes of cross-reference and object streams at open; one open has at most 2^26 + 16 × the file length |
+| `structural` | 1073741824 (2^30) | decoded bytes of cross-reference and object streams at open; while `by_length` is true, one open has at most 2^26 + 16 × the file length |
+| `by_length` | true | whether the file length bounds `index_bytes` and `structural` further; set false only for a file the user has chosen to trust |
 | `open_items` | 16000000 | elements and pairs read to build the document view |
 | `header_window` | 1024 (2^10) | bytes from the file start within which `%PDF-` must begin |
 
@@ -330,7 +342,7 @@ Font loading inside page rendering. A hit gives `render.limit`.
 
 ## `ifpdf_render::Limits`
 
-Page rendering: every raster device, preview and separation. Above 600 ppi, `ifpdf_render::Limits::for_ppi` raises the area and length limits. A hit gives `render.limit`.
+Page rendering: every raster device, preview and separation. Above 600 ppi, `ifpdf_render::Limits::for_ppi` raises the area and length limits. A hit gives `render.limit`. For a JPEG 2000 image `codec_memory` acts as told under `ifpdf_image::Limits`.
 
 | Field | Default | Meaning |
 |---|---|---|

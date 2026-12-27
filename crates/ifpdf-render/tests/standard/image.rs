@@ -1050,8 +1050,12 @@ const NO_BPC: [u8; 4] = [0x00, 0xFF, 0x00, 0xFF];
 
 /// The natural twins of forbidden image cells: the image without its broken key, the JBIG2 data
 /// as a one-bit mask and gray image, the RunLength samples unpacked; the mask without
-/// `/BitsPerComponent` read at 1 bit.
+/// `/BitsPerComponent` read at 1 bit; the JPX of `img.jpx.smask_both` with its `/SMask` alone
+/// (drawn by it, not left out).
 fn twins() -> Vec<Page> {
+    let (w, h) = jp2_size(JPX_ALPHA);
+    let mut both = Objs::default();
+    let soft = both.add(smask(2, 8, ""));
     let mut o = Objs::default();
     let s = o.add(image(
         "/ColorSpace /DeviceGray /Width 2 /Height 2 /BitsPerComponent 1",
@@ -1088,6 +1092,14 @@ fn twins() -> Vec<Page> {
             "/Width 2 /Height 2 /BitsPerComponent 4 /ColorSpace /DeviceGray",
             &[0x6C, 0xC6],
             Objs::default(),
+            "",
+            "",
+        ),
+        img(
+            "img.twin.jpx_smask",
+            &format!("/Width {w} /Height {h} /Filter /JPXDecode /SMask {soft}"),
+            JPX_ALPHA,
+            both,
             "",
             "",
         ),

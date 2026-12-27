@@ -221,6 +221,110 @@ fn seen(job: &Job<'_>, smooth: bool, mut options: Options) -> Result<Seen, Error
 //
 const KIND_ROWS: &[KindRow] = &[
     KindRow {
+        case: "Д-jpx01-gray8_97_0",
+        device: "tiffsep",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx01-gray8_97_0",
+        device: "psdcmyk16",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx03-gray8_97_2",
+        device: "tiffsep",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx03-gray8_97_2",
+        device: "psdcmyk16",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx05-gray8_tp_tnsot",
+        device: "tiffsep",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx05-gray8_tp_tnsot",
+        device: "psdcmyk16",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx19-gray_alpha_cdef",
+        device: "tiffsep",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx19-gray_alpha_cdef",
+        device: "psdcmyk16",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx20-alpha_first_cdef",
+        device: "tiffsep",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx20-alpha_first_cdef",
+        device: "psdcmyk16",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx-colr17-decode",
+        device: "tiffsep",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx-colr17-decode",
+        device: "psdcmyk16",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY_JPX17,
+    },
+    KindRow {
+        case: "Д-jpx23-gray8_raw",
+        device: "psdcmyk16",
+        ppi: 0,
+        kind: ColorKind::Gray,
+        also: &[],
+        why: WHY16,
+    },
+    KindRow {
         case: "Д-jpx07-gray12",
         device: "tiffsep",
         ppi: 0,
@@ -2240,8 +2344,8 @@ const KIND_ROWS: &[KindRow] = &[
 
 /// Reason for the `tiffsep` rows (kind Ts1).
 const WHY8: &str = "DeviceGray of images (samples, Indexed base, alternate) — K = 1 − g (ISO 32000-2 §10.3.2 → §10.4.2.3); gs — the K curve: at 8 bits they differ on the samples of 16 bits, on interpolation and at an intent other than Relative";
-/// Reason for the JPX `colr` 17 rows beyond the gs table (kind Ts1).
-const WHY_JPX17: &str = "JPX colr 17 beyond 8 bits drawn in its space (ISO 32000-2 §7.4.9), an ICCBased of sGrey-v4.icc by its profile; gs draws no such JPX (K11), and its twin over the gray profile's bytes as DeviceGray, the K curve";
+/// Reason for the JPX `colr` 17 rows (kind Ts1).
+const WHY_JPX17: &str = "JPX colr 17 drawn in its space (ISO 32000-2 §7.4.9), an ICCBased of sGrey-v4.icc by its profile; gs draws 8 bits by another curve (up to 19 levels on png16m) and no other precision (K11), and the twin over the gray profile's bytes as DeviceGray, the K curve";
 /// Reason for the `psdcmyk16` rows (kind Ts1).
 const WHY16: &str = "DeviceGray of images (samples, Indexed base, alternate) — K = 1 − g (ISO 32000-2 §10.3.2 → §10.4.2.3); gs — the K curve, at 16 bits it differs from the light edge and at an intent other than Relative";
 

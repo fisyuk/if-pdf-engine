@@ -3,20 +3,25 @@
 //! 283, 284, 296, the composite also 332 and, if a profile is given, 34675 — the whole ICC profile,
 //! type 7 UNDEFINED (ICC.1:2010, Annex B.3, Table B.1). The IFD and values outside an entry — at an
 //! even offset; after a strip of odd length — a filler byte (p. 13, 15). `Software`, `DateTime`,
-//! `Predictor`, `SubfileType`, `PageNumber` are not written. `RowsPerStrip` = max(1, ⌊65,536 / row
+//! `Predictor` are not written; `NewSubfileType` and `PageNumber` only in a file of several pages
+//! ([`crate::TiffPages`]). `RowsPerStrip` = max(1, ⌊65,536 / row
 //! bytes⌋). 16 bit — little-endian.
 //!
-//! BigTIFF — if the worst-case size estimate ([`worst_size`]) is larger than 2³² − 1: the header
-//! `II`, 43, 8, 0 and a 64-bit IFD offset; the IFD — a 64-bit entry count, entries of 20 bytes
-//! (tag, type, a 64-bit count, 8 bytes of value or offset), a 64-bit offset of the next IFD; strip
-//! offsets and lengths are LONG8 (16). The source is the BigTIFF description of libtiff:
+//! BigTIFF — if the file is larger than 2³² − 1 bytes: the header `II`, 43, 8, 0 and a 64-bit IFD
+//! offset; the IFD — a 64-bit entry count, entries of 20 bytes (tag, type, a 64-bit count, 8 bytes
+//! of value or offset), a 64-bit offset of the next IFD; strip offsets and lengths are LONG8 (16).
+//! The source is the BigTIFF description of libtiff:
 //! <http://www.simplesystems.org/libtiff/bigtiffdesign.html>. A value up to 8 bytes is in the
-//! entry. The choice is by the estimate, not by the fact, — it is deterministic.
+//! entry. The worst-case estimate ([`worst_size`]) decides only how a file starts: a file started
+//! as BigTIFF that with a classic IFD is not larger than 2³² − 1 bytes ends as a classic one, its
+//! strips from byte 16. The choice depends on the output bytes only, so it is deterministic.
 //!
 //! The file is written as a stream into `Write + Seek`: the header, the strips in order, the IFD;
-//! the IFD offset is patched in the header at the end. The strips are compressed by
+//! the IFD offset (the whole header of a file that changes its form) is patched at the end. The
+//! strips are compressed by
 //! [`crate::page`], here is the layout.
 
+use std::borrow::Cow;
 use std::io::{Seek, Write};
 use std::sync::Arc;
 
@@ -35,6 +40,12 @@ const UNDEFINED: u16 = 7;
 /// The ICC profile tag (ICC.1:2010, Annex B.3).
 const ICC_TAG: u16 = 34675;
 const LONG8: u16 = 16;
+/// StripOffsets.
+pub(crate) const STRIP_OFFSETS: u16 = 273;
+/// StripByteCounts.
+pub(crate) const STRIP_BYTE_COUNTS: u16 = 279;
+/// The signature of a classic TIFF.
+pub(crate) const CLASSIC: &[u8; 4] = b"II\x2a\x00";
 
 /// Gray plate: 262 = 1 (`BlackIsZero`), the file holds 255 − v or 65535 − v.
 pub fn tiff_gray(
@@ -234,8 +245,9 @@ impl Layout {
     }
 
     /// The worst-case size estimate with `extra` bytes outside the strips (ICC profile) is larger
-    /// than 2³² − 1 — BigTIFF.
-    pub(crate) fn big(&self, extra: u64) -> bool {
+    /// than `limit` (2³² − 1): the file starts as BigTIFF. How it ends is decided by its real size
+    /// ([`TiffFile::finish`]).
+    fn big(&self, extra: u64, limit: u64) -> bool {
         if self.one_bit.is_some() {
             return false;
         }
@@ -248,25 +260,141 @@ impl Layout {
             samples,
         )
         .saturating_add(extra)
-            > TIFF_MAX
+            > limit
     }
 }
 
-/// The value of an IFD entry: in the entry itself (up to 4 bytes, for BigTIFF up to 8) or outside
-/// it.
-enum Value {
-    Inline(Vec<u8>),
-    Data(Vec<u8>),
+/// An IFD entry: tag, type, the count of values and their bytes.
+pub(crate) struct Entry<'a> {
+    pub tag: u16,
+    pub kind: u16,
+    pub count: u64,
+    pub data: Cow<'a, [u8]>,
 }
 
-impl Value {
-    /// By bytes and the capacity of an entry.
-    fn of(bytes: Vec<u8>, room: usize) -> Value {
-        if bytes.len() <= room {
-            Value::Inline(bytes)
-        } else {
-            Value::Data(bytes)
+impl<'a> Entry<'a> {
+    fn new(tag: u16, kind: u16, count: u64, data: impl Into<Cow<'a, [u8]>>) -> Self {
+        Entry {
+            tag,
+            kind,
+            count,
+            data: data.into(),
         }
+    }
+
+    pub(crate) fn short(tag: u16, values: &[u16]) -> Self {
+        Entry::new(tag, SHORT, values.len() as u64, shorts(values))
+    }
+
+    pub(crate) fn long(tag: u16, value: u32) -> Self {
+        Entry::new(tag, LONG, 1, longs(&[value]))
+    }
+
+    /// Strip offsets or lengths: LONG8 in BigTIFF, LONG otherwise.
+    pub(crate) fn strips(tag: u16, values: &[u64], big: bool) -> Result<Self, Error> {
+        let count = values.len() as u64;
+        if big {
+            return Ok(Entry::new(tag, LONG8, count, long8s(values)));
+        }
+        let values: Vec<u32> = values
+            .iter()
+            .map(|&v| offset(v))
+            .collect::<Result<_, _>>()?;
+        Ok(Entry::new(tag, LONG, count, longs(&values)))
+    }
+}
+
+/// Bytes of a value of the IFD type `kind` (TIFF 6.0, p. 15–16; 13 and 16–18: the IFD types and
+/// the BigTIFF design).
+pub(crate) fn kind_bytes(kind: u16) -> Option<u64> {
+    Some(match kind {
+        1 | 2 | 6 | 7 => 1,
+        3 | 8 => 2,
+        4 | 9 | 11 | 13 => 4,
+        5 | 10 | 12 | 16..=18 => 8,
+        _ => return None,
+    })
+}
+
+/// A little-endian number of at most 8 bytes.
+pub(crate) fn le(bytes: &[u8]) -> u64 {
+    let digits = bytes.iter().rev();
+    digits.fold(0, |value, &byte| value << 8 | u64::from(byte))
+}
+
+/// The sizes of an IFD's parts: the entry count, an entry, the offset of the next IFD, and the
+/// room for a value in an entry.
+pub(crate) const fn parts(big: bool) -> (u64, u64, u64, usize) {
+    if big { (8, 20, 8, 8) } else { (2, 12, 4, 4) }
+}
+
+/// The IFD of `entries` (ascending tags) with its values after it, for the end `end` of the file,
+/// and its offset; no IFD follows it. The bytes begin with the filler from `end` to the offset.
+/// BigTIFF: the IFD and the values outside an entry are from an 8-byte boundary (BigTIFF Design:
+/// 'All values must begin at an 8-byte-aligned address'). Classic TIFF: from an even offset.
+///
+pub(crate) fn directory(
+    entries: &[Entry<'_>],
+    big: bool,
+    end: u64,
+) -> Result<(Vec<u8>, u64), Error> {
+    let (head, size, tail, room) = parts(big);
+    let count = entries.len() as u64;
+    let step = if big { 8 } else { 2 };
+    let padding = |len: u64| (step - len % step) % step;
+    let at = end + padding(end);
+    let mut data_at = at + head + size * count + tail;
+    let values: usize = entries.iter().map(|entry| entry.data.len() + 8).sum();
+    let mut out = Vec::with_capacity((data_at - end) as usize + values);
+    out.resize(padding(end) as usize, 0);
+    if big {
+        out.extend_from_slice(&count.to_le_bytes());
+    } else {
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    }
+    for entry in entries {
+        out.extend_from_slice(&entry.tag.to_le_bytes());
+        out.extend_from_slice(&entry.kind.to_le_bytes());
+        if big {
+            out.extend_from_slice(&entry.count.to_le_bytes());
+        } else {
+            out.extend_from_slice(&offset(entry.count)?.to_le_bytes());
+        }
+        let len = entry.data.len();
+        if len <= room {
+            out.extend_from_slice(&entry.data);
+            out.resize(out.len() + room - len, 0);
+            continue;
+        }
+        // The first value follows the IFD, which in BigTIFF ends off the boundary.
+        data_at += padding(data_at);
+        if big {
+            out.extend_from_slice(&data_at.to_le_bytes());
+        } else {
+            out.extend_from_slice(&offset(data_at)?.to_le_bytes());
+        }
+        data_at += len as u64;
+    }
+    out.resize(out.len() + tail as usize, 0);
+    for entry in entries.iter().filter(|entry| entry.data.len() > room) {
+        out.resize(out.len() + padding(end + out.len() as u64) as usize, 0);
+        out.extend_from_slice(&entry.data);
+    }
+    if !big && !(end + out.len() as u64).is_multiple_of(2) {
+        out.push(0);
+    }
+    Ok((out, at))
+}
+
+/// The classic form of [`directory`]; `None`: it does not fit, an offset in it is over 2³² − 1. The
+/// length of the file is the caller's check.
+pub(crate) fn classic_directory(
+    entries: &[Entry<'_>],
+    end: u64,
+) -> Result<Option<(Vec<u8>, u64)>, Error> {
+    match directory(entries, false, end) {
+        Err(Error::Size { .. }) => Ok(None),
+        made => made.map(Some),
     }
 }
 
@@ -313,17 +441,6 @@ pub(crate) fn ratio(r: f64) -> Result<(u32, u32), Error> {
     Ok(((n as u64 / a) as u32, (1000 / a) as u32))
 }
 
-/// Bytes to the next 8-byte boundary after `at`.
-fn gap8(at: u64) -> u64 {
-    (8 - at % 8) % 8
-}
-
-/// `n` zeros, `n` < 8.
-fn zeros(n: u64) -> &'static [u8] {
-    const ZEROS: [u8; 8] = [0; 8];
-    ZEROS.get(..n as usize).unwrap_or(&[])
-}
-
 fn offset(at: u64) -> Result<u32, Error> {
     u32::try_from(at).map_err(|_| Error::Size {
         what: "TIFF",
@@ -338,6 +455,10 @@ pub(crate) struct TiffFile {
     /// The ICC profile by tag 34675 (composite `tiff32nc`).
     icc: Option<Arc<[u8]>>,
     big: bool,
+    /// BigTIFF was asked for (`force_big`), not chosen by the estimate: it stays.
+    forced: bool,
+    /// The largest classic file: [`TIFF_MAX`] but in the tests.
+    limit: u64,
     rps: usize,
     strips: usize,
     offsets: Vec<u64>,
@@ -352,12 +473,23 @@ impl TiffFile {
         force_big: bool,
         out: &mut Out<W>,
     ) -> Result<TiffFile, Error> {
+        TiffFile::start_at(layout, icc, force_big, TIFF_MAX, out)
+    }
+
+    /// [`TiffFile::start`] with the largest classic file `limit`.
+    fn start_at<W: Write + Seek>(
+        layout: Layout,
+        icc: Option<Arc<[u8]>>,
+        force_big: bool,
+        limit: u64,
+        out: &mut Out<W>,
+    ) -> Result<TiffFile, Error> {
         if layout.w == 0 || layout.h == 0 {
             return Err(Error::Usage(format!("size {} × {}", layout.w, layout.h)));
         }
         crate::page::check_resolution(layout.ppi)?;
         let extra = icc.as_ref().map_or(0, |icc| icc.len() as u64);
-        let big = force_big || layout.big(extra);
+        let big = force_big || layout.big(extra, limit);
         let row_bytes = layout.row_bytes();
         let rps = rows_per_strip(row_bytes as u64, layout.h) as usize;
         let strips = (layout.h as usize).div_ceil(rps);
@@ -370,6 +502,8 @@ impl TiffFile {
             layout,
             icc,
             big,
+            forced: force_big,
+            limit,
             rps,
             strips,
             offsets: Vec::new(),
@@ -420,15 +554,8 @@ impl TiffFile {
         Ok(())
     }
 
-    /// The IFD and its values after the strips; the IFD offset goes into the header.
-    pub(crate) fn finish<W: Write + Seek>(&self, out: &mut Out<W>) -> Result<(), Error> {
-        if self.done() != self.strips {
-            return Err(Error::Usage(format!(
-                "bands written {} of {}",
-                self.done(),
-                self.strips
-            )));
-        }
+    /// The entries of the IFD in the form `big`.
+    fn entries(&self, big: bool) -> Result<Vec<Entry<'_>>, Error> {
         let layout = &self.layout;
         let bits = match (layout.one_bit, layout.bits) {
             (Some(_), _) => 1u16,
@@ -440,131 +567,67 @@ impl TiffFile {
             (None, TiffCompression::Lzw) => 5u16,
             (None, TiffCompression::None) => 1,
         };
-        let room = if self.big { 8 } else { 4 };
-        let strips = self.strips as u64;
-        let (strip_kind, offsets, counts) = if self.big {
-            (LONG8, long8s(&self.offsets), long8s(&self.counts))
-        } else {
-            let offsets: Vec<u32> = self
-                .offsets
-                .iter()
-                .map(|&v| offset(v))
-                .collect::<Result<_, _>>()?;
-            let counts: Vec<u32> = self
-                .counts
-                .iter()
-                .map(|&v| offset(v))
-                .collect::<Result<_, _>>()?;
-            (LONG, longs(&offsets), longs(&counts))
-        };
-        let mut entries: Vec<(u16, u16, u64, Value)> = vec![
-            (256, LONG, 1, Value::of(longs(&[layout.w]), room)),
-            (257, LONG, 1, Value::of(longs(&[layout.h]), room)),
-            (
-                258,
-                SHORT,
-                u64::from(layout.samples),
-                Value::of(shorts(&vec![bits; usize::from(layout.samples)]), room),
-            ),
-            (259, SHORT, 1, Value::of(shorts(&[compression]), room)),
-            (
-                262,
-                SHORT,
-                1,
-                Value::of(shorts(&[layout.photometric]), room),
-            ),
-            (273, strip_kind, strips, Value::of(offsets, room)),
-            (277, SHORT, 1, Value::of(shorts(&[layout.samples]), room)),
-            (
-                278,
-                LONG,
-                1,
-                Value::of(longs(&[offset(self.rps as u64)?]), room),
-            ),
-            (279, strip_kind, strips, Value::of(counts, room)),
-            (282, RATIONAL, 1, Value::of(rational(layout.ppi[0])?, room)),
-            (283, RATIONAL, 1, Value::of(rational(layout.ppi[1])?, room)),
-            (284, SHORT, 1, Value::of(shorts(&[1]), room)),
-            (296, SHORT, 1, Value::of(shorts(&[2]), room)),
+        let [rx, ry] = layout.ppi;
+        let mut entries = vec![
+            Entry::long(256, layout.w),
+            Entry::long(257, layout.h),
+            Entry::short(258, &vec![bits; usize::from(layout.samples)]),
+            Entry::short(259, &[compression]),
+            Entry::short(262, &[layout.photometric]),
+            Entry::strips(STRIP_OFFSETS, &self.offsets, big)?,
+            Entry::short(277, &[layout.samples]),
+            Entry::long(278, offset(self.rps as u64)?),
+            Entry::strips(STRIP_BYTE_COUNTS, &self.counts, big)?,
+            Entry::new(282, RATIONAL, 1, rational(rx)?),
+            Entry::new(283, RATIONAL, 1, rational(ry)?),
+            Entry::short(284, &[1]),
+            Entry::short(296, &[2]),
         ];
         if layout.inkset {
-            entries.push((332, SHORT, 1, Value::of(shorts(&[1]), room)));
+            entries.push(Entry::short(332, &[1]));
         }
         if let Some(icc) = &self.icc {
-            entries.push((
+            entries.push(Entry::new(
                 ICC_TAG,
                 UNDEFINED,
                 icc.len() as u64,
-                Value::of(icc.to_vec(), room),
+                icc.as_ref(),
             ));
         }
-        // BigTIFF: the IFD and values outside an entry — from an 8-byte boundary (BigTIFF Design:
-        // 'All values must begin at an 8-byte-aligned address'). Classic TIFF — as it was: values
-        // from an even offset.
+        Ok(entries)
+    }
+
+    /// The IFD and its values after the strips; the IFD offset goes into the header. A file that
+    /// the estimate started as BigTIFF and that fits a classic one ends as classic: the strips
+    /// stay where they are, the header is written anew.
+    pub(crate) fn finish<W: Write + Seek>(&self, out: &mut Out<W>) -> Result<(), Error> {
+        if self.done() != self.strips {
+            return Err(Error::Usage(format!(
+                "bands written {} of {}",
+                self.done(),
+                self.strips
+            )));
+        }
+        let end = out.len();
+        if self.big
+            && !self.forced
+            && end <= self.limit.min(TIFF_MAX)
+            && let Some((data, at)) = classic_directory(&self.entries(false)?, end)?
+            && end + data.len() as u64 <= self.limit
+        {
+            out.write(&data)?;
+            let mut header = CLASSIC.to_vec();
+            header.extend_from_slice(&offset(at)?.to_le_bytes());
+            header.resize(16, 0);
+            return out.patch(0, &header);
+        }
+        let (data, at) = directory(&self.entries(self.big)?, self.big, end)?;
+        out.write(&data)?;
         if self.big {
-            out.write(zeros(gap8(out.len())))?;
+            return out.patch(8, &at.to_le_bytes());
         }
-        let ifd_at = out.len();
-        let count = entries.len() as u64;
-        let (head, entry, tail) = if self.big { (8, 20, 8) } else { (2, 12, 4) };
-        let mut data_at = ifd_at + head + entry * count + tail;
-        let mut blobs: Vec<&[u8]> = Vec::new();
-        if self.big {
-            out.write(&count.to_le_bytes())?;
-        } else {
-            out.write(&(entries.len() as u16).to_le_bytes())?;
-        }
-        for (tag, kind, n, value) in &entries {
-            out.write(&tag.to_le_bytes())?;
-            out.write(&kind.to_le_bytes())?;
-            if self.big {
-                out.write(&n.to_le_bytes())?;
-            } else {
-                out.write(&offset(*n)?.to_le_bytes())?;
-            }
-            match value {
-                Value::Inline(bytes) => {
-                    let mut slot = vec![0u8; room];
-                    if let Some(head) = slot.get_mut(..bytes.len()) {
-                        head.copy_from_slice(bytes);
-                    }
-                    out.write(&slot)?;
-                }
-                Value::Data(data) => {
-                    if self.big {
-                        data_at += gap8(data_at);
-                        out.write(&data_at.to_le_bytes())?;
-                        data_at += data.len() as u64;
-                    } else {
-                        out.write(&offset(data_at)?.to_le_bytes())?;
-                        data_at += data.len() as u64 + (data.len() as u64 % 2);
-                    }
-                    blobs.push(data);
-                }
-            }
-        }
-        if self.big {
-            out.write(&0u64.to_le_bytes())?;
-        } else {
-            out.write(&0u32.to_le_bytes())?;
-        }
-        for data in blobs {
-            if self.big {
-                out.write(zeros(gap8(out.len())))?;
-                out.write(data)?;
-            } else {
-                out.write(data)?;
-                if data.len() % 2 == 1 {
-                    out.write(&[0])?;
-                }
-            }
-        }
-        if self.big {
-            out.patch(8, &ifd_at.to_le_bytes())
-        } else {
-            offset(out.len())?;
-            out.patch(4, &offset(ifd_at)?.to_le_bytes())
-        }
+        offset(out.len())?;
+        out.patch(4, &offset(at)?.to_le_bytes())
     }
 }
 
@@ -606,3 +669,6 @@ impl<'l> Strip<'l> {
         Ok(self.out.into_raw())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -566,7 +566,7 @@ img.jpx.iccrgb	jpx	iccrgb	allowed	7.4.9	marks
 img.jpx.alpha0	jpx	alpha0	allowed	Table 87	marks
 img.jpx.alpha1	jpx	alpha1	allowed	Table 87	marks
 img.jpx.alpha2	jpx	alpha2	allowed	Table 87	marks
-img.jpx.smask_both	jpx	smask_both	forbidden	Table 87	object:Table 87
+img.jpx.smask_both	jpx	smask_both	forbidden	Table 87	eq:img.twin.jpx_smask:pdf.gs_repair
 img.intent.perceptual	intent	perceptual	allowed	8.6.5.8	marks
 img.intent.unknown	intent	unknown	allowed	8.6.5.8	marks
 img.inline_key.w	inline_key	w	allowed	8.9.7	marks
@@ -605,6 +605,7 @@ img.twin.rgb4	twin	rgb4	allowed	Table 87	marks
 img.twin.jbig2_mask	twin	jbig2_mask	allowed	Table 87	marks
 img.twin.jbig2_gray	twin	jbig2_gray	allowed	Table 87	marks
 img.twin.gray4	twin	gray4	allowed	Table 87	marks
+img.twin.jpx_smask	twin	jpx_smask	allowed	Table 87	marks
 img.twin.smask1	twin	smask1	allowed	Table 87	marks
 ann.noap17.Square	noap17	Square	allowed	12.5.5	marks
 ann.noap17.Circle	noap17	Circle	allowed	12.5.5	marks

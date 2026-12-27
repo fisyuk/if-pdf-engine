@@ -108,8 +108,9 @@ fn a_broken_item_of_a_blend_array() {
 }
 
 /// `/SMaskInData` of an image that is no JPX has no meaning (ISO 32000-2, Table 87), direct or by a
-/// reference; a JPX with it is left out, for its alpha is not read. Catches the page of the first
-/// refused with the second, and the second painted without its alpha and a word.
+/// reference; a JPX with it whose data have no opacity channel is drawn opaque, as without it, with
+/// a note of the kind (left out before, when the engine read no opacity). Catches the page of the
+/// first refused with the second, the key's reference unread (no note).
 #[test]
 fn smask_in_data_outside_jpx() {
     let of = |key: &str| {
@@ -131,37 +132,37 @@ fn smask_in_data_outside_jpx() {
         env!("CARGO_MANIFEST_DIR"),
         "/../ifpdf-jpx/tests/fixtures/rgb8_97_ict.jp2"
     );
-    let jpx = stream(
-        "/Type /XObject /Subtype /Image /Width 96 /Height 64 /Filter /JPXDecode /SMaskInData 6 0 R",
-        &std::fs::read(file).expect("the fixture"),
-    );
+    let [jpx, keyless] = ["/SMaskInData 6 0 R", ""].map(|key| {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 96 /Height 64 /Filter /JPXDecode {key}"
+            ),
+            &std::fs::read(file).expect("the fixture"),
+        )
+    });
     let drawn = page(
         "36 0 0 36 0 0 cm /X Do",
         "/XObject << /X 5 0 R >>",
         &[&jpx, b"1"],
     );
-    // The JPX with it is left out (a kind the engine does not draw yet): one `unmodelled`
-    // record, the note naming the kind, the page as without the image.
     let doc = common::open(&drawn.bytes());
     let first = doc.page(1).expect("page 1").expect("page");
-    let rendered = common::render(&doc, &first, &Options::new(72)).expect("the JPX left out");
-    let [record] = &rendered.omitted.list[..] else {
-        panic!("{:#?}", rendered.omitted);
-    };
-    assert_eq!(record.reason, "unmodelled", "{record:#?}");
-    assert!(record.text.contains("SMaskInData of JPX"), "{record:#?}");
+    let rendered = common::render(&doc, &first, &Options::new(72)).expect("the JPX drawn");
+    assert!(rendered.omitted.is_empty(), "{:#?}", rendered.omitted);
     assert!(
-        rendered
-            .warnings
-            .iter()
-            .any(|w| w.code == "render.unmodelled" && w.text.contains("SMaskInData of JPX")),
+        rendered.repairs.iter().any(|w| w.code == "pdf.gs_repair"
+            && w.text.contains("/SMaskInData without an opacity channel")),
         "{:?}",
-        rendered.warnings
+        rendered.repairs
     );
-    let blank = page("", "/XObject << /X 5 0 R >>", &[&jpx, b"1"]);
+    let plain = page(
+        "36 0 0 36 0 0 cm /X Do",
+        "/XObject << /X 5 0 R >>",
+        &[&keyless, b"1"],
+    );
     assert_eq!(
         common::plates_hash(&common::to_gsref(&rendered.plates)),
-        paint(&blank).0
+        paint(&plain).0
     );
 }
 

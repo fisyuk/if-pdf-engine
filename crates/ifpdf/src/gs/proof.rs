@@ -39,6 +39,7 @@ use ifpdf_preview::{
 
 use super::boxes;
 use super::exec::{Opened, Report, repair_code};
+use super::joined::{self, Joined};
 use super::output::Output;
 use super::plan::Plan;
 use super::raster::{
@@ -447,20 +448,8 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         .filter(|o| o.doc.is_some())
         .map(|o| o.pages.len())
         .sum();
-    if let Output::File(t) = output
-        && t.number.is_none()
-        && format == Format::Tiff
-        && total > 1
-    {
-        // R7, as `tiff32nc`: before the render; gs writes a multi-page TIFF (measurement A).
-        return Err(CliError::new(
-            "output.template",
-            format!(
-                "{}: use %d in the output file name to write more than one page with {}",
-                t.raw, plan.device.name
-            ),
-        ));
-    }
+    // R7, as `tiff32nc`: before the render; the pages of a TIFF device go into one file.
+    let one_file = joined::path(plan.device.name, output, total)?;
     // PNG `iCCP` keyword of the device profile name — before rendering (gs: `invalid
     // keyword`, no page, M26).
     if on_device(plan)
@@ -487,7 +476,10 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
     let device = (samples, format, (factor, feature));
     let cancel = report.cancel.clone();
     created(&cancel, |created| {
-        pages(plan, output, opened, report, created, k, device)
+        let joined = one_file.map(|path| Joined::new(path, total, created));
+        let output = (output, joined.as_ref());
+        pages(plan, output, opened, report, created, k, device)?;
+        joined.map_or(Ok(()), Joined::finish)
     })
 }
 
@@ -518,7 +510,7 @@ fn scaled(image: Image, n: u32, label: &str, number: u32) -> Result<Image, CliEr
 /// Page by page: a preview call per page.
 fn pages(
     plan: &Plan,
-    output: &Output,
+    (output, joined): (&Output, Option<&Joined<'_>>),
     opened: &[Opened],
     report: &mut Report,
     created: &Mutex<Vec<PathBuf>>,
@@ -750,12 +742,15 @@ fn pages(
                 ));
             }
             super::omitted::records(report, (index, &o.label, number), &set)?;
-            emit(output, n, &bytes, &mut stream, created)?;
+            match joined {
+                Some(joined) => joined.add(&bytes)?,
+                None => emit(output, n, &bytes, &mut stream, created)?,
+            }
         }
     }
-    // Without `%d` — files in a row into one file or into stdout (R7), as in gs; a TIFF without
-    // `%d` has one page (checked before the render).
-    if n > 0 {
+    // Without `%d` — files in a row into one file or into stdout (R7), as in gs; the pages of a
+    // TIFF are joined already, the one page of it is the file.
+    if n > 0 && joined.is_none() {
         match output {
             Output::Stdout => report.data = stream,
             Output::File(t) if t.number.is_none() => put(&t.name(1), &stream, created)?,

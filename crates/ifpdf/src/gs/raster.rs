@@ -33,6 +33,7 @@ use ifpdf_separate::{
 
 use super::boxes;
 use super::exec::{Opened, Report, repair_code};
+use super::joined::{self, Joined};
 use super::output::Output;
 use super::parse::{Form, Switch, Value};
 use super::plan::{InputKeys, Plan};
@@ -380,7 +381,7 @@ impl OutputSink for Disk {
 }
 
 /// Folder and file name of the output name.
-fn split(name: &str) -> (PathBuf, String) {
+pub(super) fn split(name: &str) -> (PathBuf, String) {
     let path = Path::new(name);
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
@@ -692,24 +693,8 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         .filter(|o| o.doc.is_some())
         .map(|o| o.pages.len())
         .sum();
-    // R7: before the render; gs writes page 1 for `tiffsep`, a multi-page TIFF for `tiff32nc` and
-    // `tiff64nc`, an empty file with code 0 for `psdcmyk`.
-    let single = match output {
-        Output::File(t) if t.number.is_none() && dev.disk(output) => Some(t.raw.as_str()),
-        Output::Stdout if dev.psd() => Some("-"),
-        _ => None,
-    };
-    if let Some(raw) = single
-        && total > 1
-    {
-        return Err(CliError::new(
-            "output.template",
-            format!(
-                "{raw}: use %d in the output file name to write more than one page with {}",
-                plan.device.name
-            ),
-        ));
-    }
+    // R7: before the render; the pages of `tiff32nc` and its kin go into one file.
+    let one_file = joined::path(plan.device.name, output, total)?;
     remove_user_units(plan, opened)?;
     // The values and the files of the colour keys, before any file is written.
     //
@@ -729,15 +714,17 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
     }
     let cancel = report.cancel.clone();
     created(&cancel, |created| {
+        let joined = one_file.map(|path| Joined::new(path, total, created));
         pages(
             plan,
             dev,
             (downscale, feature),
-            output,
+            (output, joined.as_ref()),
             (opened, &drawings),
             report,
             created,
-        )
+        )?;
+        joined.map_or(Ok(()), Joined::finish)
     })
 }
 
@@ -802,7 +789,7 @@ fn pages(
     plan: &Plan,
     dev: Dev,
     (downscale, feature): (u32, bool),
-    output: &Output,
+    (output, joined): (&Output, Option<&Joined<'_>>),
     (opened, drawings): (&[Opened], &[Drawing]),
     report: &mut Report,
     created: &Arc<Mutex<Vec<PathBuf>>>,
@@ -990,13 +977,17 @@ fn pages(
             let done = match output {
                 Output::File(t) if dev.disk(output) => {
                     let (dir, file) = split(&t.name(n));
-                    let sink = Disk {
+                    let disk = Disk {
                         dir,
                         created: Arc::clone(created),
                     };
+                    let sink: &dyn OutputSink = match joined {
+                        Some(joined) => joined,
+                        None => &disk,
+                    };
                     let names = GsNames::new(file, &census);
                     separate
-                        .run_named(doc, &options, &names, &sink, resources.clone())
+                        .run_named(doc, &options, &names, sink, resources.clone())
                         .map_err(|e| api(e, &o.label))?
                 }
                 _ => {

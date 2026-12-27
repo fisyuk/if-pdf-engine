@@ -1,4 +1,5 @@
 //
+//
 
 use super::*;
 
@@ -31,7 +32,8 @@ fn blank_rows_fast_path_equals_reference() {
         state % n
     };
     for case in 0..20_000 {
-        let width = next(70) as usize;
+        // every tenth row reaches over two blocks of 256
+        let width = next(if case % 10 == 0 { 701 } else { 70 }) as usize;
         let plates = next(6) as usize;
         // plates: empty, empty with one ink byte, shorter and longer than the row
         let data: Vec<Vec<u8>> = (0..plates)
@@ -57,5 +59,21 @@ fn blank_rows_fast_path_equals_reference() {
         reference(&rows, &mut want);
         composite_row8(&rows, &mut got);
         assert_eq!(got, want, "case {case}");
+    }
+}
+
+/// 257 plates of the largest ink and equivalent are the largest sum `u32` holds. One plate more,
+/// here of 3 · 43,691, puts the sum at 2³² + 2: cut to 32 bits it would be 0, not 255.
+#[test]
+fn sums_at_the_u32_border_equal_reference() {
+    let mut rows = vec![([255u8; 5].as_slice(), Equivalent([u16::MAX; 4])); 257];
+    for plates in [257, 258] {
+        assert_eq!(rows.len(), plates);
+        let (mut want, mut got) = (vec![0u8; 20], vec![0u8; 20]);
+        reference(&rows, &mut want);
+        composite_row8(&rows, &mut got);
+        assert_eq!(got, want, "{plates} plates");
+        assert_eq!(got, [255; 20], "{plates} plates");
+        rows.push((&[3; 5], Equivalent([43_691; 4])));
     }
 }

@@ -293,9 +293,9 @@ fn streams(d: &Path, device: &str) {
 }
 
 /// K5: without a key and with a key after an input — output in the device space; streams in a row
-/// for PNG and JPEG; TIFF without `%d` — one page or `output.template`, stdout — `output.stdout`,
-/// compression by `-sCompression`; 'not ready' on the second page — the page 1 file is deleted.
-///
+/// for PNG and JPEG; TIFF without `%d` — one file (its pages: `tiff_pages.rs`), stdout —
+/// `output.stdout`, compression by `-sCompression`; 'not ready' on the second page — the page 1
+/// file is deleted.
 #[test]
 fn k5_codes_and_streams() {
     let d = dir("p5b_k5");
@@ -319,26 +319,14 @@ fn k5_codes_and_streams() {
     }
     for device in ["tiff24nc", "tiffgray"] {
         let dev = format!("-sDEVICE={device}");
-        let o = run(&d, &["-q", &dev, PROOF, "-o", "t.tif", "three.pdf"]);
-        assert_eq!(code(&o), 1, "{device}");
-        assert!(
-            stderr(&o).contains("Error: output.template: "),
-            "{}",
-            stderr(&o)
-        );
-        assert!(!d.join("t.tif").exists());
-        // The refusal boundary is two pages.
+        // Two pages are the first count that goes into one file.
         let o = run(
             &d,
             &["-q", &dev, PROOF, "-o", "two.tif", "one.pdf", "one.pdf"],
         );
-        assert_eq!(code(&o), 1, "{device}: two pages");
-        assert!(
-            stderr(&o).contains("Error: output.template: "),
-            "{}",
-            stderr(&o)
-        );
-        assert!(!d.join("two.tif").exists());
+        assert_eq!(code(&o), 0, "{device}: two pages: {}", stderr(&o));
+        let two = std::fs::read(d.join("two.tif")).unwrap();
+        assert_eq!(tag(&two, 254), Some(2), "{device}: a page of several");
         let o = run(&d, &["-q", &dev, PROOF, "-o", "t%d.tif", "three.pdf"]);
         assert_eq!(code(&o), 0, "{device}: {}", stderr(&o));
         assert!((1..=3).all(|n| d.join(format!("t{n}.tif")).exists()));

@@ -128,7 +128,7 @@ impl Link {
 
 /// The set profile error: the lcms limit — `icc_memory`, anything else — the engine profile
 /// (`pdf.unsupported`, as with the render).
-fn profile(error: ifpdf_icc::Error) -> Error {
+pub(crate) fn profile(error: ifpdf_icc::Error) -> Error {
     if error.kind == ifpdf_icc::ErrorKind::Limit {
         let limit = Limits::default().max_memory as u64;
         return Error::Limit {

@@ -16,11 +16,15 @@ pub struct Ihdr {
     pub compression: u8,
 }
 
-/// The `jp2h` boxes in file order; `jp2c` is the codestream offset.
+/// The `jp2h` boxes: `colr` by [`Parsed::sort`], the others in file order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Parsed {
     pub ihdr: Option<Ihdr>,
     pub colr: Vec<Colr>,
+    /// The place in `colr` of the file's first box.
+    pub colr_first: usize,
+    /// PREC and APPROX of each of `colr` (I.5.3.3; T.801, M.11.7.2).
+    ranks: Vec<(i8, u8)>,
     pub pclr: Option<Palette>,
     pub cmap: Option<Vec<(u16, u8, u8)>>,
     pub cdef: Vec<ChannelDef>,
@@ -32,6 +36,46 @@ pub(crate) struct Parsed {
 pub(crate) const SIGNATURE: [u8; 12] = [0, 0, 0, 12, b'j', b'P', b' ', b' ', 13, 10, 0x87, 10];
 /// The start of a J2K codestream: SOC and SIZ (T.800, A.4.1, A.5.1).
 pub(crate) const SOC_SIZ: [u8; 4] = [0xFF, 0x4F, 0xFF, 0x51];
+/// The bit of Rsiz that says the codestream uses an extension of Part 2 (T.801, Table A.2).
+pub(crate) const PART2: u16 = 1 << 15;
+
+/// Rsiz of the codestream: the two bytes after Lsiz of the SIZ segment, which stands right after
+/// SOC (T.800, A.5.1), at the start of the `jp2c` body in a JP2. `None`: not found.
+pub(crate) fn rsiz(data: &[u8]) -> Option<u16> {
+    let stream = if data.starts_with(&SIGNATURE) {
+        let top = boxes(data).ok()?;
+        top.iter().find(|(kind, _)| kind == b"jp2c")?.1
+    } else {
+        data
+    };
+    let siz = stream.strip_prefix(&SOC_SIZ)?;
+    be16(siz, 2).ok()
+}
+
+impl Parsed {
+    /// The `colr` boxes in the order 7.4.9 of ISO 32000-2 asks for, "the highest precedence and best
+    /// approximation value": PREC from the highest, then APPROX 1 (accurate) to 4, then 0 (not
+    /// said); at a tie the file order (T.801, Tables M.23, M.24).
+    fn sort(&mut self) {
+        let mut order: Vec<usize> = (0..self.ranks.len()).collect();
+        order.sort_by_key(|&at| {
+            let (prec, approx) = self.ranks.get(at).copied().unwrap_or_default();
+            (std::cmp::Reverse(prec), approx.wrapping_sub(1))
+        });
+        self.colr = order
+            .iter()
+            .filter_map(|&at| self.colr.get(at).cloned())
+            .collect();
+        self.colr_first = order.iter().position(|&at| at == 0).unwrap_or(0);
+    }
+}
+
+/// Whether an `ftyp` box (I.5.2: BR, MinV, then the CL list) names the brand `jpx ` or `jpxb`,
+/// whose files give PREC and APPROX a meaning (T.801, M.11.7.2).
+fn extended(ftyp: &[u8]) -> bool {
+    let (words, _) = ftyp.as_chunks::<4>();
+    (words.iter().enumerate()).any(|(at, word)| at != 1 && matches!(word, b"jpx " | b"jpxb"))
+}
 
 fn malformed(text: impl Into<String>) -> Error {
     Error::new(ErrorKind::Malformed, text)
@@ -108,6 +152,8 @@ fn byte(b: &[u8], at: usize) -> Result<u8, Error> {
 pub(crate) fn parse(data: &[u8]) -> Result<Parsed, Error> {
     let mut parsed = Parsed::default();
     let top = boxes(data)?;
+    let ftyp = top.iter().find(|(kind, _)| kind == b"ftyp");
+    let extended = ftyp.is_some_and(|(_, body)| extended(body));
     match top.first() {
         Some((kind, body)) if kind == b"jP  " && *body == [13, 10, 0x87, 10] => {}
         _ => return Err(malformed("JP2: no signature")),
@@ -125,6 +171,9 @@ pub(crate) fn parse(data: &[u8]) -> Result<Parsed, Error> {
             _ => {}
         }
     }
+    if extended {
+        parsed.sort();
+    }
     Ok(parsed)
 }
 
@@ -140,7 +189,11 @@ fn header(data: &[u8], parsed: &mut Parsed) -> Result<(), Error> {
                     compression: byte(body, 11)?,
                 });
             }
-            b"colr" => parsed.colr.push(colr(body)?),
+            b"colr" => {
+                parsed.colr.push(colr(body)?);
+                let field = |at: usize| body.get(at).copied().unwrap_or(0);
+                parsed.ranks.push((field(1).cast_signed(), field(2)));
+            }
             b"pclr" if parsed.pclr.is_none() => parsed.pclr = Some(pclr(body)?),
             b"cmap" if parsed.cmap.is_none() => {
                 if body.len() % 4 != 0 {
@@ -176,7 +229,6 @@ fn header(data: &[u8], parsed: &mut Parsed) -> Result<(), Error> {
 
 fn colr(body: &[u8]) -> Result<Colr, Error> {
     let method = byte(body, 0)?;
-    // PREC (byte 1) and APPROX (byte 2) do not affect parsing.
     let rest = |at: usize| body.get(at..).map(<[u8]>::to_vec).unwrap_or_default();
     match method {
         1 => match be32(body, 3)? {

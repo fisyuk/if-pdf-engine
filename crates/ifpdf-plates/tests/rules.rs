@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ifpdf_cos::filter::{Filter, Params, Work, decode};
 use ifpdf_plates::{
     Bits, Equivalent, Error, FULL, FileContent, FileFormat, FileSpec, Format, Ink, JPEG_MAX_SIDE,
-    PageWriter, PlateSpec, TiffCompression, TiffSamples, composite_row8, jpeg_gray, png_gray,
-    tiff_composite, tiff_gray, tiff_image, worst_size,
+    OneBitCompression, PageWriter, PlateSpec, TiffCompression, TiffPages, TiffSamples,
+    composite_row8, jpeg_gray, png_gray, tiff_bilevel_to, tiff_composite, tiff_gray, tiff_image,
+    worst_size,
 };
 
 // ---------------------------------------------------------------- counting allocator
@@ -629,9 +630,10 @@ impl std::io::Seek for SharedFile {
     }
 }
 
-/// More than 2³² − 1 bytes by the worst-case estimate — BigTIFF (before — `Error::Size`): the
-/// BigTIFF header is chosen by itself (without `force_big`), the ceiling is a refusal by the fact
-/// of the write, without a buffer for the whole plate.
+/// More than 2³² − 1 bytes by the worst-case estimate — the file starts as BigTIFF (before —
+/// `Error::Size`; how it ends is by its real size): the BigTIFF header is chosen by itself
+/// (without `force_big`), the ceiling is a refusal by the fact of the write, without a buffer for
+/// the whole plate.
 #[test]
 fn huge_tiff_is_bigtiff_and_cap_stops_it_without_allocation() {
     let page = |cap: u64| {
@@ -1342,4 +1344,100 @@ fn flat_tiff_image_rgb_and_gray() {
             Err(Error::Cap { .. })
         ));
     }
+}
+
+/// A sink that keeps only the length of the file.
+#[derive(Default)]
+struct Length {
+    at: u64,
+    len: u64,
+}
+
+impl std::io::Write for Length {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.at += data.len() as u64;
+        self.len = self.len.max(self.at);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl std::io::Seek for Length {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        match pos {
+            std::io::SeekFrom::Start(at) => self.at = at,
+            _ => return Err(std::io::Error::other("from the start only")),
+        }
+        Ok(self.at)
+    }
+}
+
+/// A 1-bit file is encoded strip by strip into the sink. Neither the encoded file nor a copy of
+/// the plane is held: 2 MB of noise, which G4 makes longer, takes under 512 KB.
+#[test]
+fn onebit_file_is_not_held_in_memory() {
+    let (w, h) = (4096u32, 4096u32);
+    let plane = Rng(0x5346_0002).bytes((w / 8 * h) as usize);
+    let mut sink = Length::default();
+    let (len, peak) = peak_of(|| {
+        tiff_bilevel_to(
+            w,
+            h,
+            &plane,
+            [300.0; 2],
+            OneBitCompression::G4,
+            None,
+            u64::MAX,
+            &mut sink,
+        )
+        .unwrap()
+    });
+    assert_eq!(len, sink.len);
+    assert!(len > plane.len() as u64, "{len}");
+    assert!(peak < 512 << 10, "peak {peak} bytes, the file is {len}");
+}
+
+/// Of the pages before only two offsets are kept, so 200 pages take no more memory than two, each
+/// with a profile of 100 KB.
+#[test]
+fn joined_pages_are_not_held_in_memory() {
+    let icc = vec![5u8; 100_000];
+    let ink = vec![200u8; 16 * 16 * 3];
+    let page = tiff_image(
+        16,
+        16,
+        TiffSamples::Rgb,
+        &ink,
+        72,
+        TiffCompression::None,
+        Some(&icc),
+        u64::MAX,
+    )
+    .unwrap();
+    let peak = |pages: u32| {
+        let name = format!("ifpdf-plates-pages-{}-{pages}.tif", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        let (len, peak) = peak_of(|| {
+            let mut joined = TiffPages::new(file, pages).unwrap();
+            for _ in 0..pages {
+                joined.add(&page).unwrap();
+            }
+            joined.finish().unwrap().metadata().unwrap().len()
+        });
+        std::fs::remove_file(&path).unwrap();
+        assert!(len > u64::from(pages) * 100_000, "{len}");
+        peak
+    };
+    let (two, many) = (peak(2), peak(200));
+    assert!(many <= two + (64 << 10), "2 pages {two}, 200 pages {many}");
 }

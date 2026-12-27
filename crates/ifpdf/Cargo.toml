@@ -33,6 +33,7 @@ ifpdf-info = { workspace = true }
 ifpdf-model = { workspace = true }
 ifpdf-pdfa = { workspace = true }
 ifpdf-pdfx = { workspace = true }
+ifpdf-plates = { workspace = true }
 ifpdf-version = { workspace = true }
 ifpdf-preview = { workspace = true }
 ifpdf-render = { workspace = true }

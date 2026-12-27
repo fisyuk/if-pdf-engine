@@ -10,8 +10,8 @@
 //!   downscale never runs before it.
 //!
 //! The 1-bit planes of a page are held in memory (an eighth of an 8-bit plate). When the page
-//! ends, each file is encoded and written at once, its bytes dropped before the next one; the
-//! files are then committed as a batch, as the 8-bit files.
+//! ends, each file is encoded strip by strip into its sink file, one after another; the files
+//! are then committed as a batch, as the 8-bit files.
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use ifpdf_host::{CommitError, HostFile};
 use ifpdf_model::Warning;
 use ifpdf_plates::{
     Diffuse, Diffusion, Equivalent, OneBitCompression, Screen, ScreenInk, composite_row8,
-    downscale_add, tiff_bilevel, tiff_cmyk1,
+    downscale_add, tiff_bilevel_to, tiff_cmyk1_to,
 };
 use ifpdf_render::{Plates, Samples};
 
@@ -399,26 +399,27 @@ impl Job<'_> {
                     // is the writer's longest step.
                     self.poll()?;
                     let file = self.names.plate(number, kind, spot, &name, "tif");
-                    let bytes = tiff_bilevel(w, h, &plane, [rx, ry], *compression, None, cap)
-                        .map_err(|e| self.plates_error(number, *used, e))?;
-                    cap = cap.saturating_sub(bytes.len() as u64);
+                    let bytes = self.one_write(&file, number, *used, &mut commits, |out| {
+                        tiff_bilevel_to(w, h, &plane, [rx, ry], *compression, None, cap, out)
+                    })?;
+                    cap = cap.saturating_sub(bytes);
+                    total = total.saturating_add(bytes);
                     out.push(PlateData {
                         ink: names::ink(&name),
                         kind,
-                        file: file.clone(),
+                        file,
                     });
-                    self.one_write(file, &bytes, &mut commits, &mut total)?;
                 }
             }
             (Some(OneBit::Composite { compression, .. }), Mode::Composite { planes, .. }) => {
                 let file = self.names.composite(number, "tif");
                 let icc = s.icc.then(|| s.profiles.bytes().output);
                 let [c, m, y, k] = &planes;
-                let bytes =
-                    tiff_cmyk1(w, h, [c, m, y, k], [rx / n, ry / n], *compression, icc, cap)
-                        .map_err(|e| self.plates_error(number, *used, e))?;
-                composite = Some(file.clone());
-                self.one_write(file, &bytes, &mut commits, &mut total)?;
+                let axes = [rx / n, ry / n];
+                total = self.one_write(&file, number, *used, &mut commits, |out| {
+                    tiff_cmyk1_to(w, h, [c, m, y, k], axes, *compression, icc, cap, out)
+                })?;
+                composite = Some(file);
             }
             _ => {
                 return Err(Error::new(
@@ -447,19 +448,25 @@ impl Job<'_> {
         })
     }
 
-    /// One encoded 1-bit file into a new sink file, kept for the page's batch commit.
+    /// One 1-bit file, encoded by `encode` into a new sink file, which is kept for the page's
+    /// batch commit; the result is its length. A refused write is the sink error of the file, as
+    /// for a whole file written at once.
     fn one_write(
         &self,
-        name: String,
-        bytes: &[u8],
+        name: &str,
+        number: u32,
+        used: u64,
         commits: &mut Vec<(String, Box<dyn HostFile>)>,
-        total: &mut u64,
-    ) -> Result<(), Error> {
-        let mut file = self.create(&name)?;
-        std::io::Write::write_all(&mut file, bytes)
-            .map_err(|error| Error::sink_write(&name, &error))?;
-        *total = total.saturating_add(bytes.len() as u64);
-        commits.push((name, file));
-        Ok(())
+        encode: impl FnOnce(&mut Box<dyn HostFile>) -> Result<u64, ifpdf_plates::Error>,
+    ) -> Result<u64, Error> {
+        let mut file = self.create(name)?;
+        let bytes = encode(&mut file).map_err(|error| match error {
+            ifpdf_plates::Error::Io(reason) => {
+                Error::sink_write(name, &std::io::Error::other(reason))
+            }
+            other => self.plates_error(number, used, other),
+        })?;
+        commits.push((name.to_owned(), file));
+        Ok(bytes)
     }
 }

@@ -32,7 +32,7 @@ enum CodecState {
     None,
     /// `/ColorTransform` from `/DecodeParms`, if it is the integer 0 or 1.
     Dct(Option<u8>),
-    Jpx(Plan),
+    Jpx(Box<Plan>),
     Jbig2 {
         scan: Scan,
         globals: Option<Vec<u8>>,
@@ -51,6 +51,8 @@ struct Info<'a> {
     stencil: bool,
     filters: Vec<Name>,
     space: Option<&'a ColorSpace>,
+    /// The opacity channel of JPX data in place of the colour ([`opacity`]).
+    opacity: bool,
 }
 
 /// An open image: the dictionary, codec and header are parsed, there is no data yet.
@@ -96,6 +98,14 @@ pub struct Opened<'a> {
     answer: Option<bool>,
 }
 
+/// The opacity channel of a JPX image ([`crate::opacity`]).
+pub enum Opacity<'a> {
+    /// The data have none: the image is opaque, with this `pdf.gs_repair` text.
+    Absent(String),
+    /// A DeviceGray image of the parent's size.
+    Channel(Box<Opened<'a>>),
+}
+
 /// The room of a decode ([`Opened::set_room`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Room {
@@ -131,6 +141,19 @@ impl Opened<'_> {
     ///
     pub fn marked_mask(mut self) -> Self {
         self.mask = true;
+        self
+    }
+
+    /// The colour of a JPX image with `/SMaskInData 2`, whose samples are stored multiplied by the
+    /// opacity channel (ITU-T T.800, Table I.16): the decode divides them by it, before any
+    /// conversion and `/Decode`. Nothing changes without an opacity channel and for Indexed, whose
+    /// colour table is multiplied, not its indices (ISO 32000-2, 11.6.5.2).
+    pub fn divided_by_opacity(mut self) -> Self {
+        if let CodecState::Jpx(plan) = &mut self.codec {
+            plan.divide();
+            let need = self.layout.row_bytes as u64 * u64::from(self.layout.height);
+            self.layout.codec_memory = plan.held(need);
+        }
         self
     }
 
@@ -461,8 +484,32 @@ pub(crate) fn open<'a>(
         stencil: image.masks.stencil,
         filters: image.filters.to_vec(),
         space: image.space.as_deref(),
+        opacity: false,
     };
     open_info(doc, &info, inline, limits, work, settle)
+}
+
+/// See [`crate::opacity`].
+pub(crate) fn opacity<'a>(
+    doc: &'a Document,
+    image: &'a Image,
+    limits: &Limits,
+    work: &mut Work,
+) -> Result<Opacity<'a>, Error> {
+    let info = Info {
+        src: &image.dict,
+        width: image.width,
+        height: image.height,
+        bits: None,
+        stencil: false,
+        filters: image.filters.to_vec(),
+        space: None,
+        opacity: true,
+    };
+    match open_info(doc, &info, None, limits, work, true) {
+        Err(Error::Drawn { text, .. }) if text == jpx::NO_OPACITY => Ok(Opacity::Absent(text)),
+        opened => Ok(Opacity::Channel(Box::new(opened?.marked_mask()))),
+    }
 }
 
 /// A `/Mask` as a stream: a one-bit image with its own `/Width`, `/Height`, `/Decode` and filters,
@@ -522,6 +569,7 @@ pub(crate) fn open_mask<'a>(
         stencil: true,
         filters,
         space: None,
+        opacity: false,
     };
     open_info(doc, &info, None, limits, work, true).map(Opened::marked_mask)
 }
@@ -621,15 +669,21 @@ fn open_info<'a>(
         )
         .map_err(|error| external_limit(error, external.is_some()))?;
         charge(work, bytes.len())?;
+        // The header of a one-tile image takes about 90 KB, whatever its size.
+        let head = limits.codec_memory.max(jpx::HEADER);
         let header = ifpdf_jpx::read_header(
             &bytes,
             &ifpdf_jpx::Limits {
                 max_output_bytes: limits.image_bytes,
-                max_memory: limits.codec_memory,
+                max_memory: head,
                 max_components: 32,
             },
         )
         .map_err(|error| match error.kind {
+            // Tables for every tile: how many is not known before they are read.
+            ifpdf_jpx::ErrorKind::Limit if error.message.contains("codec_memory") => {
+                limit_error("codec_memory", head.saturating_add(1), limits.codec_memory)
+            }
             ifpdf_jpx::ErrorKind::Limit => limit_error(
                 "image_bytes",
                 limits.image_bytes.saturating_add(1),
@@ -643,7 +697,13 @@ fn open_info<'a>(
                 error.message
             )),
         })?;
-        let mut plan = jpx::plan(&header, space.map(ColorSpace::components), indexed)?;
+        let value = crate::smask::flag(doc, dict)?;
+        let plan = if image.opacity {
+            jpx::opacity(&header, value)?
+        } else {
+            let components = space.map(ColorSpace::components);
+            jpx::plan(&header, components, indexed, value != 0)?
+        };
         notes.extend(plan.notes.clone());
         if (header.width, header.height) != (width, height) {
             notes.warn("JPX: codestream size is not as in the dictionary: a byte stream");
@@ -651,21 +711,12 @@ fn open_info<'a>(
         let components = space.map_or(plan.keep.len(), ColorSpace::components);
         let color = plan.color.clone();
         let bits = plan.bits;
-        let options = ifpdf_jpx::Options {
-            raw_palette: plan.raw_palette,
-            strict: true,
-        };
-        let planes = ifpdf_jpx::planes_memory(&header, &options);
         // The facade limit — before decompression and before the page memory count (as for CCITT):
-        // a header bomb is `codec_memory`, not the general `memory`. No image that decoded is
-        // refused at open. The output of the codestream size is under `image_bytes` here, the one
-        // of the dictionary below.
-        plan.size.check(planes, limits)?;
-        // OpenJPEG's working memory W: held with the output.
-        plan.working = ifpdf_jpx::working_memory(&header, &options);
-        plan.planes = planes;
+        // a header bomb is `codec_memory`, not the general `memory`. The output of the codestream
+        // size is under `image_bytes` here, the one of the dictionary below.
+        plan.size.check(plan.planes, plan.working, limits)?;
         input = Some(bytes);
-        state = CodecState::Jpx(plan);
+        state = CodecState::Jpx(Box::new(plan));
         (components, bits, color)
     } else {
         let space = space.ok_or_else(|| repair("image XObject without /ColorSpace: not drawn"))?;
@@ -687,9 +738,10 @@ fn open_info<'a>(
     // amax bmin bmax] by /Range, ICCBased — the /Range of the profile stream; others [0 1]. Lab and
     // ICCBased — by the standard, the comparison with gs — family Z A3 (measurement M4 of step 7).
     let n = 1u32 << bits;
-    // For JPX that is not a mask `/Decode` has no effect (ISO 32000-1 §7.4.9, Table 89; gs applies
-    // it, K9 — a known divergence, decision 2026-11-29).
-    let jpx_decode = codec == Codec::Jpx && !stencil;
+    // For JPX without `/ColorSpace` that is not a mask `/Decode` has no effect (ISO 32000-2 §7.4.9,
+    // Table 87: "If ColorSpace is absent"; gs applies it, K9 — a known divergence, decision
+    // 2026-11-29); beside `/ColorSpace` it applies.
+    let jpx_decode = codec == Codec::Jpx && !stencil && space.is_none();
     // Past a reference chain. Without it the default pairs are the `/Decode`: only then do
     // they wait for an ICCBased profile's header.
     let written = dict::get_end(doc, dict, b"Decode", b"D")?.filter(|_| !jpx_decode);
@@ -709,8 +761,8 @@ fn open_info<'a>(
             _ => vec![(0.0, 1.0); components],
         },
     };
-    if jpx_decode && dict::get(doc, dict, b"Decode", b"D")?.is_some() {
-        notes.by_standard("JPX: /Decode has no effect (ISO 32000-1 §7.4.9)");
+    if jpx_decode && !image.opacity && dict::get(doc, dict, b"Decode", b"D")?.is_some() {
+        notes.by_standard("JPX: /Decode has no effect without /ColorSpace (ISO 32000-2 §7.4.9)");
     }
     // Pairs as written (double) — for the `Indexed` index by the standard (§8.6.6.3).
     let mut exact: Vec<(f64, f64)> = Vec::new();
@@ -731,6 +783,10 @@ fn open_info<'a>(
             ) {
                 (Some(d0), Some(d1)) => (d0, d1),
                 _ => (0.0, 1.0),
+            };
+            let written = match &state {
+                CodecState::Jpx(plan) => plan.index_range(c, written),
+                _ => written,
             };
             *pair = (written.0 as f32, written.1 as f32);
             exact.push(written);
@@ -759,6 +815,7 @@ fn open_info<'a>(
     // The colour key (§5.3), past a reference chain.
     let mut key = None;
     if !stencil
+        && !image.opacity
         && let Some(item) = dict
             .get(b"Mask")
             .map(|o| dict::resolve_end(doc, o))
@@ -799,11 +856,7 @@ fn open_info<'a>(
         .map_err(|_| limit_error("image_bytes", row_bytes, limits.image_bytes))?;
     // Held with OpenJPEG's memory: what the decode holds past the output of the dictionary's size.
     if let CodecState::Jpx(plan) = &state {
-        codec_memory = plan
-            .working
-            .saturating_add(plan.size.rows)
-            .saturating_add(plan.size.mask)
-            .saturating_add(plan.size.output.saturating_sub(need));
+        codec_memory = plan.held(need);
     }
 
     // The codec: parameters and headers before decompression.
@@ -1419,13 +1472,7 @@ impl Opened<'_> {
                 let output = match codec {
                     CodecState::Jpx(plan) => {
                         charge_pixels(work, plan.size.work())?;
-                        jpx::decode(
-                            &input,
-                            plan,
-                            &self.limits,
-                            self.room.map(|room| (room, plan.working)),
-                            &mut notes,
-                        )?
+                        jpx::decode(&input, plan, &self.limits, self.room, &mut notes)?
                     }
                     CodecState::Jbig2 { scan, globals } => {
                         if scan.page.is_some_and(|(w, h, _)| {

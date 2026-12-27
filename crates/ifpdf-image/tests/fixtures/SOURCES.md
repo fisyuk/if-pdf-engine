@@ -20,3 +20,6 @@ outside programs that only wrote or measured the files.
 | `gray12.gray16`, `pclr_rgb12v.rgb16` | raw 16-bit samples computed by the scripts from `gray12.jp2` and `pclr_rgb12v.jp2` |
 | `prec3_cmyk.jp2`, `prec5_cmyk.jp2`, `prec_mix_pclr.jp2` | JPEG 2000 CMYK with 3-bit, 5-bit and mixed precision: code streams by `opj_compress` (OpenJPEG) from raw samples, JP2 boxes by the scripts |
 | `downsample/*.fix`, `downsample/auto*.txt` | Ghostscript 10.08.0 `pdfwrite` output for synthetic images; the header of each file holds the command and the input hash; written by `examples/gs_fixtures.rs` of this crate |
+| `tiles_1.jp2`, `tiles_2.jp2`, `tiles_64.jp2` | a P5 file `g.pgm` of samples (x / 2) mod 256, 512 x 256 for the first two and 128 x 128 for the last, by `opj_compress -i g.pgm -o <file>` (OpenJPEG) with nothing more, with `-t 256,256` and with `-t 16,16 -n 2` |
+| `alpha16.jp2`, `alpha_palette.jp2`, `sycc_plain.jp2`, `sycc_premultiplied.jp2` | JPEG 2000 of 8 x 6 samples with an opacity channel: closed formulas of a script of the project, code streams by `opj_compress` (OpenJPEG), JP2 boxes by the script |
+| `alpha_small_of_32.jp2` | JPEG 2000 of 512 x 512 samples, 32 components of 8 bits, the last one the opacity, subsampled 8 x 8; every sample 128; made as the row above |

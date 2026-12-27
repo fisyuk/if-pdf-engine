@@ -455,10 +455,9 @@ fn mib_a(options: &mut ifpdf_render::Options) {
 /// pt page at 72 ppi (four 26 Mpx plates, 105 MB: at least three passes): the live peak of the
 /// call is within `memory` and the outcome is `Ok`. (a) the `tiffsep` settings (LZW plates and
 /// the TIFF composite) catch the held first pass and the writer outside the budget; (b) the
-/// `tiffsep1` settings with compression None catch the 1-bit page planes outside the budget
-/// beside the render (decision 4). Not G4: the 1-bit files are encoded whole in memory at the
-/// close of the page, a holder outside decision 4 with no worst-case bound for the CCITT
-/// encodings.
+/// `tiffsep1` settings with G4, the device default, catch the 1-bit page planes outside the
+/// budget beside the render (decision 4) and a 1-bit file held whole in memory at the close of
+/// the page.
 #[test]
 #[ignore]
 fn separate_peak_within_memory() {
@@ -483,7 +482,7 @@ fn separate_peak_within_memory() {
         plates: true,
         composite: false,
         onebit: Some(sep::OneBit::Plates {
-            compression: sep::OneBitCompression::None,
+            compression: sep::OneBitCompression::G4,
             screens: sep::Screens::new([72.0; 2]).unwrap(),
         }),
         ..Default::default()

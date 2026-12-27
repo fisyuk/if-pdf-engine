@@ -12,8 +12,10 @@
 //!   Device space of its channel count (ISO 32000-2 §7.4.9).
 //! - `/Matte` over a parent space the compositor holds no group of: the pre-blended image is its
 //!   twin before pre-blending ([`matte`]).
-//! - JPX without `/ColorSpace` beyond the gs tables (`colr` 16 under another RGB profile, `colr` 17
-//!   beyond 8 bits or the recipe output, `colr` method 2) is drawn in its JPX space by ISO 32000-2
+//! - The opacity channel of a JPX (`/SMaskInData` 1 and 2) is the same image with that channel as an
+//!   `/SMask` ([`jpx_opacity`]).
+//! - JPX without `/ColorSpace` beyond DeviceRGB and DeviceCMYK (`colr` 16 under another RGB profile,
+//!   `colr` 17, `colr` method 2) is drawn in its JPX space by ISO 32000-2
 //!   §7.4.9: the same codestream with that space as a file `/ICCBased` ([`jpx_space`]).
 
 mod common;
@@ -1062,7 +1064,7 @@ mod jpx_space {
         );
     }
 
-    /// `colr` 17 of 16 bits is the gray of the sRGB curve (`sGrey-v4.icc`), not the 8-bit table.
+    /// `colr` 17 of 16 bits is the gray of the sRGB curve (`sGrey-v4.icc`).
     #[test]
     fn colr17_of_16_bits_is_its_gray() {
         let jp2 = fixture("gray16_97.jp2");
@@ -1075,6 +1077,58 @@ mod jpx_space {
                 "/ColorSpace [/ICCBased 6 0 R]",
                 Some((1, GREY)),
             ),
+            &Options::new(72),
+        );
+    }
+
+    /// `colr` 17 of 8 bits is that gray too, on the page and as the group of a luminosity mask.
+    /// Catches a table of gs in its place, and the space of the mask's group.
+    #[test]
+    fn colr17_of_8_bits_is_its_gray() {
+        let jp2 = fixture("gray8_53.jp2");
+        let twin = "/ColorSpace [/ICCBased 6 0 R]";
+        let options = Options::new(72);
+        same(
+            &page(&jp2, 37, 23, "", None),
+            &page(&jp2, 37, 23, twin, Some((1, GREY))),
+            &options,
+        );
+        let masked = |dict: &str| {
+            let mut pdf = Pdf::new("0 0 64 64", "/G gs 0 1 0 0 k 0 0 64 64 re f");
+            pdf.resources = "/ExtGState << /G << /SMask << /S /Luminosity /G 7 0 R >> >> >>".into();
+            pdf.objects.push(stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 37 /Height 23 /Filter /JPXDecode {dict}"
+                ),
+                &jp2,
+            ));
+            pdf.objects.push(stream("/N 1", GREY));
+            pdf.objects.push(stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 64 64] /Resources << /XObject \
+                 << /Im0 5 0 R >> >> /Group << /S /Transparency /CS /DeviceGray >>",
+                b"q 64 0 0 64 0 0 cm /Im0 Do Q",
+            ));
+            pdf.bytes()
+        };
+        same(&masked(""), &masked(twin), &options);
+    }
+
+    /// Beside `/ColorSpace` the `/Decode` of a JPX acts (ISO 32000-2 §7.4.9, Table 87: it is
+    /// ignored only without `/ColorSpace`): the raw samples inverted.
+    #[test]
+    fn decode_acts_beside_color_space() {
+        let jp2 = include_bytes!("fixtures/jpx_index_alpha.jp2");
+        let inverted: Vec<u8> = (0..48u8).map(|k| 255 - 5 * k).collect();
+        let mut twin = Pdf::new("0 0 64 64", "q 64 0 0 64 0 0 cm /Im0 Do Q");
+        twin.resources = "/XObject << /Im0 5 0 R >>".into();
+        twin.objects.push(stream(
+            "/Type /XObject /Subtype /Image /Width 8 /Height 6 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            &inverted,
+        ));
+        same(
+            &page(jp2, 8, 6, "/ColorSpace /DeviceGray /Decode [1 0]", None),
+            &twin.bytes(),
             &Options::new(72),
         );
     }
@@ -1467,6 +1521,414 @@ mod jpx_space {
             &page(&jp2, 16, 16, "", None),
             &plain(16, &pixels),
             &Options::new(72),
+        );
+    }
+}
+
+/// The opacity channel of a JPX (`/SMaskInData`, ISO 32000-2 §7.4.9, Table 87) and the `colr`
+/// boxes passed over. The fixtures `jpx_*_alpha.jp2` and `jpx_cmyk_premultiplied.jp2` are
+/// lossless, 8 × 6; their samples are the formulas [`ink`] and [`alpha`].
+mod jpx_opacity {
+    use super::common::*;
+    use ifpdf_render::{Options, Plates, render};
+
+    const CMYK: &[u8] = include_bytes!("fixtures/jpx_cmyk_alpha.jp2");
+    const CMYK_PRE: &[u8] = include_bytes!("fixtures/jpx_cmyk_premultiplied.jp2");
+    const RGB: &[u8] = include_bytes!("fixtures/jpx_rgb_alpha.jp2");
+    const INDEX: &[u8] = include_bytes!("fixtures/jpx_index_alpha.jp2");
+
+    fn grid() -> impl Iterator<Item = (u32, u32)> {
+        (0..48).map(|k| (k % 8, k / 8))
+    }
+
+    /// The opacity: 0 at the first sample, full at the last ones.
+    fn alpha() -> Vec<u8> {
+        grid()
+            .map(|(x, y)| (40 * x + 5 * y).min(255) as u8)
+            .collect()
+    }
+
+    /// The samples of `n` colour components.
+    fn ink(n: u32) -> Vec<u8> {
+        grid()
+            .flat_map(|(x, y)| {
+                (0..n).map(move |k| ((37 * (k + 1) * x + 11 * (k + 2) * y + 60 * k) % 256) as u8)
+            })
+            .collect()
+    }
+
+    /// [`ink`] multiplied by the opacity and divided by it again, as ITU-T T.800 (06/2019), (I-5)
+    /// is undone: 0 where the opacity is.
+    fn divided(n: u32) -> Vec<u8> {
+        ink(n)
+            .chunks(n as usize)
+            .zip(alpha())
+            .flat_map(|(px, a)| {
+                let a = u32::from(a);
+                px.iter()
+                    .map(|&c| {
+                        let pre = (u32::from(c) * a + 127) / 255;
+                        ((pre * 255 + a / 2).checked_div(a).unwrap_or(0)).min(255) as u8
+                    })
+                    .collect::<Vec<u8>>()
+            })
+            .collect()
+    }
+
+    /// A page of a cyan ground and the image `dict`, `data` over it, 1 pt a sample; the objects 6
+    /// and 7: a soft mask of `soft` with [`alpha`], and `last`.
+    fn page(dict: &str, data: &[u8], soft: &str, last: Vec<u8>) -> Vec<u8> {
+        let mut pdf = Pdf::new(
+            "0 0 12 10",
+            "0.6 0 0 0.1 k 0 0 6 10 re f q 8 0 0 6 2 2 cm /Im0 Do Q",
+        );
+        pdf.resources = "/XObject << /Im0 5 0 R >>".into();
+        pdf.objects.push(stream(
+            &format!("/Type /XObject /Subtype /Image /Width 8 /Height 6 {dict}"),
+            data,
+        ));
+        pdf.objects.push(stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 8 /Height 6 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8 {soft}"
+            ),
+            &alpha(),
+        ));
+        pdf.objects.push(last);
+        pdf.bytes()
+    }
+
+    /// The plates of `tiffsep` at 72 ppi and the notes `(code, text)`; nothing is left out.
+    fn drawn(bytes: &[u8]) -> (Plates, Vec<(&'static str, String)>) {
+        let doc = open(bytes);
+        let first = doc.page(1).unwrap().unwrap();
+        let r = render(&doc, &first, &Options::new(72)).expect("the page renders");
+        assert!(r.omitted.is_empty(), "{:?}", r.omitted);
+        let notes = (r.repairs.iter().chain(&r.warnings))
+            .map(|w| (w.code, w.text.clone()))
+            .collect();
+        (r.plates, notes)
+    }
+
+    /// T7: an image with its opacity in the JPX against the raw image of the same samples with an
+    /// `/SMask`: equal plates. A `/Mask` in the JPX dictionary has no effect beside the opacity
+    /// (§11.6.4.3): here it would hide every sample or cut the image. Value 2 is divided before
+    /// `/Decode`; over an Indexed space the base colours are (§11.6.5.2, `/Matte`), not the indices.
+    #[test]
+    fn opacity_is_the_smask_twin() {
+        let whole = stream(
+            "/Type /XObject /Subtype /Image /Width 8 /Height 6 /ImageMask true",
+            &[0xFF, 0xF0, 0xFF, 0xF0, 0xFF, 0xF0],
+        );
+        let icc = stream("/N 3", SRGB);
+        let none = || b"null".to_vec();
+        let table: String = (0..256u32)
+            .map(|i| format!("{:02X}{:02X}{:02X}", i, 255 - i, (i * 7) % 256))
+            .collect();
+        let indexed = format!("/ColorSpace [/Indexed /DeviceRGB 255 <{table}>]");
+        let index: Vec<u8> = (0..48u8).map(|k| 5 * k).collect();
+        let decode = "/ColorSpace /DeviceCMYK /Decode [1 0 0.2 0.8 0 1 0 0.5]";
+        for (name, jpx, twin) in [
+            (
+                "CMYK, 1, /Mask",
+                page(
+                    "/Filter /JPXDecode /ColorSpace /DeviceCMYK /SMaskInData 1 /Mask 7 0 R",
+                    CMYK,
+                    "",
+                    whole,
+                ),
+                page(
+                    "/BitsPerComponent 8 /ColorSpace /DeviceCMYK /SMask 6 0 R",
+                    &ink(4),
+                    "",
+                    none(),
+                ),
+            ),
+            (
+                "colr 16, 1, colour key",
+                page(
+                    "/Filter /JPXDecode /SMaskInData 1 /Mask [0 255 0 255 0 255]",
+                    RGB,
+                    "",
+                    none(),
+                ),
+                page(
+                    "/BitsPerComponent 8 /ColorSpace [/ICCBased 7 0 R] /SMask 6 0 R",
+                    &ink(3),
+                    "",
+                    icc,
+                ),
+            ),
+            (
+                "CMYK, 2, /Decode",
+                page(
+                    &format!("/Filter /JPXDecode {decode} /SMaskInData 2"),
+                    CMYK_PRE,
+                    "",
+                    none(),
+                ),
+                page(
+                    &format!("/BitsPerComponent 8 {decode} /SMask 6 0 R"),
+                    &divided(4),
+                    "",
+                    none(),
+                ),
+            ),
+            // An `/SMask` that is no stream is none (§7.3.9; the kinds as gs draws them), and a real
+            // is the integer it equals.
+            (
+                "CMYK, 2, /SMask null",
+                page(
+                    &format!("/Filter /JPXDecode {decode} /SMaskInData 2 /SMask null"),
+                    CMYK_PRE,
+                    "",
+                    none(),
+                ),
+                page(
+                    &format!("/BitsPerComponent 8 {decode} /SMask 6 0 R"),
+                    &divided(4),
+                    "",
+                    none(),
+                ),
+            ),
+            (
+                "CMYK, 2.0",
+                page(
+                    &format!("/Filter /JPXDecode {decode} /SMaskInData 2.0"),
+                    CMYK_PRE,
+                    "",
+                    none(),
+                ),
+                page(
+                    &format!("/BitsPerComponent 8 {decode} /SMask 6 0 R"),
+                    &divided(4),
+                    "",
+                    none(),
+                ),
+            ),
+            (
+                "Indexed, 2",
+                page(
+                    &format!("/Filter /JPXDecode {indexed} /SMaskInData 2"),
+                    INDEX,
+                    "",
+                    none(),
+                ),
+                page(
+                    &format!("/BitsPerComponent 8 {indexed} /SMask 6 0 R"),
+                    &index,
+                    "/Matte [0 0 0]",
+                    none(),
+                ),
+            ),
+        ] {
+            let (plates, notes) = drawn(&jpx);
+            assert!(plates == drawn(&twin).0, "{name}: ≠ the /SMask twin");
+            assert!(
+                !notes.iter().any(|(_, text)| text.contains("both /SMask")),
+                "{name}: {notes:?}"
+            );
+        }
+    }
+
+    /// A JP2 file of the codestream of `jp2` with the `colr` bodies `colr` and the `cdef` rows
+    /// `cdef` (channel, kind, association); `jpx` — the brand of T.801, M.8, where PREC acts.
+    fn boxed(jp2: &[u8], components: u16, jpx: bool, colr: &[&[u8]], cdef: &[[u16; 3]]) -> Vec<u8> {
+        let wrap = |kind: &[u8], body: &[u8]| {
+            [&((8 + body.len()) as u32).to_be_bytes()[..], kind, body].concat()
+        };
+        let mut ihdr = [6u32, 8].map(u32::to_be_bytes).concat();
+        ihdr.extend(components.to_be_bytes());
+        ihdr.extend([7, 7, 0, 0]);
+        let mut head = wrap(b"ihdr", &ihdr);
+        for body in colr {
+            head.extend(wrap(b"colr", body));
+        }
+        if !cdef.is_empty() {
+            let mut body = (cdef.len() as u16).to_be_bytes().to_vec();
+            body.extend(cdef.iter().flatten().flat_map(|v| v.to_be_bytes()));
+            head.extend(wrap(b"cdef", &body));
+        }
+        let brand: &[u8] = if jpx {
+            b"jpx \0\0\0\0jp2 jpx "
+        } else {
+            b"jp2 \0\0\0\0jp2 "
+        };
+        [
+            wrap(b"jP  ", b"\r\n\x87\n"),
+            wrap(b"ftyp", brand),
+            wrap(b"jp2h", &head),
+            wrap(b"jp2c", code(jp2)),
+        ]
+        .concat()
+    }
+
+    /// The codestream of `jp2`, its last box.
+    fn code(jp2: &[u8]) -> &[u8] {
+        let at = jp2.windows(4).position(|w| w == b"jp2c").expect("jp2c");
+        &jp2[at + 4..]
+    }
+
+    /// The body of an enumerated `colr` box of `space` with the precedence `prec`.
+    fn named(space: u32, prec: u8) -> Vec<u8> {
+        [&[1, prec, 0][..], &space.to_be_bytes()].concat()
+    }
+
+    const DRAWN: &str = "pdf.gs_repair";
+    const STANDARD: &str = ifpdf_content::BY_STANDARD;
+
+    /// The case draws the plates of its twin (`dict`, `data`; the object 6 is [`alpha`], 7 the first
+    /// component of [`INDEX`]) and has a note of `code` with `text`.
+    #[track_caller]
+    fn row(case: (&str, &[u8]), twin: (&str, &[u8]), code: &str, text: &str) {
+        let of = |(dict, data): (&str, &[u8])| {
+            let index: Vec<u8> = (0..48u8).map(|k| 5 * k).collect();
+            let index = stream(
+                "/Type /XObject /Subtype /Image /Width 8 /Height 6 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8",
+                &index,
+            );
+            drawn(&page(
+                &format!("/Filter /JPXDecode {dict}"),
+                data,
+                "",
+                index,
+            ))
+        };
+        let ((plates, notes), (want, _)) = (of(case), of(twin));
+        assert!(plates == want, "{text}: ≠ the twin");
+        assert!(
+            notes.iter().any(|(c, t)| *c == code && t.contains(text)),
+            "{text}: {notes:?}"
+        );
+    }
+
+    /// T12 (D4): a `colr` box the engine does not draw gives way to the next one, and without any
+    /// to the device space of the channel count (§7.4.9), with a note naming it; the twin has the
+    /// box that decides alone.
+    #[test]
+    fn colr_boxes_passed_over() {
+        let sixteen = named(16, 0);
+        let one = |body: &[u8]| boxed(RGB, 4, false, &[body], RGBA);
+        let twin = one(&sixteen);
+        let device = ("/ColorSpace /DeviceRGB", &twin[..]);
+        for (name, boxes, jpx) in [
+            ("colr 99", [named(99, 0), sixteen.clone()], false),
+            ("colr 20", [sixteen.clone(), named(20, 1)], true),
+        ] {
+            let bodies: Vec<&[u8]> = boxes.iter().map(Vec::as_slice).collect();
+            let case = boxed(RGB, 4, jpx, &bodies, RGBA);
+            row(
+                ("", &case),
+                ("", &twin),
+                STANDARD,
+                &format!("({name}) is not one PDF supports: the next colr box is read"),
+            );
+        }
+        let broken = [&[2, 0, 0][..], b"no profile"].concat();
+        for (body, text) in [
+            (
+                &named(99, 0),
+                "(colr 99) is not one PDF supports: read as /DeviceRGB",
+            ),
+            (
+                &broken,
+                "(bytes of no ICC profile) is not one PDF supports: read as /DeviceRGB",
+            ),
+        ] {
+            row(("", &one(body)), device, STANDARD, text);
+        }
+        let without = boxed(RGB, 4, false, &[], RGBA);
+        row(
+            ("", &without),
+            device,
+            STANDARD,
+            "JPX without a colr box: read as /DeviceRGB",
+        );
+    }
+
+    const RGBA: &[[u16; 3]] = &[[0, 0, 1], [1, 0, 2], [2, 0, 3], [3, 1, 0]];
+
+    /// T12 (A5): each kind of opacity outside the standard is drawn as gs draws it, with
+    /// `pdf.gs_repair` naming the kind, and the two kinds inside it by the standard. The twin is
+    /// the same file without the key, opaque or with [`alpha`] as its `/SMask`.
+    #[test]
+    fn opacity_kinds() {
+        let rgb = named(16, 0);
+        let of = |cdef: &[[u16; 3]]| boxed(RGB, 4, false, &[&rgb], cdef);
+        let plain = of(RGBA);
+        let soft = ("/SMask 6 0 R", &plain[..]);
+        let opaque = ("", &plain[..]);
+        // No `cdef`: the fourth component is no opacity channel.
+        let bare = of(&[]);
+        for key in ["/SMaskInData 1", "/SMaskInData 2"] {
+            row(
+                (key, &bare),
+                opaque,
+                DRAWN,
+                "/SMaskInData without an opacity channel",
+            );
+        }
+        // Two for the whole image: five components, the fourth and the fifth; the rows in either
+        // order.
+        let mut five = [[0, 0, 1], [1, 0, 2], [2, 0, 3], [3, 1, 0], [4, 1, 0]];
+        let two = |cdef: &[[u16; 3]]| boxed(CMYK, 5, false, &[&rgb], cdef);
+        for _ in 0..2 {
+            let case = two(&five);
+            row(
+                ("/SMaskInData 1", &case),
+                ("/SMask 6 0 R", &case),
+                DRAWN,
+                "two opacity channels",
+            );
+            five.swap(3, 4);
+        }
+        row(
+            (
+                "/SMaskInData 1",
+                &of(&[[0, 0, 1], [1, 0, 2], [2, 0, 3], [3, 1, 1]]),
+            ),
+            soft,
+            DRAWN,
+            "the opacity channel of one colour only",
+        );
+        row(
+            ("/SMaskInData 6", &plain),
+            soft,
+            DRAWN,
+            "/SMaskInData 6 (ISO 32000-2 Table 87: 0, 1 or 2): read as 1",
+        );
+        for key in ["/SMaskInData 1 /SMask 6 0 R", "/SMaskInData 2 /SMask 6 0 R"] {
+            row((key, &plain), soft, DRAWN, "both /SMask and /SMaskInData");
+        }
+        row(
+            ("/SMaskInData 1 /SMask /None", &plain),
+            soft,
+            "pdf.content",
+            "/SMask is a name (ISO 32000-2 Table 87: a stream): drawn by /SMaskInData",
+        );
+        let pre = of(&[[0, 0, 1], [1, 0, 2], [2, 0, 3], [3, 2, 0]]);
+        row(
+            ("/SMaskInData 1", &pre),
+            soft,
+            DRAWN,
+            "/SMaskInData 1 against the opacity type of cdef",
+        );
+        // Against gs: the opacity first, and sYCC beside it.
+        let gray = named(17, 0);
+        let first = boxed(INDEX, 2, false, &[&gray], &[[0, 1, 0], [1, 0, 1]]);
+        row(
+            ("/SMaskInData 1", &first),
+            ("/SMask 7 0 R", &first),
+            STANDARD,
+            "an opacity channel before the colour channels",
+        );
+        let sycc = boxed(RGB, 4, false, &[&named(18, 0)], RGBA);
+        row(
+            ("/SMaskInData 1", &sycc),
+            ("/SMask 6 0 R", &sycc),
+            STANDARD,
+            "JPX colr 18 (sYCC) beside an opacity channel",
         );
     }
 }

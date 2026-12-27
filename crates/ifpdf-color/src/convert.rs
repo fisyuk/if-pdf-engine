@@ -146,6 +146,16 @@ pub enum Equivalent {
     Drawn,
 }
 
+/// The colour of a spot ink at the tones i/255 ([`Converter::spot_nodes`]).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub enum SpotNodes {
+    /// The inks of the output profile, 0…65535.
+    Inks(Box<[[u16; 4]; 256]>),
+    /// Words of the wide RGB ([`crate::wide`]).
+    Wide(Box<[[u16; 3]; 256]>),
+}
+
 /// The accounting of a [`Converter`] at one moment ([`Converter::checkpoint`],
 /// [`Converter::rewind`]).
 #[derive(Clone, Debug)]
@@ -2855,6 +2865,100 @@ impl<'d> Converter<'d> {
             Ok(frac) => Ok(Equivalent::Frac(frac)),
             Err(kind) => Ok(self.no_equivalent(plane, kind)),
         }
+    }
+
+    /// The colour of the spot plane `plane` at the 256 tones i/255 by its first registration, for
+    /// the 16-bit composite: the steps of `equivalent` at every tone, always relative colorimetric
+    /// with the black point compensation of [`Options::bpc`], whatever stood at registration. An
+    /// alternate in a Device space, or one that needs no link, goes as the page's own colours do,
+    /// into the output's inks; any other straight to the wide RGB. `None`: the ink has no colour
+    /// from the file (no registration, an alternate not drawn, a tint function not built or at
+    /// fault at a tone above 0). A fault at tone 0 alone is paper: no ink is no change.
+    ///
+    pub fn spot_nodes(&mut self, plane: usize) -> Result<Option<SpotNodes>, Error> {
+        const INTENT: Intent = Intent::RelativeColorimetric;
+        let Some(first) = self.planes.first(plane).cloned() else {
+            return Ok(None);
+        };
+        let (alternate, tint, inputs, counts) = match &*first.space {
+            ColorSpace::Separation {
+                alternate, tint, ..
+            } => (alternate, tint, 1, SEPARATION_COUNTS),
+            ColorSpace::DeviceN {
+                names,
+                alternate,
+                tint,
+                ..
+            } => (alternate, tint, names.len(), DEVICE_N_COUNTS),
+            _ => return Ok(None),
+        };
+        if first.component >= inputs {
+            return Ok(None);
+        }
+        let Ok(mut leaf) = self.alternate_leaf(alternate)? else {
+            return Ok(None);
+        };
+        let Ok(function) = self.tint(tint, inputs, leaf.channels, counts)? else {
+            return Ok(None);
+        };
+        let mut tones = vec![0f32; inputs];
+        let mut outputs = vec![0f32; function.outputs()];
+        self.black_point = ifpdf_content::BlackPoint::Default;
+        let own = leaf.device || !matches!(leaf.way, Way::Link { .. });
+        let mut inks = Box::new([[0u16; 4]; 256]);
+        let mut input = Vec::new();
+        let mut paper = false;
+        for (node, ink) in inks.iter_mut().enumerate() {
+            if let Some(tone) = tones.get_mut(first.component) {
+                *tone = node as f32 / 255.0;
+            }
+            let fault = self
+                .eval_function(&function, &tones, &mut outputs)?
+                .is_err();
+            if fault && node > 0 {
+                return Ok(None);
+            }
+            if own {
+                if fault {
+                    continue;
+                }
+                // Path C ends at 65535; the gray ways keep the value of the path, so no frac.
+                self.exact = true;
+                let values =
+                    self.leaf_values(&mut leaf, &outputs, Mode::Alternate, INTENT, Path::C);
+                self.exact = false;
+                match values? {
+                    Ok(values) => *ink = values,
+                    Err(_) => return Ok(None),
+                }
+            } else {
+                if fault {
+                    outputs.fill(0.0);
+                }
+                let u = self.unit_inputs(&leaf, &outputs, Mode::Alternate);
+                input.extend(u.iter().take(leaf.channels));
+                paper |= fault;
+            }
+        }
+        if own {
+            return Ok(Some(SpotNodes::Inks(inks)));
+        }
+        let wide: Arc<[u8]> = Arc::from(crate::wide::profile());
+        let Ok(profile) = Profile::from_bytes(&wide, &self.icc_limits()) else {
+            return Ok(None);
+        };
+        let wide = GroupSpace::of(SpaceKind::File(Arc::new(Loaded::new(wide, profile))));
+        let Ok(link) = self.target_link(&leaf_from(&leaf), &wide, INTENT, KeepCmyk::Off)? else {
+            return Ok(None);
+        };
+        let mut words = Box::new([[0u16; 3]; 256]);
+        if link.apply(&input, words.as_flattened_mut()).is_err() {
+            return Ok(None);
+        }
+        if paper && let Some(node) = words.first_mut() {
+            *node = [u16::MAX; 3];
+        }
+        Ok(Some(SpotNodes::Wide(words)))
     }
 
     pub fn spent(&self) -> Spent {

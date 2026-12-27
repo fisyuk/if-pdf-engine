@@ -100,19 +100,21 @@ const FILLS: &str = "q 72 50 m 112 50 112 104 72 104 c 32 104 32 50 72 50 c W n 
     12 w 1 j 0.7 0 0 0.2 K 30.2 30.6 m 70.4 80.1 l 110.9 30.3 l S \
     2.3 w [7 3 2 3] 1.5 d 0.3 0.3 0 0 K 10.6 50.2 m 134.1 58.8 l 100.3 100.7 l S";
 
-/// Family 3: the image draws (objects 5 to 10 of [`images_objects`]).
+/// Family 3: the image draws (objects 5 to 11 of [`images_objects`]).
 const IMAGES: &str = "q 21.02 2.2 -4.7 15.77 14.6 29.3 cm /Im1 Do Q \
     q 14.4 0 0 10.8 100.3 5.1 cm /Im2 Do Q \
     q 30.2 0 0 20.1 60.7 60.3 cm /Im3 Do Q \
     q 0.2 0.9 0 0 k 25.3 0 0 25.1 110.2 70.6 cm /Im4 Do Q \
-    q 40.4 0 0 30.2 5.3 70.1 cm /Im5 Do Q";
+    q 40.4 0 0 30.2 5.3 70.1 cm /Im5 Do Q \
+    q 28.6 0 0 17.3 40.2 33.4 cm /Im6 Do Q";
 
 const IMAGES_RESOURCES: &str =
-    "/XObject << /Im1 5 0 R /Im2 6 0 R /Im3 7 0 R /Im4 8 0 R /Im5 9 0 R >>";
+    "/XObject << /Im1 5 0 R /Im2 6 0 R /Im3 7 0 R /Im4 8 0 R /Im5 9 0 R /Im6 11 0 R >>";
 
-/// Objects 5 to 10: an RGB image 4 × 3 (scaled up by 7.3 and skewed), a gray image 60 × 45 drawn
+/// Objects 5 to 11: an RGB image 4 × 3 (scaled up by 7.3 and skewed), a gray image 60 × 45 drawn
 /// into 20 × 15 pixels (scaled down by 3), an interpolated image, a stencil mask, an image with
-/// `/SMask` (object 10).
+/// `/SMask` (object 10), a gray JPX 24 × 12 with its opacity inside and no `/ColorSpace` (the two
+/// readings of one stream are kept apart in the store and between passes).
 fn images_objects() -> Vec<Vec<u8>> {
     let rgb: Vec<u8> = (0..36u32).map(|k| (k * 71 % 256) as u8).collect();
     let gray: Vec<u8> = (0..60 * 45u32)
@@ -150,6 +152,11 @@ fn images_objects() -> Vec<Vec<u8>> {
             "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray \
              /BitsPerComponent 8",
             &smask,
+        ),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 24 /Height 12 /Filter /JPXDecode \
+             /SMaskInData 1",
+            include_bytes!("../../ifpdf-jpx/tests/fixtures/gray_alpha_cdef.jp2"),
         ),
     ]
 }
@@ -6207,6 +6214,43 @@ fn images_served() {
                 "{name}: {window:?}: {after:?}"
             );
         }
+    }
+}
+
+/// A JPX with `/SMaskInData 2` drawn with a store, then under `force.opaque` (`-dNOTRANSPARENCY`)
+/// with the same store, equals the second draw without a store. Catches the rows divided by the
+/// opacity served to a draw that divides none, and back. The ground under the image: over white
+/// the two pictures are one.
+#[test]
+fn jpx_opacity_off_is_past_the_store() {
+    let jpx = || {
+        stream(
+            "/Type /XObject /Subtype /Image /Width 8 /Height 6 /Filter /JPXDecode \
+             /ColorSpace /DeviceCMYK /SMaskInData 2",
+            include_bytes!("fixtures/jpx_cmyk_premultiplied.jp2"),
+        )
+    };
+    let pdf = images_page(
+        "0 1 0 0 k 0 300 60 120 re f q 80 0 0 60 10 330 cm /Im Do Q",
+        "/Im 5 0 R",
+        vec![jpx()],
+    );
+    let doc = Arc::new(open(&pdf.bytes()));
+    let page = doc.page(1).expect("page 1").expect("page");
+    for first in [false, true] {
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        let render = |opaque: bool, kept: Option<&KeptDocument>| {
+            let mut options = Options::new(PPI);
+            options.keys.force.opaque = opaque;
+            options.kept = kept.cloned();
+            ifpdf_render::render(&doc, &page, &options)
+                .expect("the page renders")
+                .plates
+        };
+        let before = render(first, Some(&kept));
+        let after = render(!first, Some(&kept));
+        assert!(before != after, "the switch changes nothing");
+        assert!(after == render(!first, None), "opaque {}", !first);
     }
 }
 

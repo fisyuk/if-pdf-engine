@@ -42,7 +42,7 @@ use ifpdf_content::Image;
 use ifpdf_cos::filter::Work;
 use ifpdf_model::Document;
 
-pub use data::Opened;
+pub use data::{Opacity, Opened};
 pub use dct::color_of as dct_color;
 /// The Flate restart index of an image's data ([`Opened::build_index`]).
 #[doc(hidden)]
@@ -60,8 +60,10 @@ pub struct Limits {
     /// The codec memory: OpenJPEG, libjpeg (with a room every block, without one the coefficient
     /// buffer of a multi-scan frame), the JBIG2 raster, the CCITT rows. With a room
     /// ([`Opened::set_room`]) DCT's and JPX's budget is the smaller of this limit and the room.
-    /// For JPX and CCITT an estimate from the header (the JPX i32 planes, the CCITT rows) is
-    /// checked against the limit at open, before the page memory is counted.
+    /// For JPX and CCITT an estimate from the header is checked at open, before the page memory is
+    /// counted: the CCITT rows against the limit; a JPX image is refused when its i32 planes, or
+    /// what OpenJPEG holds beside them if above 512 KiB, pass it and all its decode holds, the
+    /// output too, passes this limit and `image_bytes` together.
     pub codec_memory: u64,
 }
 
@@ -312,7 +314,8 @@ pub enum JpxColor {
     Rgb,
     /// `colr` 16: ICCBased with the sRGB of the recipe.
     SRgb,
-    /// `colr` 17: the black-box table.
+    /// `colr` 17: gray of the sRGB curve, ICCBased with the built-in gray profile (ISO 32000-2
+    /// §7.4.9).
     SGray,
     /// `colr` 18 (sYCC): Y, Cb, Cr converted into sR′G′B′ in the decoder, then drawn as
     /// [`JpxColor::SRgb`]; its own variant tells it from `colr` 16 where gs does (gs replaces it by
@@ -325,7 +328,7 @@ pub enum JpxColor {
     /// `colr` 21: ROMM RGB (ISO 22028-2).
     RommRgb,
     /// DeviceGray: 1 colour channel without a supported `colr` box (ISO 32000-2 §7.4.9); not the
-    /// `colr` 17 table of [`JpxColor::SGray`].
+    /// `colr` 17 gray of [`JpxColor::SGray`].
     Gray,
 }
 
@@ -361,7 +364,7 @@ pub struct Layout {
     pub jpx: Option<JpxColor>,
     /// The codec memory beyond the output `row_bytes · height`, in bytes, by the headers before
     /// decompression: OpenJPEG's working memory W ([`ifpdf_jpx::working_memory`]: the i32 samples
-    /// and its own buffers; the open-time `codec_memory` check is on the samples) with the rows of
+    /// and its own buffers; it can be above [`Limits::codec_memory`]) with the rows of
     /// its subsampled components and its output past `row_bytes · height` (the codestream size can
     /// be above the one of the dictionary), the
     /// `hayro-jbig2` rasters, the CCITT rows; 0 for DCT, whose header is read at the decode (its W
@@ -383,6 +386,21 @@ pub fn open<'a>(
     work: &mut Work,
 ) -> Result<Opened<'a>, Error> {
     data::open(doc, image, inline, limits, work, true)
+}
+
+/// Opens the opacity channel of a JPX image with a non-zero `/SMaskInData` (ISO 32000-2, 7.4.9,
+/// Table 87): a second reading of the same stream, whose rows are that channel as a DeviceGray
+/// image. Of the dictionary it takes the data, the size and `/SMaskInData`, not `/ColorSpace`,
+/// `/Decode`, `/Mask` or `/SMask`. The kinds outside the standard that gs draws give
+/// [`Notes::drawn`] texts; an arrangement of channels that is not measured is
+/// [`Error::NotReady`]. `work` is the page's `image_work` counter, as for [`open`].
+pub fn opacity<'a>(
+    doc: &'a Document,
+    image: &'a Image,
+    limits: &Limits,
+    work: &mut Work,
+) -> Result<Opacity<'a>, Error> {
+    data::opacity(doc, image, limits, work)
 }
 
 /// [`open`] whose default `/Decode` of an ICCBased `/N 3` image without `/Decode` waits for

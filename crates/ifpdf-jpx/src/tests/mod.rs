@@ -4,6 +4,7 @@
 //!
 
 mod boxes;
+mod component;
 mod golden;
 mod robust;
 mod threads;

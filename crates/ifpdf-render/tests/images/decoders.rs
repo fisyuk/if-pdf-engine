@@ -423,25 +423,15 @@ pub fn all() -> Vec<Case> {
             vec![72],
         ));
     }
-    // JPX colr 17 with /Decode [1 0]: for a non-mask JPX `/Decode` does not act (ISO 32000-1
-    // §7.4.9; gs applies it, M4) — equivalent to the same without /Decode.
-    let gray53 = fixture("../ifpdf-jpx/tests/fixtures", "gray8_53.jp2");
-    let mut colr17 = full(
+    // JPX colr 17 with /Decode [1 0]: without `/ColorSpace` a `/Decode` of a JPX does not act (ISO
+    // 32000-2 §7.4.9; gs applies it, M4); the twin is among those of 8 bits below.
+    let colr17 = full(
         "Д-jpx-colr17-decode".into(),
         37,
         23,
         "/Width 37 /Height 23 /Filter /JPXDecode /Decode [1 0]",
-        &gray53,
+        &fixture("../ifpdf-jpx/tests/fixtures", "gray8_53.jp2"),
         vec![72],
-    );
-    colr17.gs_pdf = Some(
-        page(
-            "37×23",
-            "37 0 0 23 0 0",
-            "/Width 37 /Height 23 /Filter /JPXDecode",
-            &gray53,
-        )
-        .pdf(),
     );
     out.push(colr17);
     // The standard against gs (decision of 2026-11-29), the equivalent inputs — raw samples and a
@@ -450,13 +440,6 @@ pub fn all() -> Vec<Case> {
     // shift (§7.4.9: the component precisions differ; gs — 'recoverable image error').
     //
     let fixtures = "../ifpdf-image/tests/fixtures";
-    let alpha_equiv = page(
-        "24×12",
-        "24 0 0 12 0 0",
-        "/Width 24 /Height 12 /Filter /JPXDecode",
-        &fixture(fixtures, "alpha_first_equiv.jp2"),
-    )
-    .pdf();
     let mut pclr = full(
         "Д-jpx-pclr_rgb12v-std".into(),
         20,
@@ -560,6 +543,59 @@ pub fn all() -> Vec<Case> {
             .pdf(),
         ),
     ];
+    // `colr` 17 of 8 bits without `/ColorSpace`: the gray of the sRGB curve (ISO 32000-2 §7.4.9,
+    // normative; gs departs from it), so the twin is the same codestream with that space by the
+    // dictionary. The other two rows (D4, the same clause, "shall"): `icc_colr`, whose `colr` bytes
+    // are no ICC profile, and a bare codestream have no space PDF supports, so they are the device
+    // space of their channel count, where gs draws another picture.
+    let grey_jpx = |name: &str, w: u32, h: u32, space: &str| {
+        let folder = if name == "alpha_first_equiv.jp2" {
+            fixtures
+        } else {
+            "../ifpdf-jpx/tests/fixtures"
+        };
+        page(
+            &format!("{w}×{h}"),
+            &format!("{w} 0 0 {h} 0 0"),
+            &format!("/Width {w} /Height {h} /ColorSpace {space} /Filter /JPXDecode"),
+            &fixture(folder, name),
+        )
+        .extra(stream("/N 1", grey))
+        .pdf()
+    };
+    const GREY: &str = "[/ICCBased 8 0 R]";
+    let own_space = [
+        ("Д-jpx01-gray8_97_0", "gray8_97_0.jp2", 128, 96, GREY),
+        ("Д-jpx03-gray8_97_2", "gray8_97_2.jp2", 64, 64, GREY),
+        ("Д-jpx05-gray8_tp_tnsot", "gray8_tp_tnsot.jp2", 40, 30, GREY),
+        (
+            "Д-jpx19-gray_alpha_cdef",
+            "gray_alpha_cdef.jp2",
+            24,
+            12,
+            GREY,
+        ),
+        (
+            "Д-jpx20-alpha_first_cdef",
+            "alpha_first_equiv.jp2",
+            24,
+            12,
+            GREY,
+        ),
+        ("Д-jpx-colr17-decode", "gray8_53.jp2", 37, 23, GREY),
+        ("Д-jpx21-icc_colr", "icc_colr.jp2", 96, 64, "/DeviceRGB"),
+        (
+            "Д-jpx23-gray8_raw",
+            "gray8_raw.j2k",
+            37,
+            23,
+            "/DeviceGray /BitsPerComponent 8",
+        ),
+    ];
+    let twins = twins
+        .into_iter()
+        .chain(own_space.map(|(name, file, w, h, space)| (name, grey_jpx(file, w, h, space))));
+    let twins: Vec<(&str, Vec<u8>)> = twins.collect();
     for c in &mut out {
         if let Some((_, twin)) = twins.iter().find(|(name, _)| c.name == *name) {
             c.gs_pdf = Some(twin.clone());
@@ -860,7 +896,6 @@ pub fn all() -> Vec<Case> {
         "Д-ccitt-M6.damaged0-",
         "Д-ccitt-M6.damaged3_no_eol_flag-",
         "Д-jpx18-signed8",
-        "Д-jpx23-gray8_raw",
         // The value 3000 in a 10-bit `pclr` column — above the precision (broken input; gs —
         // 'recoverable image error'): G. A valid input — 'D-jpx-pclr_rgb12v-std'.
         "Д-jpx16-pclr_rgb12",
@@ -870,9 +905,17 @@ pub fn all() -> Vec<Case> {
         "Д-ccitt-M6.damaged3-",
         "Д-jbig2-generic_template0_ext",
     ];
-    // By the standard with a `pdf.by_standard` entry (ISO 32000-1 §7.4.9): a precision that gs does
-    // not draw, `colr` 14 in the range of its box, and `/Decode` of JPX — with a twin.
+    // By the standard with a `pdf.by_standard` entry (ISO 32000-2 §7.4.9): a precision that gs does
+    // not draw, `colr` 14 in the range of its box, `colr` 17 in its gray, `/Decode` of JPX without
+    // `/ColorSpace`, and no supported `colr` box — with a twin.
     const STANDARD: &[&str] = &[
+        "Д-jpx01-gray8_97_0",
+        "Д-jpx03-gray8_97_2",
+        "Д-jpx05-gray8_tp_tnsot",
+        "Д-jpx19-gray_alpha_cdef",
+        "Д-jpx20-alpha_first_cdef",
+        "Д-jpx21-icc_colr",
+        "Д-jpx23-gray8_raw",
         "Д-jpx07-gray12",
         "Д-jpx09-gray4",
         "Д-jpx22-enum14",
@@ -905,9 +948,6 @@ pub fn all() -> Vec<Case> {
                 "gs's sYCC to sRGB lands up to one 8-bit level off IEC 61966-2-1 Amd 1 Annex F; a \
                  DeviceRGB twin needs the samples decoded outside the engine, so no equivalent input",
             );
-        }
-        if c.name.starts_with("Д-jpx20-alpha_first_cdef") {
-            c.gs_pdf = Some(alpha_equiv.clone());
         }
     }
     out

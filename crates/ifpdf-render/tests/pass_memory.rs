@@ -244,13 +244,16 @@ fn image_page(dict: &str, data: &[u8], objects: &[Vec<u8>]) -> ifpdf_model::Docu
 
 /// The limit holds near it, for one counted part of X bytes. At `memory` 4 GiB the render gives P =
 /// `Spent::memory` less `Spent::color.memory` (the colour caches, in the phase A reserve and
-/// outside the live checks, decision 5, are added to `Spent::memory` at the render's end); at P
-/// it is `Ok` with the same plates, at P − 1 it is `Limit memory`, and at both the counted peak
-/// is within `memory` and 1 MiB (the margin of `memory_plan_peak` for bytes outside the
-/// estimate). At 4 GiB the counted peak is at least P − X / 2. Catches a counted part allocated
-/// before its check or outside the counter (the peak passes the limit by the part) and a part
-/// counted twice (P passes the counted peak by X).
-fn limit_holds(name: &str, doc: &ifpdf_model::Document, x: u64) {
+/// outside the live checks, decision 5, are added to `Spent::memory` at the render's end); at P it
+/// is `Ok` with the same plates, at P − 1 it is `Limit memory`, and at both the counted peak is
+/// within `memory` and 1 MiB (the margin of `memory_plan_peak` for bytes outside the estimate). At
+/// 4 GiB the counted peak is at least P − X / 2. Catches a counted part allocated before its check
+/// or outside the counter (the peak passes the limit by the part) and a part counted twice (P
+/// passes the counted peak by X). `beside`: the bytes of P counted outside the checks, 0 but for an
+/// image with its own mask, whose compositor planes of this page (any `/SMask`, not JPX alone) are
+/// added after the last check: the refusal is then at P − 1 − `beside`.
+///
+fn limit_holds(name: &str, doc: &ifpdf_model::Document, x: u64, beside: u64) {
     let mut options = Options::new(72);
     options.threads = 1;
     mib_a(&mut options);
@@ -269,7 +272,7 @@ fn limit_holds(name: &str, doc: &ifpdf_model::Document, x: u64) {
         top + x / 2 >= p,
         "{name}: counted peak {top} below P {p} − X / 2, X {x}"
     );
-    for memory in [p, p - 1] {
+    for memory in [p, p - 1 - beside] {
         options.limits.memory = memory;
         let (got, top) = measured(doc, &options);
         if memory == p {
@@ -278,7 +281,7 @@ fn limit_holds(name: &str, doc: &ifpdf_model::Document, x: u64) {
         } else {
             assert!(
                 matches!(got, Err(ifpdf_render::Error::Limit { what: "memory", .. })),
-                "{name} at P − 1: {:?}",
+                "{name} at P − 1 − {beside}: {:?}",
                 got.map(|r| r.spent.memory)
             );
         }
@@ -298,7 +301,7 @@ fn limit_holds_dct() {
         &bare_progressive(4096, 4096),
         &[],
     );
-    limit_holds("DCT", &doc, 32 << 20);
+    limit_holds("DCT", &doc, 32 << 20, 0);
 }
 
 /// T2 (b): the JPX gray 8192 × 4096, X its planes of 4 bytes a sample, 128 MiB.
@@ -310,7 +313,16 @@ fn limit_holds_jpx() {
         include_bytes!("fixtures/jpx_gray8_8192x4096.jp2"),
         &[],
     );
-    limit_holds("JPX", &doc, 128 << 20);
+    limit_holds("JPX", &doc, 128 << 20, 0);
+    // The same size with an opacity channel, drawn by two decodes of the stream: the opacity, a
+    // component alone, then both components. Catches both alive at once (the counted peak passes the
+    // limit) and the first one's memory not given back (P passes the counted peak).
+    let doc = image_page(
+        "/Width 8192 /Height 4096 /SMaskInData 1 /Filter /JPXDecode",
+        include_bytes!("fixtures/jpx_gray_alpha_8192x4096.jp2"),
+        &[],
+    );
+    limit_holds("JPX with opacity", &doc, 128 << 20, 1 << 20);
 }
 
 /// T2 (c): an 8-bit DeviceN image of 10 colourants, 1024 × 1024, whose spots become plates: X the
@@ -334,7 +346,7 @@ fn limit_holds_image_colour_cache() {
             b"{ pop pop pop pop pop pop }",
         )],
     );
-    limit_holds("image colour cache", &doc, (1 << 16) * 83);
+    limit_holds("image colour cache", &doc, (1 << 16) * 83, 0);
 }
 
 /// Whether `rows`, a pass from row `y0`, are those rows of `whole`.

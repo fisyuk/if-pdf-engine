@@ -1,24 +1,57 @@
 //! CMYK 8 bit composite by the `tiffsep` rule (measurement Z3, Z4): K_c = min(255, ⌊Σᵢ vᵢ·eᵢ,c /
-//! 32760⌋) — the sum entirely in `u64`, one division.
+//! 32760⌋) — the sum entirely in integers, one division.
 
 use crate::Equivalent;
 
 /// 100 % in frac.
 pub const FULL: u16 = 32760;
 
+/// Pixels summed at once: the sums of a block live on the stack.
+const BLOCK: usize = 256;
+/// The most plates whose sum fits in `u32`: 257 · 255 · 65,535 < 2³² ([`Equivalent`] is any
+/// `u16`).
+const U32_PLATES: usize = 257;
+
 /// Composite row: `rows` are the plate rows (ink 0…255, all of length w) with their equivalents;
 /// `out` is 4·w bytes of C, M, Y, K. Places without a name are not passed here.
 pub fn composite_row8(rows: &[(&[u8], Equivalent)], out: &mut [u8]) {
     let pixels = out.as_chunks_mut::<4>().0;
-    // A row without ink in all plates — zeros without counting by pixels.
-    let width = pixels.len();
-    if rows
-        .iter()
-        .all(|(row, _)| blank(row.get(..width).unwrap_or(row)))
-    {
-        pixels.fill([0; 4]);
-        return;
+    if rows.len() > U32_PLATES {
+        return many_plates(rows, pixels);
     }
+    for (at, block) in pixels.chunks_mut(BLOCK).enumerate() {
+        let from = at * BLOCK;
+        let mut sums = [[0u32; BLOCK]; 4];
+        let mut inked = false;
+        for (row, Equivalent(e)) in rows {
+            let end = row.len().min(from + block.len());
+            // A row without ink adds nothing; a short row ends in zeros.
+            let Some(values) = row.get(from..end).filter(|values| !blank(values)) else {
+                continue;
+            };
+            inked = true;
+            for (sum, &ec) in sums.iter_mut().zip(e) {
+                if ec == 0 {
+                    continue;
+                }
+                for (acc, &v) in sum.iter_mut().zip(values) {
+                    *acc += u32::from(v) * u32::from(ec);
+                }
+            }
+        }
+        if !inked {
+            block.fill([0; 4]);
+            continue;
+        }
+        let [c, m, y, k] = &sums;
+        for (pixel, (((c, m), y), k)) in block.iter_mut().zip(c.iter().zip(m).zip(y).zip(k)) {
+            *pixel = [c, m, y, k].map(|acc| (acc / u32::from(FULL)).min(255) as u8);
+        }
+    }
+}
+
+/// More plates than `u32` sums hold: pixel by pixel in `u64`.
+fn many_plates(rows: &[(&[u8], Equivalent)], pixels: &mut [[u8; 4]]) {
     for (x, pixel) in pixels.iter_mut().enumerate() {
         let mut sum = [0u64; 4];
         for (row, Equivalent(e)) in rows {

@@ -178,8 +178,9 @@ impl fmt::Display for Warning {
 /// Parse limits. Defaults: a file up to 256 MiB, 8 388 607 entries in a section and in use,
 /// 33 554 428 in a chain, 2 GiB for the index of them, 256 sections, nesting 64, 1 000 000 items of
 /// an array or dictionary and as many in the whole value, structural decompression 1 GiB (the
-/// index and the decompression are bounded by the length of the file too), a value cache of
-/// 4 000 000 items, the build of the model's document view — 16 000 000 items of the objects read.
+/// index and the decompression are bounded by the length of the file too unless
+/// [`Limits::by_length`] is off), a value cache of 4 000 000 items, the build of the model's
+/// document view — 16 000 000 items of the objects read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// The largest file size.
@@ -189,8 +190,9 @@ pub struct Limits {
     /// The largest number of entries of all sections of the chain.
     pub chain_entries: usize,
     /// The largest memory the cross-reference index may take on opening, as the engine reckons it.
-    /// One open has the lesser of this and 128 MiB + 64 bytes per byte of the file, so a small file
-    /// that claims millions of entries is refused before they are allocated.
+    /// With [`Limits::by_length`] one open has the lesser of this and 128 MiB + 64 bytes per byte
+    /// of the file, so a small file that claims millions of entries is refused before they are
+    /// allocated; without it, this alone.
     pub index_bytes: usize,
     /// The largest number of sections — tables and streams, `/XRefStm` included.
     pub sections: usize,
@@ -208,9 +210,19 @@ pub struct Limits {
     /// no cache. 4 000 000 is about 130–300 MB: `Object` is 32 bytes, a dictionary pair 56 bytes, a
     /// name on the heap, and 4 bytes of index in a dictionary of 32 pairs or more.
     pub cache_items: usize,
-    /// The sum of decompression of xref streams and `/ObjStm` on opening. One open has the lesser
-    /// of this and 64 MiB + 16 bytes per byte of the file.
+    /// The sum of decompression of xref streams and `/ObjStm` on opening. With
+    /// [`Limits::by_length`] one open has the lesser of this and 64 MiB + 16 bytes per byte of the
+    /// file; without it, this alone.
     pub structural: usize,
+    /// Whether one open is bounded by the length of the file too (default `true`): the
+    /// cross-reference index by 128 MiB + 64 bytes per byte of the file, the decompression of xref
+    /// streams and `/ObjStm` by 64 MiB + 16 bytes per byte. `false` lifts these two bounds, for a
+    /// file the user has chosen to trust: the memory of the two is then bounded by
+    /// [`Limits::index_bytes`] and [`Limits::structural`] only, so a file of a few kilobytes may
+    /// take all of them. Every other limit stays. A save of the opened file is held to the same: a
+    /// file saved this way may exceed the two bounds itself and then opens only with `by_length`
+    /// set to `false`.
+    pub by_length: bool,
     /// The sum of `Parsed::items` of the logical reads of the model's document-view build
     /// (`ifpdf_model::Document::open`, `Document::new`, the view rebuild after an edit): the
     /// catalog, `/Info`, catalog values by reference, page tree nodes together with the direct
@@ -239,8 +251,11 @@ pub(crate) const STRUCTURAL_BASE: usize = 64 * 1024 * 1024;
 
 impl Limits {
     /// The structural decompression of a file of `length` bytes: `base` and 16 bytes per byte, at
-    /// most `structural`.
+    /// most `structural`; without `by_length`, `structural`.
     pub(crate) fn structural_of(&self, base: usize, length: usize) -> usize {
+        if !self.by_length {
+            return self.structural;
+        }
         let allowance = length.saturating_mul(16).saturating_add(base);
         allowance.min(self.structural)
     }
@@ -261,6 +276,7 @@ impl Default for Limits {
             value_items: 1_000_000,
             cache_items: 4_000_000,
             structural: 1 << 30,
+            by_length: true,
             open_items: 16_000_000,
             header_window: 1024,
         }

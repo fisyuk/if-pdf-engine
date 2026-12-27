@@ -1189,13 +1189,14 @@ fn jpeg_worst_size_is_checked_before_render() {
     );
 }
 
-/// A page 14,400 × 14,400 pt at 300 ppi (60, 000² px, a TIFF larger than 2³² − 1 bytes by the
-/// worst estimate — BigTIFF, not `separate.size`; the BigTIFF choice by size —
-/// `ifpdf-plates/tests/rules.rs` `huge_tiff_is_bigtiff_and_cap_stops_it_without_allocation`) at
-/// `memory` 4 GiB is drawn by passes (R3), and the interpreter work before the render is estimated
-/// per pass of the plan (item 2): a limit that holds the census and two passes per page, but not
-/// per pass, — a `separate.limit` refusal by the estimate, without a raster. The full render is
-/// the test `tiff_over_four_gib_renders_in_passes` (`#[ignore]`, measurement A7).
+/// A page 14,400 × 14,400 pt at 300 ppi (60, 000² px, a TIFF larger than 2³² − 1 bytes by the worst
+/// estimate — not `separate.size`; how such a file starts — `ifpdf-plates/tests/rules.rs`
+/// `huge_tiff_is_bigtiff_and_cap_stops_it_without_allocation`, how it ends —
+/// `ifpdf-plates/src/tiff/tests.rs`) at `memory` 4 GiB is drawn by passes (R3), and the interpreter
+/// work before the render is estimated per pass of the plan (item 2): a limit that holds the census
+/// and two passes per page, but not per pass, — a `separate.limit` refusal by the estimate, without
+/// a raster. The full render is the test `tiff_over_four_gib_renders_in_passes` (`#[ignore]`,
+/// measurement A7).
 ///
 #[test]
 fn large_page_work_is_estimated_per_pass() {
@@ -1275,6 +1276,7 @@ fn large_page_work_is_estimated_per_pass() {
 /// It writes to disk and takes minutes: outside the ordinary run.
 ///
 ///
+///
 #[test]
 #[ignore]
 fn tiff_over_four_gib_renders_in_passes() {
@@ -1304,7 +1306,7 @@ fn tiff_over_four_gib_renders_in_passes() {
         let path = dir.join(name);
         let mut head = [0u8; 4];
         std::io::Read::read_exact(&mut std::fs::File::open(&path).unwrap(), &mut head).unwrap();
-        assert_eq!(head, *b"II\x2b\x00", "{path:?}: BigTIFF");
+        assert_eq!(head, *b"II\x2a\x00", "{path:?}: classic");
         eprintln!(
             "{path:?}: {} bytes",
             std::fs::metadata(&path).unwrap().len()
@@ -1687,4 +1689,70 @@ fn page_reserve_over_memory_is_separate_limit() {
     let needs =
         format!("page 1: the page writer needs {planes} bytes of the memory limit {memory}");
     assert!(text.contains(&needs), "{text}");
+}
+
+/// A sink file that refuses every write.
+struct Refusing;
+
+impl std::io::Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("the volume is gone"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl std::io::Seek for Refusing {
+    fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+        Ok(0)
+    }
+}
+
+impl ifpdf_host::HostFile for Refusing {
+    fn commit(self: Box<Self>) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct RefusingSink;
+
+impl ifpdf_host::OutputSink for RefusingSink {
+    fn create(&self, _: &str) -> Result<Box<dyn ifpdf_host::HostFile>, ifpdf_host::Error> {
+        Ok(Box::new(Refusing))
+    }
+
+    fn kind(&self) -> ifpdf_host::SinkKind {
+        ifpdf_host::SinkKind::Disk
+    }
+}
+
+/// A 1-bit file is encoded into the sink file, and a write the sink refuses is still the error of
+/// the sink: `output.write` with the file name and the flag `sink_write`, by which a caller adds
+/// the folder.
+#[test]
+fn refused_write_of_a_onebit_file_names_the_file() {
+    let bytes = pdf(&[page("0 0 20 20", "1 0 0 0 k 0 0 20 20 re f")]);
+    let doc = ifpdf_model::Document::open(
+        ifpdf_model::Bytes::from(bytes),
+        &ifpdf_model::Limits::default(),
+    )
+    .unwrap();
+    let options = sep::Options {
+        ppi: 72,
+        composite: false,
+        onebit: Some(sep::OneBit::Plates {
+            compression: sep::OneBitCompression::G4,
+            screens: sep::Screens::new([72.0; 2]).unwrap(),
+        }),
+        ..Default::default()
+    };
+    let resources = ifpdf_host::Resources::default();
+    let error = engine()
+        .run(&doc, &options, &RefusingSink, resources)
+        .map(|_| ())
+        .expect_err("the write is refused");
+    assert_eq!(error.code, "output.write");
+    assert_eq!(error.text, "\"p1(Cyan).tif\": the volume is gone");
+    assert!(error.sink_write);
 }
