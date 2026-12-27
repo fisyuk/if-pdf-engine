@@ -12,7 +12,7 @@ use ifpdf_content::{CMapKind, Font, FontKind, Glyph, Span};
 use ifpdf_cos::{Body, Dict, ObjId, Object, Stream};
 use ifpdf_model::Category;
 
-use super::content::{Key, Pass, Target};
+use super::content::{Key, Pass, Site, Target};
 use super::{Ctx, Got, Stop};
 
 mod cff;
@@ -176,6 +176,18 @@ pub(crate) struct First {
     pub span: Span,
 }
 
+/// How a batch of glyphs is shown.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Show {
+    /// The text render mode.
+    pub render: u8,
+    /// The text is inside a marked-content sequence with an `/ActualText`.
+    pub covered: bool,
+    /// The glyphs go into [`Shown::count`]: not in the second census of a page, which meets the
+    /// visible text again.
+    pub counted: bool,
+}
+
 /// Shows of one font object in the pass.
 #[derive(Debug)]
 pub(crate) struct Shown {
@@ -244,16 +256,8 @@ pub(crate) struct FontFacts {
 }
 
 impl FontFacts {
-    /// A batch of glyphs shown with `font` in render mode `render`; O(1) per glyph.
-    /// `covered` — the text is inside a marked-content sequence with an `/ActualText`.
-    pub(crate) fn show(
-        &mut self,
-        font: &Arc<Font>,
-        glyphs: &[Glyph],
-        render: u8,
-        first: First,
-        covered: bool,
-    ) {
+    /// A batch of glyphs shown with `font`; O(1) per glyph.
+    pub(crate) fn show(&mut self, font: &Arc<Font>, glyphs: &[Glyph], first: First, how: Show) {
         // The font of a `Tf` whose name is not found is no font of the document.
         if glyphs.is_empty() || font.stands_in() {
             return;
@@ -271,9 +275,11 @@ impl FontFacts {
             raw: None,
             bare: None,
         });
-        shown.count = shown
-            .count
-            .saturating_add(u64::try_from(glyphs.len()).unwrap_or(u64::MAX));
+        if how.counted {
+            shown.count = shown
+                .count
+                .saturating_add(u64::try_from(glyphs.len()).unwrap_or(u64::MAX));
+        }
         let mut change = 0isize;
         if self.keep_raw {
             let raw = shown.raw.get_or_insert_with(Raw::new);
@@ -281,13 +287,13 @@ impl FontFacts {
                 change += raw.insert(glyph.raw, glyph.len);
             }
         }
-        if self.keep_bare && !covered {
+        if self.keep_bare && !how.covered {
             let bare = shown.bare.get_or_insert_with(Raw::new);
             for glyph in glyphs {
                 change += bare.insert(glyph.raw, glyph.len);
             }
         }
-        if render == 3 {
+        if how.render == 3 {
             for glyph in glyphs {
                 change += shown.hidden.insert(glyph.code);
             }
@@ -472,20 +478,9 @@ fn referenced(
         let Some(dict) = used.value.dict() else {
             continue;
         };
-        let place = Place {
-            page: u32::try_from(used.page).ok(),
-            object: Some(match key {
-                Key::Object(id) => *id,
-                Key::Direct(holder, _, _) => *holder,
-            }),
-            key: match key {
-                Key::Object(_) => None,
-                Key::Direct(_, name, _) => Some(String::from_utf8_lossy(name).into_owned()),
-            },
-            span: None,
-        };
+        let site = Site::of(key, Some(used.page));
         if dictionaries {
-            dictionary(cx, dict, &place, &rules);
+            dictionary(cx, dict, &site, &rules);
         }
         // A Type0 font: its descendant CIDFont too.
         let descendant = cx
@@ -497,12 +492,9 @@ fn referenced(
             && let Some(found) = got.dict()
         {
             let found = found.clone();
-            let place = Place {
-                object: id.or(place.object),
-                ..place.clone()
-            };
+            let site = site.numbered(id);
             if dictionaries {
-                dictionary(cx, &found, &place, &rules);
+                dictionary(cx, &found, &site, &rules);
             }
             child = Some(found);
         }
@@ -515,16 +507,16 @@ fn referenced(
                 .shown
                 .get(key)
                 .is_some_and(|shown| shown.first_drawn.is_some());
-            composite(cx, dict, child.as_ref(), &place, &cid, &mut cmaps, rendered);
+            composite(cx, dict, child.as_ref(), &site, &cid, &mut cmaps, rendered);
         }
         if truetypes {
-            truetype(cx, dict, &place, &encodings, programs);
+            truetype(cx, dict, &site, &encodings, programs);
         }
         if subsets {
             let shown = pass.fonts.shown.get(key);
             match (&child, type0) {
-                (Some(child), true) => cid_set(cx, child, &place, &sets, programs),
-                (_, false) => char_set(cx, dict, shown, fonts, &place, &sets),
+                (Some(child), true) => cid_set(cx, child, &site, &sets, programs),
+                (_, false) => char_set(cx, dict, shown, fonts, &site, &sets),
                 _ => {}
             }
         }
@@ -587,12 +579,12 @@ fn agl() -> &'static HashSet<&'static str> {
 fn truetype(
     cx: &mut Ctx<'_>,
     dict: &Dict,
-    place: &Place,
+    site: &Site<'_>,
     rules: &TrueTypeRules,
     programs: &mut Programs,
 ) {
     let all = rules.all();
-    let what = describe(place);
+    let what = site;
     let truetype = cx
         .value(dict, b"Subtype", &all)
         .is_some_and(|got| got.name() == Some(b"TrueType".as_slice()));
@@ -624,7 +616,7 @@ fn truetype(
         if encoding.is_some() {
             cx.fail(
                 rules.symbol_encoding,
-                place.clone(),
+                site.place(),
                 format!("{what}: symbolic TrueType with /Encoding"),
             );
         }
@@ -634,7 +626,7 @@ fn truetype(
             if !one && (cx.number == 1 || !cmaps.contains(&(3, 0))) {
                 cx.fail(
                     rules.symbol_cmap,
-                    place.clone(),
+                    site.place(),
                     format!(
                         "{what}: symbolic TrueType whose cmap holds {} subtables",
                         cmaps.len()
@@ -649,7 +641,7 @@ fn truetype(
     {
         cx.fail(
             rule,
-            place.clone(),
+            site.place(),
             format!("{what}: non-symbolic TrueType without a non-symbolic cmap subtable"),
         );
     }
@@ -687,7 +679,7 @@ fn truetype(
     if !ok {
         cx.fail(
             rules.plain_encoding,
-            place.clone(),
+            site.place(),
             format!(
                 "{what}: non-symbolic TrueType without MacRomanEncoding or WinAnsiEncoding, \
                  or with /Differences outside the Adobe Glyph List or without a (3,1) cmap"
@@ -745,11 +737,11 @@ fn char_set(
     dict: &Dict,
     shown: Option<&Shown>,
     fonts: &mut Option<ifpdf_font::Fonts<'_, '_>>,
-    place: &Place,
+    site: &Site<'_>,
     rules: &SetRules,
 ) {
     let rule = rules.char_set;
-    let what = describe(place);
+    let what = site;
     let subtype = cx
         .value(dict, b"Subtype", &[rule])
         .and_then(|got| got.name().map(<[u8]>::to_vec));
@@ -774,7 +766,7 @@ fn char_set(
         Some(false) => {
             cx.fail(
                 rule,
-                place.clone(),
+                site.place(),
                 format!("{what}: a subset without /CharSet"),
             );
             return;
@@ -824,7 +816,7 @@ fn char_set(
     if let Some(first) = first {
         cx.fail(
             rule,
-            place.clone(),
+            site.place(),
             format!(
                 "{what}: /CharSet lacks {missing} glyph name(s) of the program, /{first} first"
             ),
@@ -856,12 +848,12 @@ const MAP_BUDGET: usize = 1 << 17;
 fn cid_set(
     cx: &mut Ctx<'_>,
     cidfont: &Dict,
-    place: &Place,
+    site: &Site<'_>,
     rules: &SetRules,
     programs: &mut Programs,
 ) {
     let rule = rules.cid_set;
-    let what = describe(place);
+    let what = site;
     let Some((key, object)) = program_of(cx, cidfont, &[rule]) else {
         return;
     };
@@ -877,7 +869,7 @@ fn cid_set(
         Some(false) => {
             cx.fail(
                 rule,
-                place.clone(),
+                site.place(),
                 format!("{what}: a subset without /CIDSet"),
             );
             return;
@@ -938,7 +930,7 @@ fn cid_set(
     if let Some(first) = first {
         cx.fail(
             rule,
-            place.clone(),
+            site.place(),
             format!("{what}: /CIDSet lacks {missing} CID(s) of the program, CID {first} first"),
         );
     }
@@ -1064,7 +1056,7 @@ fn widths_judged(
     program: &(&'static [u8], Object),
     programs: &mut Programs,
     rule: &str,
-    what: &str,
+    what: &Site<'_>,
 ) -> bool {
     let (key, Object::Ref(id)) = program else {
         return true;
@@ -1257,13 +1249,13 @@ fn composite(
     cx: &mut Ctx<'_>,
     font: &Dict,
     cidfont: Option<&Dict>,
-    place: &Place,
+    site: &Site<'_>,
     rules: &CidRules,
     cmaps: &mut CMaps,
     rendered: bool,
 ) {
     let all = rules.all();
-    let what = describe(place);
+    let what = site;
     let number = cx.number;
     if let Some(cidfont) = cidfont {
         let subtype = cx
@@ -1281,15 +1273,11 @@ fn composite(
             let embedded = cx
                 .value(cidfont, b"FontDescriptor", &all)
                 .and_then(|got| got.dict().cloned())
-                .is_some_and(|descriptor| {
-                    [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
-                        .iter()
-                        .any(|key| descriptor.contains_key(key))
-                });
+                .is_some_and(|descriptor| font_file(cx, &descriptor).is_some());
             if !valid && embedded && (number != 1 || rendered) {
                 cx.fail(
                     rules.cid_to_gid,
-                    place.clone(),
+                    site.place(),
                     format!("{what}: Type 2 CIDFont without a stream or /Identity in /CIDToGIDMap"),
                 );
             }
@@ -1307,7 +1295,7 @@ fn composite(
         if !predefined(name, number) {
             cx.fail(
                 rules.embedded,
-                place.clone(),
+                site.place(),
                 format!(
                     "{what}: CMap /{} is neither predefined nor embedded",
                     String::from_utf8_lossy(name)
@@ -1319,7 +1307,7 @@ fn composite(
         }
     } else if let (Some(stream), Some(id)) = (&stream, id.flatten()) {
         system = System::of(cx, &stream.dict, &all);
-        embedded_rules(cx, id, stream, place, rules, cmaps);
+        embedded_rules(cx, id, stream, site, rules, cmaps);
     }
     let identity = name.as_deref().is_some_and(cmap::identity);
     if !identity {
@@ -1328,7 +1316,7 @@ fn composite(
         if !font_system.agrees(&system, number) {
             cx.fail(
                 rules.system,
-                place.clone(),
+                site.place(),
                 format!("{what}: CIDSystemInfo of the CIDFont and the CMap differ"),
             );
         }
@@ -1340,11 +1328,11 @@ fn embedded_rules(
     cx: &mut Ctx<'_>,
     id: ObjId,
     stream: &Stream,
-    place: &Place,
+    site: &Site<'_>,
     rules: &CidRules,
     cmaps: &mut CMaps,
 ) {
-    let what = describe(place);
+    let what = site;
     let number = cx.number;
     let program = [rules.wmode, rules.limit, rules.embedded]
         .into_iter()
@@ -1378,14 +1366,14 @@ fn embedded_rules(
     if facts.wmode.unwrap_or(0) != dict_wmode {
         cx.fail(
             rules.wmode,
-            place.clone(),
+            site.place(),
             format!("{what}: /WMode of the CMap dictionary and of its program differ"),
         );
     }
     if let Some(max) = facts.max_cid.filter(|max| *max > 65_535) {
         cx.fail(
             rules.limit,
-            place.clone(),
+            site.place(),
             format!("{what}: the CMap maps to CID {max}, above 65535"),
         );
     }
@@ -1395,7 +1383,7 @@ fn embedded_rules(
     if let Some((name, _)) = foreign {
         cx.fail(
             rules.embedded,
-            place.clone(),
+            site.place(),
             format!(
                 "{what}: the CMap uses /{}, neither predefined nor embedded",
                 String::from_utf8_lossy(name)
@@ -1409,7 +1397,7 @@ fn embedded_rules(
     {
         cx.fail(
             reference,
-            place.clone(),
+            site.place(),
             format!(
                 "{what}: the CMap references /{}, not a CMap of ISO 32000-1, Table 118",
                 String::from_utf8_lossy(name)
@@ -1499,12 +1487,29 @@ fn program_of(cx: &mut Ctx<'_>, font: &Dict, rules: &[&str]) -> Option<(&'static
     let descriptor = cx
         .value(font, b"FontDescriptor", rules)
         .and_then(|got| got.dict().cloned())?;
+    let (key, object) = font_file(cx, &descriptor)?;
+    let end = cx.end_of(&object).map(Object::Ref);
+    Some((key, end.unwrap_or(object)))
+}
+
+/// The font program of a descriptor: the first `/FontFile*` key that does not lead to null (ISO
+/// 32000-1, 7.3.9, 7.3.10: a null value and a reference to an undefined object are no entry). A
+/// program that is there and cannot be read stays the program.
+fn font_file(cx: &Ctx<'_>, descriptor: &Dict) -> Option<(&'static [u8], Object)> {
     [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
         .into_iter()
-        .find_map(|key| descriptor.get(key).map(|object| (key, object)))
-        .map(|(key, object)| {
-            let end = cx.end_of(object).map(Object::Ref);
-            (key, end.unwrap_or_else(|| object.clone()))
+        .find_map(|key| {
+            let object = descriptor.get(key)?;
+            let absent = match object {
+                Object::Null => true,
+                Object::Ref(id) => match crate::chain::get(cx.doc, *id) {
+                    Ok(Some((_, parsed))) => matches!(parsed.body, Body::Object(Object::Null)),
+                    Ok(None) => true,
+                    Err(_) => false,
+                },
+                _ => false,
+            };
+            (!absent).then(|| (key, object.clone()))
         })
 }
 
@@ -1583,17 +1588,7 @@ fn shown(
         let Some(dict) = shown.font.value.dict() else {
             continue;
         };
-        let what = describe(&Place {
-            object: Some(match key {
-                Key::Object(id) => *id,
-                Key::Direct(holder, _, _) => *holder,
-            }),
-            key: match key {
-                Key::Object(_) => None,
-                Key::Direct(_, name, _) => Some(String::from_utf8_lossy(name).into_owned()),
-            },
-            ..Place::default()
-        });
+        let what = Site::of(key, None);
         let type3 = cx
             .value(dict, b"Subtype", &all)
             .is_some_and(|got| got.name() == Some(b"Type3".as_slice()));
@@ -1721,7 +1716,7 @@ fn glyphs(
     fonts: &mut ifpdf_font::Fonts<'_, '_>,
     programs: &mut Programs,
     shown: &Shown,
-    what: &str,
+    what: &Site<'_>,
     rules: &GlyphRules,
     mut widths: bool,
     charset: Option<&Cff>,
@@ -1874,7 +1869,7 @@ fn type3_glyphs(
     dict: &Dict,
     shown: &Shown,
     first: &First,
-    what: &str,
+    what: &Site<'_>,
     rule: &'static str,
 ) {
     let Some(differences) = differences(cx, &mut programs.differences, dict, &[rule]) else {
@@ -1920,6 +1915,13 @@ fn type3_glyphs(
     }
 }
 
+/// The font at the site ([`describe`]), written only for a finding.
+impl std::fmt::Display for Site<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&describe(&self.place()))
+    }
+}
+
 pub(crate) fn describe(place: &Place) -> String {
     match (&place.object, &place.key) {
         (Some(id), None) => format!("font {} {} R", id.num, id.r#gen),
@@ -1930,8 +1932,8 @@ pub(crate) fn describe(place: &Place) -> String {
 
 /// Rules 6.2.11.2-1…-7 (part 1 — 6.3.2-1…-7) on one font dictionary (ISO 32000-1, 9.6,
 /// 9.7; Tables 111, 112, 117, 126).
-fn dictionary(cx: &mut Ctx<'_>, dict: &Dict, place: &Place, rules: &[&'static str; 7]) {
-    let what = describe(place);
+fn dictionary(cx: &mut Ctx<'_>, dict: &Dict, site: &Site<'_>, rules: &[&'static str; 7]) {
+    let what = site;
     let name = |cx: &mut Ctx<'_>, key: &[u8]| {
         cx.value(dict, key, rules)
             .and_then(|got| got.name().map(<[u8]>::to_vec))
@@ -1939,7 +1941,7 @@ fn dictionary(cx: &mut Ctx<'_>, dict: &Dict, place: &Place, rules: &[&'static st
     if name(cx, b"Type").as_deref() != Some(b"Font".as_slice()) {
         cx.fail(
             rules[0],
-            place.clone(),
+            site.place(),
             format!("{what}: /Type is not /Font"),
         );
     }
@@ -1950,23 +1952,21 @@ fn dictionary(cx: &mut Ctx<'_>, dict: &Dict, place: &Place, rules: &[&'static st
     {
         cx.fail(
             rules[1],
-            place.clone(),
+            site.place(),
             format!("{what}: /Subtype is not a font type"),
         );
     }
     let base = name(cx, b"BaseFont");
     let type3 = subtype.as_deref() == Some(b"Type3".as_slice());
     if base.is_none() && !type3 {
-        cx.fail(rules[2], place.clone(), format!("{what}: no /BaseFont"));
+        cx.fail(rules[2], site.place(), format!("{what}: no /BaseFont"));
     }
     let descriptor = cx
         .value(dict, b"FontDescriptor", rules)
         .and_then(|got| got.dict().cloned());
-    let program = descriptor.as_ref().and_then(|descriptor| {
-        [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
-            .into_iter()
-            .find_map(|key| descriptor.get(key).map(|object| (key, object.clone())))
-    });
+    let program = descriptor
+        .as_ref()
+        .and_then(|descriptor| font_file(cx, descriptor));
     let simple = subtype.as_deref().is_some_and(|subtype| {
         [b"Type1".as_slice(), b"MMType1", b"TrueType", b"Type3"].contains(&subtype)
     });
@@ -1981,10 +1981,10 @@ fn dictionary(cx: &mut Ctx<'_>, dict: &Dict, place: &Place, rules: &[&'static st
             .value(dict, b"Widths", rules)
             .and_then(|got| got.array().map(<[Object]>::len));
         if first.is_none() {
-            cx.fail(rules[3], place.clone(), format!("{what}: no /FirstChar"));
+            cx.fail(rules[3], site.place(), format!("{what}: no /FirstChar"));
         }
         if last.is_none() {
-            cx.fail(rules[4], place.clone(), format!("{what}: no /LastChar"));
+            cx.fail(rules[4], site.place(), format!("{what}: no /LastChar"));
         }
         let agrees = match (first, last, widths) {
             (Some(first), Some(last), Some(widths)) => {
@@ -1995,7 +1995,7 @@ fn dictionary(cx: &mut Ctx<'_>, dict: &Dict, place: &Place, rules: &[&'static st
         if !agrees {
             cx.fail(
                 rules[5],
-                place.clone(),
+                site.place(),
                 format!("{what}: /Widths does not hold LastChar − FirstChar + 1 widths"),
             );
         }
@@ -2013,7 +2013,7 @@ fn dictionary(cx: &mut Ctx<'_>, dict: &Dict, place: &Place, rules: &[&'static st
         if !kind.as_deref().is_some_and(|kind| allowed.contains(&kind)) {
             cx.fail(
                 rules[6],
-                place.clone(),
+                site.place(),
                 format!("{what}: /Subtype of /FontFile3 is not allowed"),
             );
         }

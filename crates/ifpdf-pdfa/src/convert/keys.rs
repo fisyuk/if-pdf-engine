@@ -9,6 +9,8 @@
 //!   Part 1 builds them from the program: not here, class `Cannot`;
 //! - part 1 `/C`, `/IC` of an annotation with an appearance stream (row 38; 6.5.3-3): the keys are
 //!   removed, the appearance is drawn from `/AP`;
+//! - parts 2/3 `/AP` of a pop-up annotation (own rule 5.1-3; ISO 32000-1, 12.5.6.14): the key is
+//!   removed;
 //! - parts 2/3 a page that inherits `/Resources` from `/Pages` (row 14; 6.2.2-2): the page gets the
 //!   same reference, which is the value it inherited (ISO 32000-1, 7.7.3.4). A direct dictionary of
 //!   an ancestor is copied once into a new indirect object, and every page that inherits it gets
@@ -42,6 +44,8 @@ pub(crate) enum Fix {
     CidSet,
     /// `/C` and `/IC` removed from an annotation with `/AP`.
     Colours,
+    /// `/AP` removed from a pop-up annotation.
+    Appearance,
     /// The inherited `/Resources` put in the page.
     Resources,
     /// `/N` of an output intent profile set to the channels of its header.
@@ -64,7 +68,13 @@ pub(crate) fn rules(number: u8) -> &'static [&'static str] {
     if number == 1 {
         &["6.2.9-1", "6.5.3-3"]
     } else {
-        &["6.2.6-1", "6.2.11.4.2-1", "6.2.11.4.2-2", "6.2.2-2"]
+        &[
+            "6.2.6-1",
+            "6.2.11.4.2-1",
+            "6.2.11.4.2-2",
+            "6.2.2-2",
+            "5.1-3",
+        ]
     }
 }
 
@@ -203,6 +213,13 @@ pub(crate) fn fix_for(doc: &Document, number: u8, rule: &str, id: ObjId) -> Opti
             (own && inherited(&get, &page, &mut BTreeMap::new()).is_some())
                 .then_some((id, Fix::Resources))
         }
+        (false, "5.1-3") => {
+            let annotation = dict_of(doc, &Object::Ref(id))?;
+            let kind = annotation.get(b"Subtype");
+            let kind = kind.and_then(|kind| chain::object(doc, kind));
+            let popup = kind.is_some_and(|kind| kind.as_name() == Some(b"Popup".as_slice()));
+            (popup && annotation.get(b"AP").is_some()).then_some((id, Fix::Appearance))
+        }
         (true, "6.5.3-3") => {
             let annotation = dict_of(doc, &Object::Ref(id))?;
             let colours = annotation.get(b"C").is_some() || annotation.get(b"IC").is_some();
@@ -287,6 +304,9 @@ pub(crate) fn run(
                     Fix::Colours => {
                         dict.remove(b"C");
                         dict.remove(b"IC");
+                    }
+                    Fix::Appearance => {
+                        dict.remove(b"AP");
                     }
                     Fix::Channels(n) => {
                         dict.insert(Name::new("N"), Object::Int(*n));

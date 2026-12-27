@@ -10,7 +10,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::content::{page, part_number, report, stream, tail_of};
+use common::content::{catalogued, form, page, part_number, report, stream, tail_of};
 use common::fonts::{CIDCFF, NOCMAP, SANS, SANS10, SANS30, T1, T1C, cmaps, gid, pfb, table, width};
 use common::verapdf::verapdf_utc;
 use ifpdf_conform::testing::verapdf::{Flavour, Outcome};
@@ -1154,4 +1154,132 @@ fn reports_are_deterministic() {
     assert_eq!(first.len(), here.len());
     assert_eq!(first, run());
     assert_eq!(first, here);
+}
+
+/// The part 2 findings of rule 6.2.11.4.1-1, a font not embedded: the texts.
+fn not_embedded(file: &[u8]) -> Vec<String> {
+    let found = report(file, &A2B).findings;
+    let found = found.into_iter();
+    let found = found.filter(|found| found.rule == "pdfa2:6.2.11.4.1-1");
+    found.map(|found| found.text).collect()
+}
+
+/// A page whose layer 5 is off; `extras` from 6.
+fn layered(page: &str, content: &[u8], extras: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut objects = vec![b"<< /Type /OCG /Name (l) >>".to_vec()];
+    objects.extend(extras);
+    let catalog = "/OCProperties << /OCGs [5 0 R] \
+                   /D << /Name (d) /Order [5 0 R] /OFF [5 0 R] >> >>";
+    catalogued(catalog, "", page, content, objects)
+}
+
+const HELVETICA: &str = "/Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+const SHOW: &[u8] = b"BT /H 9 Tf (A) Tj ET";
+
+/// Text that optional content hides is judged by its font (ISO 19005-2, 6.9, NOTE 4): the `/OC` of an
+/// annotation, of its appearance stream, of a form, a tiling cell under a hidden `BDC`. One file per
+/// way the census passes over content; each catches a font not embedded that nobody judges.
+#[test]
+fn fonts_of_hidden_content() {
+    let own = format!("/Resources << {HELVETICA} >>");
+    let annotation = |oc: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] /F 4 {oc} /AP << /N 7 0 R >> >>"
+        )
+        .into_bytes()
+    };
+    let cell = format!(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 \
+         /YStep 9 {own}"
+    );
+    let annotated = "/Resources << >> /Annots [6 0 R]";
+    let hidden = b"/OC /L BDC /Pattern cs /P scn 0 0 50 50 re f EMC";
+    for (name, file) in [
+        (
+            "annotation",
+            layered(
+                annotated,
+                b"n",
+                vec![annotation("/OC 5 0 R"), form(&own, SHOW)],
+            ),
+        ),
+        (
+            "appearance",
+            layered(
+                annotated,
+                b"n",
+                vec![annotation(""), form(&format!("/OC 5 0 R {own}"), SHOW)],
+            ),
+        ),
+        (
+            "form",
+            layered(
+                "/Resources << /XObject << /F 6 0 R >> >>",
+                b"/F Do",
+                vec![form(&format!("/OC 5 0 R {own}"), SHOW)],
+            ),
+        ),
+        (
+            "cell",
+            layered(
+                "/Resources << /Properties << /L 5 0 R >> /Pattern << /P 6 0 R >> >>",
+                hidden,
+                vec![stream(&cell, SHOW)],
+            ),
+        ),
+    ] {
+        assert_eq!(not_embedded(&file).len(), 1, "{name}");
+    }
+}
+
+/// The objects of an embedded font from number `first`: the font, its descriptor, the program.
+fn embedded(first: usize) -> Vec<Vec<u8>> {
+    let widths = array(&widths(SANS, (3, 1, 0), b'A', b'A'));
+    vec![
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /Sans /FirstChar 65 /LastChar 65 \
+             /Widths {widths} /Encoding /WinAnsiEncoding /FontDescriptor {} 0 R >>",
+            first + 1
+        )
+        .into_bytes(),
+        descriptor("Sans", 32, &format!("/FontFile2 {} 0 R", first + 2)),
+        file2(SANS),
+    ]
+}
+
+/// Hidden text of an embedded font breaks no rule of a font: the second census makes no finding of
+/// its own.
+#[test]
+fn hidden_text_of_an_embedded_font_is_good() {
+    let mut extras = vec![form(
+        "/OC 5 0 R /Resources << /Font << /H 7 0 R >> >>",
+        SHOW,
+    )];
+    extras.extend(embedded(7));
+    let file = layered("/Resources << /XObject << /F 6 0 R >> >>", b"/F Do", extras);
+    let found = report(&file, &A2B).findings;
+    let rules: Vec<_> = found.iter().map(|found| found.rule).collect();
+    assert!(
+        !rules.iter().any(|rule| rule.starts_with("pdfa2:6.2.11")),
+        "{rules:?}"
+    );
+}
+
+/// `/FontFile2` that leads to a null object or to no object is no font program (ISO 32000-1, 7.3.9,
+/// 7.3.10). Catches a font not embedded that passes for its key.
+#[test]
+fn null_font_file_is_no_program() {
+    for (part, tail) in [(&A1B, "pdfa1:6.3.4-1"), (&A2B, "pdfa2:6.2.11.4.1-1")] {
+        let count = |program: usize, last: &[u8]| {
+            let mut extras = embedded(5);
+            extras[1] = descriptor("Sans", 32, &format!("/FontFile2 {program} 0 R"));
+            extras.push(last.to_vec());
+            let file = page("/Font << /H 5 0 R >>", SHOW, extras);
+            let found = report(&file, part).findings;
+            found.iter().filter(|found| found.rule == tail).count()
+        };
+        assert_eq!(count(7, b"null"), 0, "{tail}: embedded");
+        assert_eq!(count(8, b"null"), 1, "{tail}: null");
+        assert_eq!(count(99, b"null"), 1, "{tail}: undefined");
+    }
 }

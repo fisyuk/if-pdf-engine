@@ -144,21 +144,9 @@ struct At<'k> {
 }
 
 impl At<'_> {
-    /// Indirect — a number; a direct value — the holder and the name.
+    /// [`Key::place`].
     fn place(&self) -> Place {
-        let (object, key) = match self.key {
-            Key::Object(id) => (Some(*id), None),
-            Key::Direct(holder, name, _) => (
-                Some(*holder),
-                Some(String::from_utf8_lossy(name).into_owned()),
-            ),
-        };
-        Place {
-            page: u32::try_from(self.page).ok(),
-            object,
-            span: None,
-            key,
-        }
+        self.key.place(Some(self.page))
     }
 
     /// The place of a nested indirect object `id`.
@@ -327,7 +315,7 @@ impl Judge {
             }
         };
         let n = cx.value(&stream.dict, b"N", &rules).and_then(|n| n.int());
-        self.judge_profile(cx, &header, Some(n), place);
+        self.judge_profile(cx, &header, Some(n), || place.clone());
     }
 
     /// The profile header `header`; `n` — the stream's `/N` (`None` — not judged: the profile in
@@ -337,7 +325,7 @@ impl Judge {
         cx: &mut Ctx<'_>,
         header: &[u8],
         n: Option<Option<i64>>,
-        place: Place,
+        place: impl Fn() -> Place,
     ) {
         let full = header.len() >= HEADER;
         let class = header.get(12..16).unwrap_or_default();
@@ -352,7 +340,7 @@ impl Judge {
             Self::fail(
                 cx,
                 Some(self.tails.icc),
-                place.clone(),
+                place(),
                 format!(
                     "ICC profile: header bytes {}, class '{}', colour space '{}', version {major}",
                     header.len().min(HEADER),
@@ -367,7 +355,7 @@ impl Judge {
                 Self::fail(
                     cx,
                     Some(rule),
-                    place,
+                    place(),
                     format!(
                         "/N {} with {} profile channels",
                         n.map_or_else(|| "none".to_owned(), |n| n.to_string()),
@@ -745,16 +733,14 @@ impl Judge {
             && let Some(profile) = colr.profile.as_deref()
         {
             let header = profile.get(..profile.len().min(HEADER)).unwrap_or_default();
-            let place = at.place();
-            self.judge_profile(cx, header, None, place);
+            self.judge_profile(cx, header, None, || at.place());
         }
         if let Some([channels, approx, meth, jab, depth]) = self.tails.jpx {
-            let place = at.place();
             let colour = info.colour_channels();
             if colour.is_some_and(|count| !matches!(count, 1 | 3 | 4)) {
                 cx.fail(
                     channels,
-                    place.clone(),
+                    at.place(),
                     format!("JPX: colour channels {}", colour.unwrap_or_default()),
                 );
             }
@@ -763,7 +749,7 @@ impl Judge {
             {
                 cx.fail(
                     approx,
-                    place.clone(),
+                    at.place(),
                     format!(
                         "JPX: colour specifications {}, APPROX 1 not in just one",
                         info.colrs.len()
@@ -773,21 +759,21 @@ impl Judge {
             if let Some(colr) = chosen
                 && !matches!(colr.meth, 1..=3)
             {
-                cx.fail(meth, place.clone(), format!("JPX: METH {}", colr.meth));
+                cx.fail(meth, at.place(), format!("JPX: METH {}", colr.meth));
             }
             if info
                 .colrs
                 .iter()
                 .any(|colr| colr.meth == 1 && colr.enum_cs == Some(19))
             {
-                cx.fail(jab, place.clone(), "JPX: EnumCS 19 (CIEJab)");
+                cx.fail(jab, at.place(), "JPX: EnumCS 19 (CIEJab)");
             }
             if let Some(first) = info.depths.first()
                 && (info.depths.iter().any(|value| value != first) || !(1..=38).contains(first))
             {
                 cx.fail(
                     depth,
-                    place,
+                    at.place(),
                     format!("JPX: channel depths {:?}", info.depths),
                 );
             }
@@ -1105,17 +1091,20 @@ fn allowed(intent: &Intent, family: Family) -> Result<bool, (String, Cause)> {
     }
 }
 
-/// The place of stream `target` (the first place — `span`).
+/// The place of stream `target` (the first place — `span`): `page` — the page whose dictionary made
+/// the fault, `None` — the first page of the stream.
 fn stream_place(
     cx: &Ctx<'_>,
     pass: &Pass,
     target: Target,
+    page: Option<usize>,
     span: Option<ifpdf_content::Span>,
 ) -> Place {
-    let page = match (pass.streams.get(&target), target) {
-        (Some(listed), _) => listed.page,
-        (None, Target::Contents(page)) => page,
-        (None, Target::Object(_)) => 0,
+    let page = match (page, pass.streams.get(&target), target) {
+        (Some(page), _, _) => page,
+        (None, Some(listed), _) => listed.page,
+        (None, None, Target::Contents(page)) => page,
+        (None, None, Target::Object(_)) => 0,
     };
     match span {
         Some(span) => {
@@ -1198,17 +1187,17 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) -> Counts {
                 }
                 Ok(false) => {}
             }
-            let Some(target) = *spread.first.get(family) else {
+            let Some((target, page)) = *spread.first.get(family) else {
                 continue;
             };
-            let mut place = stream_place(cx, pass, target, None);
+            let mut place = stream_place(cx, pass, target, Some(page), None);
             place.key = Some(match key {
                 Key::Object(id) => format!("{} {} R", id.num, id.r#gen),
-                Key::Direct(holder, name, _) => format!(
+                Key::Direct(holder, _, way) => format!(
                     "{} {} R /{}",
                     holder.num,
                     holder.r#gen,
-                    String::from_utf8_lossy(name)
+                    crate::way::write(way)
                 ),
             });
             cx.fail(
@@ -1328,7 +1317,7 @@ fn streams(cx: &mut Ctx<'_>, judge: &mut Judge, intent: &Intent, pass: &Pass) {
                 }
                 Ok(false) => {}
             }
-            let place = stream_place(cx, pass, *target, hit.first);
+            let place = stream_place(cx, pass, *target, hit.page, hit.first);
             cx.fail(
                 rule,
                 place,
@@ -1342,7 +1331,7 @@ fn streams(cx: &mut Ctx<'_>, judge: &mut Judge, intent: &Intent, pass: &Pass) {
     }
     if let Some(rule) = judge.tails.opm {
         for (target, hit) in &pass.colors.opm {
-            let place = stream_place(cx, pass, *target, hit.first);
+            let place = stream_place(cx, pass, *target, hit.page, hit.first);
             cx.fail(
                 rule,
                 place,

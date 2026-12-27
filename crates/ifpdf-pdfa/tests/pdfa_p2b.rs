@@ -1394,6 +1394,98 @@ fn ours(report: &Report, part: &'static Part) -> BTreeSet<String> {
         .collect()
 }
 
+/// A property or a field given more than once is a fault of the packet: 6.6.2.1-4, part 1
+/// 6.7.9-1, by name and not by prefix; one field name in two items of an array is good. veraPDF
+/// 1.30.4 names the same rule.
+#[test]
+fn a_repeated_property_is_a_fault_of_the_packet() {
+    const FORMAT: &str = "<dc:format>application/pdf</dc:format>";
+    const ID: &str = "<stRef:documentID>uuid:1</stRef:documentID>";
+    let reference = |fields: &str| {
+        let open = "<xmpMM:DerivedFrom rdf:parseType=\"Resource\" \
+                    xmlns:stRef=\"http://ns.adobe.com/xap/1.0/sType/ResourceRef#\">";
+        props(MM, &format!("{open}{fields}</xmpMM:DerivedFrom>"))
+    };
+    let cases = [
+        whole("b_once", props(DC, FORMAT), none()),
+        whole("b_twice", props(DC, &FORMAT.repeat(2)), shape_rule()),
+        whole(
+            "b_attr",
+            props(DC, FORMAT).replacen(
+                "rdf:about=\"\"",
+                "rdf:about=\"\" dc:format=\"application/pdf\"",
+                1,
+            ),
+            shape_rule(),
+        ),
+        whole(
+            "two prefixes",
+            format!(
+                "{}{}",
+                props(DC, FORMAT),
+                props(
+                    ("other", DC.1),
+                    "<other:format>application/pdf</other:format>"
+                )
+            ),
+            shape_rule(),
+        ),
+        whole("b_field_once", reference(ID), none()),
+        whole("b_field_twice", reference(&ID.repeat(2)), shape_rule()),
+        whole(
+            "two items",
+            props(
+                TPG,
+                &fonts("http://ns.adobe.com/xap/1.0/sType/Font#").replace(
+                    "</rdf:li>",
+                    "</rdf:li><rdf:li rdf:parseType=\"Resource\">\
+                     <stFnt:fontName>G</stFnt:fontName></rdf:li>",
+                ),
+            ),
+            none(),
+        ),
+    ];
+    let root = std::env::temp_dir().join(format!("pdfe-pdfa-repeats-{}", std::process::id()));
+    let vera = verapdf_utc(&root);
+    let flavours = [Flavour::A1b, Flavour::A2b, Flavour::A3b];
+    for (index, (part, flavour)) in PARTS.into_iter().zip(flavours).enumerate() {
+        let rule = if index == 0 { "6.7.9-1" } else { "6.6.2.1-4" };
+        let dir = root.join(format!("part{}", index + 1));
+        std::fs::create_dir_all(&dir).expect("folder");
+        for (number, case) in cases.iter().enumerate() {
+            let report = report(&case.files[index], part);
+            let found = report.findings.iter().any(|item| tail(item.rule) == rule);
+            assert_eq!(
+                found,
+                !case.rules[index].is_empty(),
+                "{} {}",
+                case.name,
+                part.name
+            );
+            std::fs::write(dir.join(format!("{number}.pdf")), &case.files[index]).expect("file");
+        }
+        let Some(vera) = &vera else { continue };
+        let run = vera.validate(&dir, flavour);
+        for (number, case) in cases.iter().enumerate() {
+            let outcome = run.files.get(&format!("{number}.pdf")).expect("outcome");
+            let (clause, test) = rule.rsplit_once('-').expect("clause and number");
+            let theirs = match outcome {
+                // A packet its XMP reader refuses has no other rule to fail.
+                Outcome::Validated { .. } => outcome.failed(clause, test),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(
+                theirs,
+                !case.rules[index].is_empty(),
+                "veraPDF {} {}",
+                case.name,
+                part.name
+            );
+        }
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// The declared rules of the case are among the checked ones (`Checked`).
 fn declared(case: &Case, index: usize) -> BTreeSet<String> {
     let rules: Vec<&str> = p2b_rules(PARTS[index]).into_iter().map(tail).collect();

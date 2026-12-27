@@ -221,6 +221,226 @@ fn container_edits_copy_into_the_page() {
     );
 }
 
+/// Pages 3… under root 2, each with the entries `page`, and the objects `rest`.
+fn pages(count: u32, page: &str, rest: &[(u32, &str)]) -> Vec<u8> {
+    let kids: String = (0..count).map(|k| format!("{} 0 R ", 3 + k)).collect();
+    let tree = format!("<< /Type /Pages /Count {count} /Kids [{kids}] /MediaBox [0 0 9 9] >>");
+    let page = format!("<< /Type /Page /Parent 2 0 R {page} >>");
+    let mut list = vec![(1, "<< /Type /Catalog /Pages 2 0 R >>"), (2, &tree)];
+    list.extend((0..count).map(|k| (3 + k, page.as_str())));
+    list.extend_from_slice(rest);
+    build("1.7", &objects(&list), "", &[])
+}
+
+/// The value of `category` in the direct `/Resources` of the object `page`.
+fn category(doc: &Document, page: u32, category: &str) -> Object {
+    let resources = dict_of(doc, page).get(b"Resources").unwrap().clone();
+    let resources = resources.as_dict().expect("a direct /Resources");
+    resources.get(category.as_bytes()).unwrap().clone()
+}
+
+/// The entries of [`category`], direct or by reference.
+fn entries(doc: &Document, page: u32, key: &str) -> Dict {
+    match category(doc, page, key) {
+        Object::Ref(id) => dict_of(doc, id.num),
+        Object::Dict(dict) => dict,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Pages of one call with equal new category dictionaries refer to one new object; another page
+/// keeps its own, the former objects stay, and a further addition to one page does not reach the
+/// others. The entries are those of the pages edited alone. The second row adds an `/XObject`, and
+/// the large direct `/Font` that comes along in the copy is shared as well.
+#[test]
+fn pages_with_one_category_share_the_new_one() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    let rows = [
+        (Category::Font, "<< /Font 31 0 R /ProcSet [/PDF] >>"),
+        (Category::XObject, "<< /Font << /F1 32 0 R >> >>"),
+    ];
+    for (added, resources) in rows {
+        let source = pages(
+            4,
+            "/Resources 30 0 R",
+            &[(30, resources), (31, "<< /F1 32 0 R >>"), (32, font)],
+        );
+        let none = BTreeSet::new();
+        let key = if added == Category::Font {
+            "Font"
+        } else {
+            "XObject"
+        };
+        let values = [(1, 98), (2, 98), (3, 97)];
+        let mut doc = open(&source);
+        doc.edit_pages(|edit| {
+            for (page, value) in values {
+                edit.add_resource(page, added, Object::Ref(id(value)), None, &none)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let shared = category(&doc, 3, key);
+        assert!(
+            matches!(shared, Object::Ref(id) if id.num > 32),
+            "{shared:?}"
+        );
+        assert_eq!(category(&doc, 4, key), shared);
+        assert!(matches!(category(&doc, 5, key), Object::Dict(_)));
+        let new = shared.as_ref_id().unwrap().num;
+        if added == Category::XObject {
+            let fonts = category(&doc, 3, "Font");
+            assert!(
+                matches!(fonts, Object::Ref(id) if id.num != 31),
+                "{fonts:?}"
+            );
+            assert_eq!(category(&doc, 4, "Font"), fonts);
+            assert_eq!(category(&doc, 5, "Font"), fonts);
+            let fonts = fonts.as_ref_id().unwrap().num;
+            assert_eq!(changed(&doc), set(&[3, 4, 5, new, fonts]));
+        } else {
+            assert_eq!(changed(&doc), set(&[3, 4, 5, new]));
+        }
+        for (page, value) in values {
+            let mut alone = open(&source);
+            alone
+                .add_resource(page, added, Object::Ref(id(value)), None, &none)
+                .unwrap();
+            let number = 2 + page as u32;
+            for key in ["Font", key] {
+                assert_eq!(entries(&doc, number, key), entries(&alone, number, key));
+            }
+        }
+        // One more to page 2 of the same call: page 1 has not got it.
+        let mut doc = open(&source);
+        doc.edit_pages(|edit| {
+            for (page, value) in [(1, 98), (2, 98), (2, 96)] {
+                edit.add_resource(page, added, Object::Ref(id(value)), None, &none)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let has = |page: u32| {
+            let entries = entries(&doc, page, key);
+            entries
+                .iter()
+                .any(|(_, value)| *value == Object::Ref(id(96)))
+        };
+        assert_eq!((has(3), has(4)), (false, true));
+    }
+}
+
+/// A page whose dictionary was changed through `batch()` after its addition is not taken for an
+/// equal one: it keeps the raw edit, the next page is right.
+#[test]
+fn a_page_that_moved_on_is_not_taken() {
+    let mut doc = open(&shared());
+    let none = BTreeSet::new();
+    doc.edit_pages(|edit| {
+        edit.add_resource(1, Category::Font, Object::Ref(id(98)), None, &none)?;
+        edit.batch().edit(id(3), |put| {
+            if let Put::Object(Object::Dict(page)) = put {
+                let fonts = Object::Dict(pairs(&[("Raw", Object::Ref(id(32)))]));
+                let own = Object::Dict(pairs(&[("Font", fonts)]));
+                page.insert(name("Resources"), own);
+            }
+            Ok(())
+        })?;
+        edit.add_resource(2, Category::Font, Object::Ref(id(98)), None, &none)
+    })
+    .unwrap();
+    assert_eq!(
+        entries(&doc, 3, "Font"),
+        pairs(&[("Raw", Object::Ref(id(32)))])
+    );
+    assert_eq!(
+        entries(&doc, 4, "Font"),
+        pairs(&[("F1", Object::Ref(id(32))), ("pdfe1", Object::Ref(id(98)))])
+    );
+}
+
+/// One resource for 60 pages over 500 shared names is one new dictionary, so the call stays within
+/// `file_bytes` of 1 MiB, where a copy per page ends at about page 32; with a resource of its own
+/// for each page the copies are due, the call is `Limit` and the document whole.
+#[test]
+fn shared_names_of_many_pages_fit() {
+    let names: String = (0..500).map(|k| format!("/N{k} 99 0 R ")).collect();
+    let source = pages(
+        60,
+        "/Resources << /Font 98 0 R >>",
+        &[(98, &format!("<< {names} >>"))],
+    );
+    let limits = Limits {
+        file_bytes: 1 << 20,
+        ..Limits::default()
+    };
+    for own in [false, true] {
+        let mut doc = Document::open(Bytes::from(source.clone()), &limits).unwrap();
+        let result = doc.edit_pages(|edit| {
+            for page in 1..=60 {
+                let value = Object::Ref(id(if own { 200 + page as u32 } else { 200 }));
+                edit.add_resource(page, Category::Font, value, None, &BTreeSet::new())?;
+            }
+            Ok(())
+        });
+        if own {
+            assert_eq!(result.unwrap_err().kind, ErrorKind::Limit);
+            assert!(changed(&doc).is_empty());
+        } else {
+            result.unwrap();
+            assert_eq!(changed(&doc).len(), 61);
+        }
+    }
+}
+
+/// A `/Resources` that is `null`, a missing object or a chain to `null` is absent (ISO 32000-2,
+/// 7.3.7 and 7.3.10), of the page and of a node: the result is that of the twin without the
+/// key, with the fonts of the root.
+#[test]
+fn a_null_resources_is_absent() {
+    let file = |page: &str, node: &str| {
+        let list = [
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+            (
+                2,
+                "<< /Type /Pages /Count 1 /Kids [4 0 R] /MediaBox [0 0 9 9] \
+                 /Resources << /Font << /F1 32 0 R >> >> >>"
+                    .to_string(),
+            ),
+            (3, format!("<< /Type /Page /Parent 4 0 R {page} >>")),
+            (
+                4,
+                format!("<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [3 0 R] {node} >>"),
+            ),
+            (6, "7 0 R".to_string()),
+            (7, "null".to_string()),
+            (
+                32,
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            ),
+        ];
+        let list: Vec<(u32, &str)> = list.iter().map(|(n, body)| (*n, body.as_str())).collect();
+        build("1.7", &objects(&list), "", &[])
+    };
+    let edited = |page: &str, node: &str| {
+        let mut doc = open(&file(page, node));
+        doc.add_resource(
+            1,
+            Category::Font,
+            Object::Ref(id(98)),
+            None,
+            &BTreeSet::new(),
+        )
+        .unwrap_or_else(|error| panic!("{page} {node}: {error}"));
+        dict_of(&doc, 3)
+    };
+    let twin = edited("", "");
+    for value in ["null", "77 0 R", "6 0 R"] {
+        assert_eq!(edited(&format!("/Resources {value}"), ""), twin, "{value}");
+    }
+    assert_eq!(edited("", "/Resources 6 0 R"), twin, "a node");
+}
+
 #[test]
 fn inherited_resources_are_copied_into_the_page() {
     let mut list = objects(&[

@@ -969,8 +969,8 @@ pub(crate) struct Run<'i, 'd> {
     /// The annotation of [`Run::pick`] stays an annotation in the output; `false` — it is
     /// flattened.
     pub(crate) kept_form: bool,
-    /// The page annotations of [`Run::pick`] or of the flattening census ([`Run::kept`]), read by
-    /// the caller ([`Memo::given_annotations`]).
+    /// The page annotations of [`Run::pick`], of the flattening census ([`Run::kept`]) or of
+    /// [`crate::Interpreter::census_measured_with`], read by the caller ([`Memo::given_annotations`]).
     pub(crate) given: Option<Arc<Vec<ifpdf_model::Annotation>>>,
     /// [`Frame::unpaired`] as the operator now executing found it.
     pub(crate) unpaired_args: bool,
@@ -1349,6 +1349,13 @@ impl<'i, 'd> Run<'i, 'd> {
                 omits: false,
             });
         }
+    }
+
+    /// The census of the page with the annotations `list` of the caller
+    /// ([`crate::Interpreter::census_measured_with`]).
+    pub(crate) fn with_annotations(mut self, list: Arc<Vec<ifpdf_model::Annotation>>) -> Self {
+        self.given = Some(list);
+        self
     }
 
     /// The census with the layer context of each paint.

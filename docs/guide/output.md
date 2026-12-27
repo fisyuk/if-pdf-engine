@@ -607,7 +607,8 @@ ifpdf -q -sDEVICE=pdfwrite -dPDFSETTINGS=/screen -o small.pdf input.pdf
 ### `txtwrite`
 
 - The text of the selected pages, with the Unicode of each glyph from the font's
-  `/ToUnicode`, its glyph name or its CJK collection, in that order (ISO 32000-2, 9.10.2).
+  `/ToUnicode`, its glyph name or the Unicode map of its CJK collection
+  (`Adobe-<Ordering>-UCS2`), in that order (ISO 32000-2, 9.10.2).
 - `-dTextFormat` chooses the form, 3 by default: 0 and 1 are XML with the position of every
   string and character (1 groups them into blocks and lines), 2 is plain text in UTF-16LE
   with a byte order mark, 3 is plain text in UTF-8, and 4 is XML with the text matrices.

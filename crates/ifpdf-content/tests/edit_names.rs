@@ -5,10 +5,11 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use common::{build, form, open, run, stream};
-use ifpdf_content::edit::{plan_pages, taken_names};
-use ifpdf_model::{Category, ErrorKind, Name};
+use ifpdf_content::edit::{plan_pages, resolve, taken_names};
+use ifpdf_model::{Category, ErrorKind, Name, ObjId, Object};
 
 /// A document: the catalog 1, the node 2, the pages 3 and 4 with the content 5 and 6; `objects` are
 /// the rest.
@@ -491,4 +492,273 @@ fn inline_space_in_form_without_resources_takes_the_page() {
         !taken.contains(&(Category::XObject, Name::new("N1"))),
         "scanner: the page first: {taken:?}"
     );
+}
+
+/// The pages of one call with equal taken names share one set; a page with a name more has its
+/// own, and each set is complete.
+#[test]
+fn equal_sets_are_one() {
+    let mut objects = BTreeMap::new();
+    objects.insert(1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    objects.insert(
+        2,
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 10 0 R] /Count 4 /MediaBox [0 0 9 9] >>"
+            .to_vec(),
+    );
+    // Page 4 has an equal dictionary of its own.
+    for (number, space, contents) in [(3, 8, 6), (4, 8, 6), (5, 8, 7), (10, 11, 6)] {
+        objects.insert(
+            number,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Resources << /XObject {space} 0 R >> \
+                 /Contents {contents} 0 R >>"
+            )
+            .into_bytes(),
+        );
+    }
+    objects.insert(6, stream(b"", b"/A Do"));
+    objects.insert(7, stream(b"", b"/A Do /C Do"));
+    objects.insert(8, b"<< /A 9 0 R /B 9 0 R >>".to_vec());
+    objects.insert(11, b"<< /A 9 0 R /B 9 0 R >>".to_vec());
+    objects.insert(9, form(b"", None, b""));
+    let plans = plan_pages(&open(&build(&objects, b"")), &[1, 2, 3, 4], true, true).unwrap();
+    let names = |list: &[&str]| -> BTreeSet<Name> {
+        list.iter().map(|name| Name::new(name.as_bytes())).collect()
+    };
+    assert_eq!(*plans[0].taken, names(&["A", "B"]));
+    assert_eq!(*plans[2].taken, names(&["A", "B", "C"]));
+    assert!(Arc::ptr_eq(&plans[0].taken, &plans[1].taken));
+    assert!(Arc::ptr_eq(&plans[0].taken, &plans[3].taken));
+    assert!(!Arc::ptr_eq(&plans[0].taken, &plans[2].taken));
+}
+
+/// The form 23 without `/Resources` stands in one `/XObject` object that both the form 21 and the
+/// form 22, reached from it, name: the walk reaches it under the nearer caller 22, as the
+/// interpreter does, whose `/CS0` has one component, not three.
+#[test]
+fn nested_list_keeps_the_nearest_caller() {
+    let own = |space: &str| {
+        format!(
+            "<< /ColorSpace << /CS0 [/{space} << /WhitePoint [0.9505 1 1.089] >>] >> \
+             /XObject 20 0 R >>"
+        )
+    };
+    let bytes = two_pages(
+        ("/Resources << /XObject << /A 21 0 R >> >>", b"/A Do"),
+        ("/Resources << >>", b"0 g"),
+        &[
+            (20, b"<< /W 23 0 R /B 22 0 R >>".to_vec()),
+            (21, form(b"/B Do", Some(own("CalRGB").as_bytes()), b"")),
+            (22, form(b"/W Do", Some(own("CalGray").as_bytes()), b"")),
+            (
+                23,
+                form(b"BI /W 3 /H 1 /CS /CS0 /BPC 8 ID EI( EI /N1 Do", None, b""),
+            ),
+        ],
+    );
+    let (missing, _) = interpreter_view(&bytes);
+    assert_eq!(missing, BTreeSet::from([Name::new("N1")]));
+    assert_eq!(
+        taken(&bytes, &[1]),
+        set(&[
+            (Category::XObject, "A"),
+            (Category::ColorSpace, "CS0"),
+            (Category::XObject, "N1"),
+        ])
+    );
+}
+
+/// The objects behind the names `/Fa` … of the rows of [`names_behind_chains`]: 20 a form that
+/// takes `/Fa` from the page, 21 a glyph or a cell that takes `/Fb`.
+fn chained(page: &str, objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut all = vec![
+        (20, form(b"BT /Fa 1 Tf ET", None, b"")),
+        (21, stream(b"", b"BT /Fb 1 Tf ET")),
+    ];
+    all.extend_from_slice(objects);
+    two_pages((page, b""), ("/Resources << >>", b""), &all)
+}
+
+/// A name behind a reference chain is taken as behind one reference (ISO 32000-2, 7.3.10). In a
+/// row `{}` stands for the reference to the object of the row: `50 0 R`, or for the chain `51 0
+/// R`, whose object is `50 0 R`; each row is a read of its own.
+#[test]
+fn names_behind_chains() {
+    let font =
+        |procs: &str| format!("<< /Type /Font /Subtype /Type3 /CharProcs {procs} >>").into_bytes();
+    let annot = |ap: &str| {
+        format!("<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP {ap} >>").into_bytes()
+    };
+    let glyphs = b"<< /a 21 0 R >>".to_vec();
+    let look = form(b"BT /Fa 1 Tf ET", None, b"");
+    // The row, the page entries, the object 50, another object 60, a name that is taken.
+    type Row<'r> = (&'r str, &'r str, Vec<u8>, String, &'r str);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "a category",
+            "/Resources << /XObject {} >>",
+            b"<< /X1 20 0 R >>".to_vec(),
+            "null".into(),
+            "Fa",
+        ),
+        (
+            "a form",
+            "/Resources << /XObject << /X1 {} >> >>",
+            look.clone(),
+            "null".into(),
+            "Fa",
+        ),
+        (
+            "/Subtype of a form",
+            "/Resources << /XObject << /X1 60 0 R >> >>",
+            b"/Form".to_vec(),
+            text(stream(
+                b"/Type /XObject /Subtype {} /BBox [0 0 9 9]",
+                b"BT /Fa 1 Tf ET",
+            )),
+            "Fa",
+        ),
+        (
+            "a graphics state",
+            "/Resources << /ExtGState << /G1 {} >> >>",
+            b"<< /SMask << /S /Alpha /G 20 0 R >> >>".to_vec(),
+            "null".into(),
+            "Fa",
+        ),
+        (
+            "/SMask",
+            "/Resources << /ExtGState << /G1 << /SMask {} >> >> >>",
+            b"<< /S /Alpha /G 20 0 R >>".to_vec(),
+            "null".into(),
+            "Fa",
+        ),
+        (
+            "/G of /SMask",
+            "/Resources << /ExtGState << /G1 << /SMask << /S /Alpha /G {} >> >> >> >>",
+            look.clone(),
+            "null".into(),
+            "Fa",
+        ),
+        (
+            "a pattern",
+            "/Resources << /Pattern << /P1 {} >> >>",
+            look.clone(),
+            "null".into(),
+            "Fa",
+        ),
+        (
+            "a font",
+            "/Resources << /Font << /T1 {} >> >>",
+            font("<< /a 21 0 R >>"),
+            "null".into(),
+            "Fb",
+        ),
+        (
+            "/Subtype of a font",
+            "/Resources << /Font << /T1 60 0 R >> >>",
+            b"/Type3".to_vec(),
+            "<< /Type /Font /Subtype {} /CharProcs << /a 21 0 R >> >>".into(),
+            "Fb",
+        ),
+        (
+            "/CharProcs",
+            "/Resources << /Font << /T1 60 0 R >> >>",
+            glyphs,
+            text(font("{}")),
+            "Fb",
+        ),
+        (
+            "a glyph procedure",
+            "/Resources << /Font << /T1 60 0 R >> >>",
+            stream(b"", b"BT /Fb 1 Tf ET"),
+            text(font("<< /a {} >>")),
+            "Fb",
+        ),
+        (
+            "/Annots",
+            "/Annots {} /Resources << >>",
+            b"[60 0 R]".to_vec(),
+            text(annot("<< /N 20 0 R >>")),
+            "Fa",
+        ),
+        (
+            "an annotation",
+            "/Annots [{}] /Resources << >>",
+            annot("<< /N 20 0 R >>"),
+            "null".into(),
+            "Fa",
+        ),
+        (
+            "/AP",
+            "/Annots [60 0 R] /Resources << >>",
+            b"<< /N 20 0 R >>".to_vec(),
+            text(annot("{}")),
+            "Fa",
+        ),
+        (
+            "/N of /AP",
+            "/Annots [60 0 R] /Resources << >>",
+            look.clone(),
+            text(annot("<< /N {} >>")),
+            "Fa",
+        ),
+        (
+            "the states of /AP",
+            "/Annots [60 0 R] /Resources << >>",
+            b"<< /On 20 0 R >>".to_vec(),
+            text(annot("<< /N {} >>")),
+            "Fa",
+        ),
+        (
+            "a state of /AP",
+            "/Annots [60 0 R] /Resources << >>",
+            look,
+            text(annot("<< /N << /On {} >> >>")),
+            "Fa",
+        ),
+    ];
+    for (label, page, target, other, name) in &rows {
+        let names = |reference: &str| {
+            let put = |text: &str| text.replace("{}", reference);
+            let objects = [
+                (50, target.clone()),
+                (51, b"50 0 R".to_vec()),
+                (60, put(other).into_bytes()),
+            ];
+            taken(&chained(&put(page), &objects), &[1])
+        };
+        let direct = names("50 0 R");
+        let name = (Category::Font, Name::new(name.as_bytes()));
+        assert!(direct.contains(&name), "{label}: {direct:?}");
+        assert_eq!(names("51 0 R"), direct, "{label}");
+    }
+}
+
+/// T9: a reference chain that loops (50 → 51 → 50) where no content calls it has no value: the page is
+/// planned, and `resolve` gives `None`. An end that cannot be read is no loop: the error of one
+/// reference to it.
+#[test]
+fn loops_nobody_calls() {
+    let looped = [(50, b"51 0 R".to_vec()), (51, b"50 0 R".to_vec())];
+    for page in [
+        "/Resources << /XObject << /X1 50 0 R >> >>",
+        "/Resources << /ExtGState << /G1 << /SMask 50 0 R >> >> >>",
+        "/Resources << /ExtGState << /G1 50 0 R >> >>",
+        "/Resources << /Font << /T1 50 0 R >> >>",
+        "/Resources << /Font << /T1 << /Subtype /Type3 /CharProcs 50 0 R >> >> >>",
+        "/Resources << /XObject 50 0 R >>",
+        "/Annots [<< /Subtype /Stamp /AP 50 0 R >>] /Resources << >>",
+    ] {
+        let doc = open(&chained(page, &looped));
+        let plans = plan_pages(&doc, &[1], true, true);
+        assert!(plans.is_ok(), "{page}: {plans:?}");
+        assert_eq!(resolve(&doc, &Object::Ref(ObjId::new(50, 0))), Ok(None));
+    }
+    let broken = [(50, b"foo".to_vec()), (51, b"50 0 R".to_vec())];
+    let doc = open(&chained("", &broken));
+    let read = |number| resolve(&doc, &Object::Ref(ObjId::new(number, 0)));
+    let error = read(50).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Malformed);
+    assert_eq!(read(51), Err(error));
 }

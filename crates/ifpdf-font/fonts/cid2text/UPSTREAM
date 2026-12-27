@@ -1,0 +1,13 @@
+The text of each CID of the collections Adobe-GB1, -CNS1, -Japan1, -Korea1 and -KR: Adobe
+mapping-resources-pdf (BSD-3-Clause, LICENSE.txt of this commit byte for byte).
+Source: https://github.com/adobe-type-tools/mapping-resources-pdf
+Commit: 2dd5e53fb74a01718b9dfd448a0d1cce6fff2aa5
+Archive: https://codeload.github.com/adobe-type-tools/mapping-resources-pdf/tar.gz/2dd5e53fb74a01718b9dfd448a0d1cce6fff2aa5
+SHA-256 of the archive: bde04d598ec4f8c77c905b2a395aac5016a169758aeef2146413a430fca98e4a
+Downloaded: 2026-12-27
+Copyright: 1990-2019 Adobe (LICENSE.txt); 1990-2019, 1990-2020 and 1990-2023 Adobe (the map files)
+
+Contents: pdf2unicode/Adobe-{GB1,CNS1,Japan1,Korea1,KR}-UCS2, changed by the rule in make.py with the
+values of the Uni*-UCS2 CMaps of crates/ifpdf-content/cmaps (cmap-resources, BSD-3-Clause, see UPSTREAM
+there): 113 772 CIDs, 451 198 bytes; the checksums of the sections are in index.txt. No data of gs.
+Build: python3 -B -I make.py <unpacked archive> <out>; brotli -q 11 -w 24 <out>/cid2text.txt  (brotli 1.2.1)

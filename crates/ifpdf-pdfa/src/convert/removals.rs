@@ -15,31 +15,33 @@
 //! - rows 20, 23, 25: `ExtGState` `/TR`, `/TR2` other than `/Default`, `/HTP`; image `/Alternates`,
 //!   `/OPI`, `/Interpolate` other than `false`; form `/OPI`, `/PS`, `/Subtype2 /PS`, `/Ref` (the
 //!   form's own content stays). The key is fixed by the rule; the dictionary is the object the
-//!   finding names, or for a direct `ExtGState` the entry it names in the `/ExtGState` of that
-//!   object (or of its direct `/Resources`). An inline image (a finding with a span) is class
+//!   finding names, or a direct dictionary at the way the finding gives inside it. An inline image (a finding with a span) is class
 //!   `Cannot`.
 //! - row 21 (parts 2/3, 6.2.5-4, -5, -6): the `/HT` of every `ExtGState` that reaches the halftone
 //!   the finding names, as its `/HT` or as a component of a type 5 halftone there. An `ExtGState`
-//!   is an object with `/HT`, or a direct entry of the `/ExtGState` of an object or of its direct
-//!   `/Resources`; the document is scanned once. A direct halftone (the finding names its holder
-//!   and the key `HT`) is cut where it is the one direct `/HT` of that object; else class `Cannot`.
+//!   is an object with `/HT`, or a direct state anywhere below an object ([`halftones_in`]); the
+//!   document is scanned once. A direct halftone is cut in the state the way of the finding names.
 //!
 //! The key is the one the R0 finding names, in the object it names; a dictionary held directly by
 //! the catalog (`/Names`, `/Perms`, `/AcroForm`) is reached through it. A key that is not where the
 //! finding says, or a direct dictionary elsewhere, is class `Cannot`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ifpdf_conform::{Error, Place};
-use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Put, Store};
-use ifpdf_model::{Batch, Document};
+use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Parsed, Put, Store};
+use ifpdf_model::{Batch, Document, Step};
 
 use crate::chain::{self, Ends};
 
-/// A key to remove: the direct keys walked down from the object, the key.
-pub(crate) type Cut = (Vec<Vec<u8>>, Vec<u8>);
-/// An object and the direct keys walked down from it.
-type Holder = Option<(ObjId, Vec<Vec<u8>>)>;
+/// The direct keys walked down from an object. A [`Name`] is shared, not copied: one long name above
+/// many dictionaries is in the paths of them all.
+type Path = Vec<Name>;
+/// A key to remove: the path of its dictionary, the key.
+pub(crate) type Cut = (Path, Name);
+/// An object and the path of a dictionary in it.
+type Holder = Option<(ObjId, Path)>;
 
 /// Rules of part `number` this step removes.
 pub(crate) fn rules(number: u8) -> &'static [&'static str] {
@@ -96,35 +98,93 @@ pub(crate) fn is_halftone(number: u8, rule: &str) -> bool {
 
 /// An `ExtGState` with `/HT`: the object, the path to the state, the halftone and its components (the
 /// objects at the end of the references), one set for all the states of a halftone.
-pub(crate) type Halftone = (ObjId, Vec<Vec<u8>>, Rc<BTreeSet<ObjId>>);
+pub(crate) type Halftone = (ObjId, Path, Rc<BTreeSet<ObjId>>);
 
-/// Paths of the dictionaries of `dict` that may be an `ExtGState`: itself and the direct
-/// entries of its `/ExtGState` and of its direct `/Resources /ExtGState`.
-fn states_in(dict: &Dict) -> Vec<Vec<Vec<u8>>> {
-    let mut paths = vec![Vec::new()];
-    for base in [
-        vec![b"ExtGState".to_vec()],
-        vec![b"Resources".to_vec(), b"ExtGState".to_vec()],
-    ] {
-        if let Some(states) = walk(dict, &base) {
-            for (name, value) in states.iter() {
-                if matches!(value, Object::Dict(_)) {
-                    let mut path = base.clone();
-                    path.push(name.as_bytes().to_vec());
-                    paths.push(path);
-                }
-            }
+/// Calls `found` with the path and `/HT` of each dictionary of `dict` that may be an `ExtGState` and
+/// has the key: itself, the direct entries of any direct `/ExtGState` category below it (of the
+/// object, its resources, a Type 3 font or a pattern there) and the direct `/ExtGState` of a shading
+/// pattern (ISO 32000-1, Table 76), at most `depth` dictionaries down. A state without `/HT` costs no
+/// path.
+fn halftones_in(dict: &Dict, depth: usize, found: &mut dyn FnMut(Path, &Object)) {
+    fn state(value: &Dict, path: &[&Name], found: &mut dyn FnMut(Path, &Object)) {
+        if let Some(halftone) = value.get(b"HT") {
+            found(path.iter().copied().cloned().collect(), halftone);
         }
     }
-    paths
+    fn visit<'d>(
+        dict: &'d Dict,
+        depth: usize,
+        path: &mut Vec<&'d Name>,
+        found: &mut dyn FnMut(Path, &Object),
+    ) {
+        if depth == 0 {
+            return;
+        }
+        let pattern = dict.contains_key(b"PatternType");
+        for (name, value) in dict.iter() {
+            let Object::Dict(inner) = value else {
+                continue;
+            };
+            path.push(name);
+            if name.as_bytes() == b"ExtGState" {
+                if pattern {
+                    state(inner, path, found);
+                } else {
+                    for (name, value) in inner.iter() {
+                        if let Object::Dict(value) = value {
+                            path.push(name);
+                            state(value, path, found);
+                            path.pop();
+                        }
+                    }
+                }
+            }
+            visit(inner, depth - 1, path, found);
+            path.pop();
+        }
+    }
+    state(dict, &[], found);
+    visit(dict, depth, &mut Vec::new(), found);
+}
+
+/// How many steps of `way` lead to the state whose `/HT` the way goes through: the states of
+/// [`halftones_in`], looked at along this one way only.
+fn state_on(dict: &Dict, way: &[Name], depth: usize) -> Option<usize> {
+    let mut dict = dict;
+    // Whether the dictionary is a state, and whether it is a category whose direct entries are.
+    let (mut state, mut category) = (true, false);
+    for (at, step) in way.iter().enumerate() {
+        if state && step.as_bytes() == b"HT" {
+            return Some(at);
+        }
+        let named = at < depth && step.as_bytes() == b"ExtGState";
+        let pattern = dict.contains_key(b"PatternType");
+        state = category || (named && pattern);
+        category = named && !pattern;
+        let Some(Object::Dict(inner)) = dict.get(step.as_bytes()) else {
+            return None;
+        };
+        dict = inner;
+    }
+    None
+}
+
+/// The dictionary keys of the way `text`; `None` — no way or one through an array.
+fn keys_of(text: &str) -> Option<Path> {
+    let way = crate::way::read(text)?.into_iter();
+    way.map(|step| match step {
+        Step::Key(name) => Some(Name::new(&*name)),
+        Step::Index(_) => None,
+    })
+    .collect()
 }
 
 /// Every `ExtGState` `/HT` of the live objects.
 fn halftone_holders(doc: &Document) -> Vec<Halftone> {
     let store = doc.store();
     let ends = Ends::default();
-    let components = |halftone: Option<ObjId>, dict: Option<Dict>| -> Rc<BTreeSet<ObjId>> {
-        let values = dict.iter().flat_map(Dict::iter);
+    let components = |halftone: Option<ObjId>, dict: Option<&Dict>| -> Rc<BTreeSet<ObjId>> {
+        let values = dict.into_iter().flat_map(Dict::iter);
         let named = values.filter_map(|(_, component)| ends.id(store, component));
         Rc::new(halftone.into_iter().chain(named).collect())
     };
@@ -135,21 +195,23 @@ fn halftone_holders(doc: &Document) -> Vec<Halftone> {
             continue;
         };
         let id = ObjId { num: number, r#gen };
-        let Some(dict) = dict_of(store, id) else {
+        let held = held(store, id);
+        let Some(dict) = held.as_deref().and_then(dict_of) else {
             continue;
         };
-        for path in states_in(&dict) {
-            if let Some(value) = walk(&dict, &path).and_then(|state| state.get(b"HT").cloned()) {
-                let reached = match ends.id(store, &value) {
-                    Some(id) => {
-                        let read = || components(Some(id), dict_of(store, id));
-                        Rc::clone(known.entry(id).or_insert_with(read))
-                    }
-                    None => components(None, value.as_dict().cloned()),
-                };
-                found.push((id, path, reached));
-            }
-        }
+        halftones_in(dict, store.limits().depth, &mut |path, value| {
+            let reached = match ends.id(store, value) {
+                Some(id) => {
+                    let read = || {
+                        let halftone = self::held(store, id);
+                        components(Some(id), halftone.as_deref().and_then(dict_of))
+                    };
+                    Rc::clone(known.entry(id).or_insert_with(read))
+                }
+                None => components(None, value.as_dict()),
+            };
+            found.push((id, path, reached));
+        });
     }
     found
 }
@@ -165,25 +227,21 @@ fn halftone_cuts(
         (Some(id), None) => id,
         _ => return Err("the halftone is not in an object the step can edit".into()),
     };
-    let ht = b"HT".to_vec();
-    if place.key.as_deref() == Some("HT") {
-        let dict = dict_of(store, id)
-            .ok_or_else(|| format!("object {} {} holds no dictionary", id.num, id.r#gen))?;
-        let direct: Vec<_> = states_in(&dict)
-            .into_iter()
-            .filter(|path| {
-                walk(&dict, path)
-                    .is_some_and(|state| matches!(state.get(b"HT"), Some(Object::Dict(_))))
-            })
-            .map(|path| (id, (path, ht.clone())))
-            .collect();
-        return match direct.len() {
-            1 => Ok(direct),
-            count => Err(format!(
-                "object {} {} holds {count} direct halftones",
-                id.num, id.r#gen
-            )),
-        };
+    if place.key.as_deref().is_some_and(crate::way::is_cut) {
+        return Err(format!(
+            "the way to the halftone in object {} {} is too long for the step",
+            id.num, id.r#gen
+        ));
+    }
+    let ht = Name::new(*b"HT");
+    // A halftone written in its state, or a component of one: the way names the state.
+    if let Some(mut way) = place.key.as_deref().and_then(keys_of)
+        && let Some(held) = held(store, id)
+        && let Some(state) =
+            dict_of(&held).and_then(|dict| state_on(dict, &way, store.limits().depth))
+    {
+        way.truncate(state);
+        return Ok(vec![(id, (way, ht))]);
     }
     let cuts: Vec<_> = holders
         .get_or_insert_with(|| halftone_holders(doc))
@@ -200,7 +258,7 @@ fn halftone_cuts(
     Ok(cuts)
 }
 
-/// The holder of a graphics key: the object, or a direct resource entry of it.
+/// The holder of a graphics key: the object, or the direct dictionary at the way the place names.
 fn graphics_holder(store: &Store, place: &Place) -> Holder {
     if place.span.is_some() {
         return None;
@@ -209,43 +267,40 @@ fn graphics_holder(store: &Store, place: &Place) -> Holder {
     let Some(name) = &place.key else {
         return Some((id, Vec::new()));
     };
-    let dict = dict_of(store, id)?;
-    let entry = vec![b"ExtGState".to_vec(), name.clone().into_bytes()];
-    let mut nested = vec![b"Resources".to_vec()];
-    nested.extend(entry.iter().cloned());
-    [entry, nested]
-        .into_iter()
-        .find(|path| walk(&dict, path).is_some())
-        .map(|path| (id, path))
+    let path = keys_of(name)?;
+    walk(dict_of(&*held(store, id)?)?, &path)?;
+    Some((id, path))
 }
 
-/// The dictionary of `id` (a stream's dictionary for a stream).
-fn dict_of(store: &Store, id: ObjId) -> Option<Dict> {
-    match &store.get(id).ok()??.body {
-        Body::Object(Object::Dict(dict)) => Some(dict.clone()),
-        Body::Stream(stream) => Some(stream.dict.clone()),
+/// The object `id`.
+fn held(store: &Store, id: ObjId) -> Option<Arc<Parsed>> {
+    store.get(id).ok()?
+}
+
+/// The dictionary of `object` (a stream's dictionary for a stream).
+fn dict_of(object: &Parsed) -> Option<&Dict> {
+    match &object.body {
+        Body::Object(Object::Dict(dict)) => Some(dict),
+        Body::Stream(stream) => Some(&stream.dict),
         Body::Object(_) => None,
     }
 }
 
 /// The dictionary at `path` below `dict`, direct keys only.
-fn walk(dict: &Dict, path: &[Vec<u8>]) -> Option<Dict> {
-    let mut dict = dict.clone();
-    for key in path {
-        match dict.get(key) {
-            Some(Object::Dict(inner)) => dict = inner.clone(),
-            _ => return None,
-        }
-    }
-    Some(dict)
+fn walk<'d>(dict: &'d Dict, path: &[Name]) -> Option<&'d Dict> {
+    path.iter()
+        .try_fold(dict, |dict, key| match dict.get(key.as_bytes()) {
+            Some(Object::Dict(inner)) => Some(inner),
+            _ => None,
+        })
 }
 
 /// The object and the path of the dictionary the catalog holds at `key`.
-fn under_catalog(doc: &Document, key: &[u8]) -> Option<(ObjId, Vec<Vec<u8>>)> {
+fn under_catalog(doc: &Document, key: &[u8]) -> Holder {
     let root = doc.store().root()?;
-    match dict_of(doc.store(), root)?.get(key)? {
+    match dict_of(&*held(doc.store(), root)?)?.get(key)? {
         value @ Object::Ref(_) => Some((chain::id(doc, value)?, Vec::new())),
-        Object::Dict(_) => Some((root, vec![key.to_vec()])),
+        Object::Dict(_) => Some((root, vec![Name::new(key)])),
         _ => None,
     }
 }
@@ -262,29 +317,29 @@ pub(crate) fn cuts_for(
     if is_halftone(number, rule) {
         return halftone_cuts(doc, place, halftones);
     }
-    let named = place.key.clone().unwrap_or_default().into_bytes();
+    let named = Name::new(place.key.clone().unwrap_or_default());
     if let Some((_, keys)) = graphics(number).iter().find(|(id, _)| *id == rule) {
         let holder = graphics_holder(store, place);
-        let keys = keys.iter().map(|key| key.as_bytes().to_vec()).collect();
+        let keys = keys.iter().map(|key| Name::new(*key)).collect();
         return found(doc, holder, keys);
     }
-    let (holder, keys): (Holder, Vec<Vec<u8>>) = match rule {
+    let (holder, keys): (Holder, Vec<Name>) = match rule {
         "6.10-1" => (
             under_catalog(doc, b"Names"),
-            vec![b"AlternatePresentations".to_vec()],
+            vec![Name::new(*b"AlternatePresentations")],
         ),
         "6.1.12-1" => (under_catalog(doc, b"Perms"), vec![named]),
         "6.1.11-2" => (
             under_catalog(doc, b"Names"),
-            vec![b"EmbeddedFiles".to_vec()],
+            vec![Name::new(*b"EmbeddedFiles")],
         ),
         "6.1.11-1" => (
             place.object.map(|id| (id, Vec::new())),
-            vec![b"EF".to_vec()],
+            vec![Name::new(*b"EF")],
         ),
         "6.4.1-1" => (
             place.object.map(|id| (id, Vec::new())),
-            vec![b"A".to_vec(), b"AA".to_vec()],
+            vec![Name::new(*b"A"), Name::new(*b"AA")],
         ),
         "6.9-1" | "6.4.1-3" | "6.4.2-1" => (
             match place.object {
@@ -301,26 +356,29 @@ pub(crate) fn cuts_for(
 /// The keys of `keys` present at `holder` (`/Subtype2` only with the value `/PS`, `/TR2`
 /// only with a value other than `/Default`, `/Interpolate` only with one other than
 /// `false`).
-fn found(doc: &Document, holder: Holder, keys: Vec<Vec<u8>>) -> Result<Vec<(ObjId, Cut)>, String> {
+fn found(doc: &Document, holder: Holder, keys: Vec<Name>) -> Result<Vec<(ObjId, Cut)>, String> {
     let Some((id, path)) = holder else {
         return Err("the dictionary of the key is not an object the step can edit".into());
     };
-    let dict = dict_of(doc.store(), id)
-        .and_then(|dict| walk(&dict, &path))
+    let held = held(doc.store(), id);
+    let dict = held
+        .as_deref()
+        .and_then(dict_of)
+        .and_then(|dict| walk(dict, &path))
         .ok_or_else(|| format!("object {} {} holds no dictionary there", id.num, id.r#gen))?;
     let found: Vec<_> = keys
         .into_iter()
         .filter(|key| {
-            let Some(value) = dict.get(key) else {
+            let Some(value) = dict.get(key.as_bytes()) else {
                 return false;
             };
             let value = chain::object(doc, value);
             let name = value.as_ref().and_then(Object::as_name);
-            match key.as_slice() {
+            match key.as_bytes() {
                 b"Subtype2" => name == Some(b"PS".as_slice()),
                 b"TR2" => name != Some(b"Default".as_slice()),
                 b"Interpolate" => value != Some(Object::Bool(false)),
-                _ => !key.is_empty(),
+                _ => !key.as_bytes().is_empty(),
             }
         })
         .map(|key| (id, (path.clone(), key)))
@@ -334,22 +392,21 @@ fn found(doc: &Document, holder: Holder, keys: Vec<Vec<u8>>) -> Result<Vec<(ObjI
     Ok(found)
 }
 
-/// Remove `key` at `path` of `dict`; whether it was there.
-fn cut(dict: &mut Dict, path: &[Vec<u8>], key: &[u8]) -> bool {
-    match path.split_first() {
-        None => dict.remove(key).is_some(),
-        Some((first, rest)) => {
-            let Some(Object::Dict(inner)) = dict.get(first) else {
-                return false;
-            };
-            let mut inner = inner.clone();
-            let done = cut(&mut inner, rest, key);
-            if done {
-                dict.insert(Name::new(first.as_slice()), Object::Dict(inner));
-            }
-            done
-        }
+/// Remove `key` at `path` of `dict`; whether it was there. The dictionaries on the way are taken out
+/// and put back, not copied: many cuts can go through one large dictionary.
+fn cut(dict: &mut Dict, path: &[Name], key: &Name) -> bool {
+    let Some((first, rest)) = path.split_first() else {
+        return dict.remove(key.as_bytes()).is_some();
+    };
+    if !matches!(dict.get(first.as_bytes()), Some(Object::Dict(_))) {
+        return false;
     }
+    let Some(Object::Dict(mut inner)) = dict.insert(first.clone(), Object::Null) else {
+        return false;
+    };
+    let done = cut(&mut inner, rest, key);
+    dict.insert(first.clone(), Object::Dict(inner));
+    done
 }
 
 /// Make the removals; returns per object changed the keys removed, for `pdfa.removed`.
@@ -370,7 +427,7 @@ pub(crate) fn run(
                     let mut name = String::new();
                     for step in path.iter().chain(std::iter::once(key)) {
                         name.push('/');
-                        name.push_str(&String::from_utf8_lossy(step));
+                        name.push_str(&String::from_utf8_lossy(step.as_bytes()));
                     }
                     names.push(name);
                 }

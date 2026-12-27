@@ -17,6 +17,7 @@
 //! `bare_cff_advances_by_widths` (U4) has no gs file: it holds the bare CFF departure of
 //! `docs/guide/compatibility.md` as a relation of two outputs.
 //!
+//!
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -83,6 +84,11 @@ fn outputs_match_gs() {
         ("c0h", "f0", &["-dTextFormat=0"]),
         ("c0h", "f4", &["-dTextFormat=4"]),
         ("c0e", "f0", &["-dTextFormat=0"]),
+        // D4 the Type 3 end and a nested show, `Tw`; D5 programs without a name.
+        ("t3", "f4", &["-dTextFormat=4"]),
+        ("t3", "f0", &["-dTextFormat=0"]),
+        ("tw", "f4", &["-dTextFormat=4"]),
+        ("noname", "f0", &["-dTextFormat=0"]),
     ];
     for (case, f, keys) in runs {
         let (got, _, _) = txtwrite(case, keys, "out.txt");
@@ -116,6 +122,23 @@ fn bare_cff_advances_by_widths() {
     let (a, b) = (unnamed("cff"), unnamed("cffm"));
     assert!(a.contains("<char "), "{a}");
     assert_eq!(a, b);
+}
+
+/// Format 4 of a Type 3 font by its FontMatrix (ISO 32000-2 §9.2.4): `t3m` shows one text at one
+/// place under 0.001 with the widths 610, 640, under 0.01 with 61, 64 and under [0.0006 0.0008
+/// -0.0008 0.0006] (b ≠ 0, the length 0.001) with 610, 640, so its three spans are equal, `x`,
+/// `adv` and the end; gs writes `adv` 0.061 in the second.
+#[test]
+fn type3_advances_by_font_matrix() {
+    let (got, _, _) = txtwrite("t3m", &["-dTextFormat=4"], "out.txt");
+    let text = String::from_utf8(got).expect("UTF-8");
+    let spans: Vec<&str> = text.split("<span ").skip(1).collect();
+    let [one, two, turned] = spans.as_slice() else {
+        panic!("three spans: {text}");
+    };
+    assert!(one.contains("adv=\"0.610000\""), "{one}");
+    assert_eq!(one, two);
+    assert_eq!(*one, turned.trim_end_matches("</page>\n"));
 }
 
 /// The objects named by the warning lines of `code`.

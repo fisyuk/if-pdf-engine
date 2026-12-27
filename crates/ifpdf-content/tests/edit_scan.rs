@@ -308,7 +308,7 @@ fn inline_read_past_ei_resumes_with_the_interpreter() {
     }
 }
 
-/// The end of a stream in a comment without a line end (§7.2.3): `Scan::comment`; a comment closed
+/// The end of a stream in a comment without a line end (ISO 32000-2, 7.2.4): `Scan::comment`; a comment closed
 /// by a line end and a `%` in a string do not. For a page, by the last part (the parts are joined
 /// by LF).
 #[test]

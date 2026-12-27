@@ -5,8 +5,9 @@
 //!    Pattern, Font, ExtGState (T3) — and the annotations entered.
 //! 2. The list of lexing streams with owners (T46, T47): the page's `/Contents`; forms and pattern
 //!    cells from the set; all `/CharProcs` of a used Type 3; the `/G` form of the soft mask of a
-//!    used `ExtGState`; the appearance of a printed annotation (`/AP /N`, for a button — all
-//!    states).
+//!    used `ExtGState`; the appearance of every annotation of `/Annots`, printed or not (`/AP /N`,
+//!    all states; ISO 19005-2, 6.3.3: "without regard to any other keys and values in the
+//!    annotation dictionary").
 //! 3. Lexing — once per stream of the list: decompression `unpack`, the records
 //!    `ifpdf_content::edit::each_operator` (operators, `q` depth, resource names, filters of inline
 //!    images) and the T27 lexer over the same bytes.
@@ -23,7 +24,9 @@
 //! 5. The P3a-2 colour facts (`facts`): the Device colour of streams by lexing and drawing, uses of
 //!    colour objects with the stream masks, the `/CS` of groups, OPM, page transparency.
 //!
-//! 6. Font facts of P3b (`fonts`): shows of every font object, any visibility.
+//! 6. Font facts of P3b (`fonts`): shows of every font object, any visibility. A page where the
+//!    census passed over hidden content gets a second one without optional content, for the fonts
+//!    alone (ISO 19005-2, 6.9, NOTE 4).
 //!
 //! The result is [`Pass`]: it is taken by the rules P3a-1a, P3a-1b and P3a-2.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -41,9 +44,9 @@ use ifpdf_cos::{Body, Dict, ErrorKind, ObjId, Object};
 use ifpdf_host::Cancel;
 use ifpdf_model::{Category, Document, Page, Resources, Step, Value};
 
-use super::fonts::{First, FontFacts};
+use super::fonts::{First, FontFacts, Show};
 use super::marked::{Marked, Stack};
-use super::{Ctx, Found, Shape, Silent, Stop, lex, unpack};
+use super::{Ctx, Found, Got, Shape, Silent, Stop, lex, unpack};
 use crate::chain;
 use crate::parts::Conformance;
 
@@ -74,6 +77,86 @@ impl Key {
             _ => Arc::default(),
         };
         Key::Direct(value.holder(), name, way.into())
+    }
+
+    /// The place of the value: an indirect object — its number; a direct value — the holder and the
+    /// whole way inside it.
+    pub(crate) fn place(&self, page: Option<usize>) -> Place {
+        let (object, key) = match self {
+            Key::Object(id) => (*id, None),
+            Key::Direct(holder, _, way) => (*holder, Some(crate::way::write(way))),
+        };
+        Place {
+            page: page.and_then(|page| u32::try_from(page).ok()),
+            object: Some(object),
+            span: None,
+            key,
+        }
+    }
+}
+
+/// Where a rule looks: what a [`Place`] is made of. The place itself is written only for a finding: a
+/// way is as long as the file likes, and a check looks at many more values than it finds faults in.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Site<'k> {
+    key: Option<&'k Key>,
+    /// The object instead of that of `key`.
+    object: Option<ObjId>,
+    page: Option<usize>,
+    /// Keys after the way of `key`.
+    below: [Option<&'k [u8]>; 2],
+}
+
+impl<'k> Site<'k> {
+    pub(crate) fn of(key: &'k Key, page: Option<usize>) -> Self {
+        Self {
+            key: Some(key),
+            object: None,
+            page,
+            below: [None; 2],
+        }
+    }
+
+    /// The object `id` itself.
+    pub(crate) fn object(id: ObjId, page: Option<usize>) -> Self {
+        Self {
+            key: None,
+            object: Some(id),
+            page,
+            below: [None; 2],
+        }
+    }
+
+    /// The object `id` itself, on the same page.
+    pub(crate) fn at(self, id: ObjId) -> Self {
+        Self::object(id, self.page)
+    }
+
+    /// The same way with the number `id`, if there is one.
+    pub(crate) fn numbered(self, id: Option<ObjId>) -> Self {
+        Self {
+            object: id.or(self.object),
+            ..self
+        }
+    }
+
+    /// The direct value at `name` of this one.
+    pub(crate) fn below(self, name: &'k [u8]) -> Self {
+        let below = match self.below {
+            [None, _] => [Some(name), None],
+            [first, _] => [first, Some(name)],
+        };
+        Self { below, ..self }
+    }
+
+    pub(crate) fn place(&self) -> Place {
+        let mut place = self.key.map(|key| key.place(self.page)).unwrap_or_default();
+        place.page = self.page.and_then(|page| u32::try_from(page).ok());
+        place.object = self.object.or(place.object);
+        for name in self.below.into_iter().flatten() {
+            place.key = Some(crate::way::below(place.key.as_deref(), name));
+        }
+        place
     }
 }
 
@@ -161,11 +244,85 @@ enum Lead {
 type Pair = (Target, Option<ResKey>);
 
 /// An item of the walk of used resources met again: a used resource, whose leads are
-/// followed; a judged pair, whose resources are walked.
+/// followed; a judged pair and the list of the resources its names gave, by its number.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Visit {
     Resource(Category, Key),
     Pair(Pair),
+    List(usize),
+    /// An annotation listed on an earlier page too ([`Pass::known`]).
+    Annotation(ObjId),
+}
+
+/// The used resources that lead somewhere, by the names of a stream, in order.
+type Children = Arc<Vec<(Category, Key)>>;
+
+/// The lists of judged pairs, an equal one kept once under its number: k streams that draw the same
+/// m resources cost a page `k + 2m` steps, not `k * m`. The number is what the walk remembers:
+/// comparing the lists themselves would be work outside the budget.
+#[derive(Debug, Default)]
+struct Lists {
+    numbers: BTreeMap<Children, usize>,
+    lists: Vec<Children>,
+}
+
+impl Lists {
+    fn number(&mut self, children: Vec<(Category, Key)>) -> usize {
+        let children = Arc::new(children);
+        let next = self.lists.len();
+        let number = *self.numbers.entry(children.clone()).or_insert(next);
+        if number == next {
+            self.lists.push(children);
+        }
+        number
+    }
+}
+
+/// The appearances of an annotation dictionary, read once per object.
+#[derive(Clone, Debug, Default)]
+struct Appearances {
+    leads: Arc<[Lead]>,
+    /// `/F` has Print and no Hidden, and the dictionary or an appearance stream has `/OC`: the census
+    /// may pass over it by optional content.
+    layered: bool,
+}
+
+/// What one dictionary of appearance states leads to, kept once for all the annotations that name it.
+#[derive(Clone, Debug)]
+struct States {
+    leads: Arc<[Lead]>,
+    /// An appearance stream has `/OC`.
+    layered: bool,
+}
+
+/// The annotations met, by the number of the object.
+#[derive(Debug, Default)]
+struct Known {
+    annotations: BTreeMap<ObjId, Appearances>,
+    /// The dictionaries of states: `/N` with a number (`false`), a direct `/N` of an `/AP` with one
+    /// (`true`).
+    states: BTreeMap<(ObjId, bool), States>,
+}
+
+/// An annotation dictionary of the `/Annots` of one page.
+struct Listing {
+    /// The index in `/Annots`.
+    index: usize,
+    id: Option<ObjId>,
+    layered: bool,
+    /// The leads of a dictionary met for the first time; `None` — [`Pass::known`] has them from an
+    /// earlier page.
+    leads: Option<Arc<[Lead]>>,
+}
+
+/// The `/Annots` of one page.
+#[derive(Default)]
+struct Annots {
+    listed: Vec<Listing>,
+    /// Items that are null or refer to a null or undefined object (ISO 32000-1, 7.3.10).
+    nulls: usize,
+    /// The page is not read to the end: the reason.
+    cut: Option<Stop>,
 }
 
 /// A stream to judge with one resource dictionary; `Err` — the owner's own could not be read.
@@ -180,6 +337,9 @@ struct Read<'r> {
 pub(crate) struct Hit {
     pub first: Option<Span>,
     pub count: u64,
+    /// The page whose resource dictionary made the first place a fault; `None` — a fault of the
+    /// stream itself, on whatever page ([`Listed::page`]).
+    pub page: Option<usize>,
 }
 
 impl Hit {
@@ -255,15 +415,18 @@ pub(crate) struct Pass {
     pub cut: Vec<(usize, String, Cause)>,
     /// Streams that went through lexing.
     pub lexed: usize,
-    /// Annotation objects whose appearance is already in the list: an `/Annots` array of N
-    /// references to one annotation is parsed once.
-    annotations: BTreeSet<ObjId>,
+    /// The appearances of the annotation objects met: an `/Annots` array of N references to one
+    /// annotation is parsed once, a later page walks what it leads to.
+    known: Known,
+    /// Pages with null items in `/Annots`: the number and the count (`conform.null_item`).
+    pub nulls: Vec<(usize, usize)>,
     /// The resource names of each lexed stream (T53), kept for the dictionaries it is read with
     /// later.
     named: BTreeMap<Target, BTreeSet<(Category, Vec<u8>)>>,
-    /// The pairs of a stream and the dictionary it is read with: queued — `None`, judged — the used
-    /// resources its names gave that lead somewhere, in order.
-    pairs: BTreeMap<Pair, Option<Vec<(Category, Key)>>>,
+    /// The pairs of a stream and the dictionary it is read with: queued — `None`, judged — the
+    /// number in `lists` of the used resources its names gave.
+    pairs: BTreeMap<Pair, Option<usize>>,
+    lists: Lists,
     /// What each used resource leads to.
     leads: BTreeMap<(Category, Key), Vec<Lead>>,
     /// Some stream other than a `/Contents` is read with the resources of a page: a used resource
@@ -282,6 +445,8 @@ pub(crate) struct Pass {
     pub fonts: FontFacts,
     /// Marked content of a level A part.
     pub marked: Marked,
+    /// The marked content of the second censuses: only whether text is covered is taken from it.
+    shadow: Marked,
 }
 
 /// The P3a-1a rules of part `number` (without T27).
@@ -435,15 +600,11 @@ impl Skipped {
 }
 
 /// The limit of open arrays and dictionaries of the T27 lexer in a content stream: the call's
-/// operand nesting limit, not more than the default, plus one — not shorter than
+/// operand nesting limit, not more than that of the document, plus one — not shorter than
 /// `each_operator`.
-fn content_depth(limits: &Limits) -> usize {
-    limits
-        .content
-        .operands
-        .depth
-        .min(ifpdf_model::Limits::default().depth)
-        .saturating_add(1)
+fn content_depth(limits: &Limits, document: usize) -> usize {
+    let operands = limits.content.operands.depth;
+    operands.min(document).saturating_add(1)
 }
 
 /// Findings and 'unchecked' by the result of the pass.
@@ -454,6 +615,15 @@ fn judge(cx: &mut Ctx<'_>, pass: &Pass, limits: &Limits) {
         .chain(t27_rules(number))
         .copied()
         .collect();
+    for (page, count) in &pass.nulls {
+        if cx.stopped() {
+            return;
+        }
+        cx.out.note(
+            ifpdf_conform::NULL_ITEM,
+            format!("page {page}: null items of /Annots passed over: {count}"),
+        );
+    }
     let mut skipped = Skipped::default();
     for (page, reason, cause) in &pass.cut {
         for rule in &lexical {
@@ -514,7 +684,7 @@ fn judge(cx: &mut Ctx<'_>, pass: &Pass, limits: &Limits) {
                         format!(
                             "content stream {}: nesting of arrays and dictionaries over the limit {} (byte {at})",
                             describe(*target),
-                            content_depth(limits)
+                            content_depth(limits, doc.store().limits().depth)
                         )
                     },
                     Cause::Engine,
@@ -922,6 +1092,7 @@ fn timed(
     pass.fonts.keep_raw = level != Conformance::B;
     pass.fonts.keep_bare = level == Conformance::A;
     pass.marked.on = level == Conformance::A;
+    pass.shadow.on = pass.marked.on;
     let mut interpreter: Option<Interpreter<'_>> = None;
     for page_number in 1..=doc.page_count() {
         if meter.cancel.is_cancelled() {
@@ -972,18 +1143,53 @@ fn timed(
         }
         pass.marked.allowance = *meter.budget;
         pass.marked.steps = 0;
-        let marks = pass.marked.on.then(|| {
+        let parents = pass.marked.on.then(|| {
             let parents = page.dict().get(b"StructParents");
-            let parents = parents.and_then(|key| chain::object(doc, key)?.as_int());
-            Stack::new(doc, number, page.resources(), parents, &mut pass.marked)
+            parents.and_then(|key| chain::object(doc, key)?.as_int())
         });
+        let mut annots = annotations(doc, &page, &mut pass.known, meter);
+        // The interpreter's own list, but for a page with null items, which it refuses; the list
+        // without them refuses more itself (an annotation without a usable `/Subtype`).
+        let mut given = None;
+        if annots.nulls > 0 && !meter.cancel.is_cancelled() {
+            pass.nulls.push((page_number, annots.nulls));
+            let read = page.annotations_without_nulls(ifpdf_model::Purpose::Print);
+            let list = match read {
+                Ok(read) => {
+                    if read.value.iter().any(|annotation| annotation.no_field()) {
+                        annots.cut.get_or_insert(Stop {
+                            reason: "annotations: a widget without a field is not drawn".to_owned(),
+                            cause: Cause::File,
+                        });
+                    }
+                    read.value
+                }
+                Err(error) => {
+                    annots.cut.get_or_insert(Stop {
+                        reason: format!("annotations: {} ({error})", error.kind.code()),
+                        cause: Cause::File,
+                    });
+                    Vec::new()
+                }
+            };
+            given = Some(Arc::new(list));
+        }
+        if let Some(stop) = annots.cut.take() {
+            pass.cut.push((page_number, stop.reason, stop.cause));
+        }
+        let marks = parents
+            .map(|parents| Stack::new(doc, number, page.resources(), parents, &mut pass.marked));
         let mut sink = Collect {
-            marks,
-            used: &mut pass.used,
-            page: page_number,
-            fresh: Vec::new(),
-            seen: &mut pass.annotations,
-            annotations: Vec::new(),
+            text: Text {
+                marks,
+                used: &mut pass.used,
+                page: page_number,
+                fresh: Vec::new(),
+                fonts: &mut pass.fonts,
+                again: false,
+            },
+            hidden: false,
+            entered: BTreeSet::new(),
             painter: Painter {
                 doc,
                 number,
@@ -994,53 +1200,83 @@ fn timed(
                 unselected: BTreeMap::new(),
                 mask_depth: 0,
             },
-            fonts: &mut pass.fonts,
         };
         let mut time = PageTime {
             page: page_number,
             ..PageTime::default()
         };
         let start = Instant::now();
+        let mut whole = false;
         if let Some(interpreter) = &interpreter {
-            let (outcome, spent) = interpreter.census_measured(&page, &mut sink);
-            let steps = spent
-                .operators
-                .saturating_add(u64::try_from(spent.items).unwrap_or(u64::MAX));
-            let paid = meter.spend(steps);
-            meter.charge(spent.decoded);
-            let _ = meter.spend(sink.marks.as_ref().map_or(0, |marks| marks.facts.steps));
-            if let Err(error) = outcome {
-                let cause = if error.kind == ErrorKind::Limit {
-                    Cause::Engine
-                } else {
-                    Cause::File
-                };
-                pass.cut.push((
-                    page_number,
-                    format!(
-                        "census of page {page_number}: {} ({error})",
-                        error.kind.code()
-                    ),
-                    cause,
-                ));
-            } else if !paid {
-                pass.cut.push((
-                    page_number,
-                    format!("page {page_number}: over the step cap"),
-                    Cause::Engine,
-                ));
+            let result = match &given {
+                Some(list) => interpreter.census_measured_with(&page, list.clone(), &mut sink),
+                None => interpreter.census_measured(&page, &mut sink),
+            };
+            let marked = sink.text.steps();
+            match census_paid(page_number, result, marked, meter) {
+                Ok(()) => whole = true,
+                Err(cut) => pass.cut.push(cut),
+            }
+        }
+        let Collect {
+            text: Text { mut fresh, .. },
+            hidden,
+            entered,
+            painter:
+                Painter {
+                    pending,
+                    unselected,
+                    ..
+                },
+        } = sink;
+        // Fonts of hidden content (ISO 19005-2, 6.9, NOTE 4): the glyphs come from execution
+        // alone. Part 1 forbids optional content.
+        let passed = annots
+            .listed
+            .iter()
+            .any(|item| item.layered && !entered.contains(&item.index));
+        if number != 1 && whole && (hidden || passed) {
+            pass.shadow.allowance = *meter.budget;
+            pass.shadow.steps = 0;
+            let options = Options {
+                limits: ifpdf_content::Limits {
+                    items: options
+                        .limits
+                        .items
+                        .min(usize::try_from(*meter.budget).unwrap_or(usize::MAX)),
+                    decoded: options.limits.decoded.min(meter.work.left()),
+                    ..options.limits
+                },
+                ..options
+            };
+            let marks = parents.map(|parents| {
+                Stack::new(doc, number, page.resources(), parents, &mut pass.shadow)
+            });
+            let mut text = Text {
+                marks,
+                used: &mut pass.used,
+                page: page_number,
+                fresh: Vec::new(),
+                fonts: &mut pass.fonts,
+                again: true,
+            };
+            let shown = unlayered(doc, options, meter.cancel);
+            let result = match &given {
+                Some(list) => shown.census_measured_with(&page, list.clone(), &mut text),
+                None => shown.census_measured(&page, &mut text),
+            };
+            let marked = text.steps();
+            fresh.append(&mut text.fresh);
+            if let Err(cut) = census_paid(page_number, result, marked, meter) {
+                pass.cut.push(cut);
+            }
+            // Text of an unknown cover: the rules by the cover are not decided.
+            if let Some(cut) = &pass.shadow.cut {
+                pass.marked.cut.get_or_insert_with(|| cut.clone());
             }
         }
         time.census = start.elapsed();
         let start = Instant::now();
-        let Collect {
-            fresh,
-            annotations,
-            painter,
-            ..
-        } = sink;
-        let pending = painter.pending;
-        let unselected = painter.unselected;
         // The walk from one used resource depends on the page dictionary alone.
         let walk_key = Some(res_key(page.resources()));
         if pass.walk_key != walk_key {
@@ -1056,7 +1292,9 @@ fn timed(
             used: &mut pass.used,
             colors: &mut pass.colors,
             pairs: &mut pass.pairs,
+            lists: &mut pass.lists,
             leads: &mut pass.leads,
+            annotations: &pass.known.annotations,
             borrowed: &mut pass.borrowed,
             walked: &mut pass.walked,
             inert: &mut pass.inert,
@@ -1074,8 +1312,11 @@ fn timed(
         for (category, key, value) in fresh {
             list.resource(category, key, &value);
         }
-        for annotation in annotations {
-            list.annotation(&annotation);
+        for item in annots.listed {
+            if meter.cancel.is_cancelled() {
+                break;
+            }
+            list.annotation(item, meter.cancel);
         }
         list.settle(meter);
         time.list = start.elapsed();
@@ -1144,24 +1385,269 @@ fn timed(
     pass
 }
 
-/// The census sink: the found names of the T3 categories and the annotations of the page entered.
-struct Collect<'s> {
+/// The interpreter of the second census: no optional content, so all of it is shown. The flag
+/// `cancel` of the check stops its runs as those of the first one.
+fn unlayered<'d>(doc: &'d Document, options: Options, cancel: &Cancel) -> Interpreter<'d> {
+    let mut shown = Interpreter::with_layers(doc, doc.layers_absent(), options);
+    shown.set_cancel(cancel.clone());
+    shown
+}
+
+/// The object that cannot be read.
+type Unread = (ObjId, ifpdf_cos::Error);
+
+/// The work of a census paid by `meter`, `marked` steps of the marked content too; `Err` — the entry
+/// of [`Pass::cut`].
+fn census_paid(
+    page: usize,
+    (outcome, spent): (
+        Result<ifpdf_content::Outcome, ifpdf_cos::Error>,
+        ifpdf_content::Spent,
+    ),
+    marked: u64,
+    meter: &mut Meter<'_>,
+) -> Result<(), (usize, String, Cause)> {
+    let steps = spent
+        .operators
+        .saturating_add(u64::try_from(spent.items).unwrap_or(u64::MAX));
+    let paid = meter.spend(steps);
+    meter.charge(spent.decoded);
+    let _ = meter.spend(marked);
+    match outcome {
+        Err(error) => {
+            let cause = if error.kind == ErrorKind::Limit {
+                Cause::Engine
+            } else {
+                Cause::File
+            };
+            let reason = format!("census of page {page}: {} ({error})", error.kind.code());
+            Err((page, reason, cause))
+        }
+        Ok(_) if !paid => Err((
+            page,
+            format!("page {page}: over the step cap"),
+            Cause::Engine,
+        )),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// The annotation dictionaries of the `/Annots` of `page`: a budget step an item, and one per
+/// appearance state of a dictionary met first. `known` keeps what an indirect one leads to.
+fn annotations(
+    doc: &Document,
+    page: &Page<'_>,
+    known: &mut Known,
+    meter: &mut Meter<'_>,
+) -> Annots {
+    let mut out = Annots::default();
+    let unreadable = |(id, error): Unread| Stop {
+        reason: format!(
+            "annotations: object {} {}: {}",
+            id.num,
+            id.r#gen,
+            error.kind.code()
+        ),
+        cause: Cause::File,
+    };
+    let array = match page.dict().get(b"Annots").map(|array| end(doc, array)) {
+        Some(Ok(Some((_, array)))) => array,
+        Some(Err(error)) => {
+            out.cut = Some(unreadable(error));
+            return out;
+        }
+        Some(Ok(None)) | None => return out,
+    };
+    // The interpreter refuses a page whose `/Annots` or an item is of another type.
+    let Some(items) = array.array() else {
+        return out;
+    };
+    let over = || Stop {
+        reason: "annotations: over the step cap".to_owned(),
+        cause: Cause::Engine,
+    };
+    let mut seen = BTreeSet::new();
+    for (index, item) in items.iter().enumerate() {
+        if !meter.spend(1) {
+            out.cut.get_or_insert_with(over);
+            break;
+        }
+        let (id, annotation) = match end(doc, item) {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                out.nulls += 1;
+                continue;
+            }
+            Err(error) => {
+                out.cut.get_or_insert(unreadable(error));
+                continue;
+            }
+        };
+        if id.is_some_and(|id| !seen.insert(id)) {
+            continue;
+        }
+        if let Some(met) = id.and_then(|id| known.annotations.get(&id)) {
+            out.listed.push(Listing {
+                index,
+                id,
+                layered: met.layered,
+                leads: None,
+            });
+            continue;
+        }
+        let read = match appearances(doc, &annotation, &mut known.states, meter) {
+            Ok(Some(read)) => read,
+            Ok(None) => {
+                out.cut.get_or_insert_with(over);
+                break;
+            }
+            Err(error) => {
+                out.cut.get_or_insert(unreadable(error));
+                Appearances::default()
+            }
+        };
+        out.listed.push(Listing {
+            index,
+            id,
+            layered: read.layered,
+            leads: Some(read.leads.clone()),
+        });
+        if let Some(id) = id {
+            known.annotations.insert(id, read);
+        }
+    }
+    out
+}
+
+/// The value `object` stands for with its number, never a copy: many annotations can name one large
+/// value. `Ok(None)` — null or no object (ISO 32000-1, 7.3.10); `Err` — the object that cannot be read.
+fn end<'o>(doc: &Document, object: &'o Object) -> Result<Option<(Option<ObjId>, Got<'o>)>, Unread> {
+    let found = match object {
+        Object::Ref(id) => chain::get(doc, *id)?.map(|(id, parsed)| (Some(id), Got::Held(parsed))),
+        object => Some((None, Got::Direct(object))),
+    };
+    Ok(found.filter(|(_, got)| got.is_set()))
+}
+
+/// The appearances of an annotation: `/AP /N` — a stream or a dictionary of states (all of them; ISO
+/// 19005-2, 6.3.3). A budget step a state, paid before it is read: many annotations can name one
+/// dictionary whose states lead to no stream. `known` keeps what a dictionary of states leads to;
+/// an annotation that names one again pays the same steps. `Ok(None)` — no steps left; `Err` — the object that
+/// cannot be read.
+fn appearances(
+    doc: &Document,
+    annotation: &Got<'_>,
+    known: &mut BTreeMap<(ObjId, bool), States>,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Appearances>, Unread> {
+    let Some(dict) = annotation.dict() else {
+        return Ok(Some(Appearances::default()));
+    };
+    let set = |dict: &Dict, key: &[u8]| {
+        dict.get(key)
+            .is_some_and(|object| !matches!(object, Object::Null))
+    };
+    let flags = dict.get(b"F").and_then(|flags| end(doc, flags).ok()?);
+    let flags = flags.and_then(|(_, flags)| flags.object()?.as_int());
+    let printed = flags.unwrap_or(0) & 6 == 4;
+    let mut leads = Vec::new();
+    let mut layered = false;
+    let mut lead = |id: Option<ObjId>, got: &Got<'_>| {
+        // A stream is an indirect object (ISO 32000-1, 7.3.8.1): a direct value leads nowhere.
+        let (Some(id), Some(stream)) = (id, got.stream()) else {
+            return;
+        };
+        layered |= set(&stream.dict, b"OC");
+        leads.push(Lead::Stream(
+            Target::Object(id),
+            Owner::Stream(id),
+            has_resources(&stream.dict),
+            Kinds::APPEARANCE,
+        ));
+    };
+    let mut shared = None;
+    let mut met = None;
+    if let Some(ap) = dict.get(b"AP")
+        && let Some((holder, ap)) = end(doc, ap)?
+        && let Some(normal) = ap.dict().and_then(|ap| ap.get(b"N"))
+        && let Some((id, normal)) = end(doc, normal)?
+    {
+        if let Some(states) = normal.dict() {
+            shared = id
+                .map(|id| (id, false))
+                .or(holder.map(|holder| (holder, true)));
+            met = shared.and_then(|shared| known.get(&shared)).cloned();
+            if met.is_some() {
+                if !meter.spend(u64::try_from(states.len()).unwrap_or(u64::MAX)) {
+                    return Ok(None);
+                }
+            } else {
+                for (_, state) in states.iter() {
+                    if !meter.spend(1) {
+                        return Ok(None);
+                    }
+                    if let Some((id, state)) = end(doc, state)? {
+                        lead(id, &state);
+                    }
+                }
+            }
+        } else {
+            if !meter.spend(1) {
+                return Ok(None);
+            }
+            lead(id, &normal);
+        }
+    }
+    let read = met.unwrap_or_else(|| {
+        let read = States {
+            leads: leads.into(),
+            layered,
+        };
+        if let Some(shared) = shared {
+            known.insert(shared, read.clone());
+        }
+        read
+    });
+    Ok(Some(Appearances {
+        layered: printed && (read.layered || set(dict, b"OC")),
+        leads: read.leads,
+    }))
+}
+
+/// The census sink of the names and the text: the found names of the T3 categories, the fonts shown
+/// and the marked content over them. The second census of a page has this one alone.
+struct Text<'s> {
     used: &'s mut BTreeMap<(Category, Key), Used>,
     page: usize,
     /// New in the set on this page: category, key, value.
     fresh: Vec<(Category, Key, Value)>,
-    /// Annotation objects already entered on this or earlier pages.
-    seen: &'s mut BTreeSet<ObjId>,
-    annotations: Vec<Value>,
-    /// The P3a-2 colour facts.
-    painter: Painter<'s>,
     /// Font facts of P3b.
     fonts: &'s mut FontFacts,
     /// Marked-content stack of a level A part.
     marks: Option<Stack<'s>>,
+    /// The second census of the page: it meets the visible text again and does not count it.
+    again: bool,
 }
 
-impl Sink for Collect<'_> {
+/// The first census sink: also the annotations entered and the colour.
+struct Collect<'s> {
+    text: Text<'s>,
+    /// An operator of hidden content was met.
+    hidden: bool,
+    /// The annotations entered, by the index in `/Annots`.
+    entered: BTreeSet<usize>,
+    /// The P3a-2 colour facts.
+    painter: Painter<'s>,
+}
+
+impl Text<'_> {
+    /// Steps of the marked content.
+    fn steps(&self) -> u64 {
+        self.marks.as_ref().map_or(0, |marks| marks.facts.steps)
+    }
+}
+
+impl Sink for Text<'_> {
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
     fn operator(&mut self, op: &ifpdf_content::Operator<'_>) -> Flow {
         if let Some(marks) = &mut self.marks
@@ -1221,33 +1707,6 @@ impl Sink for Collect<'_> {
                 Scope::Annotation { .. } => marks.enter(None),
             }
         }
-        match scope {
-            Scope::Annotation { annotation, .. } => {
-                if annotation.id.is_none_or(|id| self.seen.insert(id)) {
-                    self.annotations.push(annotation.value.clone());
-                }
-            }
-            Scope::Page { group: Some(group) } => {
-                let resources = self.painter.page_resources;
-                let target = Target::Contents(self.page);
-                self.painter
-                    .group(&group.value, target, resources, self.used);
-            }
-            Scope::Form { form, group, .. } => self.painter.form(form, *group, self.used),
-            Scope::SoftMask { mask, .. } => {
-                self.painter.mask_depth += 1;
-                if let Some(group) = mask.group.key(b"Group") {
-                    let group = match group.object() {
-                        Some(Object::Ref(id)) => chain::value(self.painter.doc, *id),
-                        _ => Some(group),
-                    };
-                    if let Some(group) = group {
-                        self.painter.form_group(&mask.group, &group, self.used);
-                    }
-                }
-            }
-            _ => {}
-        }
         Flow::Continue
     }
 
@@ -1256,9 +1715,6 @@ impl Sink for Collect<'_> {
             && !matches!(scope, Scope::Page { .. })
         {
             marks.leave();
-        }
-        if let Scope::SoftMask { .. } = scope {
-            self.painter.mask_depth = self.painter.mask_depth.saturating_sub(1);
         }
     }
 
@@ -1272,10 +1728,69 @@ impl Sink for Collect<'_> {
                 span,
             };
             let covered = self.marks.as_ref().is_some_and(Stack::covered);
-            self.fonts
-                .show(font, glyphs, paint.state.text.render, first, covered);
+            let show = Show {
+                render: paint.state.text.render,
+                covered,
+                counted: !self.again,
+            };
+            self.fonts.show(font, glyphs, first, show);
         }
-        self.painter.paint(paint, self.used);
+        Flow::Continue
+    }
+}
+
+impl Sink for Collect<'_> {
+    fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+
+    fn operator(&mut self, op: &ifpdf_content::Operator<'_>) -> Flow {
+        self.hidden |= !op.visible;
+        self.text.operator(op)
+    }
+
+    fn lookup(&mut self, lookup: &Lookup<'_>) {
+        self.text.lookup(lookup);
+    }
+
+    fn enter(&mut self, scope: &Scope<'_>) -> Flow {
+        let _ = self.text.enter(scope);
+        let used = &mut *self.text.used;
+        match scope {
+            Scope::Annotation { annotation, .. } => {
+                self.entered.insert(annotation.index);
+            }
+            Scope::Page { group: Some(group) } => {
+                let resources = self.painter.page_resources;
+                let target = Target::Contents(self.painter.page);
+                self.painter.group(&group.value, target, resources, used);
+            }
+            Scope::Form { form, group, .. } => self.painter.form(form, *group, used),
+            Scope::SoftMask { mask, .. } => {
+                self.painter.mask_depth += 1;
+                if let Some(group) = mask.group.key(b"Group") {
+                    let group = match group.object() {
+                        Some(Object::Ref(id)) => chain::value(self.painter.doc, *id),
+                        _ => Some(group),
+                    };
+                    if let Some(group) = group {
+                        self.painter.form_group(&mask.group, &group, used);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Flow::Continue
+    }
+
+    fn leave(&mut self, scope: &Scope<'_>) {
+        self.text.leave(scope);
+        if let Scope::SoftMask { .. } = scope {
+            self.painter.mask_depth = self.painter.mask_depth.saturating_sub(1);
+        }
+    }
+
+    fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+        let _ = self.text.paint(paint);
+        self.painter.paint(paint, self.text.used);
         Flow::Continue
     }
 }
@@ -1293,9 +1808,13 @@ struct List<'l> {
     /// P3a-2 colour facts: the uses of objects by the names of the stream.
     colors: &'l mut Colors,
     /// [`Pass::pairs`].
-    pairs: &'l mut BTreeMap<Pair, Option<Vec<(Category, Key)>>>,
+    pairs: &'l mut BTreeMap<Pair, Option<usize>>,
+    /// [`Pass::lists`].
+    lists: &'l mut Lists,
     /// [`Pass::leads`].
     leads: &'l mut BTreeMap<(Category, Key), Vec<Lead>>,
+    /// [`Pass::annotations`].
+    annotations: &'l BTreeMap<ObjId, Appearances>,
     /// [`Pass::borrowed`].
     borrowed: &'l mut bool,
     /// [`Pass::walked`].
@@ -1421,16 +1940,41 @@ impl<'l> List<'l> {
                         self.follow(lead);
                     }
                 }
+                Visit::Annotation(id) => {
+                    let known = self.annotations;
+                    let leads = known.get(&id).map_or(&[][..], |known| &*known.leads);
+                    if !meter.spend(1 + u64::try_from(leads.len()).unwrap_or(u64::MAX)) {
+                        self.over = true;
+                        break;
+                    }
+                    for lead in leads {
+                        if meter.cancel.is_cancelled() {
+                            break;
+                        }
+                        self.follow(lead.clone());
+                    }
+                }
                 Visit::Pair(pair) => {
-                    let Some(Some(children)) = self.pairs.get(&pair) else {
-                        continue;
-                    };
+                    let number = self.pairs.get(&pair).copied().flatten();
+                    if !meter.spend(1) {
+                        self.over = true;
+                        break;
+                    }
+                    if let Some(number) = number {
+                        self.push(Visit::List(number));
+                    }
+                }
+                Visit::List(number) => {
+                    let children = self.lists.lists.get(number).cloned().unwrap_or_default();
                     if !meter.spend(1 + u64::try_from(children.len()).unwrap_or(u64::MAX)) {
                         self.over = true;
                         break;
                     }
-                    for (category, key) in children.clone() {
-                        self.push(Visit::Resource(category, key));
+                    for (category, key) in children.iter() {
+                        if meter.cancel.is_cancelled() {
+                            break;
+                        }
+                        self.push(Visit::Resource(*category, key.clone()));
                     }
                 }
             }
@@ -1464,7 +2008,8 @@ impl<'l> List<'l> {
                 if !names.is_empty() {
                     refused(lexis, stop);
                 }
-                self.pairs.insert(pair, Some(Vec::new()));
+                let number = self.lists.number(Vec::new());
+                self.pairs.insert(pair, Some(number));
                 return;
             }
         };
@@ -1490,7 +2035,7 @@ impl<'l> List<'l> {
                                 self.number,
                                 resources,
                                 (*category, key.clone()),
-                                target,
+                                (target, self.page),
                             );
                         }
                         self.found(*category, value);
@@ -1521,7 +2066,8 @@ impl<'l> List<'l> {
                 }
             }
         }
-        self.pairs.insert(pair, Some(children));
+        let number = self.lists.number(children);
+        self.pairs.insert(pair, Some(number));
     }
 
     /// The resource dictionaries of stream `target` (T61, like the T53 names): the own `/Resources`
@@ -1667,14 +2213,8 @@ impl<'l> List<'l> {
         }
     }
 
-    /// A stream object `object` (a reference to a stream) of kind `kind`, its owner is itself.
-    fn stream_ref(&mut self, object: Option<&Object>, kind: Kinds) {
-        if let Some(lead) = self.stream_lead(object, kind) {
-            self.follow(lead);
-        }
-    }
-
-    /// [`List::stream_ref`] as a lead.
+    /// A stream object `object` (a reference to a stream) of kind `kind` as a lead, its owner is
+    /// itself.
     fn stream_lead(&self, object: Option<&Object>, kind: Kinds) -> Option<Lead> {
         let Some(Object::Ref(id)) = object else {
             return None;
@@ -1803,22 +2343,24 @@ impl<'l> List<'l> {
         leads
     }
 
-    /// An annotation appearance: `/AP /N` — a stream or a dictionary of states (all of them).
-    fn annotation(&mut self, annotation: &Value) {
-        let Some(dict) = annotation.dict() else {
-            return;
-        };
-        let Some(ap) = self.dict(dict.get(b"AP")) else {
-            return;
-        };
-        let normal = ap.get(b"N");
-        match self.dict(normal) {
-            Some(states) => {
-                for (_, state) in states.iter() {
-                    self.stream_ref(Some(state), Kinds::APPEARANCE);
+    /// An annotation of the page: the first time what it leads to goes into the list; again — to walk
+    /// for the streams read with the page's resources. Its states are as many as the file likes, so
+    /// `cancel` is read at each lead.
+    fn annotation(&mut self, item: Listing, cancel: &Cancel) {
+        match (item.leads, item.id) {
+            (Some(leads), id) => {
+                if let Some(id) = id {
+                    self.walked.insert(Visit::Annotation(id));
+                }
+                for lead in leads.iter() {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    self.follow(lead.clone());
                 }
             }
-            None => self.stream_ref(normal, Kinds::APPEARANCE),
+            (None, Some(id)) if *self.borrowed => self.push(Visit::Annotation(id)),
+            (None, _) => {}
         }
     }
 
@@ -2049,7 +2591,7 @@ fn lex_stream(
             &bytes,
             &walk.skips,
             bi_after,
-            content_depth(limits),
+            content_depth(limits, doc.store().limits().depth),
             meter.cancel,
         );
         time.t27 += start.elapsed();

@@ -306,7 +306,7 @@ pub(crate) fn scan(
             }
             let after = endstream + ENDSTREAM.len();
             // The next token after `endstream` (item 3): white space and comments by the lexer, a
-            // comment equals a space (§7.2.3). The first `endobj` by bytes from its start — it
+            // comment equals a space (ISO 32000-2, 7.2.4). The first `endobj` by bytes from its start — it
             // itself, if it is `endobj` (the body ends with it; an `endobj` without a boundary the
             // lexer would later read as another word); otherwise the next `endobj`; none — the end
             // of the scan. The token after the white space is not parsed: a long string or comment

@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ifpdf_content::cmap::ToUnicode;
+use ifpdf_content::cmap::{Link, ToUnicode, tounicode_chain};
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Document, ObjId, Object, Value};
+use ifpdf_model::{Document, ObjId, Object, Stream, Value};
 
 use crate::program::Key;
 use crate::{Meter, Refusal};
@@ -131,15 +131,47 @@ fn ref_of(value: Option<Value>) -> Option<ObjId> {
     }
 }
 
-/// The whole stream counts into `budget`; larger — `Limit`. The second is the buffer's peak: the
-/// sum of the old and new capacity at growth (and at a decompression error).
-pub(crate) fn decode(
+/// A decoded stream and what it cost, also when it failed.
+pub(crate) struct Decoded {
+    pub data: Result<Vec<u8>, Refusal>,
+    /// The buffer's peak: the sum of the old and new capacity at growth.
+    pub peak: usize,
+    /// The work for [`Meter::work`], see [`spent`].
+    pub spent: u64,
+}
+
+/// What a decoding of `stream` into `work` of `cap` bytes cost, also when it failed: the larger of
+/// the data read, even if nothing comes out of them, and the output of all filters of the chain.
+/// It is at least half of their sum, so the work stays bounded, and a font program behind one Flate
+/// filter costs its decoded length.
+fn spent(
     doc: &Document,
-    value: &Value,
-    budget: usize,
-) -> (Result<Vec<u8>, Refusal>, usize) {
+    stream: &Stream,
+    result: &Result<ifpdf_model::Decoded, ifpdf_model::Error>,
+    cap: usize,
+    work: &Work,
+) -> u64 {
+    // The data of a stream with `/F` lie in a file; a failure does not tell how much was read.
+    let external = match result {
+        Ok(decoded) => decoded.external as u64,
+        Err(_) => doc
+            .external_file(&stream.dict, cap)
+            .and_then(Result::ok)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map_or(0, |meta| meta.len()),
+    };
+    let output = cap.saturating_sub(work.left()) as u64;
+    external.max(stream.data.len() as u64).max(output)
+}
+
+/// The whole stream counts into `budget`; larger — `Limit`.
+pub(crate) fn decode(doc: &Document, value: &Value, budget: usize) -> Decoded {
     let Some(stream) = value.stream() else {
-        return (Err(Refusal::Broken("font program is not a stream")), 0);
+        return Decoded {
+            data: Err(Refusal::Broken("font program is not a stream")),
+            peak: 0,
+            spent: 0,
+        };
     };
     let mut out = Vec::new();
     let mut peak = 0usize;
@@ -151,8 +183,11 @@ pub(crate) fn decode(
             peak = peak.max(before.saturating_add(out.capacity()));
         }
     });
-    peak = peak.max(out.capacity());
-    (result.map(|_| out).map_err(Refusal::Pdf), peak)
+    Decoded {
+        peak: peak.max(out.capacity()),
+        spent: spent(doc, stream, &result, budget, &work),
+        data: result.map(|_| out).map_err(Refusal::Pdf),
+    }
 }
 
 /// The bytes of `CIDToGIDMap` that are needed: a CID is at most 65 535 (a CMap gives 16-bit CIDs,
@@ -164,9 +199,8 @@ pub(crate) const MAP_BYTES: usize = 2 * 65_536;
 /// when the budget refuses, the beginning is already collected (gs measurement: a map of 10⁶ bytes
 /// and CID 65 535 is like a map of 131 072 bytes). A shorter beginning means a chain where an
 /// intermediate filter exceeded the budget, or a stream without a filter: then the whole stream
-/// counts into `budget`, but only the beginning is stored. The work of both attempts (the output
-/// of all filters) counts into `programs`, the stored beginning into `held`.
-///
+/// counts into `budget`, but only the beginning is stored. The work of both attempts ([`spent`])
+/// counts into `programs`, the stored beginning into `held`.
 fn map_prefix(
     doc: &Document,
     value: &Value,
@@ -178,16 +212,13 @@ fn map_prefix(
         .ok_or(Refusal::Broken("CIDToGIDMap is not a stream"))?;
     let collect = |cap: usize| {
         let mut out = Vec::new();
-        let mut delivered = 0usize;
         let mut work = Work::new(cap);
         let result = doc.decode(stream, cap, &mut work, |block| {
-            delivered = delivered.saturating_add(block.len());
             let room = MAP_BYTES.saturating_sub(out.len());
             out.extend_from_slice(block.get(..room.min(block.len())).unwrap_or_default());
         });
-        // Without filters the work counter does not change: then the work is the bytes delivered.
-        let spent = cap.saturating_sub(work.left()).max(delivered);
-        (out, result, spent as u64)
+        let spent = spent(doc, stream, &result, cap, &work);
+        (out, result, spent)
     };
     let (out, result, spent) = collect(2 * MAP_BYTES);
     meter.work(spent)?;
@@ -253,9 +284,11 @@ fn ordering(doc: &Document, descendant: &Value) -> Result<Option<Vec<u8>>, Refus
     })
 }
 
-/// The `/ToUnicode` of the font `font`: the stream is parsed once per object per page, the
-/// decompression work counts into `programs`, the entries into `held`. Not a stream or not parsed —
-/// `None` (glyph choice by the table, as without `/ToUnicode`).
+/// The `/ToUnicode` of the font `font` with the bases of its `/UseCMap`: the stream is parsed once
+/// per object per page, the decompression work of every body, a failed one too, counts into
+/// `programs`, the entries into `held`. A base is decoded for every map that names it: keeping it
+/// would cost `held`. Not a stream or not parsed — `None` (glyph choice by the table, as without
+/// `/ToUnicode`).
 pub(crate) fn tounicode(
     doc: &Document,
     font: &Value,
@@ -275,20 +308,29 @@ pub(crate) fn tounicode(
     {
         return Ok(found.clone());
     }
-    let (data, _) = decode(doc, &stream, budget);
-    let found = match data {
-        Ok(data) => {
-            meter.work(data.len() as u64)?;
-            match ifpdf_content::cmap::load_tounicode(&data) {
-                Ok(t) => {
-                    meter.hold(t.weight())?;
-                    Some(Arc::new(t))
-                }
-                Err(_) => None,
-            }
+    let found = tounicode_chain(&stream, |link| {
+        // Past the limit the other maps of the page decode nothing more.
+        meter.work(0)?;
+        let decoded = decode(doc, link, budget);
+        meter.work(decoded.spent)?;
+        let body = match decoded.data {
+            Ok(data) => Ok(data),
+            Err(Refusal::Pdf(e)) => Err(e),
+            Err(r) => return Err(r),
+        };
+        let base = match get(doc, link, b"UseCMap") {
+            Ok(base) => Ok(base),
+            Err(Refusal::Pdf(e)) => Err(e),
+            Err(r) => return Err(r),
+        };
+        Ok(Link { body, base })
+    })?;
+    let found = match found {
+        Some(map) => {
+            meter.hold(map.weight())?;
+            Some(Arc::new(map))
         }
-        Err(Refusal::Pdf(_)) => None,
-        Err(r) => return Err(r),
+        None => None,
     };
     if let Some(id) = id {
         memo.tounicodes.insert(id, found.clone());

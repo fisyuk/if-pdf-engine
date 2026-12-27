@@ -196,8 +196,10 @@ pub struct Limits {
     /// The bytes (an estimate) that the run holds in its own structures by file data: the memory of
     /// the contexts and found resources, the caches of what was parsed (spaces, ExtGState, fonts,
     /// patterns, shadings, forms, images), the `visible` and repeat-skip keys, the registration of
-    /// colourants. The parsed objects (`items`), decompressed streams (`decoded`), segments and
-    /// stacks are not included: they have their own limits. 256 MiB.
+    /// colourants. The plan of a content edit has the same bound for what one call keeps for its
+    /// pages: the tails, the sets of names, the lists of reachable streams, the passes over them.
+    /// The parsed objects (`items`), decompressed streams (`decoded`), segments and stacks are not
+    /// included: they have their own limits. 256 MiB.
     ///
     pub held: usize,
     /// The executions of tiling pattern cells per page: 2^24. The number of fill tiles is
@@ -896,6 +898,21 @@ impl<'d> Interpreter<'d> {
         run::Run::new(self, page, sink, run::Repeats::Census)
             .with_layers(self.census_layers)
             .with_forms(self.census_forms)
+            .execute()
+    }
+
+    /// As [`Interpreter::census_measured`] over the annotations `list` the caller has read instead of
+    /// the interpreter's own reading of `/Annots`; the notes of that read are the caller's.
+    pub fn census_measured_with(
+        &self,
+        page: &Page<'d>,
+        list: std::sync::Arc<Vec<ifpdf_model::Annotation>>,
+        sink: &mut dyn Sink,
+    ) -> (Result<Outcome, Error>, Spent) {
+        run::Run::new(self, page, sink, run::Repeats::Census)
+            .with_layers(self.census_layers)
+            .with_forms(self.census_forms)
+            .with_annotations(list)
             .execute()
     }
 }

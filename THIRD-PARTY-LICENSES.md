@@ -40,6 +40,7 @@ granted under that license.
 | Component | License | Copyright | Notes |
 |---|---|---|---|
 | Adobe CMap resources (cmap-resources, release 20171205), compressed | BSD-3-Clause | Copyright 1990-2015 Adobe Systems Incorporated; Copyright 1990-2017 Adobe Systems Incorporated (as stated in each CMap file) | `crates/ifpdf-content/cmaps/` |
+| Adobe CID to Unicode maps (mapping-resources-pdf, commit 2dd5e53fb74a01718b9dfd448a0d1cce6fff2aa5), merged into one table with the values of the CMaps above, compressed | BSD-3-Clause | Copyright 1990-2019 Adobe (license file); Copyright 1990-2019 Adobe, Copyright 1990-2020 Adobe, Copyright 1990-2023 Adobe (as stated in the map files) | `crates/ifpdf-font/fonts/cid2text/` |
 | Adobe Glyph List: `glyphlist.txt`, and `zapfdingbats.txt` used to build PDFE Dingbats | BSD-3-Clause | Copyright 2002-2019 Adobe (http://www.adobe.com/) | `crates/ifpdf-content/fonts/agl/`; `crates/ifpdf-pdfa/data/glyphlist.txt` (a byte copy of `glyphlist.txt`) |
 | ICC profile `ISOcoated_v2_bas.ICC` (FOGRA39) | zlib/libpng | Copyright (c) 2007-2010, basICColor GmbH | `crates/ifpdf-color/profiles/`, from Debian icc-profiles-free 2.4 |
 | ICC profile `sRGB.icc` (OpenICC base profiles) | zlib/libpng | Copyright (c) 2008 Kai-Uwe Behrmann (license file); the profile's copyright tag says "no copyright, use freely" | same |
@@ -2904,6 +2905,37 @@ documentation and/or other materials provided with the distribution.
 Neither the name of Adobe Systems Incorporated nor the names of its
 contributors may be used to endorse or promote products derived from
 this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Adobe CID to Unicode maps — BSD-3-Clause
+
+```text
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+Redistributions of source code must retain the above copyright notice,
+this list of conditions and the following disclaimer.
+
+Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+Neither the name of Adobe nor the names of its contributors may be
+used to endorse or promote products derived from this software without
+specific prior written permission.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
 "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT

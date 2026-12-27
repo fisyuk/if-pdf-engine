@@ -475,10 +475,34 @@ what the engine did; what Ghostscript does is listed on this page.
   - a string with a glyph that the drawing font has no metrics for is written; Ghostscript
     drops the whole string;
   - a CJK collection value above U+FFFF is one character; Ghostscript writes its high and
-    low 16 bits as two characters.
+    low 16 bits as two characters;
+  - the character of a CID of Adobe-GB1, -CNS1, -Japan1, -Korea1 and -KR with no
+    `/ToUnicode` entry is taken from Adobe's CMap `Adobe-<Ordering>-UCS2` (ISO 32000-2,
+    9.10.2). Where Adobe's Unicode CMaps (`Uni…`) give the CID a usual character beside a
+    radical, a compatibility ideograph, a half-width symbol, a private character or a
+    variant form of the map, the usual one is written (U+FA10 as U+585A), and in
+    Adobe-Korea1 theirs comes before that of the map. An ASCII code of those CMaps is
+    written as that ASCII character, and a variation selector never. A CID without a
+    character gives the character code. For 16,396 CIDs of GB1, CNS1, Japan1 and Korea1
+    that the engine gives a character, Ghostscript writes the CID number (measured); where
+    both have a character and differ, Ghostscript's are mostly private characters, vertical
+    forms and compatibility ideographs.
 - `txtwrite`, the advance of a glyph (ISO 32000-2, 9.7.4.3): every glyph advances by its
   width; Ghostscript gives a glyph of a Type0 font no advance when its text comes from a
   character code of D7FF or above.
+- `/UseCMap` of a `/ToUnicode` CMap (ISO 32000-2, 9.10.3, table 118): the entries of the
+  map itself win and the base fills the rest, at every level. Ghostscript lets the base win,
+  drops the whole map where `/UseCMap` is `/Identity-H` or `/Adobe-Japan1-UCS2` or where the
+  CMap says `usecmap` without the key, and crashes on a circle of two maps (measured). This
+  also decides, in rendering, the glyph of a CID font that is not embedded and the text of an
+  annotation without `/AP`.
+- `txtwrite`, format 4 and Type 3 glyphs:
+  - `Tw` is not added for the two-byte code `<0020>` (ISO 32000-2, 9.3.3); Ghostscript adds
+    it (measured);
+  - `adv` of a Type 3 glyph is its width through the `/FontMatrix` (9.2.4); Ghostscript
+    writes the width of `d0` or `d1` over 1000 whatever the matrix (measured);
+  - a show inside a Type 3 glyph starts at the exact origin; Ghostscript rounds that origin
+    to a whole pixel (measured).
 - `txtwrite`, a simple font with a bare CFF program whose FontMatrix is not
   [0.001 0 0 0.001] (ISO 32000-2, 9.2.4, and table 109, `/Widths`): glyph space is
   one-thousandth of text space for every font type but Type 3, so the engine writes the
@@ -486,7 +510,8 @@ what the engine did; what Ghostscript does is listed on this page.
   size; a width of 600 at 10 pt advances 6 pt. Ghostscript, with a FontMatrix of 1/2048
   (measured), writes the size as 1000/2048 of the text size (`4.8828` at 10 pt) and
   advances by `/Widths` scaled the same way (2.93 pt), though its own drawing advances such
-  a glyph by 6 pt.
+  a glyph by 6 pt. A CID-keyed CFF with a FontMatrix other than 0.001 likewise advances by
+  `/W` over 1000 (9.2.4), where Ghostscript multiplies the width by the matrix (measured).
 - Rendering and `txtwrite`, a font that is not embedded, is not symbolic and has no
   `/Encoding` (ISO 32000-2, 9.6.5.1, table 112, and annex D.1; in rendering a `/Type1`
   font): its codes are read by StandardEncoding, the built-in encoding of a Type 1
@@ -1666,6 +1691,14 @@ what the engine did; what Ghostscript does is listed on this page.
 - `-dPDFACompatibilityPolicy=2` with `-dPDFX` or `-dPDFA`: a file that cannot conform
   stops the run with exit code 1 and no file; Ghostscript writes the file with the claim
   and exit code 0.
+- `-dPDFA=2` and `=3` on a file with one annotation in the `/Annots` of two pages, which
+  ISO 32000-1, 12.5.2 forbids, write that one annotation for both pages and, unless the
+  conversion removes it, no PDF/A claim (`pdfa2:5.1-2`, `pdfa3:5.1-2`); Ghostscript writes
+  a copy of the annotation for each page and claims PDF/A-2b (measured).
+- `-dPDFA=2` and `=3` do not embed a font that only hidden optional content uses: when the
+  input does not embed it, the file gets no PDF/A claim (`pdfa2:6.2.11.4.1-1`,
+  `pdfa3:6.2.11.4.1-1`). Ghostscript embeds such a font of a hidden form and claims
+  PDF/A-2b (measured).
 - `-dPDFX` takes 0 to 4; with `=5` Ghostscript writes a PDF/X claim with no value.
 - A version below 1.4 flattens transparency to a CMYK output profile: an output intent
   of a definition file, or `-sColorConversionStrategy=CMYK`; without one the run stops

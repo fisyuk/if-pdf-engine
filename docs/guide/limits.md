@@ -89,7 +89,7 @@ The content-stream interpreter: one run per page, taken by rendering, `info`, se
 | `bytes` | 17179869184 (2^34) | bytes through the lexer per run, repeats and inline image data included |
 | `glyphs` | 268435456 (2^28) | glyphs shown per run, hidden and repeated ones included |
 | `warnings` | 4096 (2^12) | distinct warnings and repairs kept; beyond it, one count per code |
-| `held` | 268435456 (2^28) | bytes the run holds for file data: resources and parsed caches (estimate) |
+| `held` | 268435456 (2^28) | bytes the run holds for file data: resources and parsed caches (estimate); also what one content edit call keeps for its pages: plans, resource names, lists of streams |
 | `tiles` | 16777216 (2^24) | tiling-pattern cells run per page |
 
 ## `ifpdf_downsample::Limits`
@@ -124,7 +124,7 @@ Font loading for text: the fonts of a page, embedded or substituted. A hit gives
 | `cache` | 67108864 (2^26) | bytes of the face and glyph caches |
 | `loads` | 4194304 (2^22) | glyph requests per page |
 | `sizes` | 65536 (2^16) | changes of the pair (font, character matrix) per page |
-| `programs` | 1073741824 (2^30) | bytes of font programs decoded and prepared per page, repeats included |
+| `programs` | 1073741824 (2^30) | bytes of font work per page, repeats included: font programs prepared, and for each decoding of a font program, a `/ToUnicode` CMap or a `CIDToGIDMap` stream, a failed one too, the data read or the output of all its filters, whichever is larger |
 | `held` | 134217728 (2^27) | bytes of font data outside the caches per page: names, encodings, CID maps |
 | `no_fit` | false | test switch, off: substitute width fitting stays on |
 | `no_cid_table` | false | test switch, off: the CID to Unicode table stays on |
@@ -344,7 +344,7 @@ Font loading inside page rendering. A hit gives `render.limit`.
 | `opcodes` | 1000000000 | hinting bytecode instructions per page |
 | `loads` | 4194304 (2^22) | glyph requests per page |
 | `sizes` | 65536 (2^16) | changes of the pair (font, character matrix) per page |
-| `programs` | 1073741824 (2^30) | bytes of font programs decoded and prepared per page, repeats included |
+| `programs` | 1073741824 (2^30) | bytes of font work per page, repeats included: font programs prepared, and for each decoding of a font program, a `/ToUnicode` CMap or a `CIDToGIDMap` stream, a failed one too, the data read or the output of all its filters, whichever is larger |
 | `held` | 134217728 (2^27) | bytes of font data outside the caches per page: names, encodings, CID maps |
 | `no_fit` | false | test switch, off: substitute width fitting stays on |
 | `no_cid_table` | false | test switch, off: the CID to Unicode table stays on |

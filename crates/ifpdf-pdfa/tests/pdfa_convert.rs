@@ -666,6 +666,94 @@ fn packets_outside_the_model_and_broken() {
     }
 }
 
+/// Equal repeats of a property or a field are written once and the output claims; repeats that
+/// differ block the claim and stay as they are, unless the property leaves anyway.
+#[test]
+fn repeated_properties_are_written_once_when_equal() {
+    const DC: &str = "http://purl.org/dc/elements/1.1/";
+    let packet = |fields: &str| {
+        let more = "xmlns:foo=\"http://example.com/foo/\" \
+                    xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\" \
+                    xmlns:stRef=\"http://ns.adobe.com/xap/1.0/sType/ResourceRef#\"";
+        let body = PROPERTIES.replacen("xmlns:dc", &format!("{more} xmlns:dc"), 1);
+        header_packet(&body.replace("</rdf:Description>", &format!("{fields}</rdf:Description>")))
+    };
+    let format = |text: &str| format!("<dc:format>{text}</dc:format>");
+    let reference = |ids: [&str; 2]| {
+        let ids = ids.map(|id| format!("<stRef:documentID>{id}</stRef:documentID>"));
+        let open = "<xmpMM:DerivedFrom rdf:parseType=\"Resource\">";
+        format!("{open}{}</xmpMM:DerivedFrom>", ids.concat())
+    };
+    let info =
+        "<< /Title (Title X) /Creator (Tool) /Producer (Producer) /ModDate (D:20240102030405Z) >>";
+    let repeats = |bytes: &[u8]| {
+        let shape = ifpdf_xmp::shape(bytes).expect("reads").with_repeats();
+        let mut faults = shape.violations.iter();
+        faults.any(|item| item.fault == ifpdf_xmp::Fault::Repeated)
+    };
+    for (fields, good) in [
+        (format("application/pdf").repeat(2), true),
+        (reference(["uuid:1", "uuid:1"]), true),
+        (
+            format!("{}{}", format("application/pdf"), format("text/plain")),
+            false,
+        ),
+        (reference(["uuid:1", "uuid:2"]), false),
+        // Undescribed: both leave under `Remove`, whatever they say.
+        ("<foo:Bar>1</foo:Bar><foo:Bar>2</foo:Bar>".to_owned(), true),
+    ] {
+        let text = packet(&fields);
+        assert!(repeats(&text), "{fields}");
+        let input = with_info(info, Some(&text));
+        for part in [&A1B, &A2B] {
+            let mut doc = open(&input);
+            let converted = convert(&mut doc, part, Policy::Remove);
+            if !good {
+                assert_eq!(
+                    converted.expect_err(&fields).code,
+                    ifpdf_pdfa::CANNOT_CONFORM
+                );
+                let mut doc = open(&input);
+                let converted = convert(&mut doc, part, Policy::Keep).expect("converts");
+                assert!(!converted.claimable, "{fields}");
+                assert!(!changed(&doc).iter().any(|id| id.num == 5), "{fields}");
+                continue;
+            }
+            let converted = converted.expect(&fields);
+            assert!(converted.claimable, "{fields}: {:?}", converted.kept);
+            let written =
+                ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
+            let after = packet_of(&written.saved.bytes).expect("packet");
+            assert!(
+                !repeats(&ifpdf_xmp::write(&after).expect("writes")),
+                "{fields}"
+            );
+            let kept = after.get(DC, "format").map(|property| &property.value);
+            let given = ifpdf_xmp::Value::Text("application/pdf".to_owned());
+            assert_eq!(kept, fields.contains("dc:format").then_some(&given));
+        }
+    }
+    // The packet of a page.
+    for (second, good) in [("application/pdf", true), ("text/plain", false)] {
+        let body = format!(
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"{DC}\">{}{}</rdf:Description>",
+            format("application/pdf"),
+            format(second)
+        );
+        let input = common::pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Metadata 4 0 R >>".to_vec(),
+                common::metadata(&common::packet(&body)),
+            ],
+            common::ID,
+        );
+        let converted = convert(&mut open(&input), &A2B, Policy::Remove);
+        assert_eq!(converted.is_ok_and(|done| done.claimable), good, "{second}");
+    }
+}
+
 /// Principle 5: two processes, the same input and target — the same bytes.
 #[test]
 fn two_processes_write_the_same_bytes() {
@@ -3626,6 +3714,46 @@ fn shared_annotation_leaves_every_page() {
     }
 }
 
+/// Two pages with one `/Annots` array (5): when all its annotations leave, the finding 5.1-2 on the
+/// array falls with them; an annotation that stays, indirect or direct, keeps it.
+#[test]
+fn a_shared_array_that_empties_does_not_block() {
+    let page =
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots 5 0 R >>";
+    let square = "<< /Type /Annot /Subtype /Square /Rect [70 70 90 90] /F 4 /AP << /N 8 0 R >> >>";
+    let direct = format!("6 0 R {square}");
+    for (array, claimable) in [("6 0 R", true), ("6 0 R 7 0 R", false), (&*direct, false)] {
+        let input = common::pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+                page.as_bytes().to_vec(),
+                page.as_bytes().to_vec(),
+                format!("[{array}]").into_bytes(),
+                b"<< /Type /Annot /Subtype /Movie /Rect [100 100 120 120] /F 4 >>".to_vec(),
+                square.as_bytes().to_vec(),
+                common::content::form("", b""),
+            ],
+            common::ID,
+        );
+        let named: BTreeSet<Option<u32>> = common::content::report(&input, &A2B)
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "pdfa2:5.1-2")
+            .map(|finding| finding.place.object.map(|object| object.num))
+            .collect();
+        assert_eq!(named, [Some(5)].into(), "{array}");
+        match convert(&mut open(&input), &A2B, Policy::Remove) {
+            Ok(converted) => assert!(claimable && converted.claimable, "{array}"),
+            Err(error) => assert!(
+                !claimable && error.message.contains("pdfa2:5.1-2 (object 5 0)"),
+                "{array}: {}",
+                error.message
+            ),
+        }
+    }
+}
+
 /// The notes of the form edits: the only widget (5) of the only field (6) has no `/AP`;
 /// under `Remove` the widget, the field node and `/AcroForm` each get a `pdfa.removed`
 /// note and `/AcroForm` leaves the catalog. The `annots.xfa` warning of `unlink` is passed
@@ -3964,4 +4092,183 @@ fn flatten_is_refused_at_level_a() {
     let error = ifpdf_pdfa::convert(&mut doc, &target, &Limits::default()).expect_err("refused");
     assert_eq!(error.code, ifpdf_pdfa::FIELD);
     assert!(changed(&doc).is_empty());
+}
+
+/// `/TR` of a state of a Type 3 font that has the name of a good state of the page, and `/HT` of the
+/// state of a shading pattern, all written directly: under `Remove` each key leaves the dictionary the
+/// place names, as with indirect states, and the page's state stays. Catches the state of the page
+/// taken for that of the font and a refusal for a state no `/ExtGState` category lists.
+#[test]
+fn direct_states_are_repaired_where_they_stand() {
+    let input = common::content::page(
+        "/ColorSpace << /DefaultGray [/CalGray << /WhitePoint [0.95 1 1.09] >>] >> \
+         /ExtGState << /G << /LW 2 >> >> \
+         /Font << /T << /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] \
+         /FontMatrix [0.1 0 0 0.1 0 0] /CharProcs << /a 5 0 R >> \
+         /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
+         /Widths [9] /Resources << /ExtGState << /G << /TR /Identity /LW 5 >> >> >> >> >> \
+         /Pattern << /P << /PatternType 2 /ExtGState << /LW 7 /HT << /Type /Halftone \
+         /HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction /Round /HalftoneName (x) >> >> \
+         /Shading << /ShadingType 2 /ColorSpace [/CalRGB << /WhitePoint [0.95 1 1.09] >>] \
+         /Coords [0 0 9 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] \
+         /N 1 >> >> >> >>",
+        b"/G gs BT /T 9 Tf (a) Tj ET /Pattern cs /P scn 0 0 9 9 re f",
+        vec![common::content::stream("", b"9 0 d0 /G gs 0 0 9 9 re n")],
+    );
+    let mut doc = open(&input);
+    let converted = convert(&mut doc, &A2B, Policy::Remove).expect("converts");
+    let states = |report: &ifpdf_conform::Report| {
+        let found = report.findings.iter().map(|found| found.rule);
+        found
+            .filter(|rule| rule.starts_with("pdfa2:6.2.5-"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        states(&converted.before),
+        ["pdfa2:6.2.5-1", "pdfa2:6.2.5-5"]
+    );
+    assert!(states(&converted.after).is_empty());
+    assert!(converted.claimable, "{:?}", converted.kept);
+    let page = format!("{:?}", dict_at(&doc, 3));
+    for (gone, width) in [("TR", 5), ("HT", 7), ("none", 2)] {
+        assert!(!page.contains(&format!("\"{gone}\"")), "{gone}: {page}");
+        assert!(page.contains(&format!("Int({width})")), "{width}: {page}");
+    }
+}
+
+/// A state with a violation whose way in the page is too long to be written, below three names of 127
+/// bytes (ISO 32000-1, Annex C) that a way writes as `#xx`: the conversion refuses and changes nothing.
+/// Catches the key taken out of the page itself, and out of a state whose `/HT` is the page, for that
+/// of the state at the end of the way.
+#[test]
+fn a_state_at_the_end_of_a_long_way_is_not_repaired() {
+    let long = "#E9".repeat(127);
+    let font = |glyph: u32, resources: &str| {
+        format!(
+            "/Font << /{long} << /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] \
+             /FontMatrix [0.1 0 0 0.1 0 0] /CharProcs << /a {glyph} 0 R >> \
+             /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
+             /Widths [9] /Resources << {resources} >> >> >>"
+        )
+    };
+    let shown = format!("BT /{long} 9 Tf (a) Tj ET");
+    let halftone = "/HT << /Type /Halftone /HalftoneType 1 /Frequency 60 /Angle 0 \
+                    /SpotFunction /Round /HalftoneName (x) >>";
+    for (fault, rule) in [("/TR /Identity", "6.2.5-1"), (halftone, "6.2.5-5")] {
+        let state = format!("/ExtGState << /{long} << {fault} >> >>");
+        let fonts = font(5, &font(6, &state));
+        let input = common::content::file(
+            "",
+            &format!(
+                "/TR /Identity /Resources << {fonts} /ExtGState << /unused << /HT 3 0 R >> >> >>"
+            ),
+            shown.as_bytes(),
+            vec![
+                common::content::stream("", format!("9 0 d0 {shown}").as_bytes()),
+                common::content::stream("", format!("9 0 d0 /{long} gs").as_bytes()),
+            ],
+        );
+        let mut doc = open(&input);
+        let error = convert(&mut doc, &A2B, Policy::Remove).expect_err("refused");
+        assert_eq!(error.code, ifpdf_pdfa::CANNOT_CONFORM, "{}", error.message);
+        let reasons = error.message.lines();
+        let reasons: Vec<_> = reasons
+            .filter(|reason| reason.contains(":6.2.5-"))
+            .collect();
+        assert!(
+            matches!(reasons.as_slice(), [only] if only.starts_with(&format!("- pdfa2:{rule} "))),
+            "{reasons:?}"
+        );
+        assert!(changed(&doc).is_empty(), "{fault}");
+    }
+}
+
+/// A pop-up with an appearance (own rule 5.1-3; ISO 32000-1, 12.5.6.14): the conversion removes `/AP`
+/// and nothing else, and the output conforms.
+#[test]
+fn the_appearance_of_a_popup_is_removed() {
+    let input = common::content::file(
+        "",
+        "/Resources << >> /Annots [5 0 R 6 0 R]",
+        b"n",
+        vec![
+            b"<< /Type /Annot /Subtype /Text /Rect [1 1 9 9] /F 28 /Popup 6 0 R \
+              /AP << /N 7 0 R >> >>"
+                .to_vec(),
+            b"<< /Type /Annot /Subtype /Popup /Rect [1 1 9 9] /Parent 5 0 R /Open false \
+              /AP << /N 7 0 R >> >>"
+                .to_vec(),
+            common::content::form("/Resources << >>", b"0 0 9 9 re n"),
+        ],
+    );
+    let mut doc = open(&input);
+    let converted = convert(&mut doc, &A2B, Policy::Fail).expect("converts");
+    let found = converted.before.findings.iter();
+    assert!(found.clone().any(|found| found.rule == "pdfa2:5.1-3"));
+    let popup = dict_at(&doc, 6);
+    assert!(
+        !popup.contains_key(b"AP") && popup.contains_key(b"Open"),
+        "{popup:?}"
+    );
+    assert!(dict_at(&doc, 5).contains_key(b"AP"));
+    assert!(converted.claimable, "{:?}", converted.kept);
+}
+
+/// The findings of the appearance that the repair of 5.1-3 removes, DeviceRGB without an output intent
+/// in the stream and a `/D` in `/AP`, are not counted by the plan: every policy converts and nothing
+/// is said to be kept. A markup annotation with the same stream keeps it in the file, and the finding.
+#[test]
+fn findings_leave_with_the_appearance_of_a_popup() {
+    for (shared, square) in [(false, "8 0 R"), (true, "7 0 R")] {
+        let input = common::content::file(
+            "",
+            "/Resources << >> /Annots [5 0 R 6 0 R]",
+            b"n",
+            vec![
+                format!(
+                    "<< /Type /Annot /Subtype /Square /Rect [1 1 9 9] /F 4 /Popup 6 0 R \
+                     /AP << /N {square} >> >>"
+                )
+                .into_bytes(),
+                b"<< /Type /Annot /Subtype /Popup /Rect [1 1 9 9] /Parent 5 0 R \
+                  /AP << /N 7 0 R /D 7 0 R >> >>"
+                    .to_vec(),
+                common::content::form("/Resources << >>", b"1 0 0 rg 0 0 9 9 re f"),
+                common::content::form("/Resources << >>", b"n"),
+            ],
+        );
+        let report = common::content::report(&input, &A2B);
+        for (rule, object) in [("pdfa2:6.2.4.3-2", 7), ("pdfa2:6.3.3-2", 6)] {
+            let mut findings = report.findings.iter();
+            assert!(
+                findings.any(|found| {
+                    found.rule == rule && found.place.object.is_some_and(|id| id.num == object)
+                }),
+                "{shared} {rule}"
+            );
+        }
+        for policy in [Policy::Keep, Policy::Remove, Policy::Fail] {
+            let converted = convert(&mut open(&input), &A2B, policy);
+            match converted {
+                Ok(converted) => {
+                    assert!(!shared || policy == Policy::Keep, "{shared} {policy:?}");
+                    assert_eq!(converted.claimable, !shared, "{policy:?}");
+                    let kept: BTreeSet<_> = converted.kept.iter().map(|item| item.rule).collect();
+                    let expected = shared.then_some("pdfa2:6.2.4.3-2");
+                    assert_eq!(kept, expected.into_iter().collect(), "{policy:?}");
+                    let notes = converted.warnings.iter();
+                    let notes = notes.filter(|note| note.code == ifpdf_pdfa::KEPT).count();
+                    assert_eq!(notes, usize::from(shared), "{policy:?}");
+                }
+                Err(error) => assert!(
+                    shared
+                        && policy != Policy::Keep
+                        && error.message.contains("pdfa2:6.2.4.3-2 (object 7 0)")
+                        && !error.message.contains("6.3.3-2"),
+                    "{shared} {policy:?}: {}",
+                    error.message
+                ),
+            }
+        }
+    }
 }

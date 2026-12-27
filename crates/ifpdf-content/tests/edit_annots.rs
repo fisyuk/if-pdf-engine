@@ -1012,6 +1012,98 @@ fn direct_parent_loses_popup_key() {
     assert_eq!(changed(&doc), BTreeSet::from([3]));
 }
 
+/// `/Annots`, an element of it and its `/Subtype` behind reference chains (ISO 32000-2,
+/// 7.3.10): the operation gives the result of the direct twin.
+#[test]
+fn chains_read_as_their_ends() {
+    let applied = |array: &str, item: &str, subtype: &str| {
+        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Annots {array} >>");
+        let square = format!("<< /Type /Annot /Subtype {subtype} /Rect [0 0 9 9] >>");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            &page,
+            &format!("[{item} 6 0 R]"),
+            &square,
+            "<< /Type /Annot /Subtype /Circle /Rect [0 0 9 9] >>",
+            "4 0 R",
+            "5 0 R",
+            "10 0 R",
+            "/Square",
+        ]
+        .map(|text| text.as_bytes().to_vec());
+        let mut doc = open(&inputs::pdf(&objects, "1.7"));
+        let plan = plan(only(&["Circle"]), Types::None);
+        let report = annots::apply(&mut doc, &plan, &EditOptions::default()).unwrap();
+        (annots(&doc, 1), report)
+    };
+    let direct = applied("4 0 R", "5 0 R", "/Square");
+    assert_eq!(direct.0, [Object::Ref(ObjId::new(6, 0))]);
+    assert_eq!(applied("7 0 R", "8 0 R", "9 0 R"), direct);
+}
+
+/// Two pages of one call share their content, but `/CS0` has one component on the one and three on
+/// the other, so the inline image ends before the `cm` or after it. The plan and the flattening of
+/// each page are those of the page alone, in both orders. Defect: the pass of the first page taken
+/// for the second, whose stamp the open `cm` then doubles.
+#[test]
+fn a_shared_content_is_read_for_each_page() {
+    let content = b"BI /W 10 /H 1 /CS /CS0 /BPC 8 ID 0123456789 EI /N1 Do 2 0 0 2 0 0 cm % EI";
+    let input = |spaces: &[&str]| {
+        let kids: String = (0..spaces.len())
+            .map(|k| format!("{} 0 R ", 6 + k))
+            .collect();
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            format!("<< /Type /Pages /Count {} /Kids [{kids}] >>", spaces.len()).into_bytes(),
+            inputs::stream("", content),
+            b"<< /Type /Annot /Subtype /Stamp /F 4 /Rect [20 20 60 60] /AP << /N 5 0 R >> >>"
+                .to_vec(),
+            inputs::stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << >>",
+                b"2 2 16 16 re f",
+            ),
+        ];
+        objects.extend(spaces.iter().map(|space| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 3 0 R \
+                 /Resources << /ColorSpace << /CS0 /{space} >> >> /Annots [4 0 R] >>"
+            )
+            .into_bytes()
+        }));
+        open(&inputs::pdf(&objects, "1.7"))
+    };
+    // Of each page: the prefix, the tail and the taken names of its plan, then its content after
+    // the flattening.
+    let read = |spaces: &[&str]| {
+        let mut doc = input(spaces);
+        let pages: Vec<usize> = (1..=spaces.len()).collect();
+        let plans = ifpdf_content::edit::plan_pages(&doc, &pages, true, true).unwrap();
+        annots::apply(&mut doc, &Annotations::gs(&flat()), &EditOptions::default()).unwrap();
+        plans
+            .into_iter()
+            .map(|plan| {
+                let page = doc.page(plan.page).unwrap().unwrap();
+                let mut text = Vec::new();
+                for part in page.contents().unwrap().value {
+                    let mut work = ifpdf_model::filter::Work::new(1 << 20);
+                    doc.decode(part.stream().unwrap(), 1 << 20, &mut work, |chunk| {
+                        text.extend_from_slice(chunk)
+                    })
+                    .unwrap();
+                }
+                let text = String::from_utf8(text).unwrap();
+                (plan.prefix, plan.tail, plan.taken, text)
+            })
+            .collect::<Vec<_>>()
+    };
+    let (gray, rgb) = (read(&["DeviceGray"]), read(&["DeviceRGB"]));
+    assert_ne!(gray, rgb);
+    let both = |first: &[_], second: &[_]| [first, second].concat();
+    assert_eq!(read(&["DeviceRGB", "DeviceGray"]), both(&rgb, &gray));
+    assert_eq!(read(&["DeviceGray", "DeviceRGB"]), both(&gray, &rgb));
+}
+
 /// A page that stands in `/Kids` twice: its `/Annots` is not edited: refusal `annots.page`, the
 /// document unchanged.
 #[test]

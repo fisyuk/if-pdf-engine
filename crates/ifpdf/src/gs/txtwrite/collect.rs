@@ -41,10 +41,12 @@ pub struct Piece {
     pub ymax: f64,
     /// Format 4 `ctm`: the linear map text space → device divided by the size.
     pub ctm: [f64; 4],
-    /// A Type 3 piece shown in a render mode other than 3: format 4 takes its end, rounded to
-    /// 1/256 px, as the `ctm` translation and counts `x` back from it (`more0` `(AB)`, `ctm` … 84
-    /// 132, `x` −12, −6; in render mode 3 the start, as other pieces).
-    pub type3: bool,
+    /// The end format 4 takes for a Type 3 piece shown in a render mode other than 3, device
+    /// pixels: the start plus the displacement of each glyph, cut to 1/256 px towards zero in x and
+    /// in y apart. It is the `ctm` translation, and `x`, `y` count back from it. `None`: the start
+    /// is, in render mode 3 too (R39). `end` stays exact, for formats 0 and 1 write that one.
+    ///
+    pub type3_end: Option<[f64; 2]>,
     pub units: Vec<Unit>,
 }
 
@@ -266,6 +268,16 @@ impl<'d, 'l> Collect<'d, 'l> {
                     None => pens.last().copied().flatten().unwrap_or([0.0; 2]),
                 }
             };
+            let type3_end = (font.type3.is_some() && text.render != 3).then(|| {
+                let cut = |v: f64| (v * 256.0).trunc() / 256.0;
+                (from..to).fold(
+                    [start[0] as f64 / 256.0, start[1] as f64 / 256.0],
+                    |e, i| {
+                        let d = type3_move(&font, &shown.glyphs[i], text).unwrap_or_else(|| dv(i));
+                        [e[0] + cut(d[0]), e[1] + cut(d[1])]
+                    },
+                )
+            });
             let mut units = Vec::new();
             for (i, g) in glyphs.iter().enumerate() {
                 let next = if i + 1 < glyphs.len() {
@@ -313,7 +325,7 @@ impl<'d, 'l> Collect<'d, 'l> {
                 ymin,
                 ymax,
                 ctm,
-                type3: font.type3.is_some() && text.render != 3,
+                type3_end,
                 units,
             });
         }
@@ -371,7 +383,9 @@ impl<'d, 'l> Collect<'d, 'l> {
     }
 
     /// Format 4 baseline advance and `adv` of a glyph in WMode 0; `cid` is the D3 w₀ of a
-    /// CIDFontType0 glyph with a CFF program, which only the step takes.
+    /// CIDFontType0 glyph with a CFF program, which only the step takes. `Tw` goes, as `Tc`, into
+    /// the `adv` of a Type 0 glyph, not into its step; into the step of any other.
+    ///
     fn format4(
         &mut self,
         font: &Arc<Font>,
@@ -392,12 +406,14 @@ impl<'d, 'l> Collect<'d, 'l> {
         let tfs = text.size;
         if font.kind == FontKind::Type0 {
             let tc = text.char_spacing * th * l[0];
-            return (cid.unwrap_or(w0) * size + tw, w0 + tc / size);
+            return (cid.unwrap_or(w0) * size, w0 + (tc + tw) / size);
         }
-        let step = if tfs == 0.0 {
-            tw
-        } else {
-            (w0 * tfs + text.char_spacing) * size / tfs + tw
+        let single = text.char_spacing == 0.0 && tw == 0.0;
+        let step = match font.width(g.code) {
+            _ if tfs == 0.0 => tw,
+            Some(w) if single => f64::from((single_width(font, w) * size) as f32),
+            // A glyph that takes `Tc` or `Tw`, or a width of the program (the `f4` outputs of `lines`, `multi`).
+            _ => (w0 * tfs + text.char_spacing) * size / tfs + tw,
         };
         let adv = match (&font.type3, self.fonts.metrics(font, g.code)) {
             (None, Ok(m)) => m.advance / 1000.0,
@@ -420,6 +436,44 @@ fn cid_w0(w: f64, gx: f32, m: [f32; 4]) -> f64 {
     } else {
         w
     }
+}
+
+/// The width of a glyph with a `/Widths` width W in text units, f32(f32(W)·f32(a)): `a` is 0.001,
+/// for a Type 3 font |a| of its FontMatrix, with b ≠ 0 the length of both products. `w0` is
+/// `Font::width`, W times the length of (a, b), from which W is taken back. The step of format 4 is
+/// f32 of it times the size.
+fn single_width(font: &Font, w0: f64) -> f64 {
+    let ([a, b], [a32, b32]) = match &font.type3 {
+        Some(t) => ([t.matrix[0], t.matrix[1]], [t.matrix_gs[0], t.matrix_gs[1]]),
+        None => ([0.001, 0.0], [0.001, 0.0]),
+    };
+    let length = a.hypot(b);
+    if length == 0.0 {
+        return 0.0;
+    }
+    let w = f64::from((w0 / length) as f32);
+    let moved = (w * f64::from(a32)).hypot(w * f64::from(b32));
+    f64::from(moved.copysign(w) as f32)
+}
+
+/// The device displacement of a Type 3 glyph before its cut to 1/256 px, as the chain of the glyph
+/// origins has it: the width with `Tc` and `Tw` over Tfs, through the single-precision matrix of
+/// the show. In double precision 610 at 12 pt and 300 ppi falls a 1/256 short of the 30.5 px of gs.
+/// `None`: no such matrix or Tfs 0.
+fn type3_move(font: &Font, g: &Glyph, text: &TextState) -> Option<[f64; 2]> {
+    let m = g.gs?.matrix;
+    let tfs = text.size;
+    if tfs == 0.0 {
+        return None;
+    }
+    let w = (single_width(font, g.width?) + text.char_spacing / tfs) as f32;
+    let tw = if g.len == 1 && g.raw == 32 {
+        text.word_spacing / tfs
+    } else {
+        0.0
+    };
+    let w = f64::from(w) + tw;
+    Some([w * f64::from(m[0]), w * f64::from(m[1])])
 }
 
 /// The shown strings of an operator: byte lengths and `TJ` numbers.
@@ -462,10 +516,11 @@ fn is_vertical(font: &Font, glyphs: &[Glyph]) -> bool {
         .unwrap_or(false)
 }
 
-/// BaseFont as written; Type0 BaseFont `-` CMap name; Type 3 empty. A simple font drawn with
-/// its own embedded Type 1, bare CFF or OpenType-CFF program is named by the program's name,
-/// as gs 10.08 does (`cffm`, `ocff`, `t1m`; `s1129_more`: `nm`); TrueType programs and
-/// substitutes keep BaseFont.
+/// BaseFont as written; Type0 BaseFont `-` CMap name; Type 3 empty. A simple font drawn with its
+/// own embedded Type 1, bare CFF or OpenType-CFF program is named by the program's name, as gs
+/// 10.08 does (`cffm`, `ocff`, `t1m`; `s1129_more`: `nm`), empty where the program has none;
+/// TrueType programs and substitutes keep BaseFont.
+///
 fn font_name(doc: &Document, fonts: &mut Fonts<'_, '_>, font: &Arc<Font>) -> Vec<u8> {
     if font.type3.is_some() {
         return Vec::new();

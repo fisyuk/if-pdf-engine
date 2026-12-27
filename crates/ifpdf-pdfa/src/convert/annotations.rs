@@ -29,9 +29,16 @@ use ifpdf_model::Document;
 
 use super::CANNOT_CONFORM;
 use crate::chain::{self, Ends};
+use crate::checks::objects::refs;
 
 /// Indirect annotations by the pages (from 1) whose `/Annots` list them.
 pub(crate) type Listed = BTreeMap<ObjId, BTreeSet<usize>>;
+
+/// The own rule of an annotation in the `/Annots` of two pages, parts 2/3.
+pub(crate) const SHARED: &str = "5.1-2";
+
+/// The own rule of a pop-up with an appearance, parts 2/3; the repair removes its `/AP`.
+pub(crate) const POPUP: &str = "5.1-3";
 
 /// Rules of part `number` whose finding removes the annotation it names.
 pub(crate) fn rules(number: u8) -> &'static [&'static str] {
@@ -127,6 +134,84 @@ fn pairs(listed: &Listed, leaving: &BTreeSet<ObjId>) -> Vec<(usize, ObjId)> {
                 .map(move |page| (*page, *id))
         })
         .collect()
+}
+
+/// Whether nothing of object `id`, an annotation or an `/Annots` array, is left once `leaving` are
+/// removed: a direct annotation of an array stays. `ends` is one for all the objects asked about.
+pub(crate) fn gone(doc: &Document, ends: &Ends, id: ObjId, leaving: &BTreeSet<ObjId>) -> bool {
+    leaving.contains(&id)
+        || doc.get(id).ok().flatten().is_some_and(|parsed| {
+            let Body::Object(Object::Array(items)) = &parsed.body else {
+                return false;
+            };
+            items.iter().all(|item| {
+                let id = ends.id(doc.store(), item);
+                id.is_some_and(|id| leaving.contains(&id))
+            })
+        })
+}
+
+/// The objects a walk of the references from `queue` reaches, without the `/AP` of the annotations
+/// `cut`; `None` — an object on the way cannot be read.
+fn reached(
+    doc: &Document,
+    mut queue: Vec<ObjId>,
+    cut: &BTreeSet<ObjId>,
+) -> Option<BTreeSet<ObjId>> {
+    let mut seen = BTreeSet::new();
+    while let Some(id) = queue.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(parsed) = doc.get(id).ok()? else {
+            continue;
+        };
+        let dict = match &parsed.body {
+            Body::Object(Object::Dict(dict)) => dict,
+            Body::Stream(stream) => &stream.dict,
+            Body::Object(object) => {
+                refs(object, &mut queue);
+                continue;
+            }
+        };
+        for (key, value) in dict.iter() {
+            if key.as_bytes() != b"AP" || !cut.contains(&id) {
+                refs(value, &mut queue);
+            }
+        }
+    }
+    Some(seen)
+}
+
+/// The objects that leave the file with the `/AP` of the annotations `popups` (own rule 5.1-3), if one
+/// of them is in `named`: only these `/AP` lead to them. An object used elsewhere stays. The whole
+/// file is walked only for an object of `named` that an `/AP` reaches; what cannot be read keeps all.
+pub(crate) fn appearances(
+    doc: &Document,
+    popups: &BTreeSet<ObjId>,
+    named: &BTreeSet<ObjId>,
+) -> BTreeSet<ObjId> {
+    let mut queue = Vec::new();
+    for id in popups {
+        if let Some(appearance) = dict(doc, *id).as_ref().and_then(|dict| dict.get(b"AP")) {
+            refs(appearance, &mut queue);
+        }
+    }
+    let Some(mut leaving) = reached(doc, queue, popups) else {
+        return BTreeSet::new();
+    };
+    leaving.retain(|id| named.contains(id));
+    if !leaving.is_empty() {
+        let mut queue = Vec::new();
+        for (_, value) in doc.store().trailer().iter() {
+            refs(value, &mut queue);
+        }
+        match reached(doc, queue, popups) {
+            Some(stays) => leaving.retain(|id| !stays.contains(id)),
+            None => leaving.clear(),
+        }
+    }
+    leaving
 }
 
 /// Why `unlink` refuses the removal of `wanted`, if it does; read on the plan, no edit.

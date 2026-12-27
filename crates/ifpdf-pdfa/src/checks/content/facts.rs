@@ -143,11 +143,11 @@ pub(crate) struct Defaults {
 }
 
 /// The use of a colour object: the families without an independent `/Default*` in at least one
-/// stream of use, and the first such stream per family.
+/// stream of use, and the first such stream per family with the page it was read on.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Spread {
     pub mask: u8,
-    pub first: Families<Option<Target>>,
+    pub first: Families<Option<(Target, usize)>>,
     /// The resource dictionaries of the streams of use with an independent `/Default*`: the entry
     /// of a family whose Device space is inside the object substitutes it and is used (8.6.5.6: the
     /// Indexed base, the alternate, the pattern space; T61). Once per dictionary.
@@ -271,6 +271,10 @@ impl Colors {
             return;
         };
         if defaults.independent & family.bit() == 0 {
+            let hit = Hit {
+                page: Some(page),
+                ..hit
+            };
             merge(self.device.entry(target).or_default().get_mut(family), hit);
             return;
         }
@@ -278,7 +282,7 @@ impl Colors {
         if let Some((key, value)) = defaults.entries.get(family).clone() {
             let key = (Category::ColorSpace, key);
             used.entry(key.clone()).or_insert(Used { value, page });
-            self.spread(key, open, target);
+            self.spread(key, open, (target, page));
         }
     }
 
@@ -291,10 +295,10 @@ impl Colors {
         number: u8,
         resources: &Resources<'_>,
         key: (Category, Key),
-        target: Target,
+        at: (Target, usize),
     ) {
         let independent = self.defaults_of(doc, number, resources).independent;
-        self.spread(key.clone(), ALL & !independent, target);
+        self.spread(key.clone(), ALL & !independent, at);
         if independent != 0
             && let Some(spread) = self.spread.get_mut(&key)
         {
@@ -304,12 +308,12 @@ impl Colors {
 
     /// Object `key` is used in a stream where the families `open` are without an independent
     /// `/Default*`.
-    pub(crate) fn spread(&mut self, key: (Category, Key), open: u8, target: Target) {
+    pub(crate) fn spread(&mut self, key: (Category, Key), open: u8, at: (Target, usize)) {
         let spread = self.spread.entry(key).or_default();
         let fresh = open & !spread.mask;
         for family in Family::ALL {
             if fresh & family.bit() != 0 {
-                *spread.first.get_mut(family) = Some(target);
+                *spread.first.get_mut(family) = Some(at);
             }
         }
         spread.mask |= open;
@@ -318,8 +322,9 @@ impl Colors {
 
 /// Merge place `other` into `hit`: the first place is the former one, if there was one.
 pub(crate) fn merge(hit: &mut Hit, other: Hit) {
-    if hit.first.is_none() {
+    if hit.first.is_none() && (other.first.is_some() || hit.count == 0) {
         hit.first = other.first;
+        hit.page = other.page;
     }
     hit.count = hit.count.saturating_add(other.count);
 }
@@ -329,6 +334,7 @@ pub(crate) fn one(span: Option<Span>) -> Hit {
     Hit {
         first: span,
         count: 1,
+        page: None,
     }
 }
 
@@ -641,7 +647,8 @@ impl Painter<'_> {
         };
         let key = (Category::ColorSpace, key);
         used.entry(key.clone()).or_insert(Used { value, page });
-        self.colors.use_object(doc, number, resources, key, target);
+        self.colors
+            .use_object(doc, number, resources, key, (target, page));
     }
 
     /// A form group: page transparency (T66, A.3) and the `/CS` of the group.

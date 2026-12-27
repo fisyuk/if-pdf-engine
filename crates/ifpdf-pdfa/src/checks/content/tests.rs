@@ -250,7 +250,7 @@ fn content_lexer_depth_is_bounded() {
     assert_eq!(scan.bytes, 65);
     let shallow = lex::content(b"[[[0]]] [<<>>]", &[], None, 3, &Cancel::new());
     assert_eq!(shallow.deep, None);
-    assert_eq!(content_depth(&Limits::default()), 65);
+    assert_eq!(content_depth(&Limits::default(), 64), 65);
 }
 
 /// 'Unchecked' of the pass without repeats: 10⁴ refusals of one rule with one reason — one entry
@@ -1513,9 +1513,10 @@ fn font_rules_open_the_gate() {
 mod fonts;
 
 /// A Type 3 font `/T` with its own `/Resources` of `forms` forms (each with its own) and `glyphs`
-/// glyph streams of its own, each drawing every form; `pages` pages, each with its own
-/// `/Resources`, only select `/T`; page 1 draws a form without `/Resources`, so pages lend theirs.
-fn walk_bomb(glyphs: usize, forms: usize, pages: usize) -> Vec<u8> {
+/// glyph streams of its own, each drawing every form, or all but one of them when the lists are to
+/// `differ`; `pages` pages, each with its own `/Resources`, only select `/T`; page 1 draws a form
+/// without `/Resources`, so pages lend theirs.
+fn walk_bomb(glyphs: usize, forms: usize, pages: usize, differ: bool) -> Vec<u8> {
     let first_form = 5;
     let first_glyph = first_form + forms;
     let first_page = first_glyph + glyphs;
@@ -1528,7 +1529,12 @@ fn walk_bomb(glyphs: usize, forms: usize, pages: usize) -> Vec<u8> {
     let procs: Vec<String> = (0..glyphs)
         .map(|index| format!("/c{index} {} 0 R", first_glyph + index))
         .collect();
-    let draw: String = (0..forms).map(|index| format!("/F{index} Do ")).collect();
+    let draw = |glyph: usize| -> String {
+        (0..forms)
+            .filter(|index| !differ || *index != glyph)
+            .map(|index| format!("/F{index} Do "))
+            .collect()
+    };
     let mut objects = vec![
         obj("<< /Type /Catalog /Pages 2 0 R >>"),
         obj(&format!(
@@ -1547,8 +1553,8 @@ fn walk_bomb(glyphs: usize, forms: usize, pages: usize) -> Vec<u8> {
     for _ in 0..forms {
         objects.push(stream(&format!("{FORM} /Resources << >>"), "0 0 1 1 re f"));
     }
-    for _ in 0..glyphs {
-        objects.push(stream("", &format!("1000 0 d0 {draw}")));
+    for glyph in 0..glyphs {
+        objects.push(stream("", &format!("1000 0 d0 {}", draw(glyph))));
     }
     for index in 0..pages {
         objects.push(obj(&format!(
@@ -1567,23 +1573,243 @@ fn walk_bomb(glyphs: usize, forms: usize, pages: usize) -> Vec<u8> {
 }
 
 /// A page that meets the font again with a dictionary of its own walks the glyph pairs judged
-/// before, `glyphs × forms` resources, and pays a step for each, so the step budget bounds the
-/// walk; a budget short of it cuts the page (`Engine`).
+/// before, `glyphs × (forms - 1)` resources in lists that all differ, and pays a step for each, so
+/// the step budget bounds the walk; a budget short of it cuts the page (`Engine`).
+///
 #[test]
 fn walk_of_judged_pairs_is_paid() {
     const GLYPHS: usize = 20;
     const FORMS: usize = 20;
     let full = u64::MAX;
-    let (two, pass) = spent(walk_bomb(GLYPHS, FORMS, 2), full);
+    let (two, pass) = spent(walk_bomb(GLYPHS, FORMS, 2, true), full);
     assert!(pass.cut.is_empty(), "{:?}", pass.cut);
-    let (three, pass) = spent(walk_bomb(GLYPHS, FORMS, 3), full);
+    let (three, pass) = spent(walk_bomb(GLYPHS, FORMS, 3, true), full);
     assert!(pass.cut.is_empty(), "{:?}", pass.cut);
-    let page = u64::try_from(GLYPHS * FORMS).unwrap();
+    let page = u64::try_from(GLYPHS * (FORMS - 1)).unwrap();
     assert!(three >= two + page, "two pages {two}, three {three}");
-    let (_, pass) = spent(walk_bomb(GLYPHS, FORMS, 3), two + page / 2);
+    let (_, pass) = spent(walk_bomb(GLYPHS, FORMS, 3, true), two + page / 2);
     assert!(
         pass.cut.iter().any(|(_, _, cause)| *cause == Cause::Engine),
         "{:?}",
         pass.cut
     );
+}
+
+/// Streams with one list of resources walk it once a page: a page that meets 40 glyphs of the
+/// same 40 forms again pays `k + 2m` and a few steps of its own, not `k * m`.
+#[test]
+fn equal_lists_are_walked_once_a_page() {
+    let steps = |pages| {
+        let (steps, pass) = spent(walk_bomb(40, 40, pages, false), u64::MAX);
+        assert!(pass.cut.is_empty(), "{:?}", pass.cut);
+        steps
+    };
+    let second = steps(2) - steps(1);
+    assert!((80..400).contains(&second), "{second}");
+}
+
+/// An annotation listed again is walked and paid, a step and one per appearance state. The census
+/// of the page pays for itself: it is taken off by the same file whose pages lend no stream their
+/// resources, where the annotation is not walked.
+#[test]
+fn a_shared_annotation_is_paid_on_every_page() {
+    const STATES: usize = 40;
+    let file = |pages: usize, lend: bool| {
+        let states: String = (0..STATES)
+            .map(|index| format!("/s{index} {} 0 R ", index + 6))
+            .collect();
+        let kids: String = (0..pages)
+            .map(|index| format!("{} 0 R ", index + 6 + STATES))
+            .collect();
+        let mut objects = vec![
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj(&format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>")),
+            stream(FORM, "0 g"),
+            obj(&format!(
+                "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4 /AS /s0 \
+                 /AP << /N << {states} >> >> >>"
+            )),
+            // A form without `/Resources`: the pages lend theirs.
+            stream("", if lend { "/B Do" } else { "" }),
+        ];
+        for _ in 0..STATES {
+            objects.push(stream(&format!("{FORM} /Resources << >>"), ""));
+        }
+        for index in 0..pages {
+            let contents = if index == 0 { "/Contents 5 0 R" } else { "" };
+            objects.push(obj(&format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] {contents} /Annots [4 0 R] \
+                 /Resources << /XObject << /B 3 0 R >> >> >>"
+            )));
+        }
+        pdf(&objects)
+    };
+    let steps = |pages, lend| {
+        let (steps, pass) = spent(file(pages, lend), u64::MAX);
+        assert!(pass.cut.is_empty(), "{:?}", pass.cut);
+        steps
+    };
+    let page = |lend| steps(2, lend) - steps(1, lend);
+    let second = page(true) - page(false);
+    assert!((41..=50).contains(&second), "{second}");
+}
+
+/// Annotations that share one `/AP /N` dictionary pay for each of its states, whether it leads
+/// to a stream or to nothing, so the work stays under the step cap.
+#[test]
+fn states_that_lead_nowhere_are_paid() {
+    const ANNOTATIONS: usize = 100;
+    const STATES: usize = 300;
+    let file = |state: &str| {
+        let annots: String = (0..ANNOTATIONS)
+            .map(|index| format!("{} 0 R ", index + 6))
+            .collect();
+        let states: String = (0..STATES)
+            .map(|index| format!("/s{index} {state} "))
+            .collect();
+        let mut objects = vec![
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj(&format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots [{annots}] >>"
+            )),
+            obj(&format!("<< {states} >>")),
+            stream(FORM, "0 g"),
+        ];
+        for _ in 0..ANNOTATIONS {
+            objects.push(obj(
+                "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4 /AS /s0 /AP << /N 4 0 R >> >>",
+            ));
+        }
+        pdf(&objects)
+    };
+    let walk = u64::try_from(ANNOTATIONS * STATES).unwrap();
+    // A reference to no object, and to a stream: each state is paid once.
+    for state in ["9999 0 R", "5 0 R"] {
+        let (steps, pass) = spent(file(state), u64::MAX);
+        assert!(pass.cut.is_empty(), "{state}: {:?}", pass.cut);
+        assert!((walk..2 * walk).contains(&steps), "{state}: {steps}");
+    }
+    let (_, pass) = spent(file("9999 0 R"), walk / 2);
+    let reasons: Vec<&str> = pass.cut.iter().map(|(_, reason, _)| &**reason).collect();
+    assert!(
+        reasons.contains(&"annotations: over the step cap"),
+        "{reasons:?}"
+    );
+}
+
+/// What a dictionary of states leads to is held once for the annotations that name it, by `/N` or by
+/// `/AP`, and each of them still pays a step a state. Catches a list of all the states held for every
+/// annotation.
+#[test]
+fn the_states_of_one_dictionary_are_held_once() {
+    // The last leads to no object and is paid as the others.
+    let states = "<< /a 7 0 R /b 7 0 R /c 99 0 R >>";
+    let square = "/Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4";
+    for (appearance, shared) in [
+        ("/AP << /N 6 0 R >>", states.to_owned()),
+        ("/AP 6 0 R", format!("<< /N {states} >>")),
+    ] {
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots [4 0 R 5 0 R] >>";
+        let bytes = pdf(&[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj(page),
+            obj(&format!("<< {square} {appearance} >>")),
+            obj(&format!("<< {square} {appearance} /OC 8 0 R >>")),
+            obj(&shared),
+            stream(FORM, "0 g"),
+            obj("<< /Type /OCG /Name (x) >>"),
+        ]);
+        let doc = Document::open(Bytes::from(bytes), &ifpdf_model::Limits::default()).unwrap();
+        let page = doc.page(1).unwrap().unwrap();
+        let read = |mut budget: u64| {
+            let mut meter = Meter {
+                budget: &mut budget,
+                work: &mut Work::new(1 << 20),
+                cancel: &Cancel::new(),
+            };
+            annotations(&doc, &page, &mut Known::default(), &mut meter)
+        };
+        // Two items of three states.
+        let found = read(8);
+        assert!(found.cut.is_none() && read(7).cut.is_some(), "{appearance}");
+        let [first, second] = found.listed.as_slice() else {
+            panic!("{appearance}: two annotations");
+        };
+        assert!(!first.layered && second.layered, "{appearance}");
+        let leads = |listing: &Listing| listing.leads.clone().unwrap();
+        assert_eq!(leads(first).len(), 2, "{appearance}");
+        assert!(Arc::ptr_eq(&leads(first), &leads(second)), "{appearance}");
+    }
+}
+
+/// Once it is set the reading of `/Annots`, the walk of what an annotation leads to and the
+/// second census end. In a check the poll of the page stands before them, so each is called
+/// alone.
+#[test]
+fn a_set_flag_stops_the_walks_of_annotations_and_hidden_text() {
+    let page =
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R /Annots [8 0 R 5 0 R] >>";
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj(page),
+        // The interpreter reads the flag at each 1,024th operator.
+        stream("", &"q Q ".repeat(600)),
+        obj(
+            "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4 /AS /a \
+             /AP << /N << /a 6 0 R /b 7 0 R >> >> >>",
+        ),
+        stream(FORM, "0 g"),
+        stream(FORM, "1 g"),
+        // No state: only the poll of the item stops before it.
+        obj("<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4 >>"),
+    ]);
+    let doc = Document::open(Bytes::from(bytes), &ifpdf_model::Limits::default()).unwrap();
+    let page = doc.page(1).unwrap().unwrap();
+    let read = |cancel: &Cancel| {
+        let mut meter = Meter {
+            budget: &mut 1_000,
+            work: &mut Work::new(1 << 20),
+            cancel,
+        };
+        annotations(&doc, &page, &mut Known::default(), &mut meter).listed
+    };
+    let walked = |cancel: &Cancel| {
+        let mut pass = Pass::default();
+        let mut list = List {
+            doc: &doc,
+            number: 2,
+            page: 1,
+            page_resources: page.resources().clone(),
+            streams: &mut pass.streams,
+            used: &mut pass.used,
+            colors: &mut pass.colors,
+            pairs: &mut pass.pairs,
+            lists: &mut pass.lists,
+            leads: &mut pass.leads,
+            annotations: &pass.known.annotations,
+            borrowed: &mut pass.borrowed,
+            walked: &mut pass.walked,
+            inert: &mut pass.inert,
+            walk: Vec::new(),
+            over: false,
+            fresh: Vec::new(),
+        };
+        for item in read(&Cancel::new()) {
+            list.annotation(item, cancel);
+        }
+        pass.streams.len()
+    };
+    let shown = |cancel: &Cancel| {
+        let shown = unlayered(&doc, Options::default(), cancel);
+        shown.census_measured(&page, &mut NoSink).0.is_ok()
+    };
+    let unset = Cancel::new();
+    let set = Cancel::new();
+    set.cancel();
+    assert_eq!((read(&unset).len(), read(&set).len()), (2, 0), "/Annots");
+    assert_eq!((walked(&unset), walked(&set)), (2, 0), "the states");
+    assert_eq!((shown(&unset), shown(&set)), (true, false), "the census");
 }

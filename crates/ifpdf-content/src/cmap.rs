@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use ifpdf_model::{Error, Warning};
+use ifpdf_model::{Error, ErrorKind, ObjId, Object, Value, Warning};
 
 /// Longest code length, in bytes (gs reads longer ones too; the standard allows up to 4).
 pub(crate) const MAX_CODE: usize = 8;
@@ -640,7 +640,8 @@ pub struct ToUnicode {
     subst: Spans<Subst>,
     /// The entries of `text`.
     text: Spans<Dest>,
-    /// The `pdf.gs_reading` warnings of the load, at most one per kind, without an object.
+    /// The warnings of the load: `pdf.gs_reading`, at most one per kind and body, and those of a
+    /// `/UseCMap`; without an object from [`load_tounicode`].
     warnings: Vec<Warning>,
 }
 
@@ -834,8 +835,9 @@ impl ToUnicode {
         Ok(out)
     }
 
-    /// The `pdf.gs_reading` warnings of the load: one per kind of broken destination or range,
-    /// without an object (the caller knows the stream).
+    /// The warnings of the load: one per kind of broken destination or range of a body, and those of
+    /// a `/UseCMap`. Each names its stream after [`tounicode_chain`], none after
+    /// [`load_tounicode`].
     pub fn warnings(&self) -> &[Warning] {
         &self.warnings
     }
@@ -1247,12 +1249,13 @@ fn fixed(bytes: &[u8]) -> Dest {
 
 /// The `text` entries of one block: the objects are taken in pairs or triples from the end of
 /// the block; leftover objects at its start are dropped; `bfchar` with an odd count applies
-/// nothing.
+/// nothing. `room`: the entries `runs` may hold.
 fn block(
     objs: &[Obj],
     range: bool,
     tally: &mut Tally,
     runs: &mut Vec<(u128, u128, Dest)>,
+    room: usize,
 ) -> Result<(), String> {
     let codes = |o: &Obj| match o {
         Obj::Hex(h) if (1..=MAX_CODE).contains(&h.len()) => Some(h.clone()),
@@ -1339,17 +1342,24 @@ fn block(
             runs.push((ka, kb, Dest::Grow(bytes.into_boxed_slice())));
         }
     }
-    if runs.len() > MAX_RECORDS {
-        return Err(format!("more than {MAX_RECORDS} ToUnicode entries"));
+    if runs.len() > room {
+        return Err(too_many_entries());
     }
     Ok(())
 }
 
-/// The `text` entries and warnings of a ToUnicode stream.
-fn text_entries(data: &[u8]) -> Result<(Spans<Dest>, Vec<Warning>), String> {
+fn too_many_entries() -> String {
+    format!("more than {MAX_RECORDS} ToUnicode entries")
+}
+
+/// Entries of a body in file order: the first and the last code key and the value.
+type Runs<T> = Vec<(u128, u128, T)>;
+
+/// The `text` entries, at most `room`, and warnings of a ToUnicode stream.
+fn text_entries(data: &[u8], room: usize) -> Result<(Runs<Dest>, Vec<Warning>), String> {
     let mut lex = Lexer { data, at: 0 };
     let mut tally = Tally::default();
-    let mut runs: Vec<(u128, u128, Dest)> = Vec::new();
+    let mut runs: Runs<Dest> = Vec::new();
     loop {
         let (end, range): (&[u8], bool) = match lex.next() {
             Ok(Some(Tok::Word(b"beginbfchar"))) => (b"endbfchar", false),
@@ -1367,10 +1377,10 @@ fn text_entries(data: &[u8]) -> Result<(Spans<Dest>, Vec<Warning>), String> {
             tally.cut = true;
             break;
         };
-        block(&objs, range, &mut own, &mut runs)?;
+        block(&objs, range, &mut own, &mut runs, room)?;
         tally.join(own);
     }
-    Ok((Spans::new(runs), tally.warnings()))
+    Ok((runs, tally.warnings()))
 }
 
 /// The objects of a `bfchar` or `bfrange` section up to its end word; `None`: it has none.
@@ -1410,25 +1420,187 @@ fn objects(lex: &mut Lexer<'_>, end: &[u8], tally: &mut Tally) -> Result<Option<
             _ => objs.push(Obj::Other),
         }
         if objs.len() > 3 * MAX_RECORDS + 2 {
-            return Err(format!("more than {MAX_RECORDS} ToUnicode entries"));
+            return Err(too_many_entries());
         }
     }
 }
 
-/// Parse `/ToUnicode` (`bfchar`, `bfrange` with a string or array destination): the entries of
-/// `get` (for a string, the value of the range grows, as in a CID range) and of `text`. A map that
-/// breaks off gives its closed sections. More than [`MAX_RECORDS`] entries is an error.
-///
+/// Parse the one body of a `/ToUnicode` (`bfchar`, `bfrange` with a string or array destination):
+/// the entries of `get` (for a string, the value of the range grows, as in a CID range) and of
+/// `text`. A map that breaks off gives its closed sections. More than [`MAX_RECORDS`] entries is
+/// an error.
 pub fn load_tounicode(data: &[u8]) -> Result<ToUnicode, String> {
+    let mut bodies = Bodies::default();
+    bodies.read(data, None)?;
+    Ok(bodies.merged())
+}
+
+/// The bodies of a ToUnicode map and of its bases, the map's own first.
+#[derive(Default)]
+struct Bodies {
+    subst: Vec<Runs<Subst>>,
+    text: Vec<Runs<Dest>>,
+    /// The codes of `subst` and the entries of `text`: [`MAX_RECORDS`] holds each over the chain.
+    codes: usize,
+    entries: usize,
+    warnings: Vec<Warning>,
+}
+
+impl Bodies {
+    /// Parse `data` of the stream `object` by itself: a section it leaves open ends with it.
+    /// Whether it has an entry.
+    fn read(&mut self, data: &[u8], object: Option<ObjId>) -> Result<bool, String> {
+        let subst = subst_entries(data, &mut self.codes)?;
+        let (text, warnings) = text_entries(data, MAX_RECORDS.saturating_sub(self.entries))?;
+        self.entries += text.len();
+        let some = !subst.is_empty() || !text.is_empty();
+        self.subst.push(subst);
+        self.text.push(text);
+        self.warnings
+            .extend(warnings.into_iter().map(|w| Warning { object, ..w }));
+        Ok(some)
+    }
+
+    /// A `/UseCMap` that is not followed: what it is, by the standard and as taken.
+    fn unused(&mut self, code: &'static str, object: ObjId, what: &str) {
+        self.warnings.push(Warning {
+            code,
+            text: format!(
+                "ToUnicode: {what}; standard (ISO 32000-2 §9.10.3, Table 118): the name of a \
+                 predefined CMap or a stream with the CMap it is based on; taken: the entries read \
+                 before"
+            ),
+            object: Some(object),
+            offset: None,
+        });
+    }
+
+    /// One map: the deepest base first, so that the entries of the map itself win (ISO 32000-2
+    /// Table 118: it has 'only the character mappings that differ').
+    fn merged(self) -> ToUnicode {
+        ToUnicode {
+            subst: Spans::new(self.subst.into_iter().rev().flatten().collect()),
+            text: Spans::new(self.text.into_iter().rev().flatten().collect()),
+            warnings: self.warnings,
+        }
+    }
+}
+
+/// A stream of a `/UseCMap` chain as the caller of [`tounicode_chain`] reads it.
+pub struct Link<B> {
+    /// The decoded body.
+    pub body: Result<B, Error>,
+    /// The value of `/UseCMap`, resolved; `None`: absent or a missing object.
+    pub base: Result<Option<Value>, Error>,
+}
+
+/// The `/ToUnicode` map `stream` with the bases of its `/UseCMap` (ISO 32000-2 §9.10.3): an entry
+/// of the map wins over its base at every level, where gs 10.08 lets the base win. `None`: the map
+/// itself cannot be decoded, or the chain passes a limit. An error is one of `read` itself.
+///
+pub fn tounicode_chain<B: AsRef<[u8]>, E>(
+    stream: &Value,
+    mut read: impl FnMut(&Value) -> Result<Link<B>, E>,
+) -> Result<Option<ToUnicode>, E> {
+    const READING: &str = "pdf.gs_reading";
+    const CONTENT: &str = "pdf.content";
+    let mut bodies = Bodies::default();
+    let mut met: Vec<ObjId> = Vec::new();
+    let mut at = stream.clone();
+    loop {
+        let id = stream_id(&at);
+        let own = met.is_empty();
+        met.push(id);
+        let link = read(&at)?;
+        let data = match link.body {
+            Ok(data) => data,
+            Err(e) if own || e.kind == ErrorKind::Limit => return Ok(None),
+            Err(_) => {
+                bodies.unused(READING, id, "the base CMap cannot be decoded");
+                break;
+            }
+        };
+        let before = bodies.warnings.len();
+        let Ok(some) = bodies.read(data.as_ref(), Some(id)) else {
+            return Ok(None);
+        };
+        let base = match &link.base {
+            Ok(None) => None,
+            Ok(Some(value)) if matches!(value.object(), Some(Object::Null)) => None,
+            Ok(Some(value)) => Some(Ok(value)),
+            Err(e) => Some(Err(e)),
+        };
+        let Some(base) = base else {
+            if !some && !own {
+                // One warning for a base that gives nothing, not one more per fault of its body.
+                bodies.warnings.truncate(before);
+                let what = "the base CMap has no bfchar or bfrange entry";
+                bodies.unused(READING, id, what);
+            }
+            break;
+        };
+        match base {
+            Ok(value) if value.stream().is_some() => {
+                let next = stream_id(value);
+                if next == id {
+                    bodies.unused(READING, id, "/UseCMap is the stream that holds it");
+                } else if met.contains(&next) {
+                    bodies.unused(CONTENT, id, "/UseCMap is circular");
+                } else if met.len() >= MAX_STREAM_DEPTH {
+                    let what = format!("a /UseCMap chain of more than {MAX_STREAM_DEPTH} streams");
+                    bodies.unused(CONTENT, id, &what);
+                } else {
+                    at = value.clone();
+                    continue;
+                }
+            }
+            Ok(value) => match value.object() {
+                // A map to CIDs has no text, and `Adobe-<ordering>-UCS2` is what §9.10.2 gives a
+                // code without an entry next: the entries read before are the whole answer.
+                Some(Object::Name(name)) if known_base(name.as_bytes()) => {}
+                Some(Object::Name(name)) => {
+                    let what = format!("/UseCMap /{} is unknown", lossy(name.as_bytes()));
+                    bodies.unused(READING, id, &what);
+                }
+                _ => bodies.unused(READING, id, "/UseCMap is neither a name nor a stream"),
+            },
+            Err(_) => bodies.unused(READING, id, "/UseCMap cannot be read"),
+        }
+        break;
+    }
+    Ok(Some(bodies.merged()))
+}
+
+/// The object of a stream.
+fn stream_id(stream: &Value) -> ObjId {
+    stream.id().unwrap_or_else(|| stream.holder())
+}
+
+/// A predefined CMap of the engine, or `Adobe-<ordering>-UCS2` of a collection whose texts
+/// `ifpdf-font` has (ISO 32000-2 §9.10.2).
+fn known_base(name: &[u8]) -> bool {
+    const UCS2: [&str; 5] = [
+        "Adobe-GB1-UCS2",
+        "Adobe-CNS1-UCS2",
+        "Adobe-Japan1-UCS2",
+        "Adobe-Korea1-UCS2",
+        "Adobe-KR-UCS2",
+    ];
+    identity(name).is_some()
+        || UCS2.iter().any(|n| n.as_bytes() == name)
+        || index().any(|(n, ..)| n.as_bytes() == name)
+}
+
+/// The `get` entries of a ToUnicode stream; `count`: the codes of the bodies of the chain so far.
+fn subst_entries(data: &[u8], count: &mut usize) -> Result<Runs<Subst>, String> {
     let mut lex = Lexer { data, at: 0 };
-    let mut runs: Vec<(u128, u128, Subst)> = Vec::new();
-    let mut count = 0usize;
-    let mut put = |runs: &mut Vec<(u128, u128, Subst)>, len: usize, a: u64, b: u64, entry| {
-        count = count
+    let mut runs: Runs<Subst> = Vec::new();
+    let mut put = |runs: &mut Runs<Subst>, len: usize, a: u64, b: u64, entry| {
+        *count = count
             .saturating_add(usize::try_from(b - a).unwrap_or(usize::MAX))
             .saturating_add(1);
-        if count > MAX_RECORDS {
-            return Err(format!("more than {MAX_RECORDS} ToUnicode entries"));
+        if *count > MAX_RECORDS {
+            return Err(too_many_entries());
         }
         runs.push((key(len, a), key(len, b), entry));
         Ok(())
@@ -1499,9 +1671,7 @@ pub fn load_tounicode(data: &[u8]) -> Result<ToUnicode, String> {
                             {
                                 let (a, b) = (value(lo), value(hi));
                                 if b >= a && b - a >= MAX_RECORDS as u64 {
-                                    return Err(format!(
-                                        "more than {MAX_RECORDS} ToUnicode entries"
-                                    ));
+                                    return Err(too_many_entries());
                                 }
                                 if b >= a {
                                     let entry = Subst {
@@ -1520,12 +1690,7 @@ pub fn load_tounicode(data: &[u8]) -> Result<ToUnicode, String> {
             }
         }
     }
-    let (text, warnings) = text_entries(data)?;
-    Ok(ToUnicode {
-        subst: Spans::new(runs),
-        text,
-        warnings,
-    })
+    Ok(runs)
 }
 
 /// A token of the CMap parse.

@@ -24,8 +24,9 @@ fn options(part: Option<&'static Part>) -> Options {
     }
 }
 
-/// C2: a file without a claim, a file with one, and an encrypted input with a part given: a report
-/// with an unset flag, the same as without one, and a refusal with a set flag.
+/// C2: a file without a claim, a file with one, an encrypted input with a part given and a file
+/// that only a repair opens: a report with an unset flag, the same as without one, and a refusal
+/// with a set flag.
 #[test]
 fn a_set_flag_refuses_every_way_out() {
     let set = Cancel::new();
@@ -45,6 +46,7 @@ fn a_set_flag_refuses_every_way_out() {
             None,
         ),
         ("encrypted", encrypted, Some(&A2B)),
+        ("opened with a repair", bodies(1, true), Some(&A2B)),
     ] {
         let options = options(part);
         let bytes = || Bytes::from(bytes.clone());

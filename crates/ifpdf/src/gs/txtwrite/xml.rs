@@ -89,22 +89,13 @@ pub fn format4(pieces: &[Piece]) -> Vec<u8> {
     let mut out = b"<?xml version=\"1.0\"?>\n<page>\n".to_vec();
     for p in pieces {
         let [a, b, c, d] = p.ctm;
-        // A Type 3 piece counts `x` back from its end rounded to 1/256 px (`ctm` … 86.398438, `x`
-        // -14.398438 for an end at 86.4 px), others from the start; the sum is single precision.
+        // A Type 3 piece starts at start − end in device pixels, not divided by the `ctm`, and keeps
+        // that `y` (`Piece::type3_end`), others at 0, 0; the sum is single precision.
         //
-        let (at, mut x) = if p.type3 {
-            let at = p.end.map(|v| (v * 256.0 + 0.5).floor() / 256.0);
-            // The start's distance from that end along the baseline direction of the `ctm`.
-            let n = a * a + b * b;
-            let back = if n > 0.0 {
-                ((p.x0() - at[0]) * a + (p.y0() - at[1]) * b) / n
-            } else {
-                -p.units.iter().map(|u| u.step).sum::<f64>()
-            };
-            (at, back as f32)
-        } else {
-            ([p.x0(), p.y0()], 0f32)
-        };
+        let start = [p.x0(), p.y0()];
+        let at = p.type3_end.unwrap_or(start);
+        let mut x = (start[0] - at[0]) as f32;
+        let y = start[1] - at[1];
         let ctm = format!("{a:.6} {b:.6} {c:.6} {d:.6} {:.6} {:.6}", at[0], at[1]);
         let _ = write!(
             out,
@@ -123,7 +114,7 @@ pub fn format4(pieces: &[Piece]) -> Vec<u8> {
             };
             let _ = writeln!(
                 out,
-                "<char x=\"{x:.6}\" y=\"0.000000\" c=\"{c}\" ucs=\"{n}\" adv=\"{:.6}\"/>",
+                "<char x=\"{x:.6}\" y=\"{y:.6}\" c=\"{c}\" ucs=\"{n}\" adv=\"{:.6}\"/>",
                 u.adv
             );
             x += u.step as f32;

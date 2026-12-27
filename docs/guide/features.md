@@ -283,8 +283,10 @@ Every raster device of the command line draws pages with this renderer
 Ghostscript does, in the format of `-dTextFormat`: 0 and 1 XML with the positions of
 strings and characters (1 grouped into blocks), 2 UTF-16LE text, 3 UTF-8 text (the
 default) laid out in lines, 4 XML with per-character attributes. The Unicode of a glyph
-comes from the font's `/ToUnicode`, then the glyph name or the CJK collection, then the
-character code (ISO 32000-2, 9.10.2); positions follow `-r` and the page box switches.
+comes from the font's `/ToUnicode`, then the glyph name or, for a CJK collection, the
+Unicode map of the collection (`Adobe-<Ordering>-UCS2`, see
+[Ghostscript compatibility](compatibility.md)), then the character code (ISO 32000-2,
+9.10.2); positions follow `-r` and the page box switches.
 
 ## Editing
 

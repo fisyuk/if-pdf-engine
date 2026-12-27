@@ -297,7 +297,7 @@ mod tests {
             ymin: -10.0,
             ymax: 2.0,
             ctm: [1.0, 0.0, 0.0, 1.0],
-            type3: false,
+            type3_end: None,
             units: vec![unit; n],
         }
     }

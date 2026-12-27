@@ -6,7 +6,7 @@
 //!   qualifier such as `xml:lang` outside an `rdf:Alt` item, attributes beside a text
 //!   value, a typed node, text beside elements).
 //! - Model edits: [`empty`], [`Packet::add`], [`Packet::replace`], [`Packet::remove_property`],
-//!   [`Packet::declare`]. Adding a property the packet already has is `Unsupported`.
+//!   [`Packet::declare`], [`Packet::single`]. Adding a property the packet already has is `Unsupported`.
 //! - [`write`] gives the packet in UTF-8, `<?xpacket begin="\u{FEFF}"
 //!   id="W5M0MpCehiHzreSzNTczkc9d"?>` without `bytes` and `encoding`, the properties in
 //!   model order in one `rdf:Description`, no padding. The same model gives the same
@@ -21,6 +21,9 @@
 //! and finds `rdf:parseType` as the model does, refusing an element with both
 //! spellings; the writer indents at most [`INDENT`] spaces, so its output grows linearly
 //! with the model, and stops at [`XMP_BUDGET`](crate::XMP_BUDGET).
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use roxmltree::Node;
 
 use crate::model::rdf_attribute;
@@ -109,6 +112,14 @@ impl Packet {
         before - self.properties.len()
     }
 
+    /// Keep the first of equal repeats of a property, a field or a qualifier (one name, one value,
+    /// one form), at every level; repeats that differ — `Unsupported`: nothing says which is right.
+    /// Top properties of the namespace `free` that differ stay as they are. After an error the packet
+    /// is not to be used.
+    pub fn single(&mut self, free: &str) -> Result<(), Error> {
+        single(&mut self.properties, free)
+    }
+
     /// Declare `prefix` for `uri`: the writer gives `uri` this prefix. The prefix bound
     /// to another URI — `Unsupported`; the same pair again — nothing.
     pub fn declare(&mut self, prefix: &str, uri: &str) -> Result<(), Error> {
@@ -123,6 +134,49 @@ impl Packet {
         }
         self.namespaces.push((prefix.to_owned(), uri.to_owned()));
         Ok(())
+    }
+}
+
+/// [`Packet::single`] for the fields of one structure.
+fn single(fields: &mut Vec<Property>, free: &str) -> Result<(), Error> {
+    let mut first: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut kept: Vec<Property> = Vec::with_capacity(fields.len());
+    for mut field in std::mem::take(fields) {
+        single_inside(&mut field.value)?;
+        match first.entry((field.uri.clone(), field.name.clone())) {
+            Entry::Vacant(entry) => {
+                entry.insert(kept.len());
+            }
+            Entry::Occupied(entry) => {
+                if kept.get(*entry.get()).is_some_and(|one| {
+                    one.form == field.form && same_value(&one.value, &field.value)
+                }) {
+                    continue;
+                }
+                if field.uri != free {
+                    return Err(unsupported(format!(
+                        "{}{} is given more than once with different values",
+                        field.uri, field.name
+                    )));
+                }
+            }
+        }
+        kept.push(field);
+    }
+    *fields = kept;
+    Ok(())
+}
+
+fn single_inside(value: &mut Value) -> Result<(), Error> {
+    match value {
+        // No field is free: no namespace has an empty URI (Namespaces in XML 1.0, 2.2).
+        Value::Struct(fields) => single(fields, ""),
+        Value::Seq(items) | Value::Bag(items) => items.iter_mut().try_for_each(single_inside),
+        Value::Alt(items) => {
+            let mut items = items.iter_mut();
+            items.try_for_each(|(_, item)| single_inside(item))
+        }
+        Value::Text(_) | Value::Uri(_) => Ok(()),
     }
 }
 

@@ -257,6 +257,11 @@ fn cases() -> Vec<Case> {
     let stream_dict: [&[&str]; 3] = [&["6.7.2-1"], &["6.6.2.1-1"], &["6.6.2.1-1"]];
     let shape: [&[&str]; 3] = [&["6.7.9-1"], &["6.6.2.1-4"], &["6.6.2.1-4"]];
     let part_rule: [&[&str]; 3] = [&["6.7.11-2"], &["6.6.4-2"], &["6.6.4-2"]];
+    let repeated_part: [&[&str]; 3] = [
+        &["6.7.11-2", "6.7.9-1"],
+        &["6.6.4-2", "6.6.2.1-4"],
+        &["6.6.4-2", "6.6.2.1-4"],
+    ];
     let level_rule: [&[&str]; 3] = [&["6.7.11-3"], &["6.6.4-3"], &["6.6.4-3"]];
     let part_prefix: [&[&str]; 3] = [&["6.7.11-4"], &["6.6.4-4"], &["6.6.4-4"]];
     let no_claim: [&[&str]; 3] = [&["6.7.11-1"], &["6.6.4-1"], &["6.6.4-1"]];
@@ -469,7 +474,7 @@ fn cases() -> Vec<Case> {
                     "<pdfaid:part>{n}</pdfaid:part><pdfaid:part>{n}</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>"
                 )))
             },
-            part_rule,
+            repeated_part,
         ),
         case(
             "part_other",
@@ -1096,14 +1101,12 @@ const EXCEPTIONS: &[(&str, u8, &str, &str)] = &[
     ("about_mismatch", 1, "6.7.11-1", "Т35"),
     ("about_mismatch", 2, "6.6.4-1", "Т35"),
     ("about_mismatch", 3, "6.6.4-1", "Т35"),
-    // T35: a repeated pdfaid:part — 6.6.4-2 (ISO 16684-1, 6.1: names are unique); veraPDF counts
-    // the repeat as a wrong serialization (6.6.2.1-4) and does not see the claim (6.6.4-1).
+    // T35: a repeated pdfaid:part — 6.6.4-2 and 6.6.2.1-4 (ISO 16684-1, 6.1: names are unique);
+    // veraPDF counts the repeat as a wrong serialization alone (6.6.2.1-4) and does not see the
+    // claim (6.6.4-1).
     ("part_twice", 1, "6.7.11-2", "Т35"),
     ("part_twice", 2, "6.6.4-2", "Т35"),
     ("part_twice", 3, "6.6.4-2", "Т35"),
-    ("part_twice", 1, "6.7.9-1", "Т35"),
-    ("part_twice", 2, "6.6.2.1-4", "Т35"),
-    ("part_twice", 3, "6.6.2.1-4", "Т35"),
     ("part_twice", 1, "6.7.11-1", "Т35"),
     ("part_twice", 2, "6.6.4-1", "Т35"),
     ("part_twice", 3, "6.6.4-1", "Т35"),
@@ -1446,9 +1449,10 @@ fn assert_unchecked(
     assert!(others.is_empty(), "{what}: extra 'unchecked' {others:?}");
 }
 
-/// A packet with the claim of part `n` and property `ex:p` of `children` empty elements.
+/// A packet with the claim of part `n` and property `ex:p` of `children` empty fields, each of its
+/// own name.
 fn wide(n: u8, children: usize) -> Vec<u8> {
-    let inner = "<ex:a/>".repeat(children);
+    let inner: String = (0..children).map(|at| format!("<ex:a{at}/>")).collect();
     claim(
         n,
         &format!(

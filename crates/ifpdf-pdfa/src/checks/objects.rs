@@ -10,7 +10,7 @@
 //! [`Ctx::charge`].
 use std::collections::{BTreeMap, BTreeSet};
 
-use ifpdf_conform::Cause;
+use ifpdf_conform::{Cause, Place};
 use ifpdf_cos::{Body, Dict, ErrorKind, ObjId, Object};
 
 use super::{Ctx, Found, Got, Intent, Spec, at, at_key};
@@ -816,7 +816,9 @@ fn byte_ranges(cx: &mut Ctx<'_>, signatures: &Signatures) {
 
 /// The page and annotation rules (for 'unchecked' when the budget is exhausted); the action rules —
 /// `action_rules`.
-const PAGE_RULES: [&str; 21] = [
+const PAGE_RULES: [&str; 23] = [
+    "5.1-2",
+    "5.1-3",
     "6.5.2-2",
     "6.10-2",
     "6.1.13-11",
@@ -840,9 +842,15 @@ const PAGE_RULES: [&str; 21] = [
     "6.9-2",
 ];
 
+/// [`PAGE_RULES`] of the part: in part 1 5.1-2 is the rule of a repaired file, not of a page.
+fn listed_rules(one: bool) -> impl Iterator<Item = &'static str> {
+    let rules = PAGE_RULES.into_iter();
+    rules.filter(move |rule| !one || *rule != "5.1-2")
+}
+
 /// The page, annotation and action rules of the part — for 'unchecked' on a broken object.
 fn page_rules(one: bool) -> Vec<&'static str> {
-    let mut rules = PAGE_RULES.to_vec();
+    let mut rules: Vec<_> = listed_rules(one).collect();
     rules.extend(action_rules(one));
     rules
 }
@@ -854,6 +862,7 @@ fn pages(cx: &mut Ctx<'_>, output: Option<[u8; 4]>, actions: &mut Actions) {
     let rules = page_rules(one);
     let mut arrays = BTreeSet::new();
     let mut annotations = BTreeSet::new();
+    let mut owners = Owners::default();
     for number in 1..=cx.doc.page_count() {
         if !cx.spend(1) {
             cx.exhausted(&rules, "the page");
@@ -862,7 +871,7 @@ fn pages(cx: &mut Ctx<'_>, output: Option<[u8; 4]>, actions: &mut Actions) {
         let id = match cx.doc.page(number) {
             Some(Ok(page)) => page.id(),
             Some(Err(error)) => {
-                for rule in PAGE_RULES {
+                for rule in listed_rules(one) {
                     cx.unchecked(
                         rule,
                         format!("page {number}: {}", error.kind.code()),
@@ -903,18 +912,66 @@ fn pages(cx: &mut Ctx<'_>, output: Option<[u8; 4]>, actions: &mut Actions) {
         };
         let annots = cx.fresh(list, &mut arrays, &rules);
         let Some(items) = annots.as_ref().and_then(|(_, got)| got.array()) else {
+            // An array read before: its annotations are those of the page that listed it first.
+            owners.met(cx, list, (number, id));
             continue;
         };
+        let array = annots.as_ref().and_then(|(array, _)| *array);
         for annot in items {
             if !cx.spend(1) {
                 cx.exhausted(&rules, "annotations");
                 return;
             }
-            if let Some((owner, got)) = cx.fresh(annot, &mut annotations, &rules)
-                && let Some(dict) = got.dict()
-            {
-                annotation(cx, owner, dict, output, actions);
+            if let Some((owner, got)) = cx.fresh(annot, &mut annotations, &rules) {
+                if let Some(dict) = got.dict() {
+                    owners.keep(array, id);
+                    owners.keep(owner, id);
+                    annotation(cx, owner, dict, output, actions);
+                }
+            } else {
+                owners.met(cx, annot, (number, id));
             }
+        }
+    }
+}
+
+/// The page object that lists an annotation, or an `/Annots` array with one, first (5.1-2; ISO
+/// 32000-1, 12.5.2: "referenced from the Annots array of only one page"). A page is its object: one
+/// twice in `/Kids` lists its annotations once.
+#[derive(Default)]
+struct Owners(BTreeMap<ObjId, Option<ObjId>>);
+
+impl Owners {
+    fn keep(&mut self, id: Option<ObjId>, page: ObjId) {
+        if let Some(id) = id {
+            self.0.entry(id).or_insert(Some(page));
+        }
+    }
+
+    /// `object` is met again, on `page`; a second page is a fault of parts 2 and 3, named once.
+    fn met(&mut self, cx: &mut Ctx<'_>, object: &Object, (number, page): (usize, ObjId)) {
+        // Part 1 rests on PDF Reference 1.4.
+        if cx.number == 1 {
+            return;
+        }
+        let Some(id) = cx.end_of(object) else {
+            return;
+        };
+        if let Some(owner) = self.0.get_mut(&id)
+            && let Some(first) = owner.filter(|first| *first != page)
+        {
+            *owner = None;
+            cx.fail(
+                "5.1-2",
+                Place {
+                    page: u32::try_from(number).ok(),
+                    ..at(Some(id))
+                },
+                format!(
+                    "in the /Annots of two pages, objects {} {} and {} {}",
+                    first.num, first.r#gen, page.num, page.r#gen
+                ),
+            );
         }
     }
 }
@@ -1099,6 +1156,10 @@ fn annotation(
             cx.fail("6.3.2-2", at_key(id, "F"), format!("annotation flags {f}"));
         }
     }
+    if popup && !one && cx.value(dict, b"AP", &["5.1-3"]).is_some() {
+        // ISO 32000-1, 12.5.6.14: a pop-up "shall have no appearance stream".
+        cx.fail("5.1-3", at_key(id, "AP"), "/AP of a pop-up annotation");
+    }
     appearance(cx, id, dict, subtype, widget);
     if widget {
         if one {
@@ -1130,10 +1191,7 @@ fn appearance(cx: &mut Ctx<'_>, id: Option<ObjId>, dict: &Dict, subtype: &[u8], 
     } else {
         ("6.3.3-1", "6.3.3-2", "6.3.3-3", "6.3.3-4")
     };
-    let ap = dict
-        .get(b"AP")
-        .and_then(|ap| cx.read(ap, &[only_n, button, stream]));
-    let Some(ap) = ap else {
+    let Some(ap) = cx.value(dict, b"AP", &[only_n, button, stream]) else {
         let required = if one {
             widget
         } else {
@@ -1401,6 +1459,11 @@ fn reachable(cx: &mut Ctx<'_>) {
                 Object::Dict(stream.dict.clone())
             }
         };
+        let repairs = parsed
+            .warnings
+            .iter()
+            .filter(|warning| super::repair(warning));
+        found.repairs.extend(repairs.cloned());
         chained |= matches!(root, Object::Ref(_));
         if !one {
             unicode_names(cx, id, &root);
@@ -1792,7 +1855,7 @@ fn embedded_tree(cx: &mut Ctx<'_>, direct: &mut BTreeSet<(ObjId, String)>) -> bo
 }
 
 /// The references of a value.
-fn refs(object: &Object, queue: &mut Vec<ObjId>) {
+pub(crate) fn refs(object: &Object, queue: &mut Vec<ObjId>) {
     let mut stack = vec![object];
     while let Some(item) = stack.pop() {
         match item {

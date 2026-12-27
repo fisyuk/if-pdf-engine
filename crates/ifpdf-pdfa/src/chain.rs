@@ -145,7 +145,40 @@ mod tests {
     use ifpdf_model::{Bytes, Document};
 
     use super::READS;
-    use crate::{A2B, PdfaTarget, Policy};
+    use crate::{A2B, Converted, PdfaTarget, Policy};
+
+    /// The file of `objects`, from number 1, converted to PDF/A-2b, and the objects [`super::Ends`] read.
+    fn convert(objects: &[String], policy: Policy) -> (Converted, usize) {
+        let mut bytes = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for (index, object) in objects.iter().enumerate() {
+            table.push_str(&format!("{:010} 00000 n \n", bytes.len()));
+            bytes.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+        }
+        let start = bytes.len();
+        bytes.extend_from_slice(table.as_bytes());
+        bytes.extend_from_slice(
+            format!(
+                "trailer\n<< /Root 1 0 R /Size {} >>\nstartxref\n{start}\n%%EOF",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        let mut doc =
+            Document::open(Bytes::from(bytes), &ifpdf_model::Limits::default()).expect("opens");
+        let target = PdfaTarget {
+            part: &A2B,
+            policy,
+            output_intent: None,
+            device_defaults: None,
+            date: None,
+            flatten: None,
+            fonts: None,
+        };
+        READS.with(|reads| reads.set(0));
+        let converted = crate::convert(&mut doc, &target, &Limits::default()).expect("converts");
+        (converted, READS.with(std::cell::Cell::get))
+    }
 
     /// Many small streams whose `/Filter` names the head of one long chain: each link is read once in
     /// the check and once in each step, not once per stream. Catches a memory of the ends that lives
@@ -171,42 +204,57 @@ mod tests {
                 data.len()
             )
         }));
-        let mut bytes = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
-        let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-        for (index, object) in objects.iter().enumerate() {
-            table.push_str(&format!("{:010} 00000 n \n", bytes.len()));
-            bytes.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
-        }
-        let start = bytes.len();
-        bytes.extend_from_slice(table.as_bytes());
-        bytes.extend_from_slice(
-            format!(
-                "trailer\n<< /Root 1 0 R /Size {} >>\nstartxref\n{start}\n%%EOF",
-                objects.len() + 1
-            )
-            .as_bytes(),
-        );
-        let mut doc =
-            Document::open(Bytes::from(bytes), &ifpdf_model::Limits::default()).expect("opens");
-        let target = PdfaTarget {
-            part: &A2B,
-            policy: Policy::Keep,
-            output_intent: None,
-            device_defaults: None,
-            date: None,
-            flatten: None,
-            fonts: None,
-        };
-        READS.with(|reads| reads.set(0));
-        let converted = crate::convert(&mut doc, &target, &Limits::default()).expect("converts");
+        let (converted, reads) = convert(&objects, Policy::Keep);
         let found = converted.before.findings.iter();
         let streams = found
             .filter(|found| found.rule == "pdfa2:6.1.7.2-1")
             .count();
         assert_eq!(streams, STREAMS, "the check sees the filter of each stream");
         // The check runs twice, before and after; a step reads no more than the whole file.
-        let reads = READS.with(std::cell::Cell::get);
         let file = LINKS + STREAMS;
+        assert!(
+            reads <= 8 * file,
+            "{reads} reads of a file of {file} objects"
+        );
+    }
+
+    /// Many `/Annots` arrays, each of two pages, with an annotation of their own (5.1-2 names an array
+    /// by it) after the head of one long chain to a shared one. All annotations are removed, so the
+    /// plan asks of each array whether it empties.
+    /// Catches a memory of the ends that lives for one array.
+    #[test]
+    fn one_chain_named_by_many_shared_arrays_is_walked_once() {
+        const LINKS: usize = 300;
+        const ARRAYS: usize = 150;
+        let own = 3 + 3 * ARRAYS;
+        let head = own + ARRAYS;
+        let kids: String = (0..2 * ARRAYS)
+            .map(|at| format!("{} 0 R ", 3 + ARRAYS + at))
+            .collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", 2 * ARRAYS),
+        ];
+        objects.extend((0..ARRAYS).map(|at| format!("[{head} 0 R {} 0 R]", own + at)));
+        objects.extend((0..2 * ARRAYS).map(|at| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << >> /Annots {} 0 R >>",
+                3 + at / 2
+            )
+        }));
+        let movie = "<< /Type /Annot /Subtype /Movie /Rect [1 1 2 2] /F 4 >>".to_owned();
+        objects.extend(vec![movie.clone(); ARRAYS]);
+        objects.extend((1..LINKS).map(|at| format!("{} 0 R", head + at)));
+        objects.push(movie);
+        let (converted, reads) = convert(&objects, Policy::Remove);
+        let found = converted.before.findings.iter();
+        let shared = found.filter(|found| {
+            let object = found.place.object.map_or(0, |object| object.num as usize);
+            found.rule == "pdfa2:5.1-2" && (3..3 + ARRAYS).contains(&object)
+        });
+        assert_eq!(shared.count(), ARRAYS, "the check sees each shared array");
+        // Two checks and a few steps, each reading no more than the whole file.
+        let file = objects.len();
         assert!(
             reads <= 8 * file,
             "{reads} reads of a file of {file} objects"

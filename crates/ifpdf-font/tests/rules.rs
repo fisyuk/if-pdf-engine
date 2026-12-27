@@ -1048,15 +1048,25 @@ fn charpath_counts_sizes() {
 
 /// Reopening a face after eviction counts into `programs`: two fonts in turn with a cache for one
 /// face — `Limit`; with a cache for both faces each program is decompressed once per page, as with
-/// a single opening.
+/// a single opening. A program behind one Flate filter costs its decoded length, as a stored one:
+/// its compressed data must not bring the refusal nearer.
 #[test]
 fn reopened_faces_count_programs() {
     let data = fixture("pdfetest-sans.ttf");
     let size = data.len() as u64;
+    let mut flate = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+    std::io::Write::write_all(&mut flate, &data).unwrap();
+    let flate = flate.finish().unwrap();
+    count_reopened(size, Embed::new("FontFile2", "", data));
+    count_reopened(size, Embed::new("FontFile2", "/Filter /FlateDecode", flate));
+}
+
+fn count_reopened(size: u64, embed: Embed) {
+    let name = embed.extra.clone();
     let spec = FontSpec::simple(
         &format!("/Subtype /TrueType /BaseFont /PdfeTestSans {WIN}"),
         32,
-        Some(Embed::new("FontFile2", "", data)),
+        Some(embed),
     );
     let bytes = pdf(&spec, "BT /F1 12 Tf 10 15 Td (H) Tj ET", 200, 100);
     let doc = open(&bytes);
@@ -1088,11 +1098,11 @@ fn reopened_faces_count_programs() {
                 limit: 20 * size
             }
         )),
-        "a cache for one face: every call opens the face anew"
+        "a cache for one face: every call opens the face anew; {name}"
     );
     let (refused, spent) = cycle(&Limits::default());
     assert_eq!(refused, None);
-    assert_eq!(spent.programs, 2 * size, "one unpacking per font");
+    assert_eq!(spent.programs, 2 * size, "one unpacking per font; {name}");
 }
 
 /// Two fonts whose embedded programs are read as not embedded, drawn in turn with a cache for

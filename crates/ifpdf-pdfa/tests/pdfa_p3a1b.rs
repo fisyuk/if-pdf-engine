@@ -663,9 +663,12 @@ fn cases() -> Vec<Case> {
                     form("/Resources 9 0 R", b"/T gs /Im Do /F2 Do foo"),
                 ],
             ),
-            none(),
+            t(
+                &["6.2.10-1", "6.2.8-1", "6.2.4-3", "6.2.4-2"],
+                &["6.2.2-1", "6.2.5-1", "6.2.8-3", "6.2.9-1"],
+            ),
         ),
-        // T25: a non-printed annotation.
+        // A non-printed annotation is judged too.
         case(
             "nonprinting_annotation_opi",
             annotated(
@@ -673,7 +676,7 @@ fn cases() -> Vec<Case> {
                 "6 0 R",
                 vec![form(OPI, b"0 0 1 1 re f")],
             ),
-            none(),
+            t(&["6.2.4-2"], &["6.2.9-1"]),
         ),
     ]
 }
@@ -785,20 +788,6 @@ fn exceptions() -> Vec<(&'static str, u8, &'static str, &'static str)> {
     // T59: JPXDecode of an inline image is a violation of ISO 32000-1 outside 6.1.10; veraPDF
     // 1.30.4 gives 6.1.10-1.
     add("inline_jpx", &[], &["6.1.10-1"], "Т59");
-    // T53: the appearance of a hidden annotation is not executed by the census.
-    add(
-        "hidden_annotation",
-        &["6.2.10-1", "6.2.8-1", "6.2.4-3", "6.2.4-2"],
-        &["6.2.2-1", "6.2.5-1", "6.2.8-3", "6.2.9-1"],
-        "Т53",
-    );
-    // T25: appearances of non-printed annotations.
-    add(
-        "nonprinting_annotation_opi",
-        &["6.2.4-2"],
-        &["6.2.9-1"],
-        "Т25",
-    );
     out
 }
 

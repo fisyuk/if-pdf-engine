@@ -1,0 +1,38 @@
+<page>
+<span bbox="72 92 102 92" font="" size="12.0000">
+<char bbox="72 92 79 92" c="A"/>
+<char bbox="79 92 87 92" c="B"/>
+<char bbox="87 92 94 92" c="A"/>
+<char bbox="94 92 102 92" c="B"/>
+</span>
+<span bbox="72 132 92 132" font="" size="10.0000">
+<char bbox="72 132 77 132" c="A"/>
+<char bbox="77 132 82 132" c="B"/>
+<char bbox="82 132 87 132" c="A"/>
+<char bbox="87 132 92 132" c="B"/>
+</span>
+<span bbox="300 392 300 362" font="" size="12.0000">
+<char bbox="300 392 300 362" c="A"/>
+<char bbox="300 392 300 362" c="B"/>
+<char bbox="300 392 300 362" c="A"/>
+<char bbox="300 392 300 362" c="B"/>
+</span>
+<span bbox="73 292 78 292" font="S1129F" size="4.8000">
+<char bbox="73 292 75 292" c="x"/>
+<char bbox="75 292 78 292" c="y"/>
+</span>
+<span bbox="72 292 79 292" font="" size="12.0000">
+<char bbox="72 292 79 292" c="A"/>
+</span>
+<span bbox="72 332 101 332" font="S1129F" size="12.0000">
+<char bbox="72 332 79 332" c="L"/>
+<char bbox="79 332 86 332" c="i"/>
+<char bbox="86 332 94 332" c="n"/>
+<char bbox="94 332 101 332" c="e"/>
+</span>
+<span bbox="72 372 93 372" font="" size="10.0000">
+<char bbox="72 372 79 372" c="A"/>
+<char bbox="79 372 86 372" c="B"/>
+<char bbox="86 372 93 372" c="A"/>
+</span>
+</page>

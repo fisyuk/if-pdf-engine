@@ -142,9 +142,27 @@ fn each_violation_is_its_own() {
             Fault::About,
             "<rdf:Description rdf:about=\"uuid:2\"",
         ),
+        // A repeat is by the namespace URI, across the descriptions, whatever the form and the value;
+        // a field counts within its own structure.
+        (
+            wrap(&format!(
+                "{ok}<rdf:Description rdf:about=\"\" xmlns:b=\"http://ns.example/a/\" b:p=\"2\"/>"
+            )),
+            Fault::Repeated,
+            " b:p=",
+        ),
+        (
+            wrap(&description(
+                "",
+                "<a:s><rdf:Bag><rdf:li rdf:parseType=\"Resource\"><a:p>1</a:p></rdf:li>\
+                 <rdf:li rdf:parseType=\"Resource\"><a:p>1</a:p><a:p >1</a:p></rdf:li></rdf:Bag></a:s>",
+            )),
+            Fault::Repeated,
+            "<a:p >",
+        ),
     ];
     for (text, fault, at) in cases {
-        let found = shape(text.as_bytes()).unwrap().violations;
+        let found = shape(text.as_bytes()).unwrap().with_repeats().violations;
         assert_eq!(found.len(), 1, "{text}: {found:?}");
         assert_eq!(found[0].fault, fault, "{text}");
         assert!(
@@ -153,6 +171,13 @@ fn each_violation_is_its_own() {
             &text[found[0].at.clone()]
         );
     }
+    // Stopped, the walk of the names adds none.
+    let twice = wrap(&description("", "<a:p>1</a:p><a:p>1</a:p>"));
+    let stopped = |stop| {
+        let shape = shape(twice.as_bytes()).unwrap();
+        shape.with_repeats_until(&|| stop).violations.len()
+    };
+    assert_eq!((stopped(false), stopped(true)), (1, 0));
     // No `rdf:RDF` is also not exactly one.
     let none = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>";
     let found = shape(none.as_bytes()).unwrap().violations;

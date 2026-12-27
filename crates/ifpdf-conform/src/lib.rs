@@ -56,8 +56,9 @@ pub use guard::{
     write_checked,
 };
 pub use report::{
-    Cause, Collector, Finding, Level, NotChecked, Note, Options, PAGE_TREE_RULE, PART_RULE, Place,
-    REPAIRED, RULE_RULE, Report, SCHEMA, Unchecked, Verdict, check, check_cancellable,
+    Cause, Collector, Finding, Level, NULL_ITEM, NotChecked, Note, Options, PAGE_TREE_RULE,
+    PART_RULE, Place, REPAIRED, RULE_RULE, Report, SCHEMA, Unchecked, Verdict, check,
+    check_cancellable,
 };
 
 /// The call limits: the walk budgets of `ifpdf-content` and the work cap (`ifpdf_info::Limits`).

@@ -343,3 +343,29 @@ fn verapdf_agrees_on_nested_files() {
     let _ = std::fs::remove_dir_all(&root);
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
+
+/// The nested file is opened with the limits of the outer one: a value nested deeper than the outer
+/// `depth` allows leaves 6.8-5 undecided, and the default depth reads it. Catches the default limits
+/// at the nested open.
+#[test]
+fn the_nested_open_takes_the_limits_of_the_outer() {
+    let deep = format!("/X {}{}", "[".repeat(30), "]".repeat(30));
+    let bytes = good(2, &[&file(2, &[], PDF, &format!("{ID} {deep}"))]);
+    let options = Options {
+        part: Some(&A2B),
+        ..Options::default()
+    };
+    let check = |depth| {
+        let limits = ifpdf_model::Limits {
+            depth,
+            ..ifpdf_model::Limits::default()
+        };
+        ifpdf_pdfa::check_bytes_with(Bytes::from(bytes.clone()), &limits, &options).expect("check")
+    };
+    assert_undecided(&check(20), "a nested file deeper than the limit");
+    let whole = check(ifpdf_model::Limits::default().depth);
+    assert!(
+        errors(&whole).is_empty() && whole.unchecked.is_empty(),
+        "{whole:?}"
+    );
+}

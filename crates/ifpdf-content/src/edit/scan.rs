@@ -49,9 +49,9 @@ pub struct Scan {
     pub names: Vec<NameUse>,
     /// The unknown operators outside `BX … EX`.
     pub unknown: Vec<Span>,
-    /// The stream ends with a comment without an end-of-line (§7.2.3): for a page, the last part of
-    /// `/Contents` (the parts are joined with LF). The test stand counts such pages (the tail and
-    /// the call part start with LF).
+    /// The stream ends with a comment without an end-of-line (ISO 32000-2, 7.2.4): for a page, the last part of
+    /// `/Contents` (the parts are joined with LF). The test stand counts such pages (the tail and the
+    /// call part start with LF).
     pub comment: bool,
 }
 
@@ -235,7 +235,7 @@ pub(crate) fn lexemes(
 }
 
 /// The tail of the stream after the last token (white-space and comments) ends with a comment
-/// without a line end (§7.2.3: a comment runs to CR or LF).
+/// without a line end (ISO 32000-2, 7.2.4: a comment runs to CR or LF).
 fn open_comment(rest: &[u8]) -> bool {
     let mut inside = false;
     for &byte in rest {

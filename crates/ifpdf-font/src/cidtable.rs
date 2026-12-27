@@ -10,8 +10,12 @@
 //! the list of its CID, if it is not there. Where gs differs, there are the exceptions
 //! `fonts/cjk/gs-cid2unicode.txt` (gs measured as an external program). The ROS lists are built
 //! once per process.
+//!
+//! The text of a CID ([`text`]) is another table: the lists follow the code points, so a
+//! radical stands before the usual character, and they must stay so for the glyph.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 /// The ROS (`/Ordering` with `/Registry (Adobe)`) and the base Uni-CMap by ordering.
@@ -32,6 +36,13 @@ const ORDER: [(&[u8], &[&str]); 4] = [
 
 /// Exceptions to the base: 'ROS CID[-CID] u1[,u2…]|-'.
 static EXCEPTIONS: &str = include_str!("../fonts/cjk/gs-cid2unicode.txt");
+
+/// The texts of the CIDs of the collections of [`TEXT_INDEX`], one after another, compressed: per
+/// CID from 0 its text and a line feed (`fonts/cid2text/make.py`).
+static TEXT_BLOB: &[u8] = include_bytes!("../fonts/cid2text/cid2text.br");
+
+/// The lines of the index: ordering, offset, length, CIDs, SHA-256.
+static TEXT_INDEX: &str = include_str!("../fonts/cid2text/index.txt");
 
 /// The Unicode lists of CIDs of one ROS.
 #[derive(Debug, Default)]
@@ -62,6 +73,54 @@ pub fn lists(ordering: &[u8]) -> Option<Arc<Lists>> {
     static BUILT: [OnceLock<Option<Arc<Lists>>>; 4] = [const { OnceLock::new() }; 4];
     let i = ORDER.iter().position(|(o, _)| *o == ordering)?;
     BUILT.get(i)?.get_or_init(|| build(i).map(Arc::new)).clone()
+}
+
+/// The text of a CID of the Adobe collection `ordering` (ISO 32000-2 §9.10.2): the character, or
+/// several, of the CMap `Adobe-<ordering>-UCS2`, corrected by the rule of `fonts/cid2text/make.py`.
+/// `None`: another ordering, a CID past the table or without a character. KR has texts and no
+/// [`lists`].
+pub fn text(ordering: &[u8], cid: u32) -> Option<&'static str> {
+    static TEXTS: OnceLock<Option<Texts>> = OnceLock::new();
+    let texts = TEXTS.get_or_init(Texts::unpack).as_ref()?;
+    let (_, lines) = texts.parts.iter().find(|(o, _)| o.as_bytes() == ordering)?;
+    let line = lines.get(usize::try_from(cid).ok()?)?.clone();
+    let found = texts.data.get(line.start as usize..line.end as usize)?;
+    (!found.is_empty()).then_some(found)
+}
+
+/// The unpacked texts.
+struct Texts {
+    data: String,
+    /// The ordering and the place of the text of each CID in `data`.
+    parts: Vec<(&'static str, Vec<Range<u32>>)>,
+}
+
+impl Texts {
+    fn unpack() -> Option<Texts> {
+        let index = TEXT_INDEX.lines().map(|line| {
+            let mut words = line.split(' ');
+            let ordering = words.next()?;
+            let at: usize = words.next()?.parse().ok()?;
+            let len: usize = words.next()?.parse().ok()?;
+            Some((ordering, at, at.checked_add(len)?))
+        });
+        let index = index.collect::<Option<Vec<_>>>()?;
+        let total = index.iter().map(|&(_, _, end)| end).max()?;
+        let bytes = ifpdf_content::cmap::unpack(TEXT_BLOB, total).ok()?;
+        let data = String::from_utf8(bytes).ok()?;
+        let mut parts = Vec::with_capacity(index.len());
+        for (ordering, at, end) in index {
+            let mut from = u32::try_from(at).ok()?;
+            let mut lines = Vec::new();
+            for line in data.get(at..end)?.split_terminator('\n') {
+                let to = from + u32::try_from(line.len()).ok()?;
+                lines.push(from..to);
+                from = to + 1;
+            }
+            parts.push((ordering, lines));
+        }
+        Some(Texts { data, parts })
+    }
 }
 
 fn build(i: usize) -> Option<Lists> {

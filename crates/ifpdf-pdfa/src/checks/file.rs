@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use ifpdf_conform::{Cause, Limits, Place};
-use ifpdf_cos::{Body, Dict, Entry, File, ObjId, Object, SectionKind};
+use ifpdf_cos::{Body, Dict, Entry, File, ObjId, Object, SectionKind, Warning};
 
 use super::lex::{self, Scan, Top};
 use super::{Ctx, at, at_key};
@@ -22,6 +22,51 @@ fn white(byte: u8) -> bool {
 
 /// The body traversal rules: hexadecimal strings, frames, limits.
 const BODY_RULES: [&str; 2] = ["6.1.6-1", "6.1.6-2"];
+
+/// 5.1-1 (part 1: 5.1-2): every repair stands for a breach of the file syntax of ISO 32000-1. A
+/// finding per code: the repairs of the open, then those of the bodies the traversal of the reachable
+/// read, so nothing read before the check changes the report. The adler32 of a stream decoded after
+/// the open is not among them.
+pub(super) fn repairs(cx: &mut Ctx<'_>) {
+    let mut found: Vec<(Warning, usize)> = Vec::new();
+    let open = cx
+        .doc
+        .store()
+        .file()
+        .map_or(&[][..], |file| file.warnings());
+    let late = std::mem::take(&mut cx.found.repairs);
+    for (at, warning) in open
+        .iter()
+        .filter(|warning| super::repair(warning))
+        .chain(&late)
+        .enumerate()
+    {
+        if at.is_multiple_of(1_024) && cx.stopped() {
+            return;
+        }
+        match found
+            .iter_mut()
+            .find(|(first, _)| first.code == warning.code)
+        {
+            Some((_, count)) => *count += 1,
+            None => found.push((warning.clone(), 1)),
+        }
+    }
+    let rule = if cx.number == 1 { "5.1-2" } else { "5.1-1" };
+    for (warning, count) in found {
+        let offset = warning.offset.map(|offset| format!(" (offset {offset})"));
+        cx.fail(
+            rule,
+            super::at(warning.object),
+            format!(
+                "read with the repair {}: {}{}; repairs: {count}",
+                warning.code,
+                warning.text,
+                offset.unwrap_or_default()
+            ),
+        );
+    }
+}
 
 pub(super) fn run(cx: &mut Ctx<'_>, limits: &Limits) {
     let Some(file) = cx.doc.store().file() else {

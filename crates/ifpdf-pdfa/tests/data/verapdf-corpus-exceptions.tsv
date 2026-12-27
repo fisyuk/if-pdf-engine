@@ -1,12 +1,5 @@
 # Исключения стенда pdfa_stand verapdf (набор veraPDF-corpus v1.30.4).
 # путь в наборе	часть	хвост правила или * (весь файл, «разбор: расхождение»)	Т-строка
-PDF_A-1b/6.1 File structure/6.1.2 File header/veraPDF test suite 6-1-2-t01-fail-b.pdf	1	*	Т28 Document::open не открывает — ограничение ifpdf-cos: заголовок не %PDF-n.m
-PDF_A-2b/6.1 File structure/6.1.7.1 General/veraPDF test suite 6-1-7-1-t01-fail-a.pdf	2	*	Т28 Document::open не открывает — ограничение ifpdf-cos: нет EOL после stream
-PDF_A-2b/6.1 File structure/6.1.7.1 General/veraPDF test suite 6-1-7-1-t01-fail-a.pdf	3	*	Т28 Document::open не открывает — ограничение ifpdf-cos: нет EOL после stream
-PDF_A-2b/6.1 File structure/6.1.7.1 General/veraPDF test suite 6-1-7-1-t03-fail-a.pdf	2	*	Т28 Document::open не открывает — ограничение ifpdf-cos: /Length не на endstream
-PDF_A-2b/6.1 File structure/6.1.7.1 General/veraPDF test suite 6-1-7-1-t03-fail-a.pdf	3	*	Т28 Document::open не открывает — ограничение ifpdf-cos: /Length не на endstream
-PDF_A-2b/6.2 Graphics/6.2.11 Fonts/6.2.11.4 Embedding/6.2.11.4.1 General/veraPDF test suite 6-2-11-4-1-t01-fail-a.pdf	2	*	Т28 Document::open не открывает — ограничение ifpdf-cos: трейлерный /Info на отсутствующий объект
-PDF_A-2b/6.2 Graphics/6.2.11 Fonts/6.2.11.4 Embedding/6.2.11.4.1 General/veraPDF test suite 6-2-11-4-1-t01-fail-a.pdf	3	*	Т28 Document::open не открывает — ограничение ifpdf-cos: трейлерный /Info на отсутствующий объект
 PDF_A-1b/6.1 File structure/6.1.3 File trailer/veraPDF test suite 6-1-3-t02-fail-a.pdf	1	6.1.3-4	Т30 /ID только в основном трейлере — Cor.2, 6.1.3
 PDF_A-2b/6.2 Graphics/6.2.8 Images/6.2.8.1 General/veraPDF test suite 6-2-8-1-t01-fail-b.pdf	3	6.8-3	Т33 6.8-3, 6.8-4 — только спецификации с /EF (veraPDF — всякая /Type /Filespec)
 PDF_A-2b/6.2 Graphics/6.2.8 Images/6.2.8.1 General/veraPDF test suite 6-2-8-1-t01-fail-b.pdf	3	6.8-4	Т33 6.8-3, 6.8-4 — только спецификации с /EF (veraPDF — всякая /Type /Filespec)
@@ -160,5 +153,7 @@ PDF_A-2b/6.2 Graphics/6.2.11 Fonts/6.2.11.8 Use of .notdef glyph/veraPDF test su
 PDF_A-2b/6.2 Graphics/6.2.11 Fonts/6.2.11.8 Use of .notdef glyph/veraPDF test suite 6-2-11-8-t01-fail-b.pdf	2	6.2.11.4.1-2	T136 code 0 of WinAnsiEncoding has no glyph name; ISO 32000-1 9.6.6.2, 9.6.6.4 and Annex D give such a code no glyph, so it is "not present" besides the .notdef reference; veraPDF reports .notdef only - stricter
 PDF_A-2b/6.2 Graphics/6.2.11 Fonts/6.2.11.8 Use of .notdef glyph/veraPDF test suite 6-2-11-8-t01-fail-a.pdf	3	6.2.11.4.1-2	T136 code 0 of WinAnsiEncoding has no glyph name; ISO 32000-1 9.6.6.2, 9.6.6.4 and Annex D give such a code no glyph, so it is "not present" besides the .notdef reference; veraPDF reports .notdef only - stricter
 PDF_A-2b/6.2 Graphics/6.2.11 Fonts/6.2.11.8 Use of .notdef glyph/veraPDF test suite 6-2-11-8-t01-fail-b.pdf	3	6.2.11.4.1-2	T136 code 0 of WinAnsiEncoding has no glyph name; ISO 32000-1 9.6.6.2, 9.6.6.4 and Annex D give such a code no glyph, so it is "not present" besides the .notdef reference; veraPDF reports .notdef only - stricter
+PDF_A-2b/6.3 Annotations/6.3.2 Annotation dictionaries/veraPDF test suite 6-3-2-t01-pass-b.pdf	2	5.1-3	a pop-up annotation with an appearance stream; ISO 32000-1, 12.5.6.14 forbids it, veraPDF has no such rule
+PDF_A-2b/6.3 Annotations/6.3.2 Annotation dictionaries/veraPDF test suite 6-3-2-t01-pass-b.pdf	3	5.1-3	a pop-up annotation with an appearance stream; ISO 32000-1, 12.5.6.14 forbids it, veraPDF has no such rule
 PDF_A-2u/6.2 Graphics/6.2.11 Fonts/6.2.11.7 Unicode character maps/6.2.11.7.2 Level A and Level U conformance/veraPDF test suite 6-2-11-7-2-t01-fail-f.pdf	2	6.2.11.3.1-1	T112 Supplement of the CIDFont >= the CMap's (ISO 19005-2, 6.2.11.3.1); veraPDF applies the reverse - by the standard (CIDFont Japan1-3, embedded CMap Japan1-2)
 PDF_A-2u/6.2 Graphics/6.2.11 Fonts/6.2.11.7 Unicode character maps/6.2.11.7.2 Level A and Level U conformance/veraPDF test suite 6-2-11-7-2-t01-fail-f.pdf	3	6.2.11.3.1-1	T112 Supplement of the CIDFont >= the CMap's (ISO 19005-2, 6.2.11.3.1); veraPDF applies the reverse - by the standard (CIDFont Japan1-3, embedded CMap Japan1-2)

@@ -19,12 +19,16 @@ use crate::resources::Category;
 use crate::tree::{RESOURCES, Tree};
 use crate::value::{Target, navigate};
 
+mod pool;
+
 /// The handle of [`Document::edit_pages`]: reading pages with the edits of the transaction,
 /// container edits and raw edits of the same transaction ([`PageEdit::batch`]).
 pub struct PageEdit<'a> {
     batch: Batch<'a>,
     tree: &'a Tree,
     shape: Shape<'a>,
+    /// The category dictionaries written by this transaction: equal ones are one object.
+    pool: pool::Pool,
 }
 
 /// A transaction rollback if the handle did not reach the end: an error or a panic in the closure.
@@ -63,6 +67,7 @@ impl Document {
                 },
                 tree: &self.tree,
                 shape: Shape::new(&self.tree),
+                pool: pool::Pool::default(),
             };
             f(&mut edit)
         }?;
@@ -162,21 +167,19 @@ fn dict_value(
     }
 }
 
-/// The `/Resources` of a page or node: `null`, a non-dictionary, a reference to a missing one — a
-/// refusal, as when reading the page (`Page::resources`).
+/// The `/Resources` of a page or node: `null` and a missing object, also at the end of a reference
+/// chain, give `None`: the key is absent (ISO 32000-2, 7.3.7 and 7.3.10), as when reading the page
+/// (`Page::resources`); a non-dictionary and a chain that loops refuse.
 fn resources_value(
     store: &Store,
     ends: &Ends,
     object: &Object,
     place: ObjId,
-) -> Result<Dict, Error> {
+) -> Result<Option<Dict>, Error> {
     match resolve(store, ends, object, "/Resources")? {
-        Some(Object::Dict(dict)) => Ok(dict),
+        Some(Object::Dict(dict)) => Ok(Some(dict)),
         Some(_) => Err(malformed(Some(place), "/Resources is not a dictionary")),
-        None => Err(malformed(
-            Some(place),
-            "/Resources is null or a reference to a missing object",
-        )),
+        None => Ok(None),
     }
 }
 
@@ -283,6 +286,9 @@ struct NewResources<'v> {
     /// The categories with new names — in the order of the first new name: this way the keys are
     /// appended to `/Resources` as with editing one at a time.
     order: Vec<Category>,
+    /// The same in the order of the last new name: this way equal dictionaries become objects in
+    /// the order of editing one at a time.
+    last: Vec<Category>,
 }
 
 /// A category in a batch: the pairs; at the first need — the name of each reference value (the
@@ -359,6 +365,7 @@ impl<'v> NewResources<'v> {
             index,
             categories: BTreeMap::new(),
             order: Vec::new(),
+            last: Vec::new(),
         })
     }
 
@@ -421,11 +428,15 @@ impl<'v> NewResources<'v> {
         if !self.order.contains(&category) {
             self.order.push(category);
         }
+        self.last.retain(|each| *each != category);
+        self.last.push(category);
         Ok(name)
     }
 
     /// The categories with new names — into the page's resources (R9), the page dictionary — in one
-    /// write; no new names — the page is not written.
+    /// write; no new names — the page is not written. A direct category dictionary equal to one
+    /// that the transaction wrote to another page becomes a reference to one object: those with new
+    /// names, and all others where `/Resources` is new to the page dictionary.
     fn write(mut self, edit: &mut PageEdit<'_>) -> Result<(), Error> {
         if self.order.is_empty() {
             return Ok(());
@@ -437,11 +448,38 @@ impl<'v> NewResources<'v> {
             }
         }
         let before = dict_in(edit.batch.store(), edit.batch.ends(), self.page)?;
+        let own = matches!(before.get(b"Resources"), Some(Object::Dict(_)));
+        let others = CATEGORIES
+            .into_iter()
+            .filter(|category| !own && !self.last.contains(category));
+        for category in others.chain(self.last.iter().copied()) {
+            let key = category.key();
+            let Some(Object::Dict(entries)) = self.resources.get(key.as_bytes()) else {
+                continue;
+            };
+            let place = edit
+                .pool
+                .place(&mut edit.batch, self.page, category, entries)?;
+            if let Some(object) = place {
+                self.resources.insert(Name::new(key), object);
+            }
+        }
         let mut dict = before.clone();
         dict.insert(Name::new("Resources"), Object::Dict(self.resources));
         edit.put_page(self.page, &before, dict)
     }
 }
+
+/// The categories in one order of the pool.
+const CATEGORIES: [Category; 7] = [
+    Category::ExtGState,
+    Category::ColorSpace,
+    Category::Pattern,
+    Category::Shading,
+    Category::XObject,
+    Category::Font,
+    Category::Properties,
+];
 
 /// The greatest name length readers expect (ISO 32000-1, Annex C, Table C.1).
 const NAME_MAX: usize = 127;
@@ -470,33 +508,42 @@ impl<'a> PageEdit<'a> {
 
     /// The effective resources of the page: its own (with the edits of the transaction) or
     /// inherited — the source by the view from before the transaction; nowhere — an empty
-    /// dictionary.
+    /// dictionary. A `/Resources` that is `null` or a missing object, also past a reference chain,
+    /// is absent (ISO 32000-2, 7.3.7 and 7.3.10): the value above it counts.
     pub fn resources(&self, page: usize) -> Result<Dict, Error> {
         let (record, id) = self.shape.page(page)?;
         let store = self.batch.store();
         let ends = self.batch.ends();
         let dict = dict_in(store, ends, id)?;
-        if let Some(own) = dict.get(b"Resources") {
-            return resources_value(store, ends, own, id);
+        if let Some(own) = dict.get(b"Resources")
+            && let Some(own) = resources_value(store, ends, own, id)?
+        {
+            return Ok(own);
         }
-        let node = self.shape.parent_of(record)?;
-        let Some(source) = self.shape.source(node, RESOURCES, store) else {
-            return Ok(Dict::default());
-        };
-        let Some(holder) = self.tree.records.get(source) else {
-            return Ok(Dict::default());
-        };
-        let Some(parsed) = store.get(holder.holder)? else {
-            return Ok(Dict::default());
-        };
-        let value = match navigate(&parsed, &holder.path) {
-            Some(Target::Object(Object::Dict(node))) => node.get(b"Resources").cloned(),
-            _ => None,
-        };
-        match value {
-            Some(value) => resources_value(store, ends, &value, holder.holder),
-            None => Ok(Dict::default()),
+        let mut above = Some(self.shape.parent_of(record)?);
+        while let Some(node) = above {
+            let Some(source) = self.shape.source(node, RESOURCES, store) else {
+                break;
+            };
+            let Some(holder) = self.tree.records.get(source) else {
+                break;
+            };
+            let Some(parsed) = store.get(holder.holder)? else {
+                break;
+            };
+            let value = match navigate(&parsed, &holder.path) {
+                Some(Target::Object(Object::Dict(node))) => node.get(b"Resources"),
+                _ => None,
+            };
+            if let Some(value) = value
+                && let Some(found) = resources_value(store, ends, value, holder.holder)?
+            {
+                return Ok(found);
+            }
+            // The root has no node above it.
+            above = self.shape.parent_of(source).ok();
         }
+        Ok(Dict::default())
     }
 
     /// The `/Contents` parts in order.
@@ -575,6 +622,13 @@ impl<'a> PageEdit<'a> {
     /// `avoid`), or `pdfeN` from the largest used `pdfeN` + 1. The new name is written into the
     /// page resources (R9). A `hint` with byte 0 — `edit.argument`; longer than 127 bytes (Annex C)
     /// — not taken, the name is `pdfeN`.
+    ///
+    /// Pages share within one [`Document::edit_pages`] only: the first page keeps its new category
+    /// dictionary direct, and when a later page comes to an equal one, both refer to one new
+    /// object. That object is never edited: a further addition gives its page a dictionary of its
+    /// own. An object that its last page has left stays in the file unreferenced, so a call that
+    /// adds one resource to all pages, then the next to all pages, leaves one per round; for
+    /// several resources of a page use [`PageEdit::add_resources`].
     pub fn add_resource(
         &mut self,
         page: usize,
@@ -590,12 +644,12 @@ impl<'a> PageEdit<'a> {
         Ok(name)
     }
 
-    /// Many page resources in one edit: the result is as of [`PageEdit::add_resource`] for each
-    /// item in order (the same names, the same dictionaries, the same key order), but `/Resources`
-    /// is read once and the page dictionary is written once. An equal reference value is looked up
-    /// by object number, the next `pdfeN` — from the largest used one without enumeration: the time
-    /// is by the number of items and the size of categories, not their product. The `hint` of all
-    /// items is checked before the page is read.
+    /// Many page resources in one edit: the result is as of [`PageEdit::add_resource`] for each item in
+    /// order (the same names, the same dictionaries, the same key order; which equal dictionaries of
+    /// the pages are one object may differ), but `/Resources` is read once and the page dictionary is
+    /// written once. An equal reference value is looked up by object number, the next `pdfeN` — from
+    /// the largest used one without enumeration: the time is by the number of items and the size of
+    /// categories, not their product. The `hint` of all items is checked before the page is read.
     pub fn add_resources(
         &mut self,
         page: usize,

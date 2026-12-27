@@ -13,7 +13,7 @@ use common::{ID, framed_pdf, full, pdf};
 use ifpdf_conform::testing::verapdf::{Flavour, VeraPdf};
 use ifpdf_conform::{Level, Options, Part, RuleSet, Status};
 use ifpdf_model::{Bytes, Document, Limits};
-use ifpdf_pdfa::{A1B, A2B, A3B, RULES, SET, check, check_bytes};
+use ifpdf_pdfa::{A1B, A2B, A3B, RULES, SET, check, check_bytes, check_bytes_with};
 
 /// A case: the name, the bytes, the violated P1 rules of parts 2 and 3 and of part 1.
 struct Case {
@@ -1404,10 +1404,10 @@ fn order_bomb_keeps_other_layer_rules() {
 /// traversals do not run (`Collector::wants`).
 struct Landings(&'static [&'static str]);
 
-/// Rules P1–P2b-2: the subject of the annotations bomb test is the annotation handling of P1; the
-/// content pass of P3a-1a has its own test by the work count (`checks/content/tests.rs`).
-///
-static EARLIER: Landings = Landings(&["P1", "P2a", "P2b-1", "P2b-2"]);
+/// Rules P1–P2b-2 and the own ones of 5.1, met on the same walks: the subject of the annotations
+/// bomb test is the annotation handling of P1; the content pass of P3a-1a has its own test by the
+/// work count (`checks/content/tests.rs`).
+static EARLIER: Landings = Landings(&["P1", "P2a", "P2b-1", "P2b-2", "syntax"]);
 
 impl RuleSet for Landings {
     fn set(&self) -> &'static str {
@@ -1540,7 +1540,7 @@ fn annotation_bomb_is_bounded() {
         .map(|finding| finding.rule)
         .collect();
     assert!(failed.is_empty(), "{failed:?}");
-    // The rules of the set are only P1–P2b-2: no id outside the set.
+    // The rules of the set are only those of `EARLIER`: no id outside the set.
     assert!(
         report
             .unchecked
@@ -1758,4 +1758,289 @@ fn shared_order_scales_linearly() {
         "layer configurations with a shared /Order, 250, 500, 1000: steps {one}, {two}, {four}"
     );
     assert_eq!(four - two, 2 * (two - one), "steps {one}, {two}, {four}");
+}
+
+/// The findings of `report` in part 2 by rule tail, and that every rule of the set was decided.
+fn tails(report: &ifpdf_conform::Report) -> Vec<&'static str> {
+    assert!(report.unchecked.is_empty(), "{:?}", report.unchecked);
+    let found = report.findings.iter();
+    found
+        .filter_map(|found| found.rule.strip_prefix("pdfa2:"))
+        .collect()
+}
+
+/// [`doc`] with a claim of part 2, level B: the metadata stream is the last object.
+fn claimed(page: &str, extra: &[Vec<u8>]) -> Vec<u8> {
+    let mut objects = extra.to_vec();
+    objects.push(common::metadata(&common::packet(&common::claim_elements(
+        "2", "B",
+    ))));
+    doc(
+        &format!("/Metadata {} 0 R", 3 + objects.len()),
+        page,
+        &objects,
+    )
+}
+
+fn in_part_two() -> Options {
+    Options {
+        part: Some(&A2B),
+        ..Options::default()
+    }
+}
+
+/// A page with `/Annots` `annots` and the annotation 4 `/Subtype` `kind` over the appearance 5, which
+/// paints by `paint`, and the objects `extra` from 6.
+fn with_annots(annots: &str, kind: &str, paint: &str, extra: &[Vec<u8>]) -> Vec<u8> {
+    let mut objects = vec![
+        format!("<< /Type /Annot {kind} /Rect [10 10 20 20] /F 4 /AP << /N 5 0 R >> >>")
+            .into_bytes(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>",
+            paint.as_bytes(),
+        ),
+    ];
+    objects.extend(extra.iter().cloned());
+    claimed(&format!("/Resources << >> /Annots [{annots}]"), &objects)
+}
+
+/// A null item of `/Annots` and a reference to an undefined object are passed over with a note (ISO
+/// 32000-1, 7.3.10): the verdict is that of the file without them, good or bad. Catches a good file
+/// left undetermined and a bad one not judged.
+#[test]
+fn a_null_annotation_is_passed_over() {
+    for (paint, expected) in [
+        ("0 0 9 9 re n", None),
+        ("1 0 0 rg 0 0 9 9 re f", Some("6.2.4.3-2")),
+    ] {
+        for null in ["", "null", "99 0 R"] {
+            let bytes = with_annots(&format!("{null} 4 0 R"), "/Subtype /Square", paint, &[]);
+            let report = check_bytes(Bytes::from(bytes), &in_part_two()).expect("check");
+            assert_eq!(tails(&report), Vec::from_iter(expected), "{null}");
+            let notes = report
+                .notes
+                .iter()
+                .filter(|note| note.code == ifpdf_conform::NULL_ITEM);
+            assert_eq!(notes.count(), usize::from(!null.is_empty()), "{null}");
+        }
+    }
+}
+
+/// Beside a null item, a widget without a field: the census of the list without nulls leaves it out, so
+/// the content rules are not decided, never passed; a widget with a field is judged. Catches a skipped
+/// annotation taken for a pass.
+#[test]
+fn a_widget_left_out_beside_a_null_item_is_unchecked() {
+    for (field, left_out) in [("", true), ("/FT /Tx /T (a)", false)] {
+        let widget = format!("/Subtype /Widget {field}");
+        let bytes = with_annots("null 4 0 R", &widget, "0 0 9 9 re n", &[]);
+        let report = check_bytes(Bytes::from(bytes), &in_part_two()).expect("check");
+        assert_eq!(
+            is_unchecked(&report, "pdfa2:6.2.4.3-2"),
+            left_out,
+            "{field}"
+        );
+    }
+}
+
+/// An annotation without `/Subtype` beside a page with text in a font that is not embedded: the
+/// findings of the page stay (the list without nulls refuses such an annotation; it is for a page with
+/// a null item alone).
+#[test]
+fn an_annotation_without_a_subtype_hides_nothing() {
+    let bytes = claimed(
+        "/Resources << /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> \
+         /Annots [5 0 R] /Contents 4 0 R",
+        &[
+            stream("", b"BT /H 9 Tf (a) Tj ET"),
+            b"<< /Type /Annot /Rect [1 1 9 9] /F 4 /AP << /N 6 0 R >> >>".to_vec(),
+            form(),
+        ],
+    );
+    let report = check_bytes(Bytes::from(bytes), &in_part_two()).expect("check");
+    let found = tails(&report);
+    for rule in ["6.3.1-1", "6.2.11.4.1-1"] {
+        assert!(found.contains(&rule), "{rule}: {found:?}");
+    }
+}
+
+/// A null `/AP`, written so or by a reference to null or to no object, is no entry (ISO 32000-1, 7.3.9,
+/// 7.3.10): the findings are those of the annotation without the key.
+#[test]
+fn a_null_appearance_is_no_appearance() {
+    let found = |part, subtype: &str, appearance: &str| {
+        let bytes = claimed(
+            "/Resources << >> /Annots [4 0 R]",
+            &[
+                format!("<< /Type /Annot /Subtype /{subtype} /Rect [1 1 9 9] /F 4 {appearance} >>")
+                    .into_bytes(),
+                b"null".to_vec(),
+            ],
+        );
+        let options = Options {
+            part: Some(part),
+            ..Options::default()
+        };
+        let report = check_bytes(Bytes::from(bytes), &options).expect("check");
+        assert!(report.unchecked.is_empty(), "{:?}", report.unchecked);
+        let found = report.findings.iter().map(|found| found.rule);
+        found.collect::<Vec<_>>()
+    };
+    for part in [&A1B, &A2B] {
+        for subtype in ["Popup", "Square", "Widget /FT /Tx /T (a)"] {
+            let without = found(part, subtype, "");
+            for null in ["/AP null", "/AP 5 0 R", "/AP 99 0 R"] {
+                let with = found(part, subtype, null);
+                assert_eq!(with, without, "{} {subtype} {null}", part.name);
+            }
+        }
+    }
+}
+
+/// `data` as a zlib stream (RFC 1950) of one stored block; `right`: with the adler32 of the data.
+fn zlib(data: &[u8], right: bool) -> Vec<u8> {
+    let length = u16::try_from(data.len()).expect("one block");
+    let mut out = vec![0x78, 0x01, 0x01];
+    out.extend(length.to_le_bytes());
+    out.extend((!length).to_le_bytes());
+    out.extend_from_slice(data);
+    let (a, b) = data.iter().fold((1u32, 0u32), |(a, b), &byte| {
+        let a = (a + u32::from(byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    let sum = (b << 16 | a) ^ if right { 0 } else { 0xFF };
+    out.extend(sum.to_be_bytes());
+    out
+}
+
+/// `bytes` of [`pdf`] with the cross-reference table replaced by a Flate stream.
+fn with_xref_stream(bytes: &[u8], right: bool) -> Vec<u8> {
+    let find = |word: &[u8]| bytes.windows(word.len()).position(|at| at == word);
+    let xref = find(b"\nxref\n").expect("a table") + 1;
+    let mut rows = vec![0, 0, 0, 0, 0, 255];
+    let mut number = 1usize;
+    while let Some(at) = find(format!("\n{number} 0 obj\n").as_bytes()) {
+        rows.push(1);
+        rows.extend(u32::try_from(at + 1).expect("a short file").to_be_bytes());
+        rows.push(0);
+        number += 1;
+    }
+    rows.push(1);
+    rows.extend(u32::try_from(xref).expect("a short file").to_be_bytes());
+    rows.push(0);
+    let mut out = bytes[..xref].to_vec();
+    out.extend(format!("{number} 0 obj\n").into_bytes());
+    out.extend(stream(
+        &format!(
+            "/Type /XRef /W [1 4 1] /Size {} /Root 1 0 R {ID} /Filter /FlateDecode",
+            number + 1
+        ),
+        &zlib(&rows, right),
+    ));
+    out.extend(format!("\nendobj\nstartxref\n{xref}\n%%EOF\n").into_bytes());
+    out
+}
+
+/// `bytes` with the first `from` replaced by `to`.
+fn changed(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let at = bytes
+        .windows(from.len())
+        .position(|at| at == from.as_bytes());
+    let at = at.expect("the text is there");
+    [&bytes[..at], to.as_bytes(), &bytes[at + from.len()..]].concat()
+}
+
+/// A file read only with a repair breaks the syntax of ISO 32000-1 (ISO 19005-2, 5.1): a broken
+/// `startxref`, moved entries, a cross-reference stream with a wrong adler32 (found by the open), a
+/// number `5e1` in an object read later. Catches a repaired file that conforms, a repair of the open
+/// left out by its name, one of a late body missed; the same files without the breach have no finding.
+#[test]
+fn a_repaired_file_does_not_conform() {
+    let good = claimed(
+        "/Resources << /ExtGState << /G 5 0 R >> >> /Contents 4 0 R",
+        &[
+            stream("", b"/G gs"),
+            b"<< /Type /ExtGState /LW 50. >>".to_vec(),
+        ],
+    );
+    let number = changed(&good, "/LW 50.", "/LW 5e1");
+    let lost = changed(&good, "startxref\n", "startxref\n9");
+    let first = format!("{:010} 00000 n", HEADER_LEN);
+    let moved = changed(&good, &first, &format!("{:010} 00000 n", HEADER_LEN + 3));
+    let opened = |bytes: &[u8]| {
+        let repair = ifpdf_cos::Repair::gs();
+        Document::open_with(Bytes::from(bytes.to_vec()), &Limits::default(), repair).expect("opens")
+    };
+    for (name, bytes, fails) in [
+        ("good", good.clone(), false),
+        ("startxref", lost, true),
+        ("entries", moved, true),
+        ("xref stream", with_xref_stream(&good, true), false),
+        ("xref stream adler32", with_xref_stream(&good, false), true),
+    ] {
+        let expected = if fails { vec!["5.1-1"] } else { Vec::new() };
+        let closed = check_bytes(Bytes::from(bytes.clone()), &in_part_two()).expect("a report");
+        assert_eq!(tails(&closed), expected, "{name}");
+        let open = check(&opened(&bytes), &in_part_two()).expect("check");
+        assert_eq!(tails(&open), expected, "{name}, opened with repair");
+    }
+    let late = check(&opened(&number), &in_part_two()).expect("check");
+    assert_eq!(tails(&late), ["5.1-1"]);
+}
+
+/// The length of [`common::HEADER`]: the offset of object 1.
+const HEADER_LEN: usize = common::HEADER.len();
+
+/// A Flate image with a wrong adler32 read after the open: the report is one, whether the image was
+/// decoded before the check or not, and no rule of 5.1 names it. Catches a verdict that depends on
+/// what was read before.
+#[test]
+fn a_decode_before_the_check_changes_nothing() {
+    let image = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceGray /Filter /FlateDecode";
+    let bytes = claimed(
+        "/Resources << /XObject << /I 5 0 R >> /ColorSpace << /DefaultGray \
+         [/CalGray << /WhitePoint [0.95 1 1.09] >>] >> >> /Contents 4 0 R",
+        &[stream("", b"/I Do"), stream(image, &zlib(&[0; 4], false))],
+    );
+    let repair = ifpdf_cos::Repair::gs();
+    let opened =
+        Document::open_with(Bytes::from(bytes), &Limits::default(), repair).expect("opens");
+    let before = check(&opened, &in_part_two()).expect("check");
+    let id = ifpdf_cos::ObjId { num: 5, r#gen: 0 };
+    let parsed = opened.get(id).expect("reads").expect("is there");
+    let ifpdf_cos::Body::Stream(stream) = &parsed.body else {
+        panic!("{parsed:?}");
+    };
+    let mut work = ifpdf_cos::filter::Work::new(1 << 20);
+    opened
+        .decode(stream, 1 << 20, &mut work, |_| {})
+        .expect("decodes");
+    let codes = |doc: &Document| {
+        doc.repair_warnings()
+            .iter()
+            .map(|w| w.code)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(codes(&opened), ["pdf.repair_adler32"]);
+    let after = check(&opened, &in_part_two()).expect("check");
+    assert_eq!(before.findings, after.findings);
+    assert_eq!(before.verdict, after.verdict);
+    assert_eq!(tails(&after), Vec::<&str>::new());
+}
+
+/// The limits of the caller reach the open: a cap of cross-reference entries under those of the file
+/// is `pdf.limit`, an error and not a report. Catches the default limits in their place.
+#[test]
+fn the_open_takes_the_limits_of_the_caller() {
+    let bytes = Bytes::from(full());
+    let check = |entries| {
+        let limits = Limits {
+            entries,
+            ..Limits::default()
+        };
+        check_bytes_with(bytes.clone(), &limits, &in_part_two())
+    };
+    assert_eq!(check(2).expect_err("over the cap").code, "pdf.limit");
+    assert!(check(Limits::default().entries).is_ok());
 }

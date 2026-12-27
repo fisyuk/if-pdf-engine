@@ -10,6 +10,7 @@ use ifpdf_model::Document;
 use super::fields::{self, Fields, Spot};
 use super::xmp::{self, State};
 use super::{CANNOT_CONFORM, KEPT, OTHER_CLAIM, PdfaTarget, Policy, SIGNED, VERSION};
+use crate::chain::Ends;
 use crate::rules::{Class, Entry as Row, Field};
 
 /// Byte rules a rewrite by value fixes (rows 4, 5, 8).
@@ -217,6 +218,51 @@ fn kept(items: &[Item]) -> Vec<Note> {
         .collect()
 }
 
+/// The findings of R0 that leave the file with the `/AP` of a pop-up the plan removes (own rule 5.1-3).
+struct Leaving {
+    popups: BTreeSet<ObjId>,
+    /// The objects with findings that only such an `/AP` uses.
+    objects: BTreeSet<ObjId>,
+}
+
+impl Leaving {
+    fn of(doc: &Document, before: &Report, number: u8) -> Self {
+        let rule = super::annotations::POPUP;
+        let findings = || {
+            let errors = before.findings.iter();
+            errors
+                .filter(|finding| finding.level == Level::Error)
+                .filter_map(|finding| Some((local(finding.rule), finding.place.object?)))
+        };
+        let popups: BTreeSet<ObjId> = findings()
+            .filter(|(found, _)| *found == rule)
+            .filter_map(|(_, id)| super::keys::fix_for(doc, number, rule, id))
+            .map(|(id, _)| id)
+            .collect();
+        let objects = if popups.is_empty() {
+            BTreeSet::new()
+        } else {
+            let named = findings().map(|(_, id)| id).collect();
+            super::annotations::appearances(doc, &popups, &named)
+        };
+        Self { popups, objects }
+    }
+
+    /// Whether `finding` is about such an `/AP`. A byte finding is not: R1 reads the bytes of the
+    /// input again ([`blockers`]).
+    fn holds(&self, finding: &Finding, scope: Scope) -> bool {
+        let Some(id) = finding.place.object else {
+            return false;
+        };
+        let key = finding.place.key.as_deref() == Some("AP");
+        scope != Scope::Bytes
+            && (self.objects.contains(&id)
+                || key
+                    && self.popups.contains(&id)
+                    && local(finding.rule) != super::annotations::POPUP)
+    }
+}
+
 /// The plan of `convert` for R0 `before`; under `Remove` or `Fail` an item that cannot be
 /// fixed is the refusal `pdfa.cannot_conform`, before any edit.
 pub(crate) fn plan(
@@ -282,6 +328,7 @@ pub(crate) fn plan(
     // findings: class `Remove` unless the removal is refused.
     let mut listed = None;
     let mut annotated = Vec::new();
+    let leaving = Leaving::of(doc, before, number);
     for finding in before
         .findings
         .iter()
@@ -290,6 +337,9 @@ pub(crate) fn plan(
         let Some(row) = rows.get(finding.rule) else {
             continue;
         };
+        if leaving.holds(finding, row.rule.scope) {
+            continue;
+        }
         let rule = local(finding.rule);
         let object = finding.place.object;
         match row.class {
@@ -304,9 +354,16 @@ pub(crate) fn plan(
             Class::Fix if packet_rules.contains(&rule) => match object {
                 Some(id) if Some(id) != metadata && Some(id) != root => {
                     match xmp::other_state(doc, id) {
-                        State::Within { .. } => {
-                            plan.other.insert(id);
-                        }
+                        State::Within { packet, .. } => match xmp::single(&packet, &[], &[]) {
+                            Ok(_) => {
+                                plan.other.insert(id);
+                            }
+                            Err(error) => plan.cannot.push(Item {
+                                rule: finding.rule,
+                                object,
+                                reason: error.message,
+                            }),
+                        },
                         State::Outside { reason } | State::Broken { reason, .. } => {
                             plan.cannot.push(Item {
                                 rule: finding.rule,
@@ -538,7 +595,17 @@ pub(crate) fn plan(
     if !plan.annots.is_empty() {
         let listed = listed.unwrap_or_default();
         match super::annotations::refusal(doc, &listed, &plan.annots) {
-            None => plan.remove.extend(annotated),
+            None => {
+                plan.remove.extend(annotated);
+                // An annotation that leaves every page is on no second one, and a shared array whose
+                // annotations all leave lists none (own rule 5.1-2).
+                let shared = format!("pdfa{number}:{}", super::annotations::SHARED);
+                let ends = Ends::default();
+                plan.cannot.retain(|item| {
+                    let gone = |id| super::annotations::gone(doc, &ends, id, &plan.annots);
+                    item.rule != shared || !item.object.is_some_and(gone)
+                });
+            }
             Some(refused) => {
                 plan.annots.clear();
                 plan.cannot.extend(annotated.into_iter().map(|item| Item {
@@ -576,6 +643,14 @@ pub(crate) fn plan(
     } else {
         packet_id(number)
     };
+    if let State::Within { packet, .. } = &plan.state {
+        let gone: Vec<_> = plan.schemas.iter().map(|(gone, _)| *gone).collect();
+        if let Err(error) = xmp::single(packet, &gone, &plan.drop) {
+            plan.state = State::Outside {
+                reason: format!("the XMP packet cannot be written: {}", error.message),
+            };
+        }
+    }
     match &plan.state {
         State::Outside { reason } => {
             plan.catalog = false;

@@ -23,9 +23,13 @@ pub const PART_RULE: &str = "conform.part";
 ///
 pub const PAGE_TREE_RULE: &str = "conform.page_tree";
 
-/// The mechanism note: the input was opened with repair (`Document::repaired`). It does not
-/// change the verdict.
+/// The mechanism note: the input was opened with repair (`Document::repaired`). The set
+/// judges it: PDF/A has a rule for it.
 pub const REPAIRED: &str = "conform.repaired";
+
+/// The note of a set: null items of an array of the document were passed over (ISO 32000-1, 7.3.10);
+/// it names the page and the count and does not change the verdict.
+pub const NULL_ITEM: &str = "conform.null_item";
 
 /// The mechanism `unchecked` rule: the set submitted a finding or an `unchecked` with an id not
 /// from its rules (strength `Shall`: a typo in the id does not give a false `Conforms`).

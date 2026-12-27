@@ -14,8 +14,8 @@ use ifpdf_cos::{Dict, ObjId, Object};
 use ifpdf_model::Category;
 
 use super::content::{
-    Halt, Hit, INTENTS, Key, Kinds, Pass, Skipped, Target, bits_allowed, describe, graphics_rules,
-    place,
+    Halt, Hit, INTENTS, Key, Kinds, Pass, Site, Skipped, Target, bits_allowed, describe,
+    graphics_rules, place,
 };
 use super::{Ctx, Got};
 
@@ -241,27 +241,10 @@ impl Judge<'_> {
         false
     }
 
-    fn fail(&self, cx: &mut Ctx<'_>, tail: Option<&str>, place: &Place, text: String) {
+    fn fail(&self, cx: &mut Ctx<'_>, tail: Option<&str>, site: &Site<'_>, text: String) {
         if let Some(tail) = tail {
-            cx.fail(tail, place.clone(), text);
+            cx.fail(tail, site.place(), text);
         }
-    }
-}
-
-/// The place of an object: an indirect one — the number; a direct value — the holder and the name.
-fn at(key: &Key, page: usize) -> Place {
-    let (object, key) = match key {
-        Key::Object(id) => (Some(*id), None),
-        Key::Direct(holder, name, _) => (
-            Some(*holder),
-            Some(String::from_utf8_lossy(name).into_owned()),
-        ),
-    };
-    Place {
-        page: u32::try_from(page).ok(),
-        object,
-        span: None,
-        key,
     }
 }
 
@@ -413,34 +396,34 @@ fn state(
     let Some(dict) = value.dict() else {
         return;
     };
-    let place = at(key, page);
+    let site = Site::of(key, Some(page));
     let tails = &judge.tails;
     let (tr, tr2, htp, intent, bm) = (tails.tr, tails.tr2, tails.htp, tails.intent, tails.bm);
     let (smask, stroke, fill) = (tails.smask_state, tails.stroke_alpha, tails.fill_alpha);
     if cx.value(dict, b"TR", &[tr]).is_some() {
-        cx.fail(tr, place.clone(), "ExtGState with /TR");
+        cx.fail(tr, site.place(), "ExtGState with /TR");
     }
     if let Some(got) = cx.value(dict, b"TR2", &[tr2])
         && !got.object().is_some_and(tr2_ok)
     {
-        cx.fail(tr2, place.clone(), "ExtGState with /TR2 not /Default");
+        cx.fail(tr2, site.place(), "ExtGState with /TR2 not /Default");
     }
     if let Some(htp) = htp
         && cx.value(dict, b"HTP", &[htp]).is_some()
     {
-        cx.fail(htp, place.clone(), "ExtGState with /HTP");
+        cx.fail(htp, site.place(), "ExtGState with /HTP");
     }
     if let Some(got) = cx.value(dict, b"RI", &[intent])
         && !got.object().is_some_and(intent_ok)
     {
-        cx.fail(intent, place.clone(), "/RI outside the four intents");
+        cx.fail(intent, site.place(), "/RI outside the four intents");
     }
-    blend(cx, judge, dict, &place, bm);
+    blend(cx, judge, dict, &site, bm);
     if let Some(smask) = smask
         && let Some(got) = cx.value(dict, b"SMask", &[smask])
         && got.name() != Some(b"None".as_slice())
     {
-        cx.fail(smask, place.clone(), "/SMask of ExtGState is not /None");
+        cx.fail(smask, site.place(), "/SMask of ExtGState is not /None");
     }
     for (rule, name) in [(stroke, b"CA".as_slice()), (fill, b"ca")] {
         if let Some(rule) = rule
@@ -449,7 +432,7 @@ fn state(
         {
             cx.fail(
                 rule,
-                place.clone(),
+                site.place(),
                 format!("/{} is not 1", String::from_utf8_lossy(name)),
             );
         }
@@ -457,13 +440,13 @@ fn state(
     if judge.tails.ht_type.is_some()
         && let Some(object) = dict.get(b"HT")
     {
-        halftone(cx, judge, object, &place);
+        halftone(cx, judge, object, &site);
     }
 }
 
 /// `/BM` (T51): a name or an array of names; an empty array is not a violation; the traversal goes
 /// up to the first violation, a step per name.
-fn blend(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, dict: &Dict, place: &Place, rule: &str) {
+fn blend(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, dict: &Dict, site: &Site<'_>, rule: &str) {
     let number = cx.number;
     let Some(got) = cx.value(dict, b"BM", &[rule]) else {
         return;
@@ -492,7 +475,7 @@ fn blend(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, dict: &Dict, place: &Place, ru
     if bad {
         cx.fail(
             rule,
-            place.clone(),
+            site.place(),
             "/BM mode outside the allowed ones of the part",
         );
     }
@@ -500,11 +483,11 @@ fn blend(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, dict: &Dict, place: &Place, ru
 
 /// The `/HT` halftone (parts 2/3; T44, T50): the type, `HalftoneName`, `TransferFunction`; for type
 /// 5 — the components of one level, `Default` last (its function depends on the others).
-fn halftone(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, object: &Object, owner: &Place) {
+fn halftone(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, object: &Object, owner: &Site<'_>) {
     let Some(rules) = halftone_rules(judge) else {
         return;
     };
-    let (place, got, id) = match object {
+    let (site, got, id) = match object {
         Object::Ref(_) => {
             let Some(id) = cx.end_of(object) else {
                 return;
@@ -515,25 +498,10 @@ fn halftone(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, object: &Object, owner: &Pl
             let Some(got) = cx.load(id, &rules) else {
                 return;
             };
-            (
-                Place {
-                    object: Some(id),
-                    key: None,
-                    ..owner.clone()
-                },
-                got,
-                Some(id),
-            )
+            (owner.at(id), got, Some(id))
         }
         Object::Null => return,
-        object => (
-            Place {
-                key: Some("HT".to_owned()),
-                ..owner.clone()
-            },
-            Got::Direct(object),
-            None,
-        ),
+        object => (owner.below(b"HT"), Got::Direct(object), None),
     };
     // The name `/Default` or another name instead of a dictionary is not a halftone (ISO 32000-1,
     // Table 58).
@@ -547,14 +515,7 @@ fn halftone(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, object: &Object, owner: &Pl
         judge.halftones.insert(id);
     }
     let required = transfer_required(None, false);
-    let type5 = one_halftone(
-        cx,
-        judge,
-        &dict,
-        &place,
-        whole,
-        transfer.then_some(required),
-    );
+    let type5 = one_halftone(cx, judge, &dict, &site, whole, transfer.then_some(required));
     if !type5 {
         return;
     }
@@ -570,14 +531,14 @@ fn halftone(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, object: &Object, owner: &Pl
             continue;
         }
         let required = transfer_required(Some(colorant), false);
-        match component_use(cx, judge, component, colorant, required, &place) {
+        match component_use(cx, judge, component, colorant, required, &site) {
             Some(halftone) => nonprimary |= halftone && required,
             None => return,
         }
     }
     if let Some(component) = default {
         let required = transfer_required(Some(b"Default"), nonprimary);
-        component_use(cx, judge, component, b"Default", required, &place);
+        component_use(cx, judge, component, b"Default", required, &site);
     }
 }
 
@@ -598,14 +559,14 @@ fn component_use(
     component: &Object,
     colorant: &[u8],
     required: bool,
-    owner: &Place,
+    owner: &Site<'_>,
 ) -> Option<bool> {
     let rules = halftone_rules(judge)?;
     if !judge.spend(cx, 1) {
         return None;
     }
     let id = cx.end_of(component);
-    let (place, got, whole, transfer) = match component {
+    let (site, got, whole, transfer) = match component {
         // A chain that loops: no component, as a null.
         Object::Ref(_) if id.is_none() => return Some(false),
         Object::Ref(_) => {
@@ -618,27 +579,10 @@ fn component_use(
             let Some(got) = cx.load(id, &rules) else {
                 return Some(false);
             };
-            (
-                Place {
-                    object: Some(id),
-                    key: None,
-                    ..owner.clone()
-                },
-                got,
-                whole,
-                transfer,
-            )
+            (owner.at(id), got, whole, transfer)
         }
         Object::Null => return Some(false),
-        object => (
-            Place {
-                key: Some(String::from_utf8_lossy(colorant).into_owned()),
-                ..owner.clone()
-            },
-            Got::Direct(object),
-            true,
-            true,
-        ),
+        object => (owner.below(colorant), Got::Direct(object), true, true),
     };
     let Some(dict) = got.any_dict() else {
         return Some(false);
@@ -647,14 +591,7 @@ fn component_use(
     if let Some(id) = id {
         judge.halftones.insert(id);
     }
-    one_halftone(
-        cx,
-        judge,
-        &dict,
-        &place,
-        whole,
-        transfer.then_some(required),
-    );
+    one_halftone(cx, judge, &dict, &site, whole, transfer.then_some(required));
     Some(true)
 }
 
@@ -666,7 +603,7 @@ fn one_halftone(
     cx: &mut Ctx<'_>,
     judge: &Judge<'_>,
     dict: &Dict,
-    place: &Place,
+    site: &Site<'_>,
     whole: bool,
     transfer: Option<bool>,
 ) -> bool {
@@ -679,7 +616,7 @@ fn one_halftone(
         judge.fail(
             cx,
             Some(kind),
-            place,
+            site,
             "HalftoneType of a halftone is not 1 and not 5".to_owned(),
         );
     }
@@ -687,7 +624,7 @@ fn one_halftone(
         judge.fail(
             cx,
             Some(name),
-            place,
+            site,
             "halftone with HalftoneName".to_owned(),
         );
     }
@@ -699,14 +636,14 @@ fn one_halftone(
             judge.fail(
                 cx,
                 Some(transfer_rule),
-                place,
+                site,
                 "TransferFunction of a halftone outside the one required by ISO 32000-1".to_owned(),
             );
         } else if required && !present {
             judge.fail(
                 cx,
                 Some(transfer_rule),
-                place,
+                site,
                 "no TransferFunction required by ISO 32000-1 (Tables 130–134)".to_owned(),
             );
         }
@@ -726,7 +663,7 @@ fn xobject(
     let Some(dict) = value.dict() else {
         return;
     };
-    let place = at(key, page);
+    let site = Site::of(key, Some(page));
     let rules = image_rules(&judge.tails);
     let subtype = cx.value(dict, b"Subtype", &rules);
     match subtype.as_ref().and_then(Got::name) {
@@ -738,7 +675,7 @@ fn xobject(
                 if !judge.spend(cx, 1) {
                     return;
                 }
-                image(cx, judge, &dict, &place);
+                image(cx, judge, &dict, &site);
             }
             for name in [b"SMask".as_slice(), b"Mask"] {
                 let Some(id) = dict.get(name).and_then(|mask| cx.end_of(mask)) else {
@@ -754,27 +691,18 @@ fn xobject(
                     continue;
                 };
                 let inner = stream.dict.clone();
-                image(
-                    cx,
-                    judge,
-                    &inner,
-                    &Place {
-                        object: Some(id),
-                        key: None,
-                        ..place.clone()
-                    },
-                );
+                image(cx, judge, &inner, &site.at(id));
             }
         }
         Some(b"PS") => {
             if !judge.spend(cx, 1) {
                 return;
             }
-            cx.fail(judge.tails.ps_xobject, place.clone(), "PostScript XObject");
+            cx.fail(judge.tails.ps_xobject, site.place(), "PostScript XObject");
             if let Some(rule) = judge.tails.smask_xobject
                 && cx.value(dict, b"SMask", &[rule]).is_some()
             {
-                cx.fail(rule, place, "XObject with /SMask");
+                cx.fail(rule, site.place(), "XObject with /SMask");
             }
         }
         _ => {}
@@ -800,30 +728,26 @@ fn image_rules(tails: &Tails) -> Vec<&'static str> {
 
 /// The image dictionary: `/Alternates`, `/OPI`, `/Interpolate`, `/Intent`, the bits (a mask —
 /// `/ImageMask true`); part 1 — `/SMask`, JPXDecode.
-fn image(cx: &mut Ctx<'_>, judge: &Judge<'_>, dict: &Dict, place: &Place) {
+fn image(cx: &mut Ctx<'_>, judge: &Judge<'_>, dict: &Dict, site: &Site<'_>) {
     let number = cx.number;
     let tails = &judge.tails;
     if cx.value(dict, b"Alternates", &[tails.alternates]).is_some() {
-        cx.fail(tails.alternates, place.clone(), "image with /Alternates");
+        cx.fail(tails.alternates, site.place(), "image with /Alternates");
     }
     if cx.value(dict, b"OPI", &[tails.image_opi]).is_some() {
-        cx.fail(tails.image_opi, place.clone(), "image with /OPI");
+        cx.fail(tails.image_opi, site.place(), "image with /OPI");
     }
     if let Some(got) = cx.value(dict, b"Interpolate", &[tails.interpolate])
         && !got.object().is_some_and(interpolate_ok)
     {
-        cx.fail(
-            tails.interpolate,
-            place.clone(),
-            "/Interpolate is not false",
-        );
+        cx.fail(tails.interpolate, site.place(), "/Interpolate is not false");
     }
     if let Some(got) = cx.value(dict, b"Intent", &[tails.intent])
         && !got.object().is_some_and(intent_ok)
     {
         cx.fail(
             tails.intent,
-            place.clone(),
+            site.place(),
             "/Intent outside the four intents",
         );
     }
@@ -844,19 +768,19 @@ fn image(cx: &mut Ctx<'_>, judge: &Judge<'_>, dict: &Dict, place: &Place) {
             } else {
                 "/BitsPerComponent outside the allowed values"
             };
-            cx.fail(rule, place.clone(), what);
+            cx.fail(rule, site.place(), what);
         }
     }
     if let Some(rule) = tails.smask_xobject
         && cx.value(dict, b"SMask", &[rule]).is_some()
     {
-        cx.fail(rule, place.clone(), "XObject with /SMask");
+        cx.fail(rule, site.place(), "XObject with /SMask");
     }
     if let Some(rule) = tails.jpx
         && let Some(got) = cx.value(dict, b"Filter", &[rule])
         && names_jpx(cx, &got, &[rule])
     {
-        cx.fail(rule, place.clone(), "image with JPXDecode");
+        cx.fail(rule, site.place(), "image with JPXDecode");
     }
 }
 
@@ -877,40 +801,39 @@ fn form(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, id: ObjId, page: usize) {
         return;
     };
     let dict = stream.dict.clone();
-    let place = Place {
-        page: u32::try_from(page).ok(),
-        object: Some(id),
-        span: None,
-        key: None,
-    };
+    let site = Site::object(id, Some(page));
     let tails = &judge.tails;
     if cx.value(&dict, b"OPI", &[tails.form_opi]).is_some() {
-        cx.fail(tails.form_opi, place.clone(), "form XObject with /OPI");
+        cx.fail(tails.form_opi, site.place(), "form XObject with /OPI");
     }
     if cx.value(&dict, b"PS", &[tails.form_ps]).is_some() {
-        cx.fail(tails.form_ps, place.clone(), "form XObject with /PS");
+        cx.fail(tails.form_ps, site.place(), "form XObject with /PS");
     }
     if let Some(got) = cx.value(&dict, b"Subtype2", &[tails.form_ps])
         && got.name() == Some(b"PS".as_slice())
     {
         cx.fail(
             tails.form_ps,
-            place.clone(),
+            site.place(),
             "form XObject with /Subtype2 /PS",
         );
     }
     if cx.value(&dict, b"Ref", &[tails.reference]).is_some() {
-        cx.fail(tails.reference, place.clone(), "reference XObject (/Ref)");
+        cx.fail(tails.reference, site.place(), "reference XObject (/Ref)");
     }
     if let Some(rule) = tails.smask_xobject
         && cx.value(&dict, b"SMask", &[rule]).is_some()
     {
-        cx.fail(rule, place.clone(), "XObject with /SMask");
+        cx.fail(rule, site.place(), "XObject with /SMask");
     }
     if let Some(rule) = tails.group
         && transparency_group(cx, &dict, &[rule])
     {
-        cx.fail(rule, place, "group /S /Transparency of a form XObject");
+        cx.fail(
+            rule,
+            site.place(),
+            "group /S /Transparency of a form XObject",
+        );
     }
 }
 

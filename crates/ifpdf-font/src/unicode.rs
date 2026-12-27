@@ -1,15 +1,16 @@
 //! The Unicode of a glyph for text extraction (ISO 32000-2 §9.10.2, in this priority): U1 the
-//! font's `/ToUnicode`; U2 the glyph name of a simple font by the Adobe Glyph List, or U3 the
-//! CID's value in a known collection for Type0; U4 the character code, truncated to 16 bits. A
-//! lone surrogate (U1) or a surrogate code (U4) gives U+FFFD with a `pdf.content` warning once
-//! per font and page (D3); the `pdf.gs_reading` warnings of a `/ToUnicode` come once per stream
-//! and page, with the stream as their object (decision 14).
+//! font's `/ToUnicode`; U2 the glyph name of a simple font by the Adobe Glyph List, or U3 the text
+//! of the CID in a known collection for Type0; U4 the character code, truncated to 16 bits. A lone
+//! surrogate (U1) or a surrogate code (U4) gives U+FFFD with a `pdf.content` warning once per font
+//! and page (D3); the warnings of a `/ToUnicode` and of its bases come once per stream and page,
+//! with the stream as their object (decision 14).
+//!
 use std::sync::Arc;
 
 use ifpdf_content::{Font, FontKind, Glyph, agl, cmap::ToUnicode};
-use ifpdf_model::{ObjId, Object, Value, Warning};
+use ifpdf_model::{Object, Value, Warning};
 
-use crate::encodings::{MAC_EXPERT, MAC_ROMAN, STANDARD, WIN_ANSI};
+use crate::encodings::{MAC_EXPERT, MAC_ROMAN, STANDARD, SYMBOL, WIN_ANSI};
 use crate::info::{self, EncodingSpec};
 use crate::select::{self, Selector, Slot};
 use crate::{Fonts, Refusal, cidtable, key_of};
@@ -21,7 +22,7 @@ pub enum Source {
     ToUnicode,
     /// U2: the glyph name.
     Name,
-    /// U3: the CID's value in its collection.
+    /// U3: the text of the CID in its collection.
     Collection,
     /// U4: the character code.
     Code,
@@ -170,8 +171,8 @@ impl Fonts<'_, '_> {
             return Ok(Some(Source::ToUnicode));
         }
         if font.kind == FontKind::Type0 {
-            if let Some(c) = self.collection(font, code) {
-                out.push(c);
+            if let Some(text) = self.collection(font, code) {
+                out.extend(text.chars());
                 return Ok(Some(Source::Collection));
             }
             return Ok(None);
@@ -188,8 +189,8 @@ impl Fonts<'_, '_> {
         Ok(None)
     }
 
-    /// The warnings of the Unicode chain since the last call: the `pdf.gs_reading` warnings of
-    /// each `/ToUnicode` once per page, the D3 warning once per font and page.
+    /// The warnings of the Unicode chain since the last call: those of each `/ToUnicode` and of its
+    /// bases once per page, the D3 warning once per font and page.
     pub fn text_warnings(&mut self) -> Vec<Warning> {
         std::mem::take(&mut self.text_notes)
     }
@@ -236,24 +237,25 @@ impl Fonts<'_, '_> {
     }
 
     /// The name of the embedded program a simple font is drawn with: a Type 1 by its `/FontName`
-    /// literal, a bare or OpenType-wrapped CFF by its Name INDEX entry 0, as bytes. `None` for
-    /// Type 0 and Type 3, for TrueType outlines, for a program with
-    /// [`Program::substitute`](crate::Program::substitute) set and for a program without a
-    /// readable name. Read once per font with the program.
+    /// literal, a bare or OpenType-wrapped CFF by its Name INDEX entry 0, as bytes; empty for such a
+    /// program without a readable name. `None` for Type 0 and Type 3, for TrueType outlines and for
+    /// a program with [`Program::substitute`](crate::Program::substitute) set. Read once per font
+    /// with the program.
     pub fn program_name(&mut self, font: &Arc<Font>) -> Option<Vec<u8>> {
         if font.kind == FontKind::Type0 {
             return None;
         }
         self.state(font);
         let state = self.states.get(&key_of(font))?;
-        if state.outcome.as_ref().ok()?.substitute.is_some() {
+        let program = state.outcome.as_ref().ok()?;
+        if program.substitute.is_some() || program.format == crate::Format::TrueType {
             return None;
         }
-        state.name.clone()
+        Some(state.name.clone().unwrap_or_default())
     }
 
     /// The `/ToUnicode` of any font kind for the text path: the memo and the meter of the render
-    /// path; its warnings once per stream and page.
+    /// path; its warnings, those of its bases included, once per stream and page.
     fn text_tounicode(&mut self, font: &Arc<Font>) -> Result<Option<Arc<ToUnicode>>, Refusal> {
         let budget = self.limits.freetype.program_bytes;
         let map = info::tounicode(
@@ -263,14 +265,10 @@ impl Fonts<'_, '_> {
             &mut self.memo,
             &mut self.meter,
         )?;
-        if let Some(map) = &map
-            && let Some(id) = ref_id(font.value.key(b"ToUnicode"))
-            && self.text_streams.insert(id)
-        {
-            for w in map.warnings() {
-                let mut w = w.clone();
-                w.object = Some(id);
-                self.text_notes.push(w);
+        for w in map.iter().flat_map(|map| map.warnings()) {
+            // Two maps over one base report its faults once.
+            if self.text_told.insert((w.object, w.text.clone())) {
+                self.text_notes.push(w.clone());
             }
         }
         Ok(map)
@@ -291,13 +289,12 @@ impl Fonts<'_, '_> {
         }
     }
 
-    /// U3: the first value of the CID's Unicode list in the descendant's collection.
-    fn collection(&mut self, font: &Arc<Font>, cid: u32) -> Option<char> {
+    /// U3: the text of the CID in the descendant's collection.
+    fn collection(&mut self, font: &Arc<Font>, cid: u32) -> Option<&'static str> {
         self.state(font);
         let state = self.states.get(&key_of(font))?;
         let ordering = state.info.as_ref()?.cid.as_ref()?.ordering.as_deref()?;
-        let lists = cidtable::lists(ordering)?;
-        char::from_u32(*lists.get(cid)?.first()?)
+        cidtable::text(ordering, cid)
     }
 
     /// U2: the glyph name of a code of a simple font, the one glyph selection uses (Type 3: its
@@ -416,12 +413,15 @@ fn predefined(name: &[u8]) -> Option<&'static [&'static str; 256]> {
 }
 
 /// The name of a code by an `/Encoding` (§9.6.5): `/Differences` over the base encoding, without
-/// a base StandardEncoding.
+/// a base StandardEncoding. SymbolEncoding is known here only: gs reads the name, the standard has
+/// none such, so [`predefined`] and the stated name do not know it.
 fn spec_name(spec: &EncodingSpec, at: usize) -> Option<Vec<u8>> {
     let base = |name: &[u8]| {
-        ifpdf_content::encoding_names(name)
-            .and_then(|names| names.get(at).copied().flatten())
-            .map(|n| n.as_bytes().to_vec())
+        let table = match name {
+            b"SymbolEncoding" => &SYMBOL,
+            _ => predefined(name)?,
+        };
+        encoding_name(table, at)
     };
     match spec {
         EncodingSpec::None => base(b"StandardEncoding"),
@@ -434,12 +434,5 @@ fn spec_name(spec: &EncodingSpec, at: usize) -> Option<Vec<u8>> {
             .and_then(|d| d.iter().rev().find(|(c, _)| usize::from(*c) == at))
             .map(|(_, n)| n.clone())
             .or_else(|| base(b.as_deref().unwrap_or(b"StandardEncoding"))),
-    }
-}
-
-fn ref_id(value: Option<Value>) -> Option<ObjId> {
-    match value.as_ref().and_then(Value::object) {
-        Some(Object::Ref(id)) => Some(*id),
-        _ => None,
     }
 }

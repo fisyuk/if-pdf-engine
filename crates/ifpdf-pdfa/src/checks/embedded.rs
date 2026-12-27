@@ -271,9 +271,9 @@ fn nested(cx: &mut Ctx<'_>, id: ObjId, stream: &Stream) {
         );
         return;
     }
-    // The caps of the nested file come from the limits of the outer call and from what
-    // the nested checks have left (T137).
-    let mut limits = ifpdf_model::Limits::default();
+    // The caps of the nested file come from the limits the outer file is opened with, from those of
+    // the call and from what the nested checks have left (T137).
+    let mut limits = *cx.doc.store().limits();
     limits.file_bytes = limits
         .file_bytes
         .min(usize::try_from(cx.nest.limits.ceiling.bytes).unwrap_or(usize::MAX));

@@ -28,7 +28,9 @@ use ifpdf_model::{
     Warning,
 };
 
-use super::{LEAD, PREFIX, part, plan_pages, taken_names};
+use super::names::Taken;
+use super::place::plans;
+use super::{Held, LEAD, PREFIX, end_of, part};
 use crate::memo::Notes;
 use crate::own_run::{Answer, Kept, KeptFont, Look, OwnColor, Ready, ReadyKind, by_reference};
 use crate::{Interpreter, NoSink, Options, Sink};
@@ -188,8 +190,10 @@ pub struct Report {
 /// transaction.
 #[derive(Debug, Default)]
 pub struct Prepared {
-    /// The new `/Annots` of the pages where it changes: the page number and the elements.
-    annots: Vec<(usize, Vec<Object>)>,
+    /// The pages where `/Annots` changes: the page number, the elements before the edit, which the
+    /// pages of one array share, and their fates. The new array is built in [`Prepared::write`],
+    /// one page at a time.
+    annots: Vec<(usize, Arc<Vec<Item>>, Vec<Fate>)>,
     /// Kept indirect parents whose popup annotation went away: remove `/Popup` (T9).
     unlink: BTreeSet<ObjId>,
     /// The catalog, if `/AcroForm` is removed.
@@ -210,8 +214,8 @@ struct PageStamps {
     /// [`super::PagePlan::operands`].
     operands: bool,
     /// The taken `/XObject` names (the plan) and `/Properties` names (`taken_names`); with a
-    /// blend mode to write, the `/ExtGState` names too.
-    avoid: BTreeSet<Name>,
+    /// blend mode to write, the `/ExtGState` names too. Pages with equal names share the set.
+    avoid: Arc<BTreeSet<Name>>,
     calls: Vec<Call>,
 }
 
@@ -423,8 +427,13 @@ impl Prepared {
         if self.is_empty() {
             return Ok(self.report);
         }
-        for (page, items) in self.annots {
-            edit.set_annots(page, items)?;
+        for (page, items, row) in self.annots {
+            let left = items
+                .iter()
+                .zip(row)
+                .filter_map(|(item, fate)| item.after(fate))
+                .collect();
+            edit.set_annots(page, left)?;
         }
         for id in &self.unlink {
             edit.batch().edit(*id, |put| {
@@ -954,23 +963,60 @@ fn warning(code: &'static str, object: Option<ObjId>, text: String) -> Warning {
 /// How many lines of the refusal list to show.
 const LISTED: usize = 50;
 
+/// The refusals of a call: the first [`LISTED`] and the number of all.
+#[derive(Default)]
+struct Refusals {
+    listed: Vec<(&'static str, String)>,
+    total: usize,
+}
+
+impl Refusals {
+    fn push(&mut self, code: &'static str, line: String) {
+        self.total += 1;
+        if self.listed.len() < LISTED {
+            self.listed.push((code, line));
+        }
+    }
+}
+
 /// An element of `/Annots`, read raw.
+#[derive(Debug)]
 struct Item {
-    /// The element as in the array.
-    object: Object,
-    /// The object number of the annotation (the element is a reference).
+    /// The element as in the array; `None` in the direct array of a page that is a direct
+    /// dictionary in `/Kids`: that array is never written.
+    object: Option<Object>,
+    /// The object number of the annotation (the element is a reference), that at the end of a
+    /// reference chain (ISO 32000-2, 7.3.10).
     id: Option<ObjId>,
     /// `None` is not an annotation dictionary: it stays as it was.
     entry: Option<Entry>,
 }
 
+impl Item {
+    /// The element in the array after the edit; `None`: it leaves.
+    fn after(&self, fate: Fate) -> Option<Object> {
+        match fate {
+            Fate::Other | Fate::Keep => self.object.clone(),
+            Fate::Bare => {
+                let mut object = self.object.clone();
+                if let Some(Object::Dict(dict)) = &mut object {
+                    dict.remove(b"Popup");
+                }
+                object
+            }
+            Fate::Candidate | Fate::Stamp | Fate::Empty | Fate::Drop => None,
+        }
+    }
+}
+
 /// An annotation dictionary: what the selection needs.
+#[derive(Debug)]
 struct Entry {
     /// `None`: absent or not a name, under a plan where the type decides nothing.
     subtype: Option<Name>,
-    /// `/Parent` is a reference to a dictionary.
+    /// `/Parent` is a reference to a dictionary, at the end of its chain.
     parent: Option<ObjId>,
-    /// `/Popup` is a reference.
+    /// `/Popup` is a reference: the end of its chain.
     popup: Option<ObjId>,
 }
 
@@ -980,6 +1026,8 @@ enum Fate {
     /// Not an annotation: it stays.
     Other,
     Keep,
+    /// A kept direct annotation whose popup annotation went away: it stays without `/Popup` (T9).
+    Bare,
     /// A candidate for flattening (visibility is by the page model).
     Candidate,
     /// The appearance is flattened.
@@ -994,7 +1042,43 @@ struct PageItems {
     number: usize,
     /// The object number of the page; `None` is a direct dictionary in `/Kids`.
     id: Option<ObjId>,
-    items: Vec<Item>,
+    items: Arc<Vec<Item>>,
+}
+
+/// The `/Annots` lists of a call, read once each: a list by the place of its array, the object at
+/// the end of the reference chain or, for a direct array, the page object.
+#[derive(Default)]
+struct Arrays {
+    lists: BTreeMap<ObjId, Arc<Vec<Item>>>,
+    /// `/Subtype` decides nothing ([`entry`]).
+    typeless: bool,
+}
+
+/// The charge of the row of fates of `items`, kept until the edit.
+fn row_charge(items: &[Item], id: Option<ObjId>, held: &mut Held) -> Result<(), Error> {
+    held.charge(size_of::<Fate>().saturating_mul(items.len()), id)
+}
+
+/// One more call of a page, kept until the edit: charged with its direct `/OC`.
+fn push_call(calls: &mut Vec<Call>, call: Call, held: &mut Held) -> Result<(), Error> {
+    let mut size = size_of::<Call>();
+    let mut stack: Vec<&Object> = call
+        .oc
+        .iter()
+        .filter(|oc| oc.as_ref_id().is_none())
+        .collect();
+    while let Some(object) = stack.pop() {
+        size = size.saturating_add(64);
+        match object {
+            Object::Str(text) => size = size.saturating_add(text.len()),
+            Object::Array(items) => stack.extend(items),
+            Object::Dict(dict) => stack.extend(dict.iter().map(|(_, value)| value)),
+            _ => {}
+        }
+    }
+    held.charge(size, None)?;
+    calls.push(call);
+    Ok(())
 }
 
 /// Everything before the transaction: the choice by T1 with T9, reading the model on the pages with
@@ -1022,6 +1106,17 @@ pub fn prepare_gauged(
     gauge: Option<&mut dyn Sink>,
 ) -> Result<Prepared, Error> {
     let _ = options;
+    prepare_within(doc, plan, gauge, super::limits(doc))
+}
+
+/// [`prepare_gauged`] within `limits`: what the call keeps for all pages until the edit shares one
+/// budget, `limits.held`.
+fn prepare_within(
+    doc: &Document,
+    plan: &Annotations,
+    gauge: Option<&mut dyn Sink>,
+    limits: crate::Limits,
+) -> Result<Prepared, Error> {
     if plan.keep == Types::All {
         // Everything stays, `Widget` ∈ keep: `/AcroForm` is not touched.
         return Ok(Prepared::default());
@@ -1032,8 +1127,12 @@ pub fn prepare_gauged(
     let mut subtypes: BTreeMap<ObjId, Name> = BTreeMap::new();
     let mut occurrences: BTreeMap<ObjId, usize> = BTreeMap::new();
     let mut others = 0usize;
-    // `/Subtype` decides nothing when no type is kept or flattened.
-    let typeless = plan.keep == Types::None && plan.stamp == Types::None;
+    let mut held = Held::new(limits.held);
+    let mut arrays = Arrays {
+        // `/Subtype` decides nothing when no type is kept or flattened.
+        typeless: plan.keep == Types::None && plan.stamp == Types::None,
+        ..Arrays::default()
+    };
     for number in 1..=doc.page_count() {
         // The page dictionary without the page model: the operation needs only `/Annots`
         // here; a page with a flattening candidate is read by the model in `choose`.
@@ -1041,8 +1140,9 @@ pub fn prepare_gauged(
         if let Some(id) = id {
             *occurrences.entry(id).or_default() += 1;
         }
-        let items = raw_items(doc, dict.get(b"Annots"), holder, number, typeless)?;
-        for item in &items {
+        let annots = dict.get(b"Annots");
+        let items = arrays.raw_items(doc, annots, (number, id, holder), &mut held)?;
+        for item in items.iter() {
             match (&item.entry, item.id) {
                 (Some(entry), Some(id)) => {
                     if let Some(subtype) = &entry.subtype {
@@ -1057,9 +1157,9 @@ pub fn prepare_gauged(
     }
     // Pass 2: the fates by T1 with T9; the candidates are by the model of their own page.
     let mut fates: Vec<Vec<Fate>> = Vec::with_capacity(pages.len());
-    let mut refusals: Vec<(&'static str, String)> = Vec::new();
+    let mut refusals = Refusals::default();
     let mut report = Report::default();
-    let mut budget = super::Budget::new(super::limits(doc).decoded);
+    let mut budget = super::Budget::new(limits.decoded);
     let mut ctx = Context::new(doc, &mut budget);
     ctx.gauge = gauge.map(|gauge| gauge as &mut dyn Sink);
     let mut stamping: Vec<(usize, Vec<Call>)> = Vec::new();
@@ -1070,8 +1170,10 @@ pub fn prepare_gauged(
                 by_popup.entry(target).or_insert(index);
             }
         }
+        row_charge(&page.items, page.id, &mut held)
+            .map_err(|failure| on_page(failure, page.number))?;
         let mut row = Vec::with_capacity(page.items.len());
-        for item in &page.items {
+        for item in page.items.iter() {
             let Some(entry) = &item.entry else {
                 row.push(Fate::Other);
                 continue;
@@ -1107,7 +1209,15 @@ pub fn prepare_gauged(
             });
         }
         if row.contains(&Fate::Candidate) {
-            let calls = choose(doc, page, plan.purpose, &mut row, &mut ctx, &mut refusals)?;
+            let calls = choose(
+                doc,
+                page,
+                plan.purpose,
+                &mut row,
+                &mut ctx,
+                &mut refusals,
+                &mut held,
+            )?;
             if !calls.is_empty() {
                 stamping.push((page.number, calls));
             }
@@ -1116,8 +1226,10 @@ pub fn prepare_gauged(
     }
     // The isolation plan and the taken names of the pages with flattening (T7).
     let mut stamps = Vec::with_capacity(stamping.len());
+    let numbers: Vec<usize> = stamping.iter().map(|(number, _)| *number).collect();
+    let mut names = Taken::spending(doc, &numbers, true, limits, held)?;
     for (number, calls) in stamping {
-        let isolation = match plan_pages(doc, &[number], true, true) {
+        let isolation = match plans(&mut names, &[number], true, true) {
             Ok(mut plans) if plans.len() == 1 => plans.remove(0),
             Ok(plans) => {
                 return Err(error(
@@ -1131,27 +1243,28 @@ pub fn prepare_gauged(
                 ));
             }
             Err(failure) if failure.kind == ErrorKind::Unsupported => {
-                refusals.push((
+                refusals.push(
                     "annots.isolate",
                     format!("page {number}: isolation plan: {}", failure.message),
-                ));
+                );
                 continue;
             }
             Err(failure) => return Err(on_page(failure, number)),
         };
-        let (page, warnings) = stamps_of(doc, number, isolation, calls)?;
+        let (page, warnings) = stamps_of(&mut names, number, isolation, calls)?;
         report.warnings.extend(warnings);
         stamps.push(page);
     }
-    if !refusals.is_empty() {
-        let total = refusals.len();
+    if refusals.total > 0 {
+        let total = refusals.total;
         let code = refusals
+            .listed
             .first()
             .map_or("annots.unsupported", |(code, _)| *code);
         let mut text = format!(
             "annotations cannot be flattened correctly, the document is unchanged; refusals: {total}"
         );
-        for (each, line) in refusals.iter().take(LISTED) {
+        for (each, line) in &refusals.listed {
             text.push('\n');
             text.push_str(each);
             text.push_str(": ");
@@ -1173,7 +1286,7 @@ pub fn prepare_gauged(
         for (item, fate) in page.items.iter().zip(row) {
             if let Some(id) = item.id {
                 match fate {
-                    Fate::Keep => {
+                    Fate::Keep | Fate::Bare => {
                         staying.insert(id);
                     }
                     Fate::Drop | Fate::Candidate | Fate::Stamp | Fate::Empty => {
@@ -1188,10 +1301,9 @@ pub fn prepare_gauged(
     let mut prepared = Prepared::default();
     // The dictionaries with no type that leave: counted under no subtype.
     let mut untyped = 0usize;
-    for (page, row) in pages.into_iter().zip(fates) {
+    for (page, mut row) in pages.into_iter().zip(fates) {
         let mut changed = false;
-        let mut items = Vec::with_capacity(page.items.len());
-        for (item, fate) in page.items.into_iter().zip(row) {
+        for (item, fate) in page.items.iter().zip(&mut row) {
             let subtype = item.entry.as_ref().and_then(|entry| entry.subtype.clone());
             if item
                 .entry
@@ -1200,9 +1312,9 @@ pub fn prepare_gauged(
             {
                 untyped += 1;
             }
-            match fate {
-                Fate::Other => items.push(item.object),
-                Fate::Keep => {
+            match *fate {
+                Fate::Other => {}
+                Fate::Keep | Fate::Bare => {
                     if let Some(subtype) = subtype {
                         *report.kept.entry(subtype).or_default() += 1;
                     }
@@ -1211,22 +1323,20 @@ pub fn prepare_gauged(
                         .as_ref()
                         .and_then(|entry| entry.popup)
                         .is_some_and(gone);
-                    match (unlink, item.id, item.object) {
-                        (true, Some(id), object) => {
+                    match item.id {
+                        Some(id) if unlink => {
                             prepared.unlink.insert(id);
-                            items.push(object);
                         }
-                        (true, None, Object::Dict(mut dict)) => {
-                            dict.remove(b"Popup");
+                        None if unlink => {
+                            *fate = Fate::Bare;
                             changed = true;
-                            items.push(Object::Dict(dict));
                         }
-                        (_, _, object) => items.push(object),
+                        _ => {}
                     }
                 }
                 Fate::Drop | Fate::Candidate | Fate::Stamp | Fate::Empty => {
                     if let Some(subtype) = subtype {
-                        let counter = match fate {
+                        let counter = match *fate {
                             Fate::Stamp => &mut report.stamped,
                             Fate::Empty => &mut report.stamped_empty,
                             _ => &mut report.dropped,
@@ -1252,7 +1362,7 @@ pub fn prepare_gauged(
                     ),
                 ));
             }
-            prepared.annots.push((page.number, items));
+            prepared.annots.push((page.number, page.items, row));
         }
     }
     // `/AcroForm` (T3): removed entirely ⇔ `Widget` ∉ keep.
@@ -1324,10 +1434,10 @@ fn acroform_warnings(doc: &Document, acro: &Dict, report: &Report) -> Vec<Warnin
     out
 }
 
-/// Value of `key` of `/AcroForm`, a reference resolved one level (a stream: `null`).
+/// Value of `key` of `/AcroForm`, past a reference chain (a stream: `null`).
 fn acro_value(doc: &Document, acro: &Dict, key: &[u8]) -> Option<Object> {
     match acro.get(key)? {
-        Object::Ref(id) => match doc.get(*id).ok()??.body.clone() {
+        Object::Ref(id) => match doc.get(end_or(doc, *id).ok()?).ok()??.body.clone() {
             Body::Object(object) => Some(object),
             Body::Stream(_) => Some(Object::Null),
         },
@@ -1372,23 +1482,22 @@ fn page_of(doc: &Document, number: usize) -> Result<Page<'_>, Error> {
     }
 }
 
-/// The flattening of the page `number` with its isolation plan, and the notes of the plan.
+/// The flattening of the page `number` with its isolation plan, and the notes of the plan. The
+/// names come from the walk of the call; the plan's set is kept where they add none to it: equal
+/// sets of a walk are one.
 fn stamps_of(
-    doc: &Document,
+    names: &mut Taken<'_>,
     number: usize,
     isolation: super::PagePlan,
     calls: Vec<Call>,
 ) -> Result<(PageStamps, Vec<Warning>), Error> {
-    let mut avoid = isolation.taken;
     let modes = calls.iter().any(|call| call.mode.is_some());
-    avoid.extend(
-        taken_names(doc, &[number])?
-            .into_iter()
-            .filter(|(category, _)| {
-                *category == Category::Properties || modes && *category == Category::ExtGState
-            })
-            .map(|(_, name)| name),
-    );
+    let of: &'static [Category] = if modes {
+        &[Category::XObject, Category::Properties, Category::ExtGState]
+    } else {
+        &[Category::XObject, Category::Properties]
+    };
+    let avoid = names.avoid(number, of)?;
     let page = PageStamps {
         number,
         prefix: isolation.prefix,
@@ -1446,7 +1555,8 @@ pub fn leftover(doc: &Document, number: usize, closing: ObjId) -> Option<(ObjId,
 /// caller has declared the document a drawing copy ([`Document::edits_for_drawing`]).
 ///
 /// The drawings of all pages are held until the one edit, so they share one budget
-/// (`Limits::decoded`); a page it does not suffice for stays as it was.
+/// (`Limits::decoded`), and so do their plans (`Limits::held`); a page that either does not suffice
+/// for stays as it was.
 pub fn flatten_for_drawing<F>(
     doc: &mut Document,
     pages: &BTreeSet<usize>,
@@ -1454,16 +1564,19 @@ pub fn flatten_for_drawing<F>(
     gauge: impl for<'g> Fn(&'g F, &'g Document) -> Option<Box<dyn Sink + 'g>>,
 ) -> Drawing {
     let mut budget = super::Budget::new(super::limits(doc).decoded);
-    flatten_within(doc, pages, fonts, gauge, &mut budget)
+    let held = super::limits(doc).held;
+    flatten_within(doc, pages, fonts, gauge, &mut budget, held)
 }
 
-/// [`flatten_for_drawing`] within `budget`: what a page spent before an error stays spent.
+/// [`flatten_for_drawing`] within `budget` and `held` bytes of plans: what a page spent before an
+/// error stays spent.
 fn flatten_within<F>(
     doc: &mut Document,
     pages: &BTreeSet<usize>,
     fonts: &F,
     gauge: impl for<'g> Fn(&'g F, &'g Document) -> Option<Box<dyn Sink + 'g>>,
     budget: &mut super::Budget,
+    held: usize,
 ) -> Drawing {
     let mut drawing = Drawing::default();
     let mut prepared = Prepared::default();
@@ -1477,22 +1590,34 @@ fn flatten_within<F>(
         if own.is_empty() {
             return drawing;
         }
-        let mut boxed = BTreeSet::new();
-        let mut occurrences: BTreeMap<ObjId, usize> = BTreeMap::new();
+        let limits = crate::Limits {
+            held,
+            ..super::limits(doc)
+        };
+        let Ok(names) = Taken::within(doc, &own, true, limits) else {
+            drawing.left.extend(own);
+            return drawing;
+        };
+        let mut run = Run {
+            occurrences: BTreeMap::new(),
+            boxed: BTreeSet::new(),
+            arrays: Arrays::default(),
+            names,
+        };
         for number in 1..=doc.page_count() {
             if let Ok((_, Some(id), _)) = page_dict_of(doc, number) {
-                *occurrences.entry(id).or_default() += 1;
+                *run.occurrences.entry(id).or_default() += 1;
             }
         }
         for number in own {
             let mut sink = gauge(fonts, doc);
             let sink = sink.as_deref_mut().map(|sink| sink as &mut dyn Sink);
-            match page_for_drawing(doc, number, sink, &occurrences, budget, &mut boxed) {
+            match page_for_drawing(doc, number, sink, budget, &mut run) {
                 Ok(page) => {
                     drawing.pages.insert(number, page.notes);
-                    if let Some((stamps, items)) = page.written {
+                    if let Some((stamps, items, row)) = page.written {
                         prepared.stamps.push(stamps);
-                        prepared.annots.push((number, items));
+                        prepared.annots.push((number, items, row));
                         prepared.subtype.extend(page.subtype);
                     }
                 }
@@ -1531,10 +1656,20 @@ fn draws_own(doc: &Document, number: usize) -> bool {
         })
 }
 
+/// What the pages of a [`flatten_for_drawing`] share.
+struct Run<'d> {
+    /// How many times a page object stands in the tree.
+    occurrences: BTreeMap<ObjId, usize>,
+    /// [`Context::boxed`].
+    boxed: BTreeSet<(ObjId, bool)>,
+    arrays: Arrays,
+    names: Taken<'d>,
+}
+
 /// A page of [`flatten_for_drawing`].
 struct ForDrawing {
-    /// The flattening and the new `/Annots`; `None`: nothing is written.
-    written: Option<(PageStamps, Vec<Object>)>,
+    /// The flattening, the elements of `/Annots` and their fates; `None`: nothing is written.
+    written: Option<(PageStamps, Arc<Vec<Item>>, Vec<Fate>)>,
     subtype: BTreeSet<ObjId>,
     notes: Vec<Warning>,
 }
@@ -1544,9 +1679,8 @@ fn page_for_drawing<'g>(
     doc: &Document,
     number: usize,
     gauge: Option<&'g mut dyn Sink>,
-    occurrences: &BTreeMap<ObjId, usize>,
     budget: &'g mut super::Budget,
-    boxed: &mut BTreeSet<(ObjId, bool)>,
+    run: &mut Run<'_>,
 ) -> Result<ForDrawing, Error> {
     let left = |why: &str| {
         error(
@@ -1557,10 +1691,14 @@ fn page_for_drawing<'g>(
         )
     };
     let (dict, id, holder) = page_dict_of(doc, number)?;
-    if id.is_none_or(|id| occurrences.get(&id).copied().unwrap_or(0) > 1) {
+    if id.is_none_or(|id| run.occurrences.get(&id).copied().unwrap_or(0) > 1) {
         return Err(left("a direct dictionary in /Kids or repeated in the tree"));
     }
-    let items = raw_items(doc, dict.get(b"Annots"), holder, number, false)?;
+    let (annots, held) = (dict.get(b"Annots"), run.names.held());
+    let items = run
+        .arrays
+        .raw_items(doc, annots, (number, id, holder), held)?;
+    row_charge(&items, id, held)?;
     let page = PageItems { number, id, items };
     let mut row: Vec<Fate> = page
         .items
@@ -1573,8 +1711,8 @@ fn page_for_drawing<'g>(
     let mut ctx = Context::new(doc, budget);
     ctx.gauge = gauge;
     ctx.drawing = true;
-    ctx.boxed = std::mem::take(boxed);
-    let mut refusals = Vec::new();
+    ctx.boxed = std::mem::take(&mut run.boxed);
+    let mut refusals = Refusals::default();
     let calls = choose(
         doc,
         &page,
@@ -1582,10 +1720,11 @@ fn page_for_drawing<'g>(
         &mut row,
         &mut ctx,
         &mut refusals,
+        run.names.held(),
     );
-    *boxed = std::mem::take(&mut ctx.boxed);
+    run.boxed = std::mem::take(&mut ctx.boxed);
     let calls = calls?;
-    if ctx.unfit || !refusals.is_empty() {
+    if ctx.unfit || refusals.total > 0 {
         return Err(left("an annotation only its render answers for"));
     }
     let mut written = None;
@@ -1600,23 +1739,20 @@ fn page_for_drawing<'g>(
             ctx.census(&content, &Arc::default())?;
         }
         notes.extend(ctx.ended.take().unwrap_or_default());
-        let isolation = plan_pages(doc, &[number], true, true)?
+        let isolation = plans(&mut run.names, &[number], true, true)?
             .pop()
             .ok_or_else(|| left("no isolation plan"))?;
-        let (mut stamps, _) = stamps_of(doc, number, isolation, calls)?;
+        let (mut stamps, _) = stamps_of(&mut run.names, number, isolation, calls)?;
         if stamps.operands && stamps.tail.is_empty() {
             // A part of its own for the operator that gets the operands ([`Drawing::closing`]).
             stamps.tail = b"q\nQ\n".to_vec();
         }
         touch_ready(doc, std::slice::from_ref(&stamps))?;
-        let items = page
-            .items
-            .into_iter()
-            .zip(&row)
-            .filter(|(_, fate)| **fate != Fate::Stamp)
-            .map(|(item, _)| item.object)
-            .collect();
-        written = Some((stamps, items));
+        // What is not flattened stays an annotation.
+        for fate in row.iter_mut().filter(|fate| **fate != Fate::Stamp) {
+            *fate = Fate::Keep;
+        }
+        written = Some((stamps, page.items, row));
     }
     notes.append(&mut ctx.notes);
     Ok(ForDrawing {
@@ -1651,12 +1787,18 @@ fn on_page(failure: Error, number: usize) -> Error {
     }
 }
 
-/// A value: a reference is dereferenced one level; `null` and a reference to a missing object give
-/// `None` (§7.3.10); a stream gives its dictionary.
+/// The object at the end of the reference chain of `id`; `id` itself for a chain that loops.
+fn end_or(doc: &Document, id: ObjId) -> Result<ObjId, Error> {
+    Ok(end_of(doc, id)?.unwrap_or(id))
+}
+
+/// A value: a reference is followed to the end of its chain; `null` and a missing object give
+/// `None` (ISO 32000-2, 7.3.10); a stream gives its dictionary; a chain that loops gives the
+/// reference itself: a key that is there, of no type.
 fn present(doc: &Document, object: Option<&Object>) -> Result<Option<Object>, Error> {
     Ok(match object {
         None | Some(Object::Null) => None,
-        Some(Object::Ref(id)) => match doc.get(*id)? {
+        Some(Object::Ref(id)) => match doc.get(end_or(doc, *id)?)? {
             None => None,
             Some(parsed) => match &parsed.body {
                 Body::Object(Object::Null) => None,
@@ -1668,17 +1810,51 @@ fn present(doc: &Document, object: Option<&Object>) -> Result<Option<Object>, Er
     })
 }
 
+impl Arrays {
+    /// The `/Annots` elements `annots` of the page `page` (its number, object and holder) from the
+    /// table of the call. The direct array of a page that is a direct dictionary in `/Kids` has no
+    /// place: its elements are charged to `held` and keep no object, since it is never written.
+    fn raw_items(
+        &mut self,
+        doc: &Document,
+        annots: Option<&Object>,
+        page: (usize, Option<ObjId>, ObjId),
+        held: &mut Held,
+    ) -> Result<Arc<Vec<Item>>, Error> {
+        let (number, id, holder) = page;
+        let place = match annots {
+            Some(Object::Ref(target)) => Some(end_or(doc, *target)?),
+            _ => id,
+        };
+        if let Some(known) = place.and_then(|place| self.lists.get(&place)) {
+            return Ok(Arc::clone(known));
+        }
+        let charge = match place {
+            Some(_) => None,
+            None => Some(held),
+        };
+        let items = raw_items(doc, annots, holder, number, self.typeless, charge)?;
+        let items = Arc::new(items);
+        if let Some(place) = place {
+            self.lists.insert(place, Arc::clone(&items));
+        }
+        Ok(items)
+    }
+}
+
 /// The `/Annots` elements of a page, raw: the subtype is a name (missing or not a name gives
 /// `annots.subtype`, but with `typeless`, where the type decides nothing: no subtype); a
-/// non-dictionary is an element without an entry. `/Annots` `null`, or a reference to a `null` or
-/// undefined object, is no annotations (§7.3.7, §7.3.10); `/Annots` of another type gives
-/// `annots.malformed`.
+/// non-dictionary is an element without an entry, a reference chain that loops too. `/Annots`
+/// `null`, or a reference to a `null` or undefined object, is no annotations (§7.3.7, §7.3.10);
+/// `/Annots` of another type, or a chain that loops, gives `annots.malformed`. With `charge`
+/// the elements are charged to it and keep no object.
 fn raw_items(
     doc: &Document,
     annots: Option<&Object>,
     holder: ObjId,
     number: usize,
     typeless: bool,
+    charge: Option<&mut Held>,
 ) -> Result<Vec<Item>, Error> {
     let bad = |what: &str| {
         error(
@@ -1688,27 +1864,35 @@ fn raw_items(
             format!("page {number}: {what}"),
         )
     };
-    let items: Vec<Object> = match annots {
+    let parsed;
+    let items: &[Object] = match annots {
         None | Some(Object::Null) => return Ok(Vec::new()),
-        Some(Object::Array(items)) => items.clone(),
-        Some(Object::Ref(id)) => match doc.get(*id)? {
-            None => return Ok(Vec::new()),
-            Some(parsed) => match &parsed.body {
-                Body::Object(Object::Array(items)) => items.clone(),
-                Body::Object(Object::Null) => return Ok(Vec::new()),
+        Some(Object::Array(items)) => items,
+        Some(Object::Ref(id)) => {
+            parsed = doc.get(end_or(doc, *id)?)?;
+            match parsed.as_deref().map(|parsed| &parsed.body) {
+                None | Some(Body::Object(Object::Null)) => return Ok(Vec::new()),
+                Some(Body::Object(Object::Array(items))) => items,
                 _ => return Err(bad("/Annots is not an array")),
-            },
-        },
+            }
+        }
         Some(_) => return Err(bad("/Annots is not an array")),
     };
+    let written = charge.is_none();
+    if let Some(held) = charge {
+        held.charge(size_of::<Item>().saturating_mul(items.len()), Some(holder))?;
+    }
     let mut out = Vec::with_capacity(items.len());
     for object in items {
-        let id = object.as_ref_id();
-        let entry = match &object {
-            Object::Ref(target) => match doc.get(*target)? {
+        let id = object
+            .as_ref_id()
+            .map(|target| end_or(doc, target))
+            .transpose()?;
+        let entry = match object {
+            Object::Ref(_) => match id.map(|id| doc.get(id)).transpose()?.flatten() {
                 Some(parsed) => match &parsed.body {
                     Body::Object(Object::Dict(dict)) => {
-                        Some(entry(doc, dict, Some(*target), number, typeless)?)
+                        Some(entry(doc, dict, id, number, typeless)?)
                     }
                     _ => None,
                 },
@@ -1717,7 +1901,11 @@ fn raw_items(
             Object::Dict(dict) => Some(entry(doc, dict, Some(holder), number, typeless)?),
             _ => None,
         };
-        out.push(Item { object, id, entry });
+        out.push(Item {
+            object: written.then(|| object.clone()),
+            id,
+            entry,
+        });
     }
     Ok(out)
 }
@@ -1746,13 +1934,22 @@ fn entry(
         }
     };
     let parent = match dict.get(b"Parent") {
-        Some(Object::Ref(parent)) => match doc.get(*parent)? {
-            Some(parsed) if matches!(&parsed.body, Body::Object(Object::Dict(_))) => Some(*parent),
-            _ => None,
-        },
+        Some(Object::Ref(parent)) => {
+            let parent = end_or(doc, *parent)?;
+            match doc.get(parent)? {
+                Some(parsed) if matches!(&parsed.body, Body::Object(Object::Dict(_))) => {
+                    Some(parent)
+                }
+                _ => None,
+            }
+        }
         _ => None,
     };
-    let popup = dict.get(b"Popup").and_then(Object::as_ref_id);
+    let popup = dict
+        .get(b"Popup")
+        .and_then(Object::as_ref_id)
+        .map(|popup| end_or(doc, popup))
+        .transpose()?;
     Ok(Entry {
         subtype,
         parent,
@@ -2256,7 +2453,8 @@ fn choose<'d>(
     purpose: Purpose,
     row: &mut [Fate],
     ctx: &mut Context<'d, '_>,
-    refusals: &mut Vec<(&'static str, String)>,
+    refusals: &mut Refusals,
+    held: &mut Held,
 ) -> Result<Vec<Call>, Error> {
     let model_page = page_of(doc, page.number)?;
     // The null and undefined items stay `Fate::Other` with `annots.not_annotation`; the model
@@ -2329,7 +2527,7 @@ fn choose<'d>(
         let subtype = String::from_utf8_lossy(annotation.subtype.as_bytes()).into_owned();
         let number = page.number;
         let mut refuse = |code: &'static str, why: &str| {
-            refusals.push((code, format!("page {number}, {place}, {subtype}: {why}")));
+            refusals.push(code, format!("page {number}, {place}, {subtype}: {why}"));
         };
         // A page only drawn shows nothing of it, whatever its appearance; its render answers for
         // it.
@@ -2425,7 +2623,7 @@ fn choose<'d>(
             }
             ctx.count_stamped(annotation, id, &mut overlap)
                 .map_err(|failure| on_page(failure, number))?;
-            calls.push(Call {
+            let call = Call {
                 drawn: Drawn::Boxed {
                     appearance: id,
                     matrix: *matrix,
@@ -2433,7 +2631,8 @@ fn choose<'d>(
                 },
                 mode: mode.clone(),
                 oc: annotation.stamp_oc(doc),
-            });
+            };
+            push_call(&mut calls, call, held).map_err(|failure| on_page(failure, number))?;
             *fate = Fate::Stamp;
             continue;
         }
@@ -2463,7 +2662,7 @@ fn choose<'d>(
                 ctx.count_stamped(annotation, appearance, &mut overlap)
                     .map_err(|failure| on_page(failure, number))?;
                 let (matrix, mode, grouped) = placed.unwrap_or((matrix, None, false));
-                calls.push(Call {
+                let call = Call {
                     drawn: Drawn::Form {
                         appearance,
                         matrix,
@@ -2471,7 +2670,8 @@ fn choose<'d>(
                     },
                     mode,
                     oc,
-                });
+                };
+                push_call(&mut calls, call, held).map_err(|failure| on_page(failure, number))?;
                 *fate = Fate::Stamp;
             }
             Place::Empty | Place::FlatBBox => *fate = Fate::Empty,
@@ -2576,11 +2776,13 @@ fn choose<'d>(
                             ctx.order += 1;
                             ctx.order_estimated |= overlap.estimated;
                         }
-                        calls.push(Call {
+                        let call = Call {
                             drawn,
                             mode: mode(look.blend.as_deref()),
                             oc: annotation.stamp_oc(doc),
-                        });
+                        };
+                        push_call(&mut calls, call, held)
+                            .map_err(|failure| on_page(failure, number))?;
                         *fate = Fate::Stamp;
                     }
                     // Nothing drawn, the run's notes at the annotation: gs `pdfwrite` writes
@@ -2650,14 +2852,16 @@ fn choose<'d>(
     Ok(calls)
 }
 
-/// `/PieceInfo` is fit for `touch_contents`: a direct dictionary, `null`, a reference to a
-/// dictionary, to `null` or to a missing object; a stream and anything else is not (`dict_value` of
-/// the model).
+/// `/PieceInfo` is fit for `touch_contents`: a direct dictionary, `null`, a reference chain to a
+/// dictionary, to `null` or to a missing object; a stream, a chain that loops and anything else is
+/// not (`dict_value` of the model).
 fn piece_ready(doc: &Document, piece: &Object) -> Result<bool, Error> {
     Ok(match piece {
         Object::Null | Object::Dict(_) => true,
         Object::Ref(id) => matches!(
-            doc.get(*id)?.as_deref().map(|parsed| &parsed.body),
+            doc.get(end_or(doc, *id)?)?
+                .as_deref()
+                .map(|parsed| &parsed.body),
             None | Some(Body::Object(Object::Null | Object::Dict(_)))
         ),
         _ => false,
@@ -2696,7 +2900,11 @@ fn touch_ready(doc: &Document, stamps: &[PageStamps]) -> Result<(), Error> {
     }
     match doc.store().trailer().get(b"Info") {
         None => Ok(()),
-        Some(Object::Ref(id)) => match doc.get(*id)?.as_deref().map(|parsed| &parsed.body) {
+        Some(Object::Ref(id)) => match doc
+            .get(end_or(doc, *id)?)?
+            .as_deref()
+            .map(|parsed| &parsed.body)
+        {
             Some(Body::Object(Object::Dict(_))) => Ok(()),
             _ => Err(bad(
                 root,
@@ -2709,12 +2917,19 @@ fn touch_ready(doc: &Document, stamps: &[PageStamps]) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Budget, page_content};
+    use super::super::{Budget, Held, page_content};
     use super::{
-        Context, Drawn, Fate, PageItems, Purpose, choose, intersects, page_dict_of, raw_items,
+        Annotations, Call, EditOptions, Error, Item, Overlap, Types, flatten_within, page_of,
+        prepare_within,
     };
-    use super::{Error, Overlap, flatten_within, page_of};
-    use ifpdf_model::{Bytes, Document, ErrorKind, Limits, ObjId, Rect};
+    use super::{
+        Arrays, Context, Drawn, Fate, PageItems, Purpose, Refusals, choose, intersects,
+        page_dict_of,
+    };
+    use ifpdf_model::{Bytes, Dict, Document, ErrorKind, Limits, Name, ObjId, Object, Rect};
+    use std::sync::Arc;
+
+    use super::super::files::stream;
 
     /// The flattening of `-dPreserveAnnots=false` on the page `number` with a call budget of
     /// `budget` bytes: the borders written, or the error.
@@ -2724,7 +2939,9 @@ mod tests {
         budget: Option<usize>,
     ) -> Result<Vec<String>, Error> {
         let (dict, id, holder) = page_dict_of(doc, number)?;
-        let items = raw_items(doc, dict.get(b"Annots"), holder, number, false)?;
+        let mut held = Held::new(super::super::limits(doc).held);
+        let place = (number, id, holder);
+        let items = Arrays::default().raw_items(doc, dict.get(b"Annots"), place, &mut held)?;
         let page = PageItems { number, id, items };
         let mut row = vec![Fate::Candidate; page.items.len()];
         let mut budget = Budget::new(budget.unwrap_or(super::super::limits(doc).decoded));
@@ -2735,7 +2952,8 @@ mod tests {
             Purpose::Print,
             &mut row,
             &mut ctx,
-            &mut Vec::new(),
+            &mut Refusals::default(),
+            &mut held,
         )?;
         assert!(row.iter().all(|fate| *fate == Fate::Stamp), "{row:?}");
         Ok(calls
@@ -2877,6 +3095,7 @@ mod tests {
                 &(),
                 |_, _| None,
                 &mut Budget::new(budget),
+                super::super::limits(&open()).held,
             );
             assert!(drawing.pages.keys().eq(&pages), "{budget}: {drawing:?}");
             let left: Vec<usize> = (1..=4).filter(|number| !pages.contains(number)).collect();
@@ -2893,6 +3112,153 @@ mod tests {
                 assert_eq!(drawn, pages.contains(&number), "{budget}: page {number}");
             }
         }
+    }
+
+    /// A document of the objects `rest`, numbered from 3, with the `/Kids` entries `kids`.
+    fn tree(kids: &[String], rest: &[String]) -> Document {
+        let mut all = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                kids.join(" "),
+                kids.len()
+            ),
+        ];
+        all.extend_from_slice(rest);
+        let numbered: Vec<(u32, u16, &[u8])> = (1..)
+            .zip(&all)
+            .map(|(number, body)| (number, 0, body.as_bytes()))
+            .collect();
+        let bytes = ifpdf_cos::testing::flat("1.7", &numbered);
+        Document::open(Bytes::from(bytes), &Limits::default()).expect("the input opens")
+    }
+
+    fn page(entries: &str) -> String {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] {entries} >>")
+    }
+
+    /// What the flattened pages keep until the edit shares one budget. Three pages, each with one
+    /// large share: of the closing part, of the fates, of the calls, of the items of a page direct
+    /// in `/Kids`. The budget has room for two shares and a half: the operation is `Limit`; a
+    /// drawing leaves the third page as it was.
+    #[test]
+    fn plans_of_flattened_pages_share_one_budget() {
+        let link = "<< /Type /Annot /Subtype /Link /Rect [10 15 190 22] /F 4 >>".to_string();
+        let nulls = "null ".repeat(20_000);
+        let calls = "4 0 R ".repeat(400);
+        let three = |entries: &str, content: &str, array: &str| {
+            let kids: Vec<String> = (6..9).map(|number| format!("{number} 0 R")).collect();
+            let mut rest = vec![stream("", content), link.clone(), format!("[{array}]")];
+            rest.extend(vec![page(&format!("/Contents 3 0 R {entries}")); 3]);
+            tree(&kids, &rest)
+        };
+        let array = "/Annots 5 0 R";
+        let direct = page(&format!("/Annots [{}]", "null ".repeat(1_000)));
+        let rows = [
+            (
+                "tails",
+                2 * 10_000,
+                three(array, &"q ".repeat(10_000), "4 0 R"),
+            ),
+            (
+                "fates",
+                20_001 * size_of::<Fate>(),
+                three(array, "", &format!("4 0 R {nulls}")),
+            ),
+            ("calls", 400 * size_of::<Call>(), three(array, "", &calls)),
+            (
+                "items",
+                1_000 * size_of::<Item>(),
+                tree(&vec![direct; 3], &[]),
+            ),
+        ];
+        let plan = Annotations {
+            keep: Types::None,
+            stamp: Types::All,
+            purpose: Purpose::Print,
+        };
+        for (row, share, mut doc) in rows {
+            let prepared = |held: usize| {
+                let limits = crate::Limits {
+                    held,
+                    ..super::super::limits(&doc)
+                };
+                prepare_within(&doc, &plan, None, limits)
+                    .map(|_| ())
+                    .map_err(|error| error.kind)
+            };
+            let budget = share * 5 / 2;
+            assert_eq!(prepared(crate::Limits::default().held), Ok(()), "{row}");
+            assert_eq!(prepared(budget), Err(ErrorKind::Limit), "{row}");
+            assert_eq!(prepared(budget + share), Ok(()), "{row}");
+            if row == "items" {
+                continue;
+            }
+            let dict = |doc: &Document| page_of(doc, 3).expect("the page").dict().clone();
+            let before = dict(&doc);
+            doc.edits_for_drawing();
+            let pages = (1..=3).collect();
+            let mut decoded = Budget::new(1 << 28);
+            let drawing = flatten_within(&mut doc, &pages, &(), |_, _| None, &mut decoded, budget);
+            assert!(drawing.pages.keys().eq(&[1, 2]), "{row}: {drawing:?}");
+            assert!(drawing.left.iter().eq(&[3]), "{row}: {drawing:?}");
+            assert_eq!(dict(&doc), before, "{row}");
+        }
+    }
+
+    /// An `/Annots` array is one list for all its pages, by its place and not by its value; an edit
+    /// of one page does not take an element out of the list of the next.
+    #[test]
+    fn one_annots_list_per_array() {
+        let items = "[<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4 /Popup 3 0 R >> 3 0 R]";
+        let popup = "<< /Type /Annot /Subtype /Popup /Rect [0 0 9 9] >>";
+        let shared = |annots: [&str; 2]| {
+            let mut kids: Vec<String> = (6..8).map(|number| format!("{number} 0 R")).collect();
+            // A page object that stands in `/Kids` twice, with a direct array.
+            kids.extend(vec!["8 0 R".to_string(); 2]);
+            let mut rest = vec![popup.to_string(), items.to_string(), items.to_string()];
+            rest.extend(annots.map(|annots| page(&format!("/Annots {annots}"))));
+            rest.push(page("/Annots [null]"));
+            tree(&kids, &rest)
+        };
+        let (one, own) = (shared(["4 0 R", "4 0 R"]), shared(["4 0 R", "5 0 R"]));
+        let lists = |doc: &Document| {
+            let (mut arrays, mut held) = (Arrays::default(), Held::new(0));
+            [1, 2, 3, 4].map(|number| {
+                let (dict, id, holder) = page_dict_of(doc, number).expect("the page");
+                arrays
+                    .raw_items(doc, dict.get(b"Annots"), (number, id, holder), &mut held)
+                    .expect("the list")
+            })
+        };
+        let [first, second, third, fourth] = lists(&one);
+        assert!(Arc::ptr_eq(&first, &second) && Arc::ptr_eq(&third, &fourth));
+        let [first, second, ..] = lists(&own);
+        assert!(!Arc::ptr_eq(&first, &second));
+        let plan = Annotations {
+            keep: Types::Only([Name::new("Square")].into()),
+            stamp: Types::None,
+            purpose: Purpose::Print,
+        };
+        let written = |mut doc: Document| {
+            super::apply(&mut doc, &plan, &EditOptions::default()).expect("the edit");
+            [1, 2].map(|number| {
+                let (dict, ..) = page_dict_of(&doc, number).expect("the page");
+                let annots = dict.get(b"Annots").expect("/Annots");
+                super::super::resolve(&doc, annots).expect("the array")
+            })
+        };
+        let result = written(one);
+        assert_eq!(result, written(own));
+        let Some(Object::Array(left)) = &result[1] else {
+            panic!("{result:?}");
+        };
+        let bare = |object: &Object| {
+            object
+                .as_dict()
+                .is_some_and(|dict: &Dict| !dict.contains_key(b"Popup"))
+        };
+        assert!(left.len() == 1 && left.iter().all(bare), "{left:?}");
     }
 
     /// The `annots.order` grid answers as the enumeration of all pairs with the kept ones

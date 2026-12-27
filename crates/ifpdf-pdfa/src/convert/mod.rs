@@ -346,7 +346,7 @@ pub fn convert(
     }
     // 7. `Fix` steps: XMP, the byte rewrite last. The state is read again: dropping the
     // claim changed the packet.
-    let state = if before.claims.is_empty() {
+    let state = if before.claims.is_empty() || matches!(plan.state, xmp::State::Outside { .. }) {
         plan.state.clone()
     } else {
         xmp::state(doc)

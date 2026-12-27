@@ -124,7 +124,7 @@ fn after_endstream(tail: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A comment after `endstream` is white space (§7.2.3): the next token is the `endobj` after it,
+/// A comment after `endstream` is white space (ISO 32000-2, 7.2.4): the next token is the `endobj` after it,
 /// body 2 ends with it (item 3). `endobj`, `(` and a header inside a comment are not visible:
 /// bodies 3 and the trailer are not lost, body 7 is not there.
 #[test]

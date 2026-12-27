@@ -105,3 +105,46 @@ fn the_default_spaces_of_two_fonts() {
     assert_eq!(found(["", ""]), 1);
     assert_eq!(found([&space, &space]), 0);
 }
+
+/// Two states written in two shading patterns of one resource dictionary, and a state whose name holds
+/// a `/`: each finding has a place of its own, and the place names the whole way as a PDF file writes
+/// its names (ISO 32000-1, 7.3.5). Catches two findings with one place.
+#[test]
+fn the_way_tells_direct_values_apart() {
+    let places = |resources: &str, content: &[u8]| -> Vec<String> {
+        let found = report(&page(resources, content, Vec::new()), &A1B).findings;
+        let found = found
+            .into_iter()
+            .filter(|found| found.rule == "pdfa1:6.4-5");
+        found.filter_map(|found| found.place.key).collect()
+    };
+    let state = "<< /CA 0.5 >>";
+    let pattern = format!(
+        "<< /PatternType 2 /ExtGState {state} /Shading << /ShadingType 2 /ColorSpace \
+         [/CalRGB << /WhitePoint [0.95 1 1.09] >>] /Coords [0 0 9 0] /Function << \
+         /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >> >>"
+    );
+    assert_eq!(
+        places(
+            &format!("/Pattern << /P {pattern} /Q {pattern} >>"),
+            b"/Pattern cs /P scn 0 0 9 9 re f /Q scn 0 0 9 9 re f",
+        ),
+        [
+            "Resources/Pattern/P/ExtGState",
+            "Resources/Pattern/Q/ExtGState"
+        ]
+    );
+    assert_eq!(
+        places(&format!("/ExtGState << /a#2Fb {state} >>"), b"/a#2Fb gs"),
+        ["Resources/ExtGState/a#2Fb"]
+    );
+    // A way past 1,024 bytes is cut after a whole step.
+    let long = "n".repeat(1_100);
+    assert_eq!(
+        places(
+            &format!("/ExtGState << /{long} {state} >>"),
+            format!("/{long} gs").as_bytes()
+        ),
+        ["Resources/ExtGState[...]"]
+    );
+}

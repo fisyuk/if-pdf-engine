@@ -7,7 +7,7 @@ use crate::parts::{A1A, A1B, A2A, A2B, A2U, A3A, A3B, A3U};
 use crate::rules::{Class, Entry, Field};
 
 /// Rule set: veraPDF profiles and own rules.
-pub static RULES: [Entry; 453] = [
+pub static RULES: [Entry; 460] = [
     Entry {
         rule: Rule {
             id: "pdfa1:6.1.2-1",
@@ -6163,6 +6163,97 @@ pub static RULES: [Entry; 453] = [
         class: Class::Cannot,
         landing: "levels",
         row: 59,
+        own: true,
+    },
+    Entry {
+        rule: Rule {
+            id: "pdfa1:5.1-2",
+            clauses: &[(&A1B, "5.1"), (&A1A, "5.1")],
+            strength: Strength::Shall,
+            scope: Scope::Bytes,
+            status: Status::Checked,
+        },
+        class: Class::Writer,
+        landing: "syntax",
+        row: 60,
+        own: true,
+    },
+    Entry {
+        rule: Rule {
+            id: "pdfa2:5.1-1",
+            clauses: &[(&A2B, "5.1"), (&A2A, "5.1"), (&A2U, "5.1")],
+            strength: Strength::Shall,
+            scope: Scope::Bytes,
+            status: Status::Checked,
+        },
+        class: Class::Writer,
+        landing: "syntax",
+        row: 60,
+        own: true,
+    },
+    Entry {
+        rule: Rule {
+            id: "pdfa3:5.1-1",
+            clauses: &[(&A3B, "5.1"), (&A3A, "5.1"), (&A3U, "5.1")],
+            strength: Strength::Shall,
+            scope: Scope::Bytes,
+            status: Status::Checked,
+        },
+        class: Class::Writer,
+        landing: "syntax",
+        row: 60,
+        own: true,
+    },
+    Entry {
+        rule: Rule {
+            id: "pdfa2:5.1-2",
+            clauses: &[(&A2B, "5.1"), (&A2A, "5.1"), (&A2U, "5.1")],
+            strength: Strength::Shall,
+            scope: Scope::Objects,
+            status: Status::Checked,
+        },
+        class: Class::Cannot,
+        landing: "syntax",
+        row: 61,
+        own: true,
+    },
+    Entry {
+        rule: Rule {
+            id: "pdfa3:5.1-2",
+            clauses: &[(&A3B, "5.1"), (&A3A, "5.1"), (&A3U, "5.1")],
+            strength: Strength::Shall,
+            scope: Scope::Objects,
+            status: Status::Checked,
+        },
+        class: Class::Cannot,
+        landing: "syntax",
+        row: 61,
+        own: true,
+    },
+    Entry {
+        rule: Rule {
+            id: "pdfa2:5.1-3",
+            clauses: &[(&A2B, "5.1"), (&A2A, "5.1"), (&A2U, "5.1")],
+            strength: Strength::Shall,
+            scope: Scope::Objects,
+            status: Status::Checked,
+        },
+        class: Class::Fix,
+        landing: "syntax",
+        row: 62,
+        own: true,
+    },
+    Entry {
+        rule: Rule {
+            id: "pdfa3:5.1-3",
+            clauses: &[(&A3B, "5.1"), (&A3A, "5.1"), (&A3U, "5.1")],
+            strength: Strength::Shall,
+            scope: Scope::Objects,
+            status: Status::Checked,
+        },
+        class: Class::Fix,
+        landing: "syntax",
+        row: 62,
         own: true,
     },
 ];

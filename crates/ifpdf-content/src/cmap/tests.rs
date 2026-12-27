@@ -567,6 +567,39 @@ fn tounicode(text: &str) -> ToUnicode {
     .unwrap()
 }
 
+/// The bases of a ToUnicode map (ISO 32000-2 Table 118: a map has only the entries that differ
+/// from its base): both readings take the entry of the map over the one of the base, cut out of a
+/// range too; a section the base leaves open ends with the base; the limit of entries holds the
+/// chain.
+#[test]
+fn tounicode_over_its_base() {
+    let chain = |texts: &[&str]| {
+        let mut bodies = Bodies::default();
+        for text in texts {
+            bodies.read(&body(text), None)?;
+        }
+        Ok::<_, String>(bodies.merged())
+    };
+    let t = chain(&[
+        "1 beginbfchar <0025> <0051> endbfchar",
+        "1 beginbfrange <0024> <0026> <0058> endbfrange 1 beginbfchar <0027> <0041>",
+    ])
+    .unwrap();
+    for (code, want) in [(0x24, "X"), (0x25, "Q"), (0x26, "Z"), (0x27, "")] {
+        let want = want.chars().next();
+        let text = scalars_of(&t, code).map(|(text, _)| text);
+        assert_eq!(text, want.map(String::from), "text {code:02X}");
+        assert_eq!(
+            t.get(2, code).flatten(),
+            want.map(u32::from),
+            "get {code:02X}"
+        );
+    }
+    let half = "1 beginbfrange <00000000> <00080000> <0041> endbfrange";
+    assert!(chain(&[half]).is_ok());
+    assert!(chain(&[half, half]).is_err());
+}
+
 /// The scalars `text` gives for the two-byte code `code`, and whether it replaced a surrogate.
 fn scalars_of(t: &ToUnicode, code: u64) -> Option<(String, bool)> {
     let mut out = Vec::new();

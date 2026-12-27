@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ifpdf_model::{Error, ObjId, Object, Value};
+use ifpdf_model::{Error, ErrorKind, ObjId, Object, Value};
 
 use crate::agl;
-use crate::cmap::Inverse;
+use crate::cmap::{Inverse, Link, tounicode_chain};
 use crate::font::{CMapKind, Font, FontKind};
 use crate::memo::{ENTRY, Memo, Place};
 use crate::ops::unless_broken;
@@ -189,8 +189,12 @@ fn get(memo: &mut Memo<'_>, value: &Value, key: &[u8]) -> Result<Option<Value>, 
     }
 }
 
+/// Bytes of a base CMap per element of work: about those of one `bfchar` line.
+const BASE_LINE: usize = 16;
+
 /// The `/ToUnicode` of `font` inverted, once per stream and run (D13): the work and the memory are
-/// spent while the map grows.
+/// spent while the map grows. The bases of its `/UseCMap` count, their warnings are the text
+/// path's; a base that many maps share is parsed for each, which is work too.
 fn inverse(
     memo: &mut Memo<'_>,
     kept: &mut Kept,
@@ -204,8 +208,25 @@ fn inverse(
     if let Some(found) = kept.unicode.get(&id) {
         return Ok(found.clone());
     }
-    let map = unless_broken(memo.decode(&stream).map(Some))?
-        .and_then(|data| crate::cmap::load_tounicode(&data).ok());
+    let mut own = true;
+    let map = tounicode_chain(&stream, |link| -> Result<Link<Arc<[u8]>>, Error> {
+        let first = std::mem::replace(&mut own, false);
+        let body = match memo.decode(link) {
+            Ok(data) if first => Ok(data),
+            Ok(data) => {
+                memo.charge(1 + data.len() / BASE_LINE, Some(id))?;
+                Ok(data)
+            }
+            Err(e) if e.kind == ErrorKind::Limit => return Err(e),
+            Err(e) if first && e.kind != ErrorKind::Malformed => return Err(e),
+            Err(e) => Err(e),
+        };
+        let base = match get(memo, link, b"UseCMap") {
+            Err(e) if e.kind == ErrorKind::Limit => return Err(e),
+            base => base,
+        };
+        Ok(Link { body, base })
+    })?;
     let made = match map {
         Some(map) => Some(Arc::new(map.inverted(&mut |items, bytes| {
             memo.charge(items, Some(id))?;
@@ -292,17 +313,22 @@ mod tests {
     use crate::memo::IccRead;
 
     /// The text `text` in the codes of the font of the dictionary `font`; objects 4, 5 are a
-    /// `/ToUnicode` that gives code 43 to A and code 44 to U+0416, and a stream.
+    /// `/ToUnicode` that gives code 43 to A and code 44 to U+0416, over the base 7, which gives
+    /// code 45 to U+0417, and a stream.
     fn encoded(font: &str, text: &str, lines: bool) -> Encoded {
         let map = "1 beginbfrange <43> <43> <0041> endbfrange 1 beginbfchar <44> <0416> endbfchar";
-        let stream = |data: &str| format!("<< /Length {} >> stream\n{data}\nendstream", data.len());
+        let stream = |dict: &str, data: &str| {
+            let len = data.len();
+            format!("<< /Length {len} {dict} >> stream\n{data}\nendstream")
+        };
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".into(),
             "<< /Type /Pages /Kids [6 0 R] /Count 1 >>".into(),
             format!("<< /Type /Font {font} >>"),
-            stream(map),
-            stream("%!"),
+            stream("/UseCMap 7 0 R", map),
+            stream("", "%!"),
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>".into(),
+            stream("", "1 beginbfchar <45> <0417> endbfchar"),
         ];
         let mut pdf = "%PDF-1.7\n".to_string();
         let mut xref = String::new();
@@ -312,7 +338,7 @@ mod tests {
         }
         let start = pdf.len();
         pdf.push_str(&format!(
-            "xref\n0 7\n0000000000 65535 f \n{xref}trailer\n<< /Size 7 /Root 1 0 R >>\n\
+            "xref\n0 8\n0000000000 65535 f \n{xref}trailer\n<< /Size 8 /Root 1 0 R >>\n\
              startxref\n{start}\n%%EOF\n"
         ));
         let limits = ifpdf_model::Limits::default();
@@ -348,8 +374,8 @@ mod tests {
         let rows: &[(String, &str, &[u8], bool)] = &[
             (
                 format!("{WIN} /ToUnicode 4 0 R"),
-                "AB\u{416}",
-                b"\x43B\x44",
+                "AB\u{416}\u{417}",
+                b"\x43B\x44\x45",
                 false,
             ),
             (

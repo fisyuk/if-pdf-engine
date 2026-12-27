@@ -4,7 +4,7 @@ mod common;
 
 use common::content::{form, page, report, stream};
 use common::{ID, pdf};
-use ifpdf_conform::Part;
+use ifpdf_conform::{Part, Report};
 use ifpdf_pdfa::{A1B, A2B};
 
 /// An independent `/DefaultRGB`: DeviceRGB read with it is no Device colour (ISO 19005-2, 6.2.4.3).
@@ -146,4 +146,100 @@ fn the_font_of_a_state() {
             assert_eq!(file(&state, "/G gs"), by_name, "{named} {show}");
         }
     }
+}
+
+/// Two pages (3 and 4) with the keys `keys`; `extras` from 5.
+fn annotated_pages(keys: [&str; 2], extras: Vec<Vec<u8>>) -> Vec<u8> {
+    let page = |keys: &str| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] {keys} >>").into_bytes()
+    };
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        page(keys[0]),
+        page(keys[1]),
+    ];
+    objects.extend(extras);
+    pdf(&objects, ID)
+}
+
+/// An annotation with the appearance `appearance`.
+fn square(appearance: usize) -> Vec<u8> {
+    format!(
+        "<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] /F 4 /AP << /N {appearance} 0 R >> >>"
+    )
+    .into_bytes()
+}
+
+/// The pages of the places of rule `rule`.
+fn pages_of(report: &Report, rule: &str) -> Vec<Option<u32>> {
+    let found = report.findings.iter().filter(|found| found.rule == rule);
+    found.map(|found| found.place.page).collect()
+}
+
+/// An appearance without `/Resources` in the annotations of two pages, one annotation object or two:
+/// it is read with the resources of each page that lists it (ISO 32000-1, 7.8.3), so the page without
+/// an independent `/DefaultRGB` is a violation, the first or the second, and the place names it.
+/// Catches an appearance judged by the first page alone.
+#[test]
+fn the_appearance_of_two_pages() {
+    let red = || form("", b"1 0 0 rg 0 0 9 9 re f");
+    for (part, rule) in [(&A1B, "pdfa1:6.2.3.3-1"), (&A2B, "pdfa2:6.2.4.3-2")] {
+        for shared in [true, false] {
+            let file = |own: [&str; 2]| {
+                let second = if shared { 5 } else { 6 };
+                let keys = [(own[0], 5), (own[1], second)].map(|(own, annotation)| {
+                    format!("/Resources << {own} >> /Annots [{annotation} 0 R]")
+                });
+                annotated_pages([&keys[0], &keys[1]], vec![square(7), square(7), red()])
+            };
+            let places = |own| pages_of(&report(&file(own), part), rule);
+            assert_eq!(places([DEFAULT, ""]), [Some(2)], "{rule} {shared}");
+            assert_eq!(places(["", DEFAULT]), [Some(1)], "{rule} {shared}");
+            assert!(places([DEFAULT, DEFAULT]).is_empty(), "{rule} {shared}");
+        }
+    }
+}
+
+/// ISO 32000-1, 12.5.2: an annotation is in the `/Annots` of one page only (5.1-2, parts 2 and 3; a page
+/// is its object). Two pages with one annotation or with one array are a fault, named once; one
+/// annotation twice on a page, one page object twice in `/Kids` and an annotation of its own are not.
+/// Part 1 has no such rule: its 5.1-2 is that of a repaired file. Catches a shared array missed and a
+/// page counted by its number.
+#[test]
+fn an_annotation_belongs_to_one_page() {
+    let own = |annots: &str| format!("/Resources << >> /Annots {annots}");
+    let found = |annots: [&str; 2]| {
+        let keys = annots.map(own);
+        let array = b"[5 0 R]".to_vec();
+        let extras = vec![
+            square(7),
+            square(7),
+            form("/Resources << >>", b"0 0 9 9 re n"),
+            array,
+        ];
+        let file = annotated_pages([&keys[0], &keys[1]], extras);
+        assert!(pages_of(&report(&file, &A1B), "pdfa1:5.1-2").is_empty());
+        pages_of(&report(&file, &A2B), "pdfa2:5.1-2")
+    };
+    assert_eq!(found(["[5 0 R]", "[5 0 R]"]), [Some(2)]);
+    assert_eq!(found(["8 0 R", "8 0 R"]), [Some(2)]);
+    assert_eq!(found(["8 0 R", "[6 0 R 5 0 R]"]), [Some(2)]);
+    assert!(found(["[5 0 R]", "[6 0 R]"]).is_empty());
+    assert!(found(["[5 0 R 5 0 R]", "[]"]).is_empty());
+    let twice = pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] {} >>",
+                own("[4 0 R]")
+            )
+            .into_bytes(),
+            square(5),
+            form("/Resources << >>", b"0 0 9 9 re n"),
+        ],
+        ID,
+    );
+    assert!(pages_of(&report(&twice, &A2B), "pdfa2:5.1-2").is_empty());
 }

@@ -94,7 +94,8 @@ fn read(cx: &mut Ctx<'_>, id: ObjId, stream: &Stream) -> (State, Option<Vec<u8>>
             format!("XMP packet is not UTF-8: {why}"),
         );
     }
-    let state = match ifpdf_xmp::shape(&bytes) {
+    let repeats = |shape: Shape| shape.with_repeats_until(&|| cx.stopped());
+    let state = match ifpdf_xmp::shape(&bytes).map(repeats) {
         Ok(shape) => State::Parsed(shape),
         Err(error) if error.kind == ErrorKind::Malformed => State::Malformed(error.message),
         Err(error) => State::Stopped(Stop {
@@ -202,6 +203,7 @@ fn check_packet(cx: &mut Ctx<'_>, id: ObjId, state: &State) {
                     Fault::RdfCount => "not exactly one rdf:RDF",
                     Fault::TypedNode => "element of rdf:RDF is not rdf:Description",
                     Fault::Text => "text directly in rdf:RDF or in the top rdf:Description",
+                    Fault::Repeated => "property or field given more than once",
                     Fault::About => "different non-empty rdf:about of the top rdf:Description",
                 };
                 let place = ifpdf_conform::Place {

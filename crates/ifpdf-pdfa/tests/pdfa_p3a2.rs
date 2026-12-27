@@ -580,7 +580,7 @@ fn device_cases() -> Vec<Case> {
                     form("/Resources << >>", b"1 0 0 rg 0 0 5 5 re f"),
                 ],
             ),
-            none(),
+            dev(&[DEV_RGB]),
         ),
     ]
 }
@@ -1403,7 +1403,7 @@ fn full_pdf_color_findings() {
 
 /// Pairs 'case, part, rule' where veraPDF diverges by a T row.
 fn exceptions() -> Vec<(&'static str, u8, &'static str, &'static str)> {
-    // Device colour (T71–T78): the rule of part 1 and of parts 2/3 for each part.
+    // Device colour (T71–T77): the rule of part 1 and of parts 2/3 for each part.
     let mut list = Vec::new();
     for (name, family, row) in [
         ("pattern_base_rgb", DEV_RGB, "Т71"),
@@ -1414,7 +1414,6 @@ fn exceptions() -> Vec<(&'static str, u8, &'static str, &'static str)> {
         ("chosen_default_cmyk_form_and_k", DEV_CMYK, "Т75"),
         ("smask_g_gray", DEV_GRAY, "Т76"),
         ("page_group_not_transparency", DEV_RGB, "Т77"),
-        ("nonprinting_annotation_rg", DEV_RGB, "Т78"),
     ] {
         list.push((name, 1, family.0, row));
         list.push((name, 2, family.1, row));

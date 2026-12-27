@@ -5,19 +5,21 @@
 //! This is a shape, not the RDF/XML grammar: only the XMP prohibitions at the top level are checked
 //! — there is exactly one `rdf:RDF`, it holds only `rdf:Description`, there is no non-whitespace
 //! text directly in `rdf:RDF` and in a top `rdf:Description`, the non-empty `rdf:about` of the top
-//! `rdf:Description` elements agree (an empty and a missing one are tolerated, §7.4).
+//! `rdf:Description` elements agree (an empty and a missing one are tolerated, §7.4). Names given
+//! more than once are added by [`Shape::with_repeats`].
 //!
 //! The path and the limits are as in [`crate::parse`]; there is one difference: the limits of the
 //! engine are separated from a wrong packet. UTF-32 by the byte order mark (§7.1 allows it), UTF-16
 //! and UTF-32 without a mark (§7.1: the mark is a 'should' for them; the encoding is seen from the
 //! first bytes `<?`, XML 1.0, Annex F.1) and a DTD are `Unsupported`, not `Malformed`.
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use ifpdf_cos::{Error, ErrorKind};
 use roxmltree::{Document, Node};
 
 use crate::decode::{self, Decoded};
-use crate::{Encoding, Packet, RDF, XMP_NODES, model};
+use crate::{Encoding, Packet, Property, RDF, Value, XMP_NODES, model};
 
 /// A violation of the RDF shape.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -32,6 +34,10 @@ pub enum Fault {
     Text,
     /// The top `rdf:Description` elements have different non-empty `rdf:about` (§7.4).
     About,
+    /// A property is given a second time in the packet, a field in its structure or a qualifier of
+    /// its value (§6.1, §6.3.3, §6.4): the same namespace URI and local name, whatever the prefix,
+    /// the form and the value.
+    Repeated,
 }
 
 /// A shape violation and its place — in input bytes (with the byte order mark).
@@ -46,6 +52,26 @@ pub struct Violation {
 pub struct Shape {
     pub packet: Packet,
     pub violations: Vec<Violation>,
+}
+
+impl Shape {
+    /// The violations together with the names given more than once ([`Fault::Repeated`]), in the
+    /// order of the packet.
+    #[must_use]
+    pub fn with_repeats(self) -> Shape {
+        self.with_repeats_until(&|| false)
+    }
+
+    /// [`Shape::with_repeats`] that ends where it stands once `stop` answers `true`: it is asked at
+    /// each 1,024th name of a list, the first included.
+    #[must_use]
+    pub fn with_repeats_until(mut self, stop: &dyn Fn() -> bool) -> Shape {
+        // The places of the model are in the bytes of the input already.
+        repeated(self.packet.properties(), stop, &mut self.violations);
+        self.violations
+            .sort_by_key(|violation| (violation.at.start, violation.at.end));
+        self
+    }
 }
 
 /// The starts of `<?` in UTF-32 BE, LE and UTF-16 BE, LE without a mark (XML 1.0, Annex F.1).
@@ -157,6 +183,34 @@ fn faults(tree: &Document<'_>) -> Vec<Violation> {
         found(Fault::RdfCount, tree.root_element().range());
     }
     out
+}
+
+/// The repeats of a name among `fields` and in the structures inside their values.
+fn repeated(fields: &[Property], stop: &dyn Fn() -> bool, out: &mut Vec<Violation>) {
+    let mut names = BTreeSet::new();
+    for (at, field) in fields.iter().enumerate() {
+        if at.is_multiple_of(1_024) && stop() {
+            return;
+        }
+        if !names.insert((&field.uri, &field.name)) {
+            out.push(Violation {
+                fault: Fault::Repeated,
+                at: field.whole.clone(),
+            });
+        }
+        inside(&field.value, stop, out);
+    }
+}
+
+fn inside(value: &Value, stop: &dyn Fn() -> bool, out: &mut Vec<Violation>) {
+    match value {
+        Value::Struct(fields) => repeated(fields, stop, out),
+        Value::Seq(items) | Value::Bag(items) => {
+            items.iter().for_each(|item| inside(item, stop, out));
+        }
+        Value::Alt(items) => items.iter().for_each(|(_, item)| inside(item, stop, out)),
+        Value::Text(_) | Value::Uri(_) => {}
+    }
 }
 
 /// The places of the violations (sorted by start): from the text into the bytes of the input.

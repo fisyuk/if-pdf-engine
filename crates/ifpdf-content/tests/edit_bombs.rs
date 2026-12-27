@@ -6,12 +6,13 @@
 //!
 //!
 //!
+use std::collections::BTreeSet;
 use std::time::Instant;
 
-use ifpdf_content::edit::{Rewrite, Scope, plan_pages, taken_names};
+use ifpdf_content::edit::{Rewrite, Scope, isolate, plan_pages, resolve_dict, taken_names};
 use ifpdf_content::{Pos, Span, StreamRef};
 use ifpdf_cos::testing::zlib;
-use ifpdf_model::{Bytes, Document, EditOptions, Limits};
+use ifpdf_model::{Bytes, Category, Document, EditOptions, Limits, Object, SaveOptions};
 use ifpdf_model::{ErrorKind, ObjId};
 
 /// A PDF 1.7 from the bodies of objects 1…n in order (the number = the place + 1); a body is
@@ -521,4 +522,107 @@ fn lookups_through_a_deep_chain() {
         "{}",
         error.message
     );
+}
+
+/// 2,000 pages over one content of 500,000 open `q`: the closing parts of the pages are 1 MB each,
+/// 2 GB together. The plan and the isolation are `Limit`, the document stays whole.
+#[test]
+#[ignore = "bomb A7: release, one by one"]
+fn plans_of_2000_pages_of_500000_q() {
+    const PAGES: u32 = 2_000;
+    let bytes = many(
+        PAGES,
+        1,
+        |_| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents {} 0 R >>",
+                3 + PAGES
+            )
+        },
+        |_, _, out| stream_into(out, "", &b"q ".repeat(500_000)),
+    );
+    let size = bytes.len();
+    let mut doc = open(bytes);
+    let pages: Vec<usize> = (1..=PAGES as usize).collect();
+    let start = Instant::now();
+    let plans = plan_pages(&doc, &pages, true, true).map(|plans| plans.len());
+    let planned = start.elapsed().as_secs_f64();
+    assert_eq!(plans.unwrap_err().kind, ErrorKind::Limit);
+    let isolated = isolate(&mut doc, &pages, &EditOptions::default()).map(|pages| pages.len());
+    let spent = start.elapsed().as_secs_f64();
+    assert_eq!(isolated.unwrap_err().kind, ErrorKind::Limit);
+    assert_eq!(doc.store().changed().count(), 0);
+    println!("plans-q\tfile {size}\tplan {planned:.3} s\tboth {spent:.3} s");
+}
+
+/// 1,000 pages, each with a direct `/Resources` over one `/XObject` of 20,000 forms, get an
+/// overlay in one edit, and a second one after saving and opening: both pass, and all pages of an
+/// edit refer to one new `/XObject` dictionary.
+#[test]
+#[ignore = "bomb A7: release, one by one"]
+fn two_overlays_on_1000_pages_over_20000_forms() {
+    const PAGES: u32 = 1_000;
+    const FORMS: u32 = 20_000;
+    // 3… the pages, then the shared dictionary, then the forms.
+    let shared = 3 + PAGES;
+    let mut bytes = many(
+        PAGES,
+        1 + FORMS,
+        |_| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] \
+                 /Resources << /XObject {shared} 0 R >> >>"
+            )
+        },
+        |number, _, out| {
+            if number > shared {
+                let form = "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << >>";
+                return stream_into(out, form, b"0 0 1 1 re f");
+            }
+            out.extend_from_slice(b"<<");
+            for k in 0..FORMS {
+                out.extend_from_slice(format!(" /X{k} {} 0 R", shared + 1 + k).as_bytes());
+            }
+            out.extend_from_slice(b" >>");
+        },
+    );
+    let pages: Vec<usize> = (1..=PAGES as usize).collect();
+    let overlay = Object::Ref(ObjId::new(shared + 1, 0));
+    for round in 1..=2usize {
+        let mut doc = open(bytes);
+        let start = Instant::now();
+        let plans = plan_pages(&doc, &pages, true, true).expect("the plans");
+        let planned = start.elapsed().as_secs_f64();
+        doc.edit_pages(|edit| {
+            for plan in &plans {
+                let value = overlay.clone();
+                edit.add_resource(plan.page, Category::XObject, value, None, &plan.taken)?;
+            }
+            Ok(())
+        })
+        .expect("the overlay");
+        let spent = start.elapsed().as_secs_f64();
+        let dictionaries: BTreeSet<ObjId> = pages
+            .iter()
+            .map(|&number| {
+                let page = doc.page(number).unwrap().unwrap();
+                let value = page.resources().dict().get(b"XObject").cloned();
+                value
+                    .and_then(|value| value.as_ref_id())
+                    .expect("a reference")
+            })
+            .collect();
+        assert_eq!(dictionaries.len(), 1, "round {round}");
+        // The pages and that dictionary.
+        assert_eq!(doc.store().changed().count(), pages.len() + 1);
+        let new = Object::Ref(*dictionaries.first().expect("a dictionary"));
+        let names = resolve_dict(&doc, &new).unwrap().expect("the dictionary");
+        assert_eq!(names.len(), FORMS as usize + round);
+        bytes = doc
+            .save(&SaveOptions::default())
+            .expect("the save")
+            .bytes
+            .to_vec();
+        println!("overlays\tround {round}\tplan {planned:.3} s\tedit {spent:.3} s");
+    }
 }

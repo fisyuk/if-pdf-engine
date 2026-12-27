@@ -4,15 +4,17 @@
 //! open to it, the same ones that [`isolate`] calls, so that the object numbers and the warnings
 //! do not diverge.
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::size_of;
+use std::sync::Arc;
 
 use ifpdf_model::{
-    Bytes, Category, Dict, Document, EditOptions, Error, ErrorKind, Name, ObjId, PageEdit, Put,
-    StreamData, Warning,
+    Bytes, Dict, Document, EditOptions, Error, ErrorKind, Name, ObjId, PageEdit, Put, StreamData,
+    Warning,
 };
 
-use super::Budget;
 use super::names::Taken;
 use super::scan::Scan;
+use super::{Budget, Held};
 
 /// Page isolation: whether the `q` prefix is set, the bytes of the tail.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,14 +40,15 @@ pub struct PagePlan {
     /// The content ends with operands without an operator: the first operator after it gets them.
     pub operands: bool,
     /// The taken `/XObject` names (as in [`super::taken_names`]); empty if they were not asked for.
-    pub taken: BTreeSet<Name>,
+    /// Pages of a call with equal names share one set.
+    pub taken: Arc<BTreeSet<Name>>,
 }
 
 /// The isolation prefix and the constant strings (R1, R11).
 pub const PREFIX: &[u8] = b"q\n";
 
 /// The start of the tail and the parts of the form call: the original last part may end with a
-/// comment without an end-of-line (§7.2.3: a comment runs to the end of the line), and a reader may
+/// comment without an end-of-line (ISO 32000-2, 7.2.4: a comment runs to the end of the line), and a reader may
 /// join the parts without a separator (Table 30: the parts are one stream); LF closes the comment
 /// and separates the token.
 pub const LEAD: &[u8] = b"\n";
@@ -100,7 +103,8 @@ struct Plan {
     warnings: Vec<Warning>,
 }
 
-fn plan(scan: &Scan, page: usize, id: ObjId) -> Result<Plan, Error> {
+/// The tail and the warnings are charged to `held` before they are built.
+fn plan(scan: &Scan, page: usize, id: ObjId, held: &mut Held) -> Result<Plan, Error> {
     if scan.lowest < 0 {
         return Err(unsupported(
             Some(id),
@@ -124,34 +128,37 @@ fn plan(scan: &Scan, page: usize, id: ObjId) -> Result<Plan, Error> {
         ));
     }
     let prefix = scan.touches;
-    let mut tail = Vec::new();
+    let closing: [(&[u8], usize); 4] = [
+        (b"n\n", usize::from(scan.path)),
+        (b"ET\n", usize::from(scan.text)),
+        (b"Q\n", scan.depth),
+        (b"Q\n", usize::from(prefix)),
+    ];
+    let length = closing.iter().fold(0usize, |sum, (operator, count)| {
+        sum.saturating_add(operator.len().saturating_mul(*count))
+    });
+    held.charge(length, Some(id))?;
+    let mut tail = Vec::with_capacity(length);
+    for (operator, count) in closing {
+        for _ in 0..count {
+            tail.extend_from_slice(operator);
+        }
+    }
     let mut open = Vec::new();
-    if scan.path {
-        tail.extend_from_slice(b"n\n");
-    }
     if scan.text {
-        tail.extend_from_slice(b"ET\n");
         open.push("BT".to_string());
-    }
-    for _ in 0..scan.depth {
-        tail.extend_from_slice(b"Q\n");
     }
     if scan.depth > 0 {
         open.push(format!("q × {}", scan.depth));
     }
-    if prefix {
-        tail.extend_from_slice(b"Q\n");
-    }
     let mut warnings = Vec::new();
     if !open.is_empty() {
-        warnings.push(warning(
-            "edit.isolate",
-            Some(id),
-            format!(
-                "the content of page {page} ends with an unclosed {}: closed before the overlay (class A)",
-                open.join(" and ")
-            ),
-        ));
+        let text = format!(
+            "the content of page {page} ends with an unclosed {}: closed before the overlay (class A)",
+            open.join(" and ")
+        );
+        held.charge(size_of::<Warning>().saturating_add(text.len()), Some(id))?;
+        warnings.push(warning("edit.isolate", Some(id), text));
     }
     Ok(Plan {
         prefix,
@@ -167,14 +174,30 @@ fn plan(scan: &Scan, page: usize, id: ObjId) -> Result<Plan, Error> {
 /// checked by [`check_pages`] first; out of range is `edit.argument`, a page that cannot be read
 /// gives its error, a refusal of the plan is `Unsupported`.
 ///
+///
+/// What the plans of the call keep together (the tails, the sets of names, the lists and passes of
+/// the walk) is at most `Limits::held` bytes, beyond that `Limit`.
 pub fn plan_pages(
     doc: &Document,
     pages: &[usize],
     isolate: bool,
     taken: bool,
 ) -> Result<Vec<PagePlan>, Error> {
-    let mut names = Taken::new(doc, pages)?;
+    plans(&mut Taken::new(doc, pages, taken)?, pages, isolate, taken)
+}
+
+/// [`plan_pages`] by the walk `names` of the call: what it keeps, the lookup steps and the re-reads
+/// are those of all the plans made by this walk.
+pub(crate) fn plans(
+    names: &mut Taken<'_>,
+    pages: &[usize],
+    isolate: bool,
+    taken: bool,
+) -> Result<Vec<PagePlan>, Error> {
+    let doc = names.doc;
     let limits = names.limits;
+    let size = size_of::<PagePlan>().saturating_mul(pages.len());
+    names.held().charge(size, None)?;
     let mut out = Vec::with_capacity(pages.len());
     for &number in pages {
         let mut budget = Budget::new(limits.decoded);
@@ -195,7 +218,7 @@ pub fn plan_pages(
             None
         };
         let plan = match &scan {
-            Some(scan) => self::plan(scan, number, id)?,
+            Some(scan) => self::plan(scan, number, id, names.held())?,
             None => Plan {
                 prefix: false,
                 tail: Vec::new(),
@@ -203,14 +226,10 @@ pub fn plan_pages(
             },
         };
         let taken = if taken {
-            names
-                .page(&page, scan.as_ref(), &mut budget)?
-                .into_iter()
-                .filter(|(category, _)| *category == Category::XObject)
-                .map(|(_, name)| name)
-                .collect()
+            let found = names.page(&page, scan.as_ref(), &mut budget)?;
+            names.forms(found, Some(id))?
         } else {
-            BTreeSet::new()
+            Arc::default()
         };
         out.push(PagePlan {
             page: number,
@@ -265,11 +284,12 @@ pub fn isolate(
 ) -> Result<Vec<Isolated>, Error> {
     check_pages(doc, pages)?;
     let before = plan_pages(doc, pages, true, false)?;
+    let ids: Vec<ObjId> = before.iter().map(|page| page.id).collect();
     doc.edit_pages(|edit| {
         let mut parts = BTreeMap::new();
         let mut changed = Vec::new();
         let mut out = Vec::with_capacity(before.len());
-        for page in &before {
+        for page in before {
             if page.prefix || !page.tail.is_empty() {
                 let mut list = Vec::new();
                 if page.prefix {
@@ -287,12 +307,11 @@ pub fn isolate(
             out.push(Isolated {
                 page: page.page,
                 prefix: page.prefix,
-                tail: page.tail.clone(),
-                warnings: page.warnings.clone(),
+                tail: page.tail,
+                warnings: page.warnings,
             });
         }
         let touched = edit.touch_contents(&changed, &[], options)?;
-        let ids: Vec<ObjId> = before.iter().map(|page| page.id).collect();
         let mut each: Vec<Vec<Warning>> = vec![Vec::new(); out.len()];
         spread(touched.warnings, &ids, &mut each);
         for (isolated, extra) in out.iter_mut().zip(each) {
@@ -300,4 +319,59 @@ pub fn isolate(
         }
         Ok(out)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ifpdf_model::{Document, ErrorKind};
+
+    use super::super::files::{document, least, stream};
+    use super::super::names::Taken;
+    use super::{PagePlan, plans};
+
+    fn planned(doc: &Document, pages: &[usize], held: usize) -> Result<Vec<PagePlan>, ErrorKind> {
+        let limits = crate::Limits {
+            held,
+            ..super::super::limits(doc)
+        };
+        Taken::within(doc, pages, true, limits)
+            .and_then(|mut names| plans(&mut names, pages, true, true))
+            .map_err(|error| error.kind)
+    }
+
+    /// T1: the plans of a call are kept together, so they share one budget: the least budget that
+    /// passes grows by at least one tail per page.
+    #[test]
+    fn plans_of_all_pages_share_one_budget() {
+        let doc = document(
+            &[stream("", &"q ".repeat(1_000))],
+            &vec!["/Contents 3 0 R".to_string(); 3],
+        );
+        let need =
+            |doc: &Document, pages: &[usize]| least(|held| planned(doc, pages, held).is_ok());
+        let tail = planned(&doc, &[1], crate::Limits::default().held).unwrap()[0]
+            .tail
+            .len();
+        assert_eq!(tail, 2_000);
+        let (one, three) = (need(&doc, &[1]), need(&doc, &[1, 2, 3]));
+        assert!(three - one >= 2 * tail, "{one} {three}");
+        assert_eq!(
+            planned(&doc, &[1, 2, 3], three - 1).map(|_| ()),
+            Err(ErrorKind::Limit)
+        );
+        // An honest long document: one open `q` and a `/Resources` object per page with ten shared
+        // Type 3 fonts of 100 glyphs; 20,000 such pages stay within the budget.
+        let glyphs: String = (0..100).map(|k| format!("/g{k} 4 0 R ")).collect();
+        let font = format!("<< /Type /Font /Subtype /Type3 /CharProcs << {glyphs} >> >>");
+        let fonts: String = (0..10).map(|k| format!("/T{k} {} 0 R ", 8 + k)).collect();
+        let mut objects = vec![stream("", "q"), stream("", "")];
+        objects.extend(vec![format!("<< /Font << {fonts} >> >>"); 3]);
+        objects.extend(vec![font; 10]);
+        let pages: Vec<String> = (0..3)
+            .map(|k| format!("/Contents 3 0 R /Resources {} 0 R", 5 + k))
+            .collect();
+        let doc = document(&objects, &pages);
+        let page = (need(&doc, &[1, 2, 3]) - need(&doc, &[1])).div_ceil(2);
+        assert!(page * 20_000 < crate::Limits::default().held, "{page}");
+    }
 }

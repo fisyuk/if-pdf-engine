@@ -105,7 +105,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// Skip white-space and comments. A comment is from `%` to CR or LF, it equals a space
-    /// (§7.2.3).
+    /// (ISO 32000-2, 7.2.4).
     pub fn skip_trivia(&mut self) {
         while let Some(byte) = self.peek_byte() {
             if whitespace(byte) {

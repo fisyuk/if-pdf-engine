@@ -373,6 +373,64 @@ fn k1_10_popup_leaves_parent_popup_key() {
     assert_eq!(changed(&output), BTreeSet::from([3]));
 }
 
+/// The twins of `k1_1`, `k1_9b` and `k1_10` with every link behind a reference chain (ISO 32000-2,
+/// 7.3.10): the result of the direct ones. `gone` names the reference that stands in `/Annots`, not
+/// the end.
+#[test]
+fn links_behind_chains_are_those_of_the_ends() {
+    // k1_1: `/Fields` 6 → 5, `/Annots` 7 → 5, `/AcroForm` 8 → 9.
+    let input = doc(
+        "/AcroForm 8 0 R",
+        ["[7 0 R]", ""],
+        &[
+            &widget("a"),
+            "5 0 R",
+            "5 0 R",
+            "9 0 R",
+            "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) >>",
+        ],
+    );
+    let (report, _, output) = run(input, &[(1, 7)]);
+    assert_eq!(report.fields, ids(&[5]));
+    assert!(report.acroform_removed);
+    assert_eq!(key(&output, 1, "AcroForm"), None);
+    // k1_9b: the parent 5 that page 2 keeps by 8 → 5 loses its last kid 9 → 6. The form would go
+    // with it.
+    let input = doc(
+        "/AcroForm << /Fields [7 0 R] >>",
+        ["[6 0 R]", "[8 0 R]"],
+        &[
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /Rect [0 0 10 10] /Kids [9 0 R] >>",
+            &kid(5),
+            "5 0 R",
+            "5 0 R",
+            "6 0 R",
+        ],
+    );
+    let error = unlink(&input, &[(1, id(6))]).expect_err("refused");
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(
+        error.message.starts_with("annots.widget_kids: "),
+        "{error:?}"
+    );
+    assert_eq!(error.object, Some(id(5)));
+    // k1_10: `/Popup` 7 → 6, `/Annots` 8 → 6.
+    let input = doc(
+        "",
+        ["[5 0 R 8 0 R]", ""],
+        &[
+            "<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /Popup 7 0 R >>",
+            "<< /Type /Annot /Subtype /Popup /Rect [0 0 10 10] /Parent 5 0 R >>",
+            "6 0 R",
+            "6 0 R",
+        ],
+    );
+    let (report, _, output) = run(input, &[(1, 8)]);
+    assert_eq!(report.popup_keys, ids(&[5]));
+    assert_eq!(key(&output, 5, "Popup"), None);
+    assert_eq!(changed(&output), BTreeSet::from([3, 5]));
+}
+
 #[test]
 fn k1_11_signature_and_xfa_warnings() {
     let input = doc(

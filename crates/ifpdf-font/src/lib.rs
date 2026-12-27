@@ -76,7 +76,8 @@ pub struct Limits {
     /// The bytes of programs decompressed and prepared per page, with repeats after a face is
     /// evicted from the cache (a page where fonts in a cycle outnumber what the cache holds
     /// would otherwise decompress them in a cycle without a limit), and the decompression work
-    /// of `CIDToGIDMap`.
+    /// of `CIDToGIDMap` and `/ToUnicode`: the data read and the output of every filter of a
+    /// chain, also of a stream that fails.
     pub programs: u64,
     /// The bytes of font information outside the caches per page: names, `/Differences`,
     /// `CIDToGIDMap`, rules and the glyph selection memory.
@@ -409,10 +410,10 @@ pub struct Fonts<'d, 'l> {
     /// The names of the fonts with a selected glyph past the count their program says
     /// ([`Fonts::repairs`]).
     raised: BTreeSet<String>,
-    /// The Unicode chain of text extraction: per font, the `/ToUnicode` streams whose
-    /// warnings were given, the warnings not yet taken.
+    /// The Unicode chain of text extraction: per font, the warnings of `/ToUnicode` streams that
+    /// were given (the stream, the text), the warnings not yet taken.
     text: HashMap<usize, unicode::TextFont>,
-    text_streams: BTreeSet<ifpdf_model::ObjId>,
+    text_told: BTreeSet<(Option<ifpdf_model::ObjId>, String)>,
     text_notes: Vec<ifpdf_model::Warning>,
 }
 
@@ -503,7 +504,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
             standard: BTreeSet::new(),
             raised: BTreeSet::new(),
             text: HashMap::new(),
-            text_streams: BTreeSet::new(),
+            text_told: BTreeSet::new(),
             text_notes: Vec::new(),
         })
     }
@@ -1133,10 +1134,12 @@ impl<'d, 'l> Fonts<'d, 'l> {
         let budget = self.limits.freetype.program_bytes;
         match &info.program {
             Some((stream, key)) => {
-                let (data, peak) = info::decode(self.doc, stream, budget);
-                self.transient = self.transient.max(peak);
-                let data = data?;
-                self.count_program(data.len())?;
+                // Past the limit the other fonts of the page decode nothing more.
+                self.meter.work(0)?;
+                let decoded = info::decode(self.doc, stream, budget);
+                self.transient = self.transient.max(decoded.peak);
+                self.meter.work(decoded.spent)?;
+                let data = decoded.data?;
                 if data.len() > budget {
                     return Err(Refusal::Limit {
                         what: "program_bytes",

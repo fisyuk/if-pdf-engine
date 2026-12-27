@@ -1,0 +1,10 @@
+<page>
+<span bbox="72 92 84 92" font="" size="10.0000">
+<char bbox="72 92 78 92" c="A"/>
+<char bbox="78 92 84 92" c="A"/>
+</span>
+<span bbox="72 132 84 132" font="" size="10.0000">
+<char bbox="72 132 78 132" c="A"/>
+<char bbox="78 132 84 132" c="A"/>
+</span>
+</page>

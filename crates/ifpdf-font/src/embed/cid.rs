@@ -12,7 +12,7 @@ use super::scan::Seen;
 use super::sfnt::Slot;
 use super::{Error, PDF, Reason, refusal_error};
 use crate::select::Selector;
-use crate::{Fonts, Pick, cjk, key_of};
+use crate::{Fonts, Pick, cidtable, cjk, key_of};
 
 /// The glyph set of a CID target.
 pub(crate) struct Glyphs {
@@ -194,9 +194,10 @@ fn predefined_spaces(name: &str, depth: usize) -> Option<Vec<(usize, u64, u64)>>
     Some(out)
 }
 
-/// `ToUnicode` by the Unicode through which the selector found the CID glyph (T6): the first
-/// Unicode of the CID list (`cidtable`) that has a substitution glyph; the entries — for all the
-/// string codes of this CID. Only for a CMap with two-byte spaces ([`two_byte_spaces`]).
+/// `ToUnicode` of the CIDs whose glyph the selector found through the CID list (T6), for all the
+/// string codes of the CID: its text (`cidtable::text`) where that is one character, so that the
+/// written file says what the source does; else the Unicode of the list that gave the glyph. Only
+/// for a CMap with two-byte spaces ([`two_byte_spaces`]).
 fn to_unicode(
     fonts: &Fonts<'_, '_>,
     font: &Arc<Font>,
@@ -213,6 +214,7 @@ fn to_unicode(
     else {
         return None;
     };
+    let ordering = state.info.as_ref()?.cid.as_ref()?.ordering.as_deref()?;
     let mut face = Face::new(library, Arc::clone(source)).ok()?;
     let mut map: BTreeMap<u64, u32> = BTreeMap::new();
     let mut lens: BTreeSet<u8> = BTreeSet::new();
@@ -229,6 +231,11 @@ fn to_unicode(
             .find(|(_, gid)| *gid != 0);
         let Some((u, _)) = found.filter(|(_, gid)| *gid == pick.gid) else {
             continue;
+        };
+        let mut text = cidtable::text(ordering, *cid).unwrap_or_default().chars();
+        let u = match (text.next(), text.next()) {
+            (Some(c), None) => u32::from(c),
+            _ => u,
         };
         for &(raw, len) in raws {
             lens.insert(len);

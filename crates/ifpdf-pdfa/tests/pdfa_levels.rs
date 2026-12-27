@@ -782,3 +782,35 @@ fn property_lists_are_read_once() {
         "6.2.11.7.3-1",
     );
 }
+
+/// Visible text of a Private Use Area under `/ActualText` beside a hidden form: the text is covered
+/// (ISO 19005-2, 6.2.11.7.3), without the cover it is a violation. Catches the second census of the
+/// fonts of hidden content that meets the visible text without its marked content.
+#[test]
+fn covered_text_beside_hidden_content() {
+    let font: &'static str = Box::leak(format!("{OWN_FONT} /ToUnicode 10 0 R >>").into_boxed_str());
+    let found = |content: &'static str| {
+        let text = Text {
+            catalog: "/OCProperties << /OCGs [11 0 R] \
+                      /D << /Name (d) /Order [11 0 R] /OFF [11 0 R] >> >>",
+            font,
+            content,
+            resources: "/XObject << /X 12 0 R >>",
+            ..TEXT
+        };
+        let hidden = stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /OC 11 0 R /Resources << >>",
+            b"n",
+        );
+        let layer = b"<< /Type /OCG /Name (l) >>".to_vec();
+        let file = text.file("2", vec![cmap("<41> <E000>"), layer, hidden]);
+        let found = report(&file, &A2A).findings;
+        found
+            .iter()
+            .filter(|found| found.rule == "pdfa2:6.2.11.7.3-1")
+            .count()
+    };
+    let covered = "/P << /MCID 0 /ActualText (x) >> BDC BT /F1 12 Tf (A) Tj ET EMC /X Do";
+    let bare = "/P << /MCID 0 >> BDC BT /F1 12 Tf (A) Tj ET EMC /X Do";
+    assert_eq!((found(covered), found(bare)), (0, 1));
+}

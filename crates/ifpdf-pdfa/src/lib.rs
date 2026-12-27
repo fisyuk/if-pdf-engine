@@ -58,11 +58,12 @@ mod rules;
 mod set;
 mod table;
 mod value_type;
+mod way;
 mod write;
 mod xmp_lists;
 
 use ifpdf_conform::{Error, Finding, Level, Options, Place, Report, SCHEMA, Verdict};
-use ifpdf_cos::{Bytes, ErrorKind};
+use ifpdf_cos::{Bytes, ErrorKind, Repair};
 use ifpdf_host::Cancel;
 use ifpdf_model::Document;
 
@@ -104,12 +105,9 @@ pub fn check_cancellable(
     ifpdf_conform::check_cancellable(doc, &SET, options, cancel)
 }
 
-/// Check the bytes of a file (T4). `Document::open` does not open an encrypted input: with a
-/// given part 1–3 the report has one finding of the `/Encrypt` rule (6.1.3-2), the other rules
-/// do not run, the verdict is `Fails`; without a part, `Err(pdf.encrypted)`: the claim cannot be
-/// read.
+/// [`check_bytes_with`] with the default limits of the open.
 pub fn check_bytes(bytes: Bytes, options: &Options) -> Result<Report, Error> {
-    check_bytes_cancellable(bytes, options, &Cancel::new())
+    check_bytes_with(bytes, &ifpdf_model::Limits::default(), options)
 }
 
 /// [`check_bytes`] that a flag stops, as [`check_cancellable`]. A flag set before the call opens
@@ -123,7 +121,7 @@ pub fn check_bytes_cancellable(
     if cancel.is_cancelled() {
         return Err(Error::cancelled());
     }
-    let found = open_and_check(bytes, options, cancel);
+    let found = open_and_check(bytes, &ifpdf_model::Limits::default(), options, cancel);
     // The one place that decides, for the ways out without a run too.
     match cancel.is_cancelled() {
         true => Err(Error::cancelled()),
@@ -131,8 +129,38 @@ pub fn check_bytes_cancellable(
     }
 }
 
-fn open_and_check(bytes: Bytes, options: &Options, cancel: &Cancel) -> Result<Report, Error> {
-    match Document::open(bytes, &ifpdf_model::Limits::default()) {
+/// Check the bytes of a file (T4) opened with `limits`. A malformed file is opened again with every
+/// repair and checked as it is then read; the repairs break ISO 32000-1, so the verdict is `Fails`
+/// (rule 5.1-1; part 1 — 5.1-2). A file no repair opens is the error of the first open.
+///
+/// An encrypted input is not opened: with a given part 1–3 the report has one finding of the
+/// `/Encrypt` rule (6.1.3-2), the other rules do not run, the verdict is `Fails`; without a part,
+/// `Err(pdf.encrypted)`: the claim cannot be read.
+pub fn check_bytes_with(
+    bytes: Bytes,
+    limits: &ifpdf_model::Limits,
+    options: &Options,
+) -> Result<Report, Error> {
+    open_and_check(bytes, limits, options, &Cancel::new())
+}
+
+/// [`check_bytes_with`] under `cancel`: a flag set during the first open starts no repair.
+fn open_and_check(
+    bytes: Bytes,
+    limits: &ifpdf_model::Limits,
+    options: &Options,
+    cancel: &Cancel,
+) -> Result<Report, Error> {
+    let opened = Document::open(bytes.clone(), limits).or_else(|error| {
+        if error.kind != ErrorKind::Malformed || cancel.is_cancelled() {
+            return Err(error);
+        }
+        Document::open_with(bytes, limits, Repair::gs()).map_err(|second| match second.kind {
+            ErrorKind::Encrypted => second,
+            _ => error,
+        })
+    });
+    match opened {
         Ok(doc) => check_cancellable(&doc, options, cancel),
         Err(error) if error.kind == ErrorKind::Encrypted => {
             let Some(part) = options.part else {

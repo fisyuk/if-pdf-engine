@@ -87,6 +87,23 @@ fn stream_state(store: &Store, id: ObjId, stream: &Stream) -> State {
     }
 }
 
+/// `packet` without the descriptions `gone` and the properties `drop`, a repeated property written
+/// once. Repeats that differ are an error, nothing says which is right; those of the claim leave
+/// with it.
+pub(crate) fn single(
+    packet: &Packet,
+    gone: &[super::schemas::Description],
+    drop: &[(String, String)],
+) -> Result<Packet, ifpdf_xmp::Error> {
+    let mut packet = packet.clone();
+    super::schemas::apply(&mut packet, gone)?;
+    for (uri, name) in drop {
+        packet.remove_property(uri, name);
+    }
+    packet.single(crate::PDFAID)?;
+    Ok(packet)
+}
+
 /// The state of the catalog packet.
 pub(crate) fn state(doc: &Document) -> State {
     let Some(value) = doc.catalog().get(b"Metadata") else {
@@ -204,7 +221,7 @@ fn property_value(key: &str, text: &str) -> Value {
     }
 }
 
-/// Set a property: replace its value or add it.
+/// Set a property: replace its value or add it; one that repeats is written once.
 fn set(
     packet: &mut Packet,
     uri: &str,
@@ -212,9 +229,12 @@ fn set(
     name: &str,
     value: Value,
 ) -> Result<(), Error> {
-    let done = if packet.get(uri, name).is_some() {
+    let same = packet.properties().iter();
+    let count = same.filter(|found| found.uri == uri && found.name == name);
+    let done = if count.count() == 1 {
         packet.replace(uri, name, value)
     } else {
+        packet.remove_property(uri, name);
         packet.add(ifpdf_xmp::property(uri, prefix, name, value))
     };
     done.map_err(|error| Error::new(XMP, format!("XMP: {}", error.message)))
@@ -329,7 +349,8 @@ pub(crate) fn rewrite_other(
     id: ObjId,
     packet: &Packet,
 ) -> Result<(), Error> {
-    let bytes = ifpdf_xmp::write(packet)
+    let bytes = single(packet, &[], &[])
+        .and_then(|packet| ifpdf_xmp::write(&packet))
         .map_err(|error| Error::new(XMP, format!("XMP: {}", error.message)).at(id))?;
     lay(batch, Some(id), bytes)?;
     Ok(())
@@ -344,16 +365,15 @@ pub(crate) fn rewrite_catalog(
     edits: &Edits<'_>,
 ) -> Result<bool, Error> {
     let (mut packet, id, fresh) = match state {
-        State::Within { id, packet } => ((**packet).clone(), Some(*id), false),
+        State::Within { id, packet } => {
+            let packet = single(packet, edits.schemas, edits.drop)
+                .map_err(|error| Error::new(XMP, format!("XMP: {}", error.message)))?;
+            (packet, Some(*id), false)
+        }
         State::Missing => (ifpdf_xmp::empty(), None, true),
         State::Broken { id, .. } => (ifpdf_xmp::empty(), *id, true),
         State::Outside { reason } => return Err(Error::new(XMP, reason.clone())),
     };
-    super::schemas::apply(&mut packet, edits.schemas)
-        .map_err(|error| Error::new(XMP, format!("XMP: {}", error.message)))?;
-    for (uri, name) in edits.drop {
-        packet.remove_property(uri, name);
-    }
     let ends = Ends::default();
     let (info_id, info) = info(batch, &ends);
     let mut dict = info.clone().unwrap_or_default();

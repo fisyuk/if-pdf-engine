@@ -780,7 +780,9 @@ fn structure_of_stamped_output() {
         let Some(Object::Dict(resources)) = dict.get(b"Resources") else {
             panic!("/Resources");
         };
-        let Some(Object::Dict(xobjects)) = resources.get(b"XObject") else {
+        // Pages of one edit with equal dictionaries refer to one object.
+        let xobjects = resources.get(b"XObject").unwrap();
+        let Ok(Some(Object::Dict(xobjects))) = ifpdf_content::edit::resolve(&doc, xobjects) else {
             panic!("/XObject");
         };
         assert!(

@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use ifpdf_conform::{Cause, Collector, Error, Level, Limits, Part, Place, Scope};
 use ifpdf_cos::filter::Work;
-use ifpdf_cos::{Body, Dict, ErrorKind, ObjId, Object, Parsed, Stream};
+use ifpdf_cos::{Body, Dict, ErrorKind, ObjId, Object, Parsed, RepairKind, Stream, Warning};
 use ifpdf_host::Cancel;
 use ifpdf_model::Document;
 
@@ -107,6 +107,9 @@ fn run_at(
             structure::run(&mut cx);
         }
     }
+    if !cx.stopped() && (scopes.contains(&Scope::Bytes) || scopes.contains(&Scope::Objects)) {
+        file::repairs(&mut cx);
+    }
     if !cx.stopped() && scopes.contains(&Scope::Document) {
         xmp::document(&mut cx);
     }
@@ -143,6 +146,8 @@ pub(crate) struct Found {
     /// `/Subtype` and the number of the `/FS` — the type is dereferenced after the traversal (T33).
     /// A direct `/FS` dictionary — `Spec::placed_if`.
     pub fs_by_ref: Vec<(ObjId, ObjId)>,
+    /// The repairs of the bodies the traversal read, in its order.
+    pub repairs: Vec<Warning>,
 }
 
 /// A file specification dictionary with `/EF`.
@@ -579,6 +584,13 @@ pub(crate) fn at(object: Option<ObjId>) -> Place {
     }
 }
 
+/// Whether the warning is a repair of the file syntax.
+pub(crate) fn repair(warning: &Warning) -> bool {
+    RepairKind::ALL
+        .iter()
+        .any(|kind| kind.code() == warning.code)
+}
+
 /// The place of a finding: an object and a key.
 pub(crate) fn at_key(object: Option<ObjId>, key: &str) -> Place {
     Place {
@@ -691,6 +703,23 @@ mod tests {
         let read = objects(&unset);
         assert!(read.0 > 0 && read.1 == 1, "{read:?}");
         assert_eq!(objects(&set), (0, 0), "objects");
+        let repairs = |cancel: &Cancel| {
+            phase(cancel, |cx, _| {
+                cx.found.repairs = RepairKind::ALL
+                    .iter()
+                    .map(|kind| Warning {
+                        code: kind.code(),
+                        text: String::new(),
+                        object: None,
+                        offset: None,
+                    })
+                    .collect();
+                file::repairs(cx);
+                0
+            })
+        };
+        assert_eq!(repairs(&unset).0, RepairKind::ALL.len());
+        assert_eq!(repairs(&set), (0, 0), "file::repairs");
         let content = |cancel: &Cancel| {
             phase(cancel, |cx, _| {
                 let mut meter = content::Meter {

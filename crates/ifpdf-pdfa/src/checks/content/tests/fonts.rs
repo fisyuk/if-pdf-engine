@@ -447,6 +447,32 @@ fn many_shows_of_one_font_are_linear() {
     assert_eq!(few.count.found, many.count.found);
 }
 
+/// Two visible glyphs and one of a hidden form, in one font: the codes of both are met, the count
+/// is that of the visible text. Catches the second census counting it again.
+#[test]
+fn visible_text_is_counted_once() {
+    let form = format!("{FORM} /OC 6 0 R /Resources << /Font << /F1 5 0 R >> >>");
+    let file = pdf(&[
+        obj(
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] \
+             /D << /Name (d) /Order [6 0 R] /OFF [6 0 R] >> >> >>",
+        ),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R >> /XObject << /X 7 0 R >> >> >>",
+        ),
+        stream("", "BT /F1 9 Tf (ab) Tj ET /X Do"),
+        obj(HELVETICA),
+        obj("<< /Type /OCG /Name (l) >>"),
+        stream(&form, "BT /F1 9 Tf (c) Tj ET"),
+    ]);
+    let pass = run_pass(file, 2);
+    let shown = &pass.fonts.shown[&Key::Object(id(5))];
+    let codes = b"abc".map(u32::from).to_vec();
+    assert_eq!((shown.drawn.sorted(), shown.count), (codes, 2));
+}
+
 /// A Type0 font showing all 65 536 two-byte codes: the code set is the 2¹⁶-bit set
 /// (8 KiB), every rule has at most one finding for the font.
 #[test]

@@ -445,7 +445,7 @@ fn cases() -> Vec<Case> {
             ),
             groups: all(&[G::Q]),
         },
-        // T25: a non-printed annotation.
+        // A non-printed annotation is judged too.
         Case {
             name: "hidden_annotation_ps",
             file: annotated(
@@ -453,7 +453,7 @@ fn cases() -> Vec<Case> {
                 "6 0 R",
                 vec![form("/Resources << >>", b"(x) PS")],
             ),
-            groups: all(&[]),
+            groups: all(&[G::Op]),
         },
         // T3: a form without `Do`.
         Case {
@@ -568,11 +568,6 @@ fn exceptions() -> Vec<(&'static str, u8, &'static str, &'static str)> {
     out.push(("smask_form_q29", 1, "6.1.12-8", "Т49"));
     for part in [2, 3] {
         out.push(("smask_form_q29", part, "6.1.13-8", "Т49"));
-    }
-    // T25: kinds of non-printed annotations.
-    out.push(("hidden_annotation_ps", 1, "6.2.10-1", "Т25"));
-    for part in [2, 3] {
-        out.push(("hidden_annotation_ps", part, "6.2.2-1", "Т25"));
     }
     out
 }

@@ -844,6 +844,22 @@ fn tounicode_only_full_two_byte_cmap() {
     engine_a("cid_gbk", &gbk_in, &gbk, 1, &[3]);
 }
 
+/// The written `/ToUnicode` gives a CID its text, as the source has it by ISO 32000-2 §9.10.2:
+/// U+2015 for Japan1 CID 7892, not U+FE31, through which its glyph was found.
+#[test]
+fn tounicode_is_the_text_of_the_cid() {
+    let input = cid_pdf(
+        &type0("/Identity-H"),
+        &child("CIDFontType0", "/DW 1000"),
+        DESC,
+        &[],
+        &[show(&[7892])],
+    );
+    let (out, _) = embed(&input, &all(Unavailable::Fail));
+    let cmap = String::from_utf8(stream_of(&out, 3, false, b"ToUnicode")).expect("text");
+    assert!(cmap.contains("<1ED4> <2015>\n"), "{cmap}");
+}
+
 /// A shared descendant of two Type0 with identical glyphs — edited in place once; no new
 /// objects without references.
 #[test]
