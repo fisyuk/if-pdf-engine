@@ -130,8 +130,10 @@ struct Prepared {
     images: Vec<crate::images::ImageEdit>,
     /// Remove `/OutputIntents` of the catalog and pages (numbers from 1).
     drop_intents: Option<Vec<usize>>,
-    /// Prepared flatten.
+    /// Prepared flatten, when no colours, black paint or inks go before it.
     flatten: Option<ifpdf_flatten::Prepared>,
+    /// The refusal of `/NeedAppearances` that waits for the flattening.
+    held: Option<Error>,
     /// Groups for which `Replace` writes `/CS` with the Device name of the model.
     ///
     groups: BTreeSet<GroupAt>,
@@ -195,11 +197,12 @@ impl DeviceN {
 
 impl Prepared {
     /// Written by one `edit_pages` if at least one step is non-empty: resource entries and output
-    /// intent, colour streams, then flatten — `put_raster` writes after the colour at the page level,
-    /// then annotations, unless they are written already. `/LastModified` — one `touch_contents` per
-    /// run ([`crate::annots::touch`]): pages rewritten by colour, flattenable pages and annotation
-    /// pages. New objects with numbers predicted at preparation are written first; the `commit` of
-    /// flatten and annotations creates objects and goes after them.
+    /// intent, colour streams, then a flattening without them, then annotations, unless they are
+    /// written already. `/LastModified` — one `touch_contents` ([`crate::annots::touch`]): pages
+    /// rewritten by colour, flattenable pages and annotation pages; a flattening after this write
+    /// has its own. New objects with numbers predicted at preparation are written first; the
+    /// `commit` of flatten and annotations creates objects and goes after them.
+    ///
     ///
     fn commit(self, doc: &mut Document, annotations: Option<Stage>) -> Result<Report, Error> {
         let Prepared {
@@ -214,6 +217,7 @@ impl Prepared {
             images,
             drop_intents,
             flatten,
+            held: _,
             groups,
             group_cs,
             gray_groups,
@@ -369,9 +373,11 @@ impl Prepared {
 /// Executes the plan on the document in one pass (principle 6). A refusal leaves the document
 /// unchanged.
 ///
-/// With flattening preparation goes in order: combinations by the plan (R4 (2), (3)), annotations
-/// (written at once), `BlackPaint` and colour, `ifpdf_flatten::prepare` (render), combinations by
-/// the prepared state (R4 (1), (4), (6)); on two refusals the first is returned.
+/// Order of the steps: the annotations; black paint, inks and colours over all pages, in one
+/// transaction; the flattening of the document they give. With [`Plan::flatten`] and colours,
+/// black paint or inks the outcome is that of two calls, `run` without `flatten` and
+/// [`ifpdf_flatten::flatten`], and a refusal of the second takes back the first. On two refusals
+/// the first is returned.
 ///
 /// # Examples
 ///
@@ -420,19 +426,6 @@ fn run_with(
     limits: &Limits,
     gauge: Option<&dyn crate::annots::GlyphGauge>,
 ) -> Result<Report, Error> {
-    // `gray: KOnly`: not combined with the inks step or the black paint in this part —
-    // refused before any step.
-    if plan
-        .colors
-        .as_ref()
-        .is_some_and(|target| target.keep_black.gray == ifpdf_color::KeepGray::KOnly)
-        && (plan.inks.is_some() || plan.black.is_some())
-    {
-        return Err(Error::new(
-            code::NOT_READY,
-            "gray: KOnly with inks or black paint",
-        ));
-    }
     if let Some(flatten) = &plan.flatten {
         planned_combinations(plan, flatten)?;
     }
@@ -440,28 +433,59 @@ fn run_with(
         Some(annotations) => Some(crate::annots::prepare(doc, annotations, gauge)?),
         None => None,
     };
-    let Some(step) = annotations else {
-        return run_rest(doc, plan, limits, None);
-    };
-    if !crate::annots::first(plan, &step) {
-        return run_rest(doc, plan, limits, Some(Stage::Planned(step)));
+    let first = annotations
+        .as_ref()
+        .is_some_and(|step| crate::annots::first(plan, step));
+    // The raster is drawn from the converted document.
+    let after = plan
+        .flatten
+        .as_ref()
+        .filter(|_| plan.colors.is_some() || plan.black.is_some() || plan.inks.is_some());
+    if !first && after.is_none() {
+        let stage = annotations.map(Stage::Planned);
+        return Ok(run_rest(doc, plan, limits, stage, plan.flatten.as_ref())?.0);
     }
-    // Two transactions, one result: a refusal of a later step takes the first one back.
+    // Several transactions, one result: a refusal of a later step takes the earlier ones back.
     doc.all_or_nothing(|doc| {
-        let report = doc
-            .edit_pages(|page_edit| step.commit(page_edit))
-            .map_err(crate::annots::error)?;
-        run_rest(doc, plan, limits, Some(Stage::Written(report)))
+        let stage = match annotations {
+            Some(step) if first => Some(Stage::Written(
+                doc.edit_pages(|page_edit| step.commit(page_edit))
+                    .map_err(crate::annots::error)?,
+            )),
+            step => step.map(Stage::Planned),
+        };
+        let Some(flatten) = after else {
+            return Ok(run_rest(doc, plan, limits, stage, plan.flatten.as_ref())?.0);
+        };
+        let (mut report, held) = run_rest(doc, plan, limits, stage, None)?;
+        let flattened = ifpdf_flatten::flatten(doc, flatten, &flatten_limits(flatten, limits))?;
+        // `/NeedAppearances` goes with `/AcroForm`.
+        if let Some(error) = held
+            && !flattened.acroform_removed
+        {
+            return Err(error);
+        }
+        report.flatten = Some(flattened);
+        Ok(report)
     })
 }
 
-/// The steps after the annotations, prepared on the document as it is now, and the write.
+fn flatten_limits(flatten: &ifpdf_flatten::Flatten, limits: &Limits) -> ifpdf_flatten::Limits {
+    limits
+        .flatten
+        .unwrap_or_else(|| ifpdf_flatten::Limits::for_ppi(flatten.ppi))
+}
+
+/// The steps after the annotations, prepared on the document as it is now, and their write in one
+/// transaction; `flatten`: the flattening that goes into it. The second value is the refusal held
+/// back for a flattening after it ([`Prepared::held`]).
 fn run_rest(
     doc: &mut Document,
     plan: &Plan,
     limits: &Limits,
     annotations: Option<Stage>,
-) -> Result<Report, Error> {
+    flatten: Option<&ifpdf_flatten::Flatten>,
+) -> Result<(Report, Option<Error>), Error> {
     let mut inks = match &plan.inks {
         Some(convert) => Some(crate::inks::prepare(
             doc,
@@ -472,24 +496,10 @@ fn run_rest(
         )?),
         None => None,
     };
-    // T1: flatten before colors; the pages its raster replaces are skipped by the colors
-    // pass.
-    let flattening = match &plan.flatten {
-        Some(flatten) => {
-            let flatten_limits = limits
-                .flatten
-                .unwrap_or_else(|| ifpdf_flatten::Limits::for_ppi(flatten.ppi));
-            let flattening = ifpdf_flatten::prepare(doc, flatten, &flatten_limits)?;
-            prepared_combinations(plan, &flattening)?;
-            Some(flattening)
-        }
-        None => None,
-    };
-    let skip: BTreeSet<usize> = flattening
-        .as_ref()
-        .map(|f| f.pages().into_iter().collect())
-        .unwrap_or_default();
-    let mut prepared = prepare(doc, plan, limits, inks.as_mut(), &skip)?;
+    let flattening = flatten
+        .map(|flatten| ifpdf_flatten::prepare(doc, flatten, &flatten_limits(flatten, limits)))
+        .transpose()?;
+    let mut prepared = prepare(doc, plan, limits, inks.as_mut())?;
     if let Some(step) = inks {
         prepared.report.inks = Some(step.report);
         if !step.plan.is_empty() {
@@ -497,7 +507,8 @@ fn run_rest(
         }
     }
     prepared.flatten = flattening;
-    prepared.commit(doc, annotations)
+    let held = prepared.held.take();
+    Ok((prepared.commit(doc, annotations)?, held))
 }
 
 /// Combinations of flatten with other steps by the plan — before the render.
@@ -534,53 +545,6 @@ fn planned_combinations(plan: &Plan, flatten: &ifpdf_flatten::Flatten) -> Result
     Ok(())
 }
 
-/// Combinations by the prepared flatten: only with flatten rasters. Without rasters,
-/// flatten only neutralizes keys — combining is allowed.
-fn prepared_combinations(plan: &Plan, flattening: &ifpdf_flatten::Prepared) -> Result<(), Error> {
-    let pages = flattening.pages();
-    if pages.is_empty() {
-        return Ok(());
-    }
-    let places = || pages.iter().map(|page| format!("page {}", page + 1));
-    let refuse = |message: &str| Err(Error::new(code::NOT_READY, message).with_places(places()));
-    // (1): gs blackens text and paths inside the raster before the transparency is composed; a
-    // raster from the source document does not give that.
-    //
-    if plan.black.is_some() {
-        return refuse("black paint with flattened pages");
-    }
-    // The raster comes from the source document, the inks step does not reach it.
-    //
-    if plan.inks.is_some() {
-        return refuse("inks with flattened pages");
-    }
-    // (4): the render converts ICCBased by the embedded profile, the colour — by `sources`.
-    if plan
-        .colors
-        .as_ref()
-        .is_some_and(|target| target.override_embedded)
-    {
-        return refuse("override_embedded with flattened pages");
-    }
-    // (6): the raster is built with the object's intent and with BPC (the render's default).
-    if plan
-        .colors
-        .as_ref()
-        .is_some_and(|target| target.intent.is_some() || !target.bpc)
-    {
-        return refuse("rendering intent or BPC of colors differ from flattened pages");
-    }
-    // (6), keep-black: the raster is built at `KeepBlack::OFF`.
-    if plan
-        .colors
-        .as_ref()
-        .is_some_and(|target| target.keep_black != ifpdf_color::KeepBlack::OFF)
-    {
-        return refuse("keep_black of colors differs from flattened pages");
-    }
-    Ok(())
-}
-
 fn color_error(e: impl std::fmt::Debug) -> Error {
     Error::new(code::NOT_READY, format!("color conversion failed: {e:?}"))
 }
@@ -590,7 +554,6 @@ fn prepare(
     plan: &Plan,
     limits: &Limits,
     mut inks: Option<&mut crate::inks::Prepared>,
-    skip: &BTreeSet<usize>,
 ) -> Result<Prepared, Error> {
     if let Some(black) = &plan.black {
         black.check()?;
@@ -615,14 +578,6 @@ fn prepare(
         };
     };
     check_destination(target)?;
-    if plan.black.is_some() && target.model != Model::Cmyk {
-        // The `BlackPaint` step writes DeviceCMYK: it does not combine with a gray or RGB target.
-        //
-        return Err(Error::new(
-            code::NOT_READY,
-            "black paint with gray or RGB target",
-        ));
-    }
     let sources = &target.sources;
     // For gray and RGB the model slot is P, the output O is a copy of `sources.cmyk` with a zero
     // byte at the end: the same profile but not equal to `cmyk` by bytes, and DeviceCMYK goes into
@@ -706,7 +661,8 @@ fn prepare(
         // The `BlackPaint` step goes first: the conversion does not see the paintings of its class.
         //
         let mut black = plan.black.as_ref().map(|options| {
-            let mut black = Black::new(doc, options, target.destination.clone(), limits.work);
+            let p = target.destination.clone();
+            let mut black = Black::new(doc, options, target.model, p, limits.work);
             black.out.work = black_spent;
             black
         });
@@ -728,11 +684,6 @@ fn prepare(
                 pass.page_resources(page.resources());
                 pass.composed = composed(doc, &page, &interpreter, target, &options)?;
                 match black.as_mut() {
-                    // A page the flatten raster replaces: only its annotations' appearance
-                    // streams are written (black paint with rasters is refused above).
-                    _ if skip.contains(&(number - 1)) => {
-                        interpreter.run(&page, &mut crate::pass::ViewsOnly::new(&mut pass))?;
-                    }
                     Some(black) => {
                         black.start();
                         interpreter.run(
@@ -766,7 +717,14 @@ fn prepare(
         if let Some(text) = colors.gray_error.take() {
             return Err(Error::new(code::NOT_READY, text));
         }
-        uncalled(doc, &mut colors, &mut out, &mut report, limits, skip)?;
+        uncalled(doc, &mut colors, &mut out, &mut report, limits)?;
+        if let Some(black) = black.as_mut() {
+            // Before the rule of the entries: its writes are uses of them too.
+            black.uncalled(limits)?;
+            for (entry, value) in std::mem::take(&mut black.out.defaults) {
+                out.default_used(&mut colors, entry, &value);
+            }
+        }
         out.colorant_defaults();
         if out.work > limits.work {
             // A walk of streams without calls ended in the refusal `pdf.limit` with a place.
@@ -785,20 +743,33 @@ fn prepare(
             used: out.work,
             limit: limits.work,
         };
+        let mut held = None;
         if need_appearances(doc)
             && !acroform_dropped
             && crate::entries::appearances_refused(doc, &mut colors, limits.depth, &mut work)?
         {
-            out.refuse(
+            // A flattening that renders the annotations may remove `/AcroForm`; the refusal
+            // waits for it, with the same text.
+            let waits = plan
+                .flatten
+                .as_ref()
+                .is_some_and(|flatten| flatten.annotations == ifpdf_flatten::Annotations::Render);
+            let mut apart = Collected::default();
+            let to = if waits { &mut apart } else { &mut out };
+            to.refuse(
                 code::NOT_READY,
                 "/NeedAppearances true",
                 "AcroForm".to_string(),
                 Unit::None,
             );
+            held = refusal(&apart).err();
         }
         // The walk of holders is not added to `out.work`; the next repeat counts it.
         let holders = work.used.saturating_sub(out.work);
-        let mut prepared = Prepared::default();
+        let mut prepared = Prepared {
+            held,
+            ..Prepared::default()
+        };
         decide(
             doc,
             &mut colors,
@@ -829,6 +800,7 @@ fn prepare(
         black_spent = black.as_ref().map_or(0, |black| black.out.work);
     };
     // The inks, black and flattening steps do not know the kept set.
+    //
     if !unconverted.units.is_empty()
         && (plan.inks.is_some() || plan.black.is_some() || plan.flatten.is_some())
     {
@@ -862,7 +834,6 @@ fn prepare(
     let inks = inks.as_deref();
     let black_inserts = match black.as_mut() {
         Some(black) => {
-            black.uncalled(limits)?;
             let inserts = crate::black::inserts(doc, &mut black.out, Some(&out.places));
             crate::black::refusal(&black.out)?;
             report.black = black.out.report;
@@ -1608,7 +1579,6 @@ fn uncalled(
     out: &mut Collected,
     report: &mut Report,
     limits: &Limits,
-    skip: &BTreeSet<usize>,
 ) -> Result<(), Error> {
     let relative = Name::new(&b"RelativeColorimetric"[..]);
     let mut done: BTreeSet<ObjId> = BTreeSet::new();
@@ -1660,13 +1630,9 @@ fn uncalled(
             }
         }
         // Forms of the page resources and (along the chain) of forms that entered the pass, which
-        // themselves did not enter the pass and are not hidden, are unused. A page the flatten
-        // raster replaces (decision 5): the forms of its content are not written; the appearance
-        // streams of its annotations are.
+        // themselves did not enter the pass and are not hidden, are unused.
         let mut forms: Vec<ObjId> = Vec::new();
-        if !skip.contains(&(number - 1))
-            && let Ok(read) = page.resources().entries(Category::XObject)
-        {
+        if let Ok(read) = page.resources().entries(Category::XObject) {
             for (_, value) in &read.value {
                 if let Some(id) = value.id()
                     && lexical::is_form(doc, id)

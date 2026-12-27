@@ -9,7 +9,9 @@ use ifpdf_content::edit::annots::{Annotations as AnnotationPlan, Purpose, Types}
 use ifpdf_cos::testing::{document, stream_object};
 use ifpdf_flatten::{Annotations, Color, Flatten};
 use ifpdf_model::{Body, Bytes, Dict, Document, Limits as OpenLimits, ObjId, Object, SaveOptions};
-use ifpdf_transform::{BlackPaint, ColorTarget, Limits, Model, Plan, Report, Sources, code, run};
+use ifpdf_transform::{
+    BlackPaint, Blend, ColorTarget, Limits, Model, Plan, Report, Sources, code, run,
+};
 
 fn profile(rel: &str) -> Arc<[u8]> {
     let path = format!("{}/../{rel}", env!("CARGO_MANIFEST_DIR"));
@@ -30,7 +32,7 @@ fn sources() -> Sources {
     )
 }
 
-/// Colour: CMYK on P, BPC as in the gs mode (otherwise R4 (6)).
+/// Colour: CMYK on P, BPC as in the gs mode.
 fn colors() -> ColorTarget {
     let mut target = ColorTarget::new(p(), sources());
     target.bpc = true;
@@ -422,8 +424,9 @@ fn two_pages() -> Vec<Vec<u8>> {
     ]
 }
 
-/// Check 2: Colour and flatten: the raster as with flatten alone, no residual keys, page 2 and
-/// the form as with colour alone, page 1 — the raster only, no copies of its content.
+/// Check 2: Colour and flatten: the raster as `flatten` makes it of the converted document, no
+/// residual keys, page 2 and the form as with colour alone, page 1 — the raster only, no copies
+/// of its content.
 #[test]
 fn colors_and_flatten() {
     let objects = two_pages();
@@ -435,7 +438,13 @@ fn colors_and_flatten() {
     for ppi in [72, 150] {
         let flatten = flatten_at(ppi);
         let (report, doc) = ok(&objects, &plan(Some(colors()), Some(flatten.clone())));
-        let (flat_report, flat_only) = ok(&objects, &plan(None, Some(flatten)));
+        let (_, mut flat_only) = ok(&objects, &plan(Some(colors()), None));
+        let flat_report = run(
+            &mut flat_only,
+            &plan(None, Some(flatten)),
+            &Limits::default(),
+        )
+        .expect("flatten");
         let flat = report.flatten.as_ref().expect("Report::flatten");
         assert_eq!(flat.pages.len(), 1, "{ppi}");
         assert_eq!(flat.pages[0].page, 0);
@@ -486,6 +495,80 @@ fn colors_and_flatten() {
     }
 }
 
+/// Seven boxes of 20 × 20 pt in a row.
+const BOXES: &str = "0 0 0 rg 0 0 20 20 re f 0 0 0 1 k 20 0 20 20 re f 0 g 40 0 20 20 re f \
+    /K cs 0 0 0 1 sc 60 0 20 20 re f /R cs 0.8 0.3 0.2 sc 80 0 20 20 re f \
+    0.3 0.5 0.1 0.2 k 100 0 20 20 re f 0.5 g 120 0 20 20 re f";
+
+/// The process plates of page `number` at the centres of [`BOXES`], 72 ppi (1 pixel is 1 pt).
+fn centres(doc: &Document, number: usize) -> Vec<Vec<u8>> {
+    let sources = sources();
+    let mut options = ifpdf_render::Options::new(72);
+    options.bpc = true;
+    options.profiles = ifpdf_render::Profiles::new(sources.gray, sources.rgb, p(), p());
+    let page = doc.page(number).expect("page").expect("the page reads");
+    let plates = ifpdf_render::render(doc, &page, &options)
+        .expect("render")
+        .plates;
+    (0..7)
+        .map(|index| {
+            plates
+                .planes
+                .iter()
+                .map(|plane| match &plane.samples {
+                    ifpdf_render::Samples::U8(samples) => samples[10 * 160 + 20 * index + 10],
+                    ifpdf_render::Samples::U16(_) => panic!("8 bits"),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A page the raster replaces has the colours of the same marks left as vector. Page 1 has a
+/// painted transparent mark and a `/DeviceRGB` page group, page 2 neither.
+#[test]
+fn raster_equals_vector() {
+    let page = |contents: u32, group: &str| {
+        obj(&format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 20] /Contents {contents} 0 R \
+             /Resources << /ColorSpace << /R [/ICCBased 7 0 R] /K [/ICCBased 8 0 R] >> \
+             /ExtGState << /G0 << /ca 0.5 >> >> >> {group} >>"
+        ))
+    };
+    let mark = format!("{BOXES} /G0 gs 0 0 0 0 k 158 0 2 2 re f");
+    let objects = vec![
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>"),
+        page(5, "/Group << /S /Transparency /CS /DeviceRGB >>"),
+        page(6, ""),
+        stream_object(mark.as_bytes(), ""),
+        stream_object(BOXES.as_bytes(), ""),
+        stream_object(&profile("ifpdf-color/profiles/sRGB.icc"), "/N 3"),
+        stream_object(
+            &profile("ifpdf-icc/tests/fixtures/icc/PSO_Uncoated_ISO12647_bas.ICC"),
+            "/N 4",
+        ),
+    ];
+    let mut target = colors();
+    target.blend = Some(Blend::Replace);
+    let (report, doc) = ok(&objects, &plan(Some(target), Some(flatten_at(72))));
+    let pages: Vec<u32> = report
+        .flatten
+        .expect("Report::flatten")
+        .pages
+        .iter()
+        .map(|page| page.page)
+        .collect();
+    assert_eq!(pages, [0]);
+    let (raster, vector) = (centres(&doc, 1), centres(&doc, 2));
+    for (index, (a, b)) in raster.iter().zip(&vector).enumerate() {
+        assert!(
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1),
+            "box {index}: raster {a:?}, vector {b:?}"
+        );
+    }
+}
+
 /// Two pages with their own resources and the group `group1` / `group2`: page 1 is flattened.
 fn grouped(group1: &str, group2: &str) -> Vec<Vec<u8>> {
     vec![
@@ -510,7 +593,8 @@ fn grouped(group1: &str, group2: &str) -> Vec<Vec<u8>> {
 const GROUP_CMYK: &str = "<< /S /Transparency /CS /DeviceCMYK >>";
 
 /// Check 3: The page group: removed from a flattenable page, for a non-flattenable one — as with
-/// colour alone; the RGB group of a flattenable page — a colour refusal (R3).
+/// colour alone; the RGB group of a flattenable page waits for the caller's choice of `blend`, as
+/// without flatten.
 #[test]
 fn page_group() {
     let objects = grouped(GROUP_CMYK, GROUP_CMYK);
@@ -526,18 +610,14 @@ fn page_group() {
     };
     assert_eq!(group(&doc), group(&color_only));
 
-    // A flattened page with an RGB group: colors alone refuse it (`blend: None` —
-    // `transform.group_space`); with flatten the raster replaces the page's content, so the
-    // colors pass skips it: no refusal, the group is gone, the replaced content stream keeps its
-    // bytes, page 2 is as with colors alone on a file whose page 1 has a CMYK group.
-    //
     let objects = grouped("<< /S /Transparency /CS /DeviceRGB >>", GROUP_CMYK);
-    let error = refused(&objects, &plan(Some(colors()), None));
+    let error = refused(&objects, &plan(Some(colors()), Some(flatten_at(72))));
     assert_eq!(error.code, code::GROUP_SPACE, "{error}");
     assert!(error.places.contains(&"page 1".to_string()), "{error:?}");
-    let (_, doc) = ok(&objects, &plan(Some(colors()), Some(flatten_at(72))));
+    let mut target = colors();
+    target.blend = Some(Blend::Replace);
+    let (_, doc) = ok(&objects, &plan(Some(target), Some(flatten_at(72))));
     assert!(page_dict(&doc, 1).get(b"Group").is_none());
-    assert_eq!(parsed(&doc, id(5)), parsed(&open(&objects), id(5)));
     assert_eq!(parsed(&doc, id(6)), parsed(&color_only, id(6)));
     assert_ne!(parsed(&doc, id(6)), parsed(&open(&objects), id(6)));
 }
@@ -641,47 +721,134 @@ fn annotations(keep: Types) -> AnnotationPlan {
     }
 }
 
-/// Check 5: Refusals of the R4 (1)–(6) combinations: the code, the document is the old one; (1),
-/// (4)–(6) without flattenable pages — success. (5) — no refusal: the annotation step is written
-/// first and the flattening sees its document.
+/// The page of [`piece_doc`] with a Separation and a DeviceN, both over DeviceCMYK, beside the
+/// transparent mark: a partial inks scope takes the first and leaves the second.
+fn inks_doc() -> Vec<Vec<u8>> {
+    let tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.6 1 0] /N 1 >>";
+    page_doc(
+        "",
+        &format!(
+            "/ColorSpace << /SA [/Separation /SpotA /DeviceCMYK {tint}] \
+             /NB [/DeviceN [/SpotB] /DeviceCMYK {tint}] >>"
+        ),
+        "/SA cs 1 scn 0 0 30 100 re f /NB cs 1 scn 30 0 30 100 re f \
+         /G gs 1 0 0 rg 10 10 50 50 re f",
+        Vec::new(),
+    )
+}
+
+fn all_spots() -> ifpdf_inks::Convert {
+    ifpdf_inks::Convert {
+        inks: vec!["*".to_string()],
+        ..Default::default()
+    }
+}
+
+/// `run` equals two calls, `run` without `flatten` and `ifpdf_flatten::flatten`: the saved
+/// bytes and `Report::flatten`. The plans differ by the code of the steps before the
+/// flattening: colours, black within them, inks within them, black alone, inks alone.
+#[test]
+fn run_is_two_calls() {
+    let mut target = colors();
+    target.intent = Some(Intent::Perceptual);
+    target.override_embedded = true;
+    target.keep_black.cmyk = ifpdf_color::KeepCmyk::Pure;
+    let fields = plan(Some(target), None);
+    let mut with_black = plan(Some(colors()), None);
+    with_black.black = Some(black());
+    let mut with_inks = plan(Some(colors()), None);
+    with_inks.inks = Some(all_spots());
+    with_inks.inks_scope.device_n = false;
+    let mut black_alone = Plan::default();
+    black_alone.black = Some(black());
+    let mut inks_alone = Plan::default();
+    inks_alone.inks = Some(all_spots());
+    for (name, objects, plan) in [
+        ("fields", piece_doc(), fields),
+        ("black", piece_doc(), with_black),
+        ("inks", inks_doc(), with_inks),
+        ("black alone", piece_doc(), black_alone),
+        ("inks alone", inks_doc(), inks_alone),
+    ] {
+        let flatten = flatten_at(72);
+        let (_, mut apart) = ok(&objects, &plan);
+        let expected = ifpdf_flatten::flatten(
+            &mut apart,
+            &flatten,
+            &ifpdf_flatten::Limits::for_ppi(flatten.ppi),
+        )
+        .expect("flatten");
+        assert_eq!(expected.pages.len(), 1, "{name}");
+        let mut together = plan;
+        together.flatten = Some(flatten);
+        let (report, doc) = ok(&objects, &together);
+        assert_eq!(report.flatten, Some(expected), "{name}");
+        assert_eq!(saved(&doc), saved(&apart), "{name}");
+    }
+}
+
+/// Two pages, page 1 transparent, and an `/AcroForm` with `/NeedAppearances true`, whose text field
+/// with an RGB `/DA` has its widget on page `widget`.
+fn field_doc(widget: u32) -> Vec<Vec<u8>> {
+    let page = |number: u32, contents: u32| {
+        let annots = if number == widget {
+            "/Annots [8 0 R]"
+        } else {
+            ""
+        };
+        obj(&format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents {contents} 0 R \
+             /Resources << {} >> {annots} >>",
+            if number == 1 {
+                "/ExtGState << /G 7 0 R >>"
+            } else {
+                ""
+            }
+        ))
+    };
+    vec![
+        obj("<< /Type /Catalog /Pages 2 0 R \
+             /AcroForm << /Fields [8 0 R] /NeedAppearances true >> >>"),
+        obj("<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>"),
+        page(1, 5),
+        page(2, 6),
+        stream_object(PAINT.as_bytes(), ""),
+        stream_object(OPAQUE.as_bytes(), ""),
+        obj(ALPHA),
+        obj(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /Rect [10 10 30 30] /F 4 \
+             /DA (/Helv 12 Tf 0 0 1 rg) /AP << /N 9 0 R >> >>",
+        ),
+        stream_object(
+            b"1 0 0 rg 0 0 20 20 re f",
+            "/Type /XObject /Subtype /Form /BBox [0 0 20 20]",
+        ),
+    ]
+}
+
+/// `/NeedAppearances true` is judged after the flattening: gone with `/AcroForm` when the raster
+/// takes the only widget, refused as without `flatten` when the widget's page stays.
+#[test]
+fn need_appearances_waits_for_flatten() {
+    let plan_of = |flatten| plan(Some(colors()), flatten);
+    let (report, doc) = ok(&field_doc(1), &plan_of(Some(flatten_at(72))));
+    assert!(report.flatten.expect("Report::flatten").acroform_removed);
+    assert!(doc.catalog().get(b"AcroForm").is_none());
+
+    let alone = refused(&field_doc(2), &plan_of(None));
+    assert!(alone.message.contains("/NeedAppearances"), "{alone}");
+    let error = refused(&field_doc(2), &plan_of(Some(flatten_at(72))));
+    assert_eq!(error, alone);
+}
+
+/// Check 5: Refusals of the R4 (2), (3) combinations: the code, the document is the old one. (5) —
+/// no refusal: the annotation step is written first and the flattening sees its document. The
+/// former (1), (4), (6) work: [`run_is_two_calls`].
 #[test]
 fn combinations_are_refused() {
     let flat = page_doc("", "", PAINT, Vec::new());
     let neutral = neutral_doc();
     let flatten = flatten_at(72);
-
-    // (1)
-    let mut with_black = plan(Some(colors()), Some(flatten.clone()));
-    with_black.black = Some(black());
-    let mut black_alone = plan(None, Some(flatten.clone()));
-    black_alone.black = Some(black());
-    // (4)
-    let mut target = colors();
-    target.override_embedded = true;
-    let override_embedded = plan(Some(target), Some(flatten.clone()));
-    // (6)
-    let mut target = colors();
-    target.intent = Some(Intent::Perceptual);
-    let intent = plan(Some(target), Some(flatten.clone()));
-    let mut target = colors();
-    target.bpc = false;
-    let no_bpc = plan(Some(target), Some(flatten.clone()));
-    for (name, plan) in [
-        ("black", &with_black),
-        ("black alone", &black_alone),
-        ("override_embedded", &override_embedded),
-        ("intent", &intent),
-        ("bpc", &no_bpc),
-    ] {
-        let error = refused(&flat, plan);
-        assert_eq!(error.code, code::NOT_READY, "{name}: {error}");
-        let (report, _) = ok(&neutral, plan);
-        let flatten = report.flatten.expect("Report::flatten");
-        assert!(
-            flatten.pages.is_empty() && !flatten.neutralized.is_empty(),
-            "{name}"
-        );
-    }
 
     // (5): remove an annotation — the step is non-empty, and the raster of the page is the one of
     // the document without the annotation; keep all — the step is empty.
@@ -777,6 +944,15 @@ fn flatten_error_reaches_run() {
             assert!(error.message.contains(&part), "{error}");
         }
     }
+
+    // The refusal comes after the write of the colours (an RGB fill) and takes it back.
+    let mut objects = spot_doc();
+    objects[3] = stream_object(
+        b"1 0 0 rg 0 0 5 5 re f /G gs /SA cs 1 scn 9 9 50 50 re f",
+        "",
+    );
+    let error = refused(&objects, &plan(Some(colors()), Some(flatten)));
+    assert_eq!(error.code, ifpdf_flatten::error::SPOTS, "{error}");
 }
 
 /// Check 7: `Report::flatten` and the `strip_unreachable` flag.

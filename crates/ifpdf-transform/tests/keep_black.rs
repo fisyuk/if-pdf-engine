@@ -561,50 +561,6 @@ fn image_and_shading_mode_or_refusal() {
     }
 }
 
-/// Flattened pages are rasterized at `OFF`: with a page to flatten every mode is refused
-/// with `transform.not_ready`, the document untouched; `OFF` flattens the same page.
-///
-#[test]
-fn flatten_with_a_mode_refused() {
-    let make = || {
-        doc(
-            20,
-            "/ExtGState << /G << /Type /ExtGState /ca 0.5 >> >> \
-             /ColorSpace << /C [/ICCBased 5 0 R] >>",
-            "/G gs 0 0 0 rg 0 0 10 10 re f /C cs 0 0 0 1 sc 10 0 10 10 re f",
-            &[icc(&profile(CGATS), 4)],
-        )
-    };
-    let flat = |keep_black: KeepBlack| {
-        // The raster of flattening is built with BPC.
-        let mut plan = plan(Model::Cmyk, keep_black, |t| t.bpc = true);
-        plan.flatten = Some(ifpdf_flatten::Flatten {
-            ppi: 72,
-            color: ifpdf_flatten::Color {
-                gray: profile(SGREY),
-                rgb: profile(SRGB),
-                output: profile(ISO),
-            },
-            annotations: ifpdf_flatten::Annotations::Render,
-            unavailable: Vec::new(),
-            force: Vec::new(),
-            max_channels: 32,
-        });
-        plan
-    };
-    let report = run(&mut make(), &flat(KeepBlack::OFF), &Limits::default()).expect("OFF");
-    let flattened = report.flatten.as_ref().expect("flatten");
-    assert_eq!(flattened.pages.len(), 1, "OFF flattens the page");
-    for keep_black in modes() {
-        let mut doc = make();
-        let before = saved(&doc);
-        let error = run(&mut doc, &flat(keep_black), &Limits::default())
-            .expect_err("a mode with a flattened page");
-        assert_eq!(error.code, code::NOT_READY, "{keep_black:?}: {error}");
-        assert_eq!(saved(&doc), before, "{keep_black:?}: document changed");
-    }
-}
-
 /// Largest plate difference on 8 bits.
 fn max_diff(a: &[Vec<u8>], b: &[Vec<u8>]) -> u8 {
     assert_eq!(a.len(), b.len(), "plates");

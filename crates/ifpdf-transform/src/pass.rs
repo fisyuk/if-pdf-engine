@@ -269,6 +269,22 @@ impl Kind {
             Kind::No | Kind::Translate | Kind::Identity | Kind::Object | Kind::Later(_) => device,
         }
     }
+
+    /// Whether the inks step's alternate of this kind is composed with its conversion. Not one
+    /// the conversion leaves as it is; one equal to P not at CMYK, where `ifpdf-inks` writes
+    /// its numbers as DeviceCMYK, while at gray and RGB every replaced definition leaves in
+    /// the model's Device space. A grey replaced under `gray: KOnly` as a DeviceGray alternate
+    /// converts, K alone at CMYK; not at RGB, where the composition would write DeviceRGB,
+    /// four inks in print: there it stays off the target and is refused.
+    ///
+    pub(crate) fn inks_composed(self, model: Model) -> bool {
+        match self {
+            Kind::No => false,
+            Kind::Identity => model != Model::Cmyk,
+            Kind::GrayDevice => model != Model::Rgb,
+            Kind::Translate | Kind::Object | Kind::Later(_) => true,
+        }
+    }
 }
 
 /// A resource entry already written `/DeviceGray`: a replaced `/DefaultGray` gives it
@@ -562,6 +578,24 @@ pub(crate) struct Collected {
 }
 
 impl Collected {
+    /// A `/Default*` entry looked up in a frame other than a mask (T2).
+    pub(crate) fn default_used(&mut self, colors: &mut Colors<'_>, entry: ResEntry, value: &Value) {
+        self.default_use(colors, entry, value).converted = true;
+    }
+
+    fn default_use(
+        &mut self,
+        colors: &mut Colors<'_>,
+        entry: ResEntry,
+        value: &Value,
+    ) -> &mut DefaultUse {
+        let gray = entry.1.as_bytes() == b"DefaultGray" && colors.default_gray_replaced(value);
+        let usage = self.defaults.entry(entry).or_default();
+        usage.value = value.object().cloned();
+        usage.gray = gray;
+        usage
+    }
+
     /// `/Colorants` and `/Process` entries with a Device space, when the document has a
     /// `/Default*` of the same family: the scope's `/Default*` are not substituted for the entries
     /// (`ifpdf-content` does not parse the entries) — `transform.not_ready`.
@@ -2688,21 +2722,15 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     /// Whether the inks step's alternate of `definition` is composed with its conversion
-    /// (decision 5), as [`Self::note_function_in`] decides: not one the conversion leaves
-    /// as it is, and at CMYK not one equal to P.
+    /// ([`Kind::inks_composed`]).
     fn inks_composed(&mut self, definition: &Arc<ColorSpace>) -> bool {
         let (ColorSpace::Separation { alternate, .. } | ColorSpace::DeviceN { alternate, .. }) =
             definition.as_ref()
         else {
             return false;
         };
-        match self.colors.kind(alternate) {
-            Kind::No => false,
-            Kind::Identity => self.colors.target.model != Model::Cmyk,
-            // Inks are refused with `gray: KOnly` (decision 7).
-            Kind::GrayDevice => false,
-            _ => true,
-        }
+        let model = self.colors.target.model;
+        self.colors.kind(alternate).inks_composed(model)
     }
 
     /// Painting with an image or a shading replaced by the inks step (`sh` and a type 2 pattern) —
@@ -3219,15 +3247,12 @@ impl<'c, 'd> Pass<'c, 'd> {
         let sampled = match cached {
             Some(sampled) => sampled,
             None => {
-                // The inks step's alternate stays as it is (no composition): one the
-                // conversion does not touch; one equal to P at CMYK (`ifpdf-inks` writes its
-                // numbers as DeviceCMYK). At gray and RGB an alternate equal to P is
-                // composed too: every replaced definition leaves in the model's Device space.
                 let kind = self.colors.kind(alternate);
-                let as_is = kind == Kind::Identity
-                    && !(inks && self.colors.target.model != Model::Cmyk)
-                    || inks && kind == Kind::No
-                    || kind == Kind::GrayDevice;
+                let as_is = if inks {
+                    !kind.inks_composed(self.colors.target.model)
+                } else {
+                    kind.as_is()
+                };
                 let sampled = if as_is {
                     None
                 } else {
@@ -3974,15 +3999,10 @@ impl Sink for Pass<'_, '_> {
                     if frame == Frame::Uncolored {
                         return;
                     }
-                    let gray =
-                        lookup.name == b"DefaultGray" && self.colors.default_gray_replaced(value);
-                    let usage = self.out.defaults.entry(entry).or_default();
-                    usage.value = value.object().cloned();
-                    usage.gray = gray;
                     if matches!(frame, Frame::Mask | Frame::Unconverted) {
-                        usage.incomplete = true;
+                        self.out.default_use(self.colors, entry, value).incomplete = true;
                     } else {
-                        usage.converted = true;
+                        self.out.default_used(self.colors, entry, value);
                     }
                     return;
                 }
@@ -4119,63 +4139,6 @@ pub(crate) fn contains_ref(object: &Object) -> bool {
         Object::Array(items) => items.iter().any(contains_ref),
         Object::Dict(dict) => dict.iter().any(|(_, v)| contains_ref(v)),
         _ => false,
-    }
-}
-
-/// A page the flatten raster replaces: its content is not written, so only the
-/// appearance streams of its annotations reach the pass; everything else of the page is
-/// skipped, its refusals with it.
-pub(crate) struct ViewsOnly<'a, 'c, 'd> {
-    pub pass: &'a mut Pass<'c, 'd>,
-    /// Open scopes from the annotation's own one down; 0: page content.
-    depth: usize,
-}
-
-impl<'a, 'c, 'd> ViewsOnly<'a, 'c, 'd> {
-    pub(crate) fn new(pass: &'a mut Pass<'c, 'd>) -> Self {
-        ViewsOnly { pass, depth: 0 }
-    }
-}
-
-impl Sink for ViewsOnly<'_, '_, '_> {
-    fn omitted(&mut self, _: ifpdf_content::Omitted) {}
-    fn enter(&mut self, scope: &Scope<'_>) -> Flow {
-        if self.depth > 0 || matches!(scope, Scope::Annotation { .. }) {
-            self.depth += 1;
-            return self.pass.enter(scope);
-        }
-        match scope {
-            // The page itself runs on: its annotations come after its content.
-            Scope::Page { .. } => Flow::Continue,
-            _ => Flow::Skip,
-        }
-    }
-
-    fn leave(&mut self, scope: &Scope<'_>) {
-        if self.depth > 0 {
-            self.depth -= 1;
-            self.pass.leave(scope);
-        }
-    }
-
-    fn operator(&mut self, op: &Operator<'_>) -> Flow {
-        match self.depth {
-            0 => Flow::Continue,
-            _ => self.pass.operator(op),
-        }
-    }
-
-    fn paint(&mut self, paint: &Paint<'_>) -> Flow {
-        match self.depth {
-            0 => Flow::Continue,
-            _ => self.pass.paint(paint),
-        }
-    }
-
-    fn lookup(&mut self, lookup: &Lookup<'_>) {
-        if self.depth > 0 {
-            self.pass.lookup(lookup);
-        }
     }
 }
 

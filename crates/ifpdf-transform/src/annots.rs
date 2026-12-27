@@ -1,10 +1,11 @@
 //! The annotations step of `run`: the operation [`ifpdf_content::edit::annots`] is prepared on the
 //! source `&Document` earlier than the other steps and written without `/LastModified`: the date
-//! for all steps is set by one `touch_contents` ([`touch`]). By meaning annotations come first (a
-//! stamped appearance is page content). Where a later step must see what they write they are
-//! written first, in a transaction of their own, and the others are prepared on the changed
-//! document; else last in the one transaction: `commit` rereads from it everything it edits, except
-//! the `/Annots` of pages — it writes that per `prepare`.
+//! for the annotations and the steps of the next transaction is set by one `touch_contents`
+//! ([`touch`]); a flattening after colours, black or inks dates its pages itself. By meaning
+//! annotations come first (a stamped appearance is page content). Where a later step must see what
+//! they write they are written first, in a transaction of their own, and the others are prepared on
+//! the changed document; else last in the one transaction: `commit` rereads from it everything it
+//! edits, except the `/Annots` of pages — it writes that per `prepare`.
 //!
 use ifpdf_content::edit::Rewritten;
 use ifpdf_content::edit::annots::{self, Annotations, Report};
@@ -70,7 +71,8 @@ impl Step {
     }
 }
 
-/// One `touch_contents` for the pages and forms of all steps (`EditOptions::default()`). Its
+/// One `touch_contents` for the pages and forms of the annotations and of the steps written with
+/// them (`EditOptions::default()`). Its
 /// warnings (`/PieceInfo`) go into the annotations report if the step exists; without the step
 /// they, as before, are not reported.
 ///

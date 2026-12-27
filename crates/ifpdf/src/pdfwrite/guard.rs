@@ -16,12 +16,13 @@
 //!   `conform.dropped` line
 //!   per claim with the original error.
 //!
-//! On colour conversion [`converted`] is used instead of [`begin`]: the identified PDF/X and
-//! PDF/A claims are dropped before the edits, the guard does not start.
+//! On colour conversion [`converted`] is used instead of [`begin`]: the PDF/X and PDF/A claims,
+//! those of an unknown part too, are dropped before the edits, the guard does not start.
 //!
 //!
 //! Code 1 — only `conform.guard` (the order of calls), `Err` of `identify`, of `drop_claim`
-//! or its transaction, a claim after dropping, `conform.writer` and a document write error.
+//! or its transaction, a claim after dropping, `conform.writer`, `pdf.limit` of [`converted`] and a
+//! document write error.
 //! The maintenance date is 1 s later than the latest date of the input data (`date::after_data`,
 //! decision
 //! 2026-11-30); the system time is not read (principle 5).
@@ -29,7 +30,7 @@
 use ifpdf_conform::{
     Claim, DROPPED, Date, Error, GUARD, Guard, Limits, OnBreak, Preserve, RuleSet, WRITER,
 };
-use ifpdf_model::{Document, ErrorKind, SaveOptions, Saved};
+use ifpdf_model::{Batch, Document, ErrorKind, SaveOptions, Saved};
 
 use crate::CliError;
 
@@ -113,6 +114,26 @@ fn claims(
     Ok(all)
 }
 
+/// One transaction of claim removal; its error keeps the code of `edit`.
+fn transaction(
+    doc: &mut Document,
+    label: &str,
+    edit: impl FnOnce(&mut Batch<'_>) -> Result<(), Error>,
+) -> Result<(), CliError> {
+    let mut failure = None;
+    let result = doc.batch(|batch| {
+        edit(batch).map_err(|error| {
+            failure = Some(error);
+            ifpdf_model::Error::new(ErrorKind::Argument, "drop_claim")
+        })
+    });
+    match (result, failure) {
+        (Ok(()), _) => Ok(()),
+        (Err(_), Some(error)) => Err(cli(label, &error)),
+        (Err(error), None) => Err(cli(label, &Error::from(error))),
+    }
+}
+
 /// Drop the claims `doomed` in one transaction; afterwards there are no claims, otherwise
 /// `conform.writer`.
 fn drop_all(
@@ -122,21 +143,11 @@ fn drop_all(
     limits: &Limits,
     label: &str,
 ) -> Result<(), CliError> {
-    let mut failure = None;
-    let result = doc.batch(|batch| {
-        for (set, claim) in doomed {
-            if let Err(error) = set.drop_claim(batch, claim) {
-                failure = Some(error);
-                return Err(ifpdf_model::Error::new(ErrorKind::Argument, "drop_claim"));
-            }
-        }
-        Ok(())
-    });
-    match (result, failure) {
-        (Ok(()), _) => {}
-        (Err(_), Some(error)) => return Err(cli(label, &error)),
-        (Err(error), None) => return Err(cli(label, &Error::from(error))),
-    }
+    transaction(doc, label, |batch| {
+        doomed
+            .iter()
+            .try_for_each(|(set, claim)| set.drop_claim(batch, claim))
+    })?;
     if let Some((_, claim)) = claims(doc, sets, limits, label)?.first() {
         return Err(CliError::new(
             WRITER,
@@ -210,38 +221,91 @@ pub fn start(
     }
 }
 
-/// Drop the claims of the unedited document `doc` before the colour conversion. The conversion
-/// of the gs mode drops the catalog intents, and without an intent the claim is false: PDF/X —
-/// ISO 15930-1 §6.3.2, 15930-3, -4, -6 §6.2.2, X-2 — 15930-5 §6.1, X-4 — 15930-7 §6.4.2.1, X-5
-/// — the requirements of X-4 (15930-8); PDF/A with Device colour — ISO 19005-2 §6.2.4.3,
-/// 19005-1 §6.2.3.3. All claims that [`CONVERTED`] identifies (`Limits::default()`) are dropped
-/// by one transaction [`drop_all`] with its check 'no claims left'; the result is
-/// [`Watch::Dropped`] with a line per claim in the order of identification (PDF/X, then PDF/A),
-/// no claims — [`Watch::Plain`]. Unidentified claims remain: with an intent their refusal is
-/// `run`.
+/// Drop the claims of the unedited document `doc` before the colour conversion. The conversion of
+/// the gs mode drops the catalog intents, and without an intent the claim is false: PDF/X — ISO
+/// 15930-1 §6.3.2, 15930-3, -4, -6 §6.2.2, X-2 — 15930-5 §6.1, X-4 — 15930-7 §6.4.2.1, X-5 — the
+/// requirements of X-4 (15930-8); PDF/A with Device colour — ISO 19005-2 §6.2.4.3, 19005-1
+/// §6.2.3.3. A claim whose value names no part of the sets goes too, as in gs: the engine cannot
+/// check such a part. A carrier gives its first value only, and a broken packet can hold several,
+/// so the claims [`CONVERTED`] identifies (`Limits::default()`) and the unknown ones are read and
+/// dropped in rounds until none is left. The result is [`Watch::Dropped`] with a line per claim,
+/// the known ones first, each kind in the order of identification (PDF/X, then PDF/A); no claims —
+/// [`Watch::Plain`]. A claim that comes back after its removal — `conform.writer`; more than
+/// [`ROUNDS`] — `pdf.limit`.
+///
 ///
 ///
 pub fn converted(doc: &mut Document, label: &str) -> Result<Watch, CliError> {
     let limits = Limits::default();
-    let found = claims(doc, &CONVERTED, &limits, label)?;
-    if found.is_empty() {
-        return Ok(Watch::Plain);
+    let (mut known, mut unknown) = (Vec::new(), Vec::new());
+    for _ in 0..=ROUNDS {
+        let found = claims(doc, &CONVERTED, &limits, label)?;
+        let pdfx = ifpdf_pdfx::unknown_claims(doc, &limits);
+        let pdfa = ifpdf_pdfa::unknown_claim(doc);
+        if found.is_empty() && pdfx.is_empty() && pdfa.is_none() {
+            return Ok(dropped(label, &known, &unknown));
+        }
+        for (_, claim) in &found {
+            once(&mut known, claim.part.name.to_owned(), label)?;
+        }
+        for value in &pdfx {
+            once(&mut unknown, format!("PDF/X {value:?}"), label)?;
+        }
+        if let Some(claim) = &pdfa {
+            once(&mut unknown, format!("PDF/A {claim}"), label)?;
+        }
+        transaction(doc, label, |batch| {
+            for (set, claim) in &found {
+                set.drop_claim(batch, claim)?;
+            }
+            for value in &pdfx {
+                ifpdf_pdfx::drop_unknown_claim(batch, value)?;
+            }
+            if pdfa.is_some() {
+                ifpdf_pdfa::drop_unknown_claim(batch)?;
+            }
+            Ok(())
+        })?;
     }
-    drop_all(doc, &found, &CONVERTED, &limits, label)?;
-    Ok(Watch::Dropped(
-        found
-            .iter()
-            .map(|(_, claim)| {
-                line(
-                    label,
-                    &format!(
-                        "claim {} dropped: colour conversion drops output intents",
-                        claim.part.name
-                    ),
-                )
-            })
-            .collect(),
+    Err(CliError::new(
+        ErrorKind::Limit.code(),
+        format!("{label}: over {ROUNDS} different PDF/X or PDF/A claims in one carrier"),
     ))
+}
+
+/// Rounds of [`converted`]: each reads the packet anew, so a packet full of different claims must
+/// not set their number. The sets know ten PDF/X values; a sound file needs one round.
+const ROUNDS: usize = 16;
+
+/// Note the claim `name` as dropped; noted before — its removal left it in the document.
+fn once(names: &mut Vec<String>, name: String, label: &str) -> Result<(), CliError> {
+    if names.contains(&name) {
+        return Err(CliError::new(
+            WRITER,
+            format!("{label}: claim {name} not dropped"),
+        ));
+    }
+    names.push(name);
+    Ok(())
+}
+
+/// The result of [`converted`] by the names of the dropped claims.
+fn dropped(label: &str, known: &[String], unknown: &[String]) -> Watch {
+    let lines: Vec<String> = known
+        .iter()
+        .chain(unknown)
+        .map(|name| {
+            line(
+                label,
+                &format!("claim {name} dropped: colour conversion drops output intents"),
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        Watch::Plain
+    } else {
+        Watch::Dropped(lines)
+    }
 }
 
 /// Write the document by the result of [`begin`]: the write and the `conform.dropped` lines.

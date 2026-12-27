@@ -12,7 +12,7 @@ use ifpdf_inks::{Destination, Output, Place, Ticket};
 use ifpdf_model::{Document, ObjId, Object};
 
 use crate::error::{Error, code};
-use crate::pass::{Collected, Colors, Kind, ResEntry, same_profile};
+use crate::pass::{Collected, Colors, ResEntry, same_profile};
 use crate::plan::{ColorTarget, InksScope, Model};
 use crate::report::Warning;
 use crate::spaces::Sampled;
@@ -338,18 +338,12 @@ fn unreached(
         let Some(space) = alternate_space(doc, &alternate) else {
             continue;
         };
-        let translated = match colors.kind(&space) {
-            Kind::Translate => true,
-            Kind::Identity => model != Model::Cmyk,
-            // Inks are refused with `gray: KOnly`.
-            Kind::GrayDevice => false,
-            _ => false,
-        };
+        let composed = colors.kind(&space).inks_composed(model);
         let src = match &tint {
             Object::Ref(id) => doc.value(*id).ok().flatten().map(Src::Value),
             direct => Some(Src::Inline(direct.clone())),
         };
-        let (true, Some(src)) = (translated, src) else {
+        let (true, Some(src)) = (composed, src) else {
             continue;
         };
         let left = limits.work.saturating_sub(out.work);

@@ -11,7 +11,9 @@ pub use ifpdf_color::Intent;
 pub struct Plan {
     /// Conversion of colour to the CMYK of the output condition.
     pub colors: Option<ColorTarget>,
-    /// Black text and vector: a `run` step before the conversion (T12).
+    /// Black text and vector: a `run` step before the conversion (T12). Black and white are
+    /// written as DeviceGray at every target; at RGB as DeviceRGB and at CMYK as DeviceCMYK
+    /// under a `/DefaultGray` in scope, at CMYK also for overprint.
     pub black: Option<crate::black::BlackPaint>,
     /// Annotations: keep, flatten or remove by subtype. Prepared on the source document. Written
     /// before the other steps are prepared where those must see it: with `flatten`, and with
@@ -21,13 +23,26 @@ pub struct Plan {
     /// limits.
     ///
     pub annotations: Option<ifpdf_content::edit::annots::Annotations>,
-    /// Flattening of transparency. The order of the `run` steps: `BlackPaint` → flattening → spot
-    /// colourants → colour; all are prepared on the document with the annotations already written and
-    /// written in one transaction: resources and output intent, colour streams, then the rasters and
-    /// the key edits of flattening. Combinations with other steps give `transform.not_ready` or
-    /// `transform.destination`. There are no defaults (decision 2026-12-02).
+    /// Flattening of transparency, the last step: with `colors`, `black` or `inks` they are
+    /// written over all pages first, then the converted document is flattened, so a raster holds
+    /// numbers of the destination and its page has the colours it has as vector. The outcome is
+    /// that of `run` without this field and then [`ifpdf_flatten::flatten`]; a refusal of either
+    /// leaves the document as it was. What follows from the order:
     ///
+    /// - A construct the colour conversion refuses refuses the run on a page the raster would
+    ///   replace too.
+    /// - `blend: None` with a group space other than the destination is
+    ///   `transform.group_space` on a transparent page too: the choice decides the raster. Under
+    ///   [`Blend::Keep`] the raster is composed in the kept group from destination numbers.
+    /// - [`crate::Report`] counts the conversion of pages the raster then replaced.
     ///
+    /// To make the raster from the source colours, call [`ifpdf_flatten::flatten`] first, then
+    /// `run`. With one of those three fields `run` uses
+    /// [`all_or_nothing`](ifpdf_model::Document::all_or_nothing), so inside a caller's own it
+    /// gives `Unsupported`.
+    ///
+    /// Refused: a gray or RGB target (`transform.not_ready`), profiles that differ from those of
+    /// `colors` (`transform.destination`). There are no defaults (decision 2026-12-02).
     ///
     pub flatten: Option<ifpdf_flatten::Flatten>,
     /// Spot colourants to process: the mechanism of `ifpdf-inks` one step before the colour conversion
@@ -218,10 +233,10 @@ pub struct ColorTarget {
     /// §10.4.2.3); data, functions, tables and operands stay byte for byte, no image is re-encoded,
     /// overprint does not change (§8.6.7). A replaced `/DefaultGray` is removed (seen by a mask:
     /// `transform.context`); a group kept by [`Blend::Keep`] with a replaced ICCBased `/CS` gets `/CS
-    /// /DeviceGray`. What is not replaced goes as at `OFF`. With the inks step or the black paint
-    /// `gray: KOnly` is refused (`transform.not_ready`). With flattened pages ([`Plan::flatten`]) a
-    /// mode is refused (`transform.not_ready`): their raster is built at `OFF`.
-    ///
+    /// /DeviceGray`. What is not replaced goes as at `OFF`. With the inks step a spot whose alternate
+    /// is a replaced grey converts as one over DeviceGray; at the RGB target it is refused
+    /// (`transform.not_ready`, 'inks alternate not on destination'), since the step would write
+    /// DeviceRGB there.
     ///
     ///
     /// Groups whose space is not the destination. The nearest effective group of a place
@@ -292,7 +307,7 @@ mod tests {
             annotations: _,
             flatten: _,
             inks: _,
-            // A filter of `inks`; with flatten it adds no combination.
+            // A filter of `inks`, a step before flatten.
             inks_scope: _,
             // With flatten a unit left as written refuses the run (class N).
             keep_unconverted: _,

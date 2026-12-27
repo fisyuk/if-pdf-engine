@@ -1557,13 +1557,16 @@ what the engine did; what Ghostscript does is listed on this page.
   `-sDeviceLinkProfile`, `-dKPreserve=1` or `2` or `-sICCProfilesDir` the run is refused with
   `switch.unsupported`, since Ghostscript is not measured for these together. On `pdfwrite`
   Ghostscript writes such an object under overprint with `/OPM 1` in DeviceCMYK, or in an ICC
-  CMYK equal to the output profile, as `0 g` (`1 g`) and knocks out, where the engine writes
-  `0 0 0 1 k` (`0 0 0 0 k`) and does not knock out; it writes `0 g` under `/DefaultGray`; it
-  shifts the centre of the white area by −0.5 from a* = b* = 0; with its own profiles its
-  DeviceCMYK boundary is about K 0.122, the engine's K 0.155; it takes a non-CMYK
-  `-sOutputICCProfile`, which the engine refuses with `profile.space`; and it drops from
-  the page a form with a filter it cannot decode and exits 0, where the engine stops with
-  `pdf.unsupported` (measured).
+  CMYK equal to the output profile, as `0 g` (`1 g`) and knocks out, where the engine,
+  without a colour conversion or with `-sColorConversionStrategy=CMYK`, writes `0 0 0 1 k`
+  (`0 0 0 0 k`) and does not knock out; it writes `0 g` under `/DefaultGray`; it shifts the
+  centre of the white area by −0.5 from a* = b* = 0; with its own profiles its DeviceCMYK
+  boundary is about K 0.122, the engine's K 0.155; without a colour conversion it takes a
+  non-CMYK `-sOutputICCProfile`, which the engine refuses with `profile.space`; and it drops
+  from the page a form with a filter it cannot decode and exits 0, where the engine stops
+  with `pdf.unsupported` (measured). With `=Gray` and `=RGB` both write `0 g` (`1 g`); under
+  a `/DefaultGray` with `=RGB` the engine writes `0 0 0 rg` (`1 1 1 rg`) instead, so that
+  the default space does not recolour the black.
 - A colour key with a value outside its list (`-dRenderIntent=4`, `-dVectorBlackPt=2`)
   stops the run with `switch.value`; Ghostscript runs on with exit code 0. `-dTextFormat`
   on `txtwrite` takes 0 to 4; with another value Ghostscript writes no page (TO MEASURE).
@@ -1623,6 +1626,11 @@ what the engine did; what Ghostscript does is listed on this page.
 - A version below 1.4 flattens transparency to a CMYK output profile: an output intent
   of a definition file, or `-sColorConversionStrategy=CMYK`; without one the run stops
   with `version.lower`. Ghostscript writes such a page as one RGB image.
+- A transparent page with a `/DeviceRGB` page group, flattened under
+  `-sColorConversionStrategy=CMYK`: the engine converts the colour first and composes the
+  page in CMYK, so DeviceCMYK K 100 % stays 0,0,0,255 (C,M,Y,K of 255), as on a page left as
+  vector. Ghostscript composes the page in RGB, and it becomes 192,172,160,209 (measured
+  with `-dHaveTransparency=false`).
 - A version below 1.5 writes 16-bit images with 8 bits, each the nearest 8-bit sample,
   and warns with `version.changed`; Ghostscript takes the high byte.
 - A version below 1.5 writes JPEG 2000 images without loss, with Flate or CCITT, so lossy

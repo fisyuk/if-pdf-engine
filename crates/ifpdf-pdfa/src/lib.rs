@@ -65,7 +65,7 @@ use ifpdf_conform::{Error, Finding, Level, Options, Place, Report, SCHEMA, Verdi
 use ifpdf_cos::{Bytes, ErrorKind};
 use ifpdf_model::Document;
 
-pub use claim::PDFAID;
+pub use claim::{PDFAID, drop_unknown_claim, unknown_claim};
 pub use convert::{
     CANNOT_CONFORM, Converted, DeviceDefaults, FIELD, FIXED, Item, KEPT, LEVEL_CHANGED, NO_CLAIM,
     OTHER_CLAIM, PART_CHANGED, PdfaIntent, PdfaTarget, Policy, REMOVED, SIGNED, Step, TARGET,

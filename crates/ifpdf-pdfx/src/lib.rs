@@ -71,6 +71,7 @@ mod registry;
 mod rules;
 mod streams;
 mod transparency;
+mod unknown;
 mod walk;
 mod write;
 
@@ -86,6 +87,7 @@ pub use convert::{
 };
 pub use registry::{registry_date, registry_names};
 pub use rules::RULES;
+pub use unknown::{drop_unknown_claim, unknown_claims};
 pub use write::write;
 
 /// A PDF/X set.

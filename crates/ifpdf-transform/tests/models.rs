@@ -65,6 +65,12 @@ fn doc(model: Model, resources: &str, content: &str, rest: Vec<Vec<u8>>) -> Docu
         Model::Gray => "/DeviceGray",
         _ => "/DeviceRGB",
     };
+    let group = format!("/Group << /S /Transparency /CS {space} >>");
+    grouped(&group, resources, content, rest)
+}
+
+/// [`doc`] with the page's own `/Group` entry, or none.
+fn grouped(group: &str, resources: &str, content: &str, rest: Vec<Vec<u8>>) -> Document {
     let resources = if resources.contains("/XObject << ") {
         resources.replacen("/XObject << ", "/XObject << /TG 5 0 R ", 1)
     } else {
@@ -75,8 +81,7 @@ fn doc(model: Model, resources: &str, content: &str, rest: Vec<Vec<u8>>) -> Docu
         b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
         format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R \
-             /Group << /S /Transparency /CS {space} >> \
-             /Resources << {resources} >> >>"
+             {group} /Resources << {resources} >> >>"
         )
         .into_bytes(),
         stream("", content.as_bytes()),
@@ -634,10 +639,40 @@ fn p1a_refusals() {
     }
 }
 
-/// Deviation 1: `Plan::black` with `Gray`/`Rgb` — `transform.not_ready` (the `BlackPaint` step
-/// writes DeviceCMYK); the bytes are the old ones.
+/// The colour operator in effect at every `f` and `S` of page 1.
+fn painted(doc: &Document) -> Vec<String> {
+    let mut current = [String::new(), String::new()];
+    let mut out = Vec::new();
+    for op in ops(doc) {
+        match op.rsplit(' ').next().unwrap_or_default() {
+            "g" | "rg" | "k" | "cs" | "sc" | "scn" => current[0] = op,
+            "G" | "RG" | "K" | "CS" | "SC" | "SCN" => current[1] = op,
+            "f" => out.push(current[0].clone()),
+            "S" => out.push(current[1].clone()),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Under a `/DefaultGray` the RGB target writes `rg`/`RG`; the `/Default*` of the space written
+/// goes, also from a pattern cell whose own content does not use that space.
+///
+///
+///
 #[test]
-fn black_paint_with_gray_or_rgb_refused() {
+fn black_paint_at_gray_and_rgb() {
+    let wp = "/WhitePoint [0.9642 1 0.8249]";
+    let gray = ifpdf_color::transform_api::cal_profile_bytes(
+        [0.9642, 1.0, 0.8249],
+        [0.0; 3],
+        &[1.0],
+        None,
+    );
+    let content = "0.2 0.7 0.1 0.1 k 0 0 1 1 re f 0.2 0.7 0.1 0.1 K 0 0 m 5 5 l S \
+        /I3 cs 0.5 0.1 0.1 sc 1 0 1 1 re f /L cs 40 40 20 sc 2 0 1 1 re f \
+        0.99 g 3 0 1 1 re f /Sp cs 0.5 scn 4 0 1 1 re f /O gs 0 0 0 0.8 k 5 0 1 1 re f \
+        /Pattern cs /T scn 6 0 1 1 re f";
     for model in [Model::Gray, Model::Rgb] {
         let mut plan = plan(model, |_| {});
         plan.black = Some(BlackPaint {
@@ -652,19 +687,69 @@ fn black_paint_with_gray_or_rgb_refused() {
                 profile(ISO),
             )),
         });
-        let d = doc(
-            model,
-            "",
-            "0 0 0 1 k 0 0 1 1 re f 0 0 0 1 K 0 0 m 5 5 l S",
-            vec![],
-        );
-        refused(
-            &format!("{model:?} black"),
-            d,
-            &plan,
-            code::NOT_READY,
-            "black paint",
-            None,
-        );
+        // The cell paints with a space other than the one its black is written in.
+        let (own, cell) = match model {
+            Model::Gray => ("DefaultGray", "0 0 0 rg 0 0 1 1 re f"),
+            _ => ("DefaultRGB", "0 g 0 0 1 1 re f"),
+        };
+        for default in [false, true] {
+            let (page, defaults) = match default {
+                true => (
+                    "/DefaultGray [/ICCBased 8 0 R]",
+                    "/DefaultGray [/ICCBased 8 0 R] /DefaultRGB [/ICCBased 6 0 R]",
+                ),
+                false => ("", ""),
+            };
+            let resources = format!(
+                "/ColorSpace << {page} /I3 [/ICCBased 6 0 R] /L [/Lab << {wp} >>] \
+                 /Sp [/Separation /Spot /DeviceCMYK 7 0 R] >> \
+                 /ExtGState << /O << /op true /OP true /OPM 1 >> >> /Pattern << /T 9 0 R >>"
+            );
+            // No page group: a Device group under a converted /Default* is refused.
+            let mut d = grouped(
+                "",
+                &resources,
+                content,
+                vec![
+                    icc(WIDE, 3),
+                    b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>"
+                        .to_vec(),
+                    stream("/N 1", &gray),
+                    stream(
+                        &format!(
+                            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 \
+                             /YStep 1 /Resources << /ColorSpace << {defaults} >> >>"
+                        ),
+                        cell.as_bytes(),
+                    ),
+                ],
+            );
+            run(&mut d, &plan, &Limits::default()).expect("run");
+            let want = match (model, default) {
+                (Model::Rgb, true) => ["0 0 0 rg", "0 0 0 RG", "1 1 1 rg"],
+                _ => ["0 g", "0 G", "1 g"],
+            };
+            let [fill, stroke, white] = want;
+            assert_eq!(
+                painted(&d),
+                [fill, stroke, fill, fill, white, "0.5 scn", fill, "/T scn"],
+                "{model:?} /DefaultGray {default}"
+            );
+            let cell = d
+                .get(ifpdf_model::ObjId::new(9, 0))
+                .expect("cell")
+                .expect("cell");
+            let ifpdf_model::Body::Stream(cell) = &cell.body else {
+                panic!("the cell is a stream");
+            };
+            let left = cell
+                .dict
+                .get(b"Resources")
+                .and_then(Object::as_dict)
+                .and_then(|resources| resources.get(b"ColorSpace"))
+                .and_then(Object::as_dict)
+                .and_then(|spaces| spaces.get(own.as_bytes()));
+            assert_eq!(left, None, "{model:?}: /{own} of the cell");
+        }
     }
 }

@@ -1033,23 +1033,17 @@ fn override_embedded_replaced_first() {
     );
 }
 
-/// Decision 7: with the inks step or the black paint `gray: KOnly` is refused, the document
-/// untouched; with `cmyk: Pure` together, method (a) on the RGB and ICC grey synthetic of
-/// Ch3a.
+/// `gray: KOnly` with the black paint: black goes first, so `/G cs 0.8 sc` is judged in its own
+/// space (γ 1.0: L* 91.7, white) and not as the DeviceGray it becomes (sGrey: below 90, black).
+///
 #[test]
-fn combinations() {
-    let page = inputs().remove(0);
-    let mut inks = keep_plan(Model::Cmyk, KONLY);
-    inks.inks = Some(ifpdf_transform::InksConvert {
-        inks: vec!["*".to_string()],
-        ..Default::default()
-    });
-    let mut black = keep_plan(Model::Cmyk, KONLY);
-    black.black = Some(ifpdf_transform::BlackPaint {
+fn black_with_gray_konly() {
+    let mut plan = keep_plan(Model::Cmyk, KONLY);
+    plan.black = Some(ifpdf_transform::BlackPaint {
         text: true,
         vector: true,
-        threshold_l: 0.0,
-        threshold_c: 0.0,
+        threshold_l: 90.0,
+        threshold_c: 3.0,
         sources: Arc::new(ifpdf_color::Profiles::new(
             profile(SGREY),
             profile(SRGB),
@@ -1057,13 +1051,85 @@ fn combinations() {
             profile(ISO),
         )),
     });
-    for plan in [inks, black] {
-        let refused = outcome(page.doc(), &plan).expect_err("refused");
-        assert_eq!(
-            (refused.0.as_str(), refused.1.as_str()),
-            (code::NOT_READY, "gray: KOnly with inks or black paint")
-        );
+    let page = Page::new(
+        "black",
+        "/ColorSpace << /G {G} >>",
+        "/G cs 0.8 sc 0 0 2 10 re f 0 0 0 rg 2 0 2 10 re f",
+    );
+    let out = transformed(page.doc(), &plan).expect("black");
+    let page = out.page(1).expect("page").expect("page");
+    let ops = ifpdf_content::edit::operators(&out, ifpdf_content::edit::OpTarget::Page(&page))
+        .expect("operators");
+    let mut last = None;
+    let mut painted = Vec::new();
+    for op in &ops {
+        match op.name.as_slice() {
+            b"g" => last = op.operands.first().and_then(Object::as_int),
+            b"rg" | b"k" | b"cs" | b"sc" | b"scn" => last = None,
+            b"f" => painted.push(last),
+            _ => {}
+        }
     }
+    assert_eq!(painted, [Some(1), Some(0)]);
+}
+
+/// `gray: KOnly` with the inks step: relation (1), the twin with the same inks plan at `OFF`.
+/// `/A`, `/B` have a replaced grey alternate, `/U` too and nothing paints with it. At the RGB
+/// target such a spot is refused.
+#[test]
+fn inks_with_gray_konly() {
+    let inks = |model, keep_black| {
+        let mut plan = keep_plan(model, keep_black);
+        plan.inks = Some(ifpdf_transform::InksConvert {
+            inks: vec!["*".to_string()],
+            ..Default::default()
+        });
+        plan
+    };
+    let gray = b"<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0.2] /N 1 >>".to_vec();
+    let page = Page::new(
+        "inks",
+        "/ColorSpace << /A [/Separation /SpotA {G} 8 0 R] /B [/DeviceN [/SpotB] {S} 8 0 R] \
+         /C [/Separation /SpotC /DeviceCMYK 9 0 R] /G {G} /U [/Separation /SpotU {G} 10 0 R] >>",
+        "/A cs 0.5 scn 0 0 2 10 re f /B cs 0.25 scn 2 0 2 10 re f /C cs 0.5 scn 4 0 2 10 re f \
+         /G cs 0.5 sc 6 0 2 10 re f",
+    )
+    .with(|p| {
+        p.rest = vec![
+            gray.clone(),
+            b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.6 1 0] /N 1 >>".to_vec(),
+            gray.clone(),
+        ];
+    });
+    let off = inks(Model::Cmyk, KeepBlack::OFF);
+    let out = transformed(page.doc(), &inks(Model::Cmyk, KONLY)).expect("inks");
+    let twin = transformed(page.twin(), &off).expect("twin");
+    assert_eq!(
+        max_diff(
+            &plates(&out, &off, KeepBlack::OFF),
+            &plates(&twin, &off, KeepBlack::OFF)
+        ),
+        0,
+        "relation (1)"
+    );
+
+    let page = Page::new(
+        "inks at RGB",
+        "/ColorSpace << /A [/Separation /SpotA {G} 8 0 R] >>",
+        "/A cs 0.5 scn 0 0 2 10 re f",
+    )
+    .with(|p| p.rest.push(gray));
+    let refused = outcome(page.doc(), &inks(Model::Rgb, KONLY)).expect_err("refused");
+    assert_eq!(
+        (refused.0.as_str(), refused.1.as_str()),
+        (code::NOT_READY, "inks alternate not on destination")
+    );
+}
+
+/// `gray: KOnly` with `cmyk: Pure` together: method (a) on the RGB and ICC grey synthetic of
+/// Ch3a.
+#[test]
+fn combinations() {
     let both = KeepBlack {
         cmyk: KeepCmyk::Pure,
         ..KONLY

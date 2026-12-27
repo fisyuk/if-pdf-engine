@@ -494,7 +494,6 @@ fn t3_refusals() {
     for (switch, code) in [
         ("-sDefaultRGBProfile={pso}", "profile.space"),
         ("-sOutputICCProfile={pso}", "transform.destination"),
-        ("-dBlackText", "transform.not_ready"),
     ] {
         fails(&d, &input, &[gray, switch], code);
         converted(&d, &input, &[switch]);
@@ -506,14 +505,14 @@ fn t3_refusals() {
         converted(&d, &input, &[gray, twice[0], twice[1]]),
         converted(&d, &input, &[gray, twice[1]])
     );
-    // Gray P with `-dBlackText`: a `run` refusal, not the profile space of the black step.
-    let err = fails(
+    //
+    //
+    converted(&d, &input, &[gray, "-dBlackText"]);
+    converted(
         &d,
         &input,
         &[gray, "-dBlackText", "-sOutputICCProfile={g18}"],
-        "transform.not_ready",
     );
-    assert!(err.contains("black paint with gray or RGB target"), "{err}");
     // An RGB image converts: the page of `run` at gray.
     assert_eq!(
         page(&converted(&d, &image_input(), &[gray])),
@@ -697,8 +696,8 @@ fn dropped(err: &str) -> Vec<&str> {
 
 /// T4. Claims (with dates) at `=Gray`: code 0, no claims in any carrier, no intents,
 /// a `conform.dropped` line with the conversion cause per claim in order (PDF/X, then PDF/A).
-/// An unidentified X-9 with an intent — `transform.not_ready`; without conversion the X-4 claim is
-/// kept.
+/// Claims of unknown parts go the same way, each with its line, and the rest of the packet
+/// stays. Without conversion the X-4 claim is kept.
 #[test]
 fn t4_claims() {
     let d = dir("s172-t4");
@@ -755,11 +754,63 @@ fn t4_claims() {
             );
         }
     }
-    // An unidentified claim with an intent: nothing to drop it with — a `run` refusal.
-    let x9 = Claim::info("PDF/X-9").bytes();
-    assert!(parts(&open(&x9)).is_empty());
-    let err = fails(&d, &x9, &[gray], "transform.not_ready");
-    assert!(err.contains("conformance guard"), "{err}");
+    // Unknown parts: X-9 in both carriers, PDF/A part 9.
+    let mut unknown = Claim::info("PDF/X-9").and(Claim::dates());
+    unknown.xmp.push(format!(
+        "xmlns:pdfxid='{PDFXID}' pdfxid:GTS_PDFXVersion='PDF/X-9' \
+         xmlns:pdfaid='{PDFAID}' pdfaid:part='9'"
+    ));
+    let input = unknown.bytes();
+    assert!(parts(&open(&input)).is_empty());
+    write(&d, &input);
+    let r = pdfwrite(&d, &[gray]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let out = open(&output(&d));
+    assert!(out.catalog().get(b"OutputIntents").is_none());
+    assert!(
+        out.info()
+            .is_none_or(|info| info.get(b"GTS_PDFXVersion").is_none())
+    );
+    let packet = xmp_text(&out);
+    assert!(
+        !packet.contains("pdfxid:GTS_PDFXVersion") && !packet.contains("pdfaid:part"),
+        "{packet}"
+    );
+    assert!(
+        packet.contains("xmp:CreateDate='2020-01-01T10:00:00Z'"),
+        "{packet}"
+    );
+    let lines = dropped(&r.err);
+    let want = [
+        "claim PDF/X \"PDF/X-9\" dropped: colour conversion drops output intents",
+        "claim PDF/A part \"9\" dropped: colour conversion drops output intents",
+    ];
+    assert_eq!(lines.len(), want.len(), "{}", r.err);
+    for (line, want) in lines.iter().zip(want) {
+        assert!(
+            line.starts_with("Warning: conform.dropped: ") && line.ends_with(want),
+            "{line}"
+        );
+    }
+    // Three different values in one packet (broken): a carrier gives its first one only, yet none
+    // may stay, the known one least of all.
+    let next = format!("/><rdf:Description rdf:about='' xmlns:pdfxid='{PDFXID}'");
+    let mut several = Claim::x4();
+    several.xmp = vec![format!(
+        "xmlns:pdfxid='{PDFXID}' pdfxid:GTS_PDFXVersion='PDF/X-9' \
+         {next} pdfxid:GTS_PDFXVersion='PDF/X-8' {next} pdfxid:GTS_PDFXVersion='PDF/X-4'"
+    )];
+    write(&d, &several.bytes());
+    let r = pdfwrite(&d, &[gray]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let packet = xmp_text(&open(&output(&d)));
+    assert!(!packet.contains("GTS_PDFXVersion"), "{packet}");
+    let lines = dropped(&r.err);
+    let want = ["PDF/X-4", "PDF/X \"PDF/X-9\"", "PDF/X \"PDF/X-8\""];
+    assert_eq!(lines.len(), want.len(), "{}", r.err);
+    for (line, want) in lines.iter().zip(want) {
+        assert!(line.contains(&format!("claim {want} dropped: ")), "{line}");
+    }
     // Without conversion the guard maintains X-4 with dates: the edit does not break the
     // claim.
     write(&d, &Claim::x4().and(Claim::dates()).bytes());

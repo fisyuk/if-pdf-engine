@@ -18,7 +18,8 @@ use ifpdf_model::{Body, Category, Dict, Document, ObjId, Object, Resources};
 
 use crate::Limits;
 use crate::error::{Error, code};
-use crate::pass::{Edit, Pass, Place, decoded, place_of, same_profile};
+use crate::pass::{Edit, Pass, Place, ResDict, ResEntry, decoded, place_of, same_profile};
+use crate::plan::Model;
 
 /// Black text and vector (`-dBlackText`, `-dBlackVector`; T7–T9). Without `Default`:
 /// the thresholds are mandatory fields, the gs values (90, 3) are set by the gs mode of the CLI
@@ -424,6 +425,9 @@ pub(crate) struct Collected {
     pub refusals: BTreeMap<String, BTreeSet<String>>,
     pub report: BlackReport,
     pub work: u64,
+    /// `/Default*` entries of the target's Device space above a write in that space: converted
+    /// uses for the pass.
+    pub defaults: BTreeMap<ResEntry, ifpdf_model::Value>,
 }
 
 impl Collected {
@@ -439,6 +443,8 @@ impl Collected {
 pub(crate) struct Black<'d> {
     doc: &'d Document,
     options: &'d BlackPaint,
+    /// The target model: the space of a write.
+    model: Model,
     /// The P of a T9 write.
     p: Arc<[u8]>,
     labs: Labs,
@@ -472,12 +478,14 @@ impl<'d> Black<'d> {
     pub(crate) fn new(
         doc: &'d Document,
         options: &'d BlackPaint,
+        model: Model,
         p: Arc<[u8]>,
         work_limit: u64,
     ) -> Black<'d> {
         Black {
             doc,
             options,
+            model,
             p,
             labs: Labs::default(),
             same_p: BTreeMap::new(),
@@ -564,6 +572,11 @@ impl<'d> Black<'d> {
     }
 
     /// A write of black or white (T9); `Err` — a `transform.context` kind of refusal.
+    ///
+    /// Gray target: DeviceGray. RGB target: DeviceGray, under a `/DefaultGray` in scope DeviceRGB.
+    /// The DeviceCMYK form for overprint is the CMYK target's alone: `/OPM` speaks of DeviceCMYK
+    /// (ISO 32000-2 §8.6.7). A write in the target's own Device space is a use of the scope's
+    /// `/Default*` of that space (§8.6.5.6), noted in [`Collected::defaults`].
     fn write(
         &mut self,
         shade: Shade,
@@ -572,12 +585,24 @@ impl<'d> Black<'d> {
         overprint: bool,
         resources: Option<&Resources<'_>>,
     ) -> Result<Vec<u8>, &'static str> {
+        let gray_default = resources.is_some_and(|r| lookup(r, b"DefaultGray").is_some());
+        match self.model {
+            Model::Gray => {
+                self.uses_default(resources);
+                return Ok(gray_bytes(shade, fill));
+            }
+            Model::Rgb if gray_default => {
+                self.uses_default(resources);
+                return Ok(rgb_bytes(shade, fill));
+            }
+            Model::Rgb => return Ok(gray_bytes(shade, fill)),
+            Model::Cmyk => {}
+        }
         let device_cmyk = match space {
             ColorSpace::DeviceCMYK => true,
             ColorSpace::IccBased { n: 4, profile, .. } => self.icc_is_p(profile),
             _ => false,
         };
-        let gray_default = resources.is_some_and(|r| lookup(r, b"DefaultGray").is_some());
         let cmyk = (overprint && device_cmyk) || gray_default;
         if !cmyk {
             return Ok(gray_bytes(shade, fill));
@@ -589,6 +614,19 @@ impl<'d> Black<'d> {
             return Err("/DefaultGray under overprint mode 1 with a source other than DeviceCMYK");
         }
         Ok(cmyk_bytes(shade, fill))
+    }
+
+    /// The scope's `/Default*` entry of the target's Device space, if there is one, is used.
+    fn uses_default(&mut self, resources: Option<&Resources<'_>>) {
+        let name = self.model.default_name();
+        if let Some(resources) = resources
+            && let Some(dict) = ResDict::of(resources)
+            && let Some(value) = lookup(resources, name)
+        {
+            self.out
+                .defaults
+                .insert((dict, ifpdf_model::Name::new(name)), value);
+        }
     }
 
     /// Painting by the channel `ch` (0 — fill, 1 — stroke), the insertion is at `at`; `overprint` —
@@ -803,6 +841,12 @@ fn gray_bytes(shade: Shade, fill: bool) -> Vec<u8> {
     let value = if shade == Shade::Black { "0" } else { "1" };
     let op = if fill { "g" } else { "G" };
     format!(" {value} {op} ").into_bytes()
+}
+
+fn rgb_bytes(shade: Shade, fill: bool) -> Vec<u8> {
+    let value = if shade == Shade::Black { "0" } else { "1" };
+    let op = if fill { "rg" } else { "RG" };
+    format!(" {value} {value} {value} {op} ").into_bytes()
 }
 
 fn cmyk_bytes(shade: Shade, fill: bool) -> Vec<u8> {
@@ -1712,7 +1756,7 @@ pub(crate) fn pass_alone(
         },
     )?
     .value;
-    let mut black = Black::new(doc, options, p, limits.work);
+    let mut black = Black::new(doc, options, Model::Cmyk, p, limits.work);
     for number in 1..=doc.page_count() {
         let Some(page) = doc.page(number) else {
             continue;

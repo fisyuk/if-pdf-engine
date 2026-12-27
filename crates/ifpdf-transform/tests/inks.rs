@@ -1070,23 +1070,38 @@ fn flatten_and_annotations_with_inks() {
         let report = result.expect("flatten without rasters");
         assert_eq!(report.inks.as_ref().map(|i| i.definitions), Some(1));
         assert_eq!(space_entry(&bytes, 3, "CS1"), cmyk());
-        // With a raster: refused, document bytes unchanged.
-        let d = doc(
-            &format!(
-                "/Resources << /ColorSpace << /CS1 {} >> /ExtGState << /G1 << /ca 0.5 >> >> >>",
-                sep("/DeviceCMYK", "[0.1 0.8 0 0.05]")
-            ),
-            b"/G1 gs /CS1 cs 0.5 scn 0 0 4 4 re f",
-            vec![],
-        );
-        let before = saved(&d);
-        let (result, after) = ran(d, &flatten);
-        let error = result.expect_err("flatten with a raster");
-        assert_eq!(
-            (error.code.as_str(), error.message.as_str()),
-            (code::NOT_READY, "inks with flattened pages")
-        );
-        assert_eq!(after, before);
+        // With a raster: drawn after the inks, so no spot is left in it; a scope that leaves
+        // the spot keeps its channel.
+        for (separation, space, spots) in [(true, "DeviceCMYK", 0), (false, "DeviceN", 1)] {
+            let d = doc(
+                &format!(
+                    "/Resources << /ColorSpace << /CS1 {} >> /ExtGState << /G1 << /ca 0.5 >> >> >>",
+                    sep("/DeviceCMYK", "[0.1 0.8 0 0.05]")
+                ),
+                b"/G1 gs /CS1 cs 0.5 scn 0 0 4 4 re f",
+                vec![],
+            );
+            let mut plan = flatten.clone();
+            plan.inks_scope.separation = separation;
+            let (result, bytes) = ran(d, &plan);
+            let report = result
+                .expect("flatten with a raster")
+                .flatten
+                .expect("flatten");
+            assert_eq!(report.pages.len(), 1);
+            assert_eq!(report.pages[0].spots.len(), spots);
+            let out = Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open");
+            let image = out.get(report.images[0]).expect("get").expect("image");
+            let ifpdf_model::Body::Stream(image) = &image.body else {
+                panic!("the raster is a stream");
+            };
+            let found = image.dict.get(b"ColorSpace").expect("/ColorSpace");
+            let found = match resolve(&out, found).expect("resolve").expect("space") {
+                Object::Array(items) => items[0].clone(),
+                name => name,
+            };
+            assert_eq!(found.as_name(), Some(space.as_bytes()));
+        }
         let mut annotations = plan(colors);
         // Without `-dPreserveAnnots`: the annotation is removed — the step is non-empty; with spot
         // colourants — both steps.

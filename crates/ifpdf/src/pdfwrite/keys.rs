@@ -110,7 +110,7 @@ const S154: &str = "black";
 /// Hint `-dBlackText`, `-dBlackVector`: the class, the record and the differences from gs (a)–(e)
 /// and (zh) — a refusal on a stream the step cannot read.
 ///
-const BLACK: &str = "text (-dBlackText) or paths (-dBlackVector) in gray, RGB, CMYK, CalGray, CalRGB, Lab or ICC colour become black 0 g, or white 1 g when L* >= -dBlackThresholdL and |a*|, |b*| <= -dBlackThresholdC; under overprint with /OPM 1 an object in DeviceCMYK or in an ICC CMYK equal to the output profile is written 0 0 0 1 k (0 0 0 0 k) and does not knock out; under /DefaultGray it is written 0 0 0 1 k; the white area is centred on a* = b* = 0; without -sDefault*Profile the thresholds use the built-in profiles (the DeviceCMYK boundary is K 0.155); transform.context, exit 1 and no output file where an object colour cannot be written in place, the error names the kind; a non-CMYK -sOutputICCProfile is profile.space, exit 1; a stream with a filter the engine cannot decode is pdf.unsupported, exit 1 and no output file";
+const BLACK: &str = "text (-dBlackText) or paths (-dBlackVector) in gray, RGB, CMYK, CalGray, CalRGB, Lab or ICC colour become black 0 g, or white 1 g when L* >= -dBlackThresholdL and |a*|, |b*| <= -dBlackThresholdC; under overprint with /OPM 1 an object in DeviceCMYK or in an ICC CMYK equal to the output profile is written 0 0 0 1 k (0 0 0 0 k) and does not knock out; under /DefaultGray it is written 0 0 0 1 k; with -sColorConversionStrategy=Gray or RGB it is 0 g or 1 g in these cases too, under /DefaultGray with =RGB 0 0 0 rg or 1 1 1 rg; the white area is centred on a* = b* = 0; without -sDefault*Profile the thresholds use the built-in profiles (the DeviceCMYK boundary is K 0.155); transform.context, exit 1 and no output file where an object colour cannot be written in place, the error names the kind; without a colour conversion a non-CMYK -sOutputICCProfile is profile.space, exit 1; a stream with a filter the engine cannot decode is pdf.unsupported, exit 1 and no output file";
 /// Thresholds: any number, as in gs (§6); |v| ≥ 10¹² is a value refusal.
 const THRESHOLD: When = When::Range(-999_999_999_999_999, 999_999_999_999_999);
 const THRESHOLD_HINT: &str = "any number; acts only with -dBlackText or -dBlackVector";
@@ -194,12 +194,12 @@ pub const UNSUPPORTED_WITH_CONVERSION: &str =
 /// Owner of the rows of conversion to gray and RGB.
 const S172: &str = "gray-rgb";
 /// Hint `-sColorConversionStrategy=Gray`, `=RGB`.
-const GRAY_RGB: &str = "converts colour to DeviceGray or DeviceRGB through ICC profiles: the target is -sOutputICCProfile, without it the built-in sGrey or sRGB; output intents are dropped, PDF/X and PDF/A claims are dropped with conform.dropped warnings; a claim the engine cannot identify is transform.not_ready, exit 1, while there is an output intent";
+const GRAY_RGB: &str = "converts colour to DeviceGray or DeviceRGB through ICC profiles: the target is -sOutputICCProfile, without it the built-in sGrey or sRGB; output intents are dropped, PDF/X and PDF/A claims, those of an unknown part too, are dropped with conform.dropped warnings";
 
 /// Owner of the `=CMYK` row and of the Preserve pair.
 const S152: &str = "cmyk";
 /// Hint of `-sColorConversionStrategy=CMYK`.
-const CMYK: &str = "converts colour to DeviceCMYK through ICC profiles: the target is -sOutputICCProfile, without it the built-in output profile; DeviceCMYK and DeviceGray stay as they are; output intents are dropped, PDF/X and PDF/A claims are dropped with conform.dropped warnings; a claim the engine cannot identify is transform.not_ready, exit 1, while there is an output intent; with it -dKPreserve=1 and =2 preserve black where ICC CMYK colour other than the output profile is converted (black-preserving K only and K plane)";
+const CMYK: &str = "converts colour to DeviceCMYK through ICC profiles: the target is -sOutputICCProfile, without it the built-in output profile; DeviceCMYK and DeviceGray stay as they are; output intents are dropped, PDF/X and PDF/A claims, those of an unknown part too, are dropped with conform.dropped warnings; with it -dKPreserve=1 and =2 preserve black where ICC CMYK colour other than the output profile is converted (black-preserving K only and K plane)";
 /// Hint of `-dPreserveSeparation=false`, `-dPreserveDeviceN=false` (ruling 5b).
 ///
 const PAIR: &str = "with -sColorConversionStrategy=CMYK, Gray or RGB: spot colours of this kind whose alternate is the Device space of the strategy are converted to it, other spots are kept; without a strategy: refused";

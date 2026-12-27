@@ -228,10 +228,10 @@ fn is_last_of(switches: &[Switch], switch: &Switch, names: &[&str]) -> bool {
 /// `-dBlackText`, `-dBlackVector` → [`BlackPaint`]: the step exists if the effective value of at
 /// least one is `true`. Thresholds are the last `-dBlackThresholdL`, `-dBlackThresholdC`, without
 /// them 90 and 3 (`U`, measurement §2); sources are [`profiles`], their output profile is P T9.
-/// Before the step — the refusal of colour management keys and, without conversion
-/// (`converting`), the check of the profile space: under conversion `-sDefault*Profile` was
-/// checked by [`colors`], P — `run` (`transform.destination`), while the step with a gray and RGB
-/// target refuses `run` (`transform.not_ready`).
+/// Before the step — the refusal of colour management keys and, without conversion (`converting`),
+/// the check of the profile space: under conversion `-sDefault*Profile` was checked by [`colors`],
+/// P — `run` (`transform.destination`); with a gray and RGB target the step writes in that model.
+///
 pub(crate) fn black(switches: &[Switch], converting: bool) -> Result<Option<BlackPaint>, CliError> {
     let on = |name: &str| last(switches, name).is_some_and(|s| s.value == Value::Bool(true));
     let (text, vector) = (on("BlackText"), on("BlackVector"));
@@ -459,8 +459,7 @@ pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
     target.overprint = Overprint::Gs;
     target.output_intent = Some(OutputIntentRule::Drop);
     target.image_encode = Some(ImageEncode::Flate);
-    // R10: recognized CLI claims are dropped before edits (`guard::converted`), unrecognized ones
-    // are a `run` refusal.
+    // R10: the claims, those of an unknown part too, are dropped before edits (`guard::converted`).
     target.claims_guarded = true;
     Ok(Some(target))
 }

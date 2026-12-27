@@ -259,7 +259,8 @@ Every raster device of the command line draws pages with this renderer
     `-sColorConversionStrategy=CMYK`, `=Gray` and `=RGB` convert colour, images,
     shadings, resources, transparency groups and the page through ICC profiles
     (`-sOutputICCProfile`, without it the built-in print profile, sGrey or sRGB), drop
-    output intents and the PDF/X and PDF/A claims with a `conform.dropped` warning;
+    output intents and the PDF/X and PDF/A claims, those of an unknown part too, with a
+    `conform.dropped` warning; `-dBlackText` and `-dBlackVector` work with each of the three;
     `-dPreserveSeparation=false` and `-dPreserveDeviceN=false` convert the spot colours
     whose alternate is the target space, and `-dKPreserve` preserves black in a CMYK
     conversion. An object colour conversion cannot convert (for example an inline image

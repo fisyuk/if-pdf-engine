@@ -49,17 +49,17 @@ fn text<'p>(packet: &'p Packet, name: &str) -> Option<&'p str> {
     }
 }
 
+/// The catalog packet; not read or not parsed — `None`.
+fn packet(doc: &Document) -> Option<Packet> {
+    let (_, stream) = metadata_stream(doc)?;
+    ifpdf_xmp::parse(&packet_bytes(doc.store(), &stream)?).ok()
+}
+
 /// The claims of a file: one or none. The packet is not read, not parsed or the values do not form
 /// a part of the set — there is no claim (the identification violations are sought by the 6.6.4
 /// rules).
 pub(crate) fn claims(doc: &Document) -> Vec<Claim> {
-    let Some((_, stream)) = metadata_stream(doc) else {
-        return Vec::new();
-    };
-    let Some(bytes) = packet_bytes(doc.store(), &stream) else {
-        return Vec::new();
-    };
-    let Ok(packet) = ifpdf_xmp::parse(&bytes) else {
+    let Some(packet) = packet(doc) else {
         return Vec::new();
     };
     let Some(number) = text(&packet, "part") else {
@@ -76,11 +76,40 @@ pub(crate) fn claims(doc: &Document) -> Vec<Claim> {
     }]
 }
 
+/// The claim of a file that names no part of the set, in words: `part "9"`, `part "2" conformance
+/// "Z"`; a part that is not simple text — `part`. No `pdfaid:part`, a known claim or a packet
+/// that does not parse — `None`.
+pub fn unknown_claim(doc: &Document) -> Option<String> {
+    let packet = packet(doc)?;
+    packet.get(PDFAID, "part")?;
+    let Some(number) = text(&packet, "part") else {
+        return Some("part".to_owned());
+    };
+    let conformance = text(&packet, "conformance");
+    if crate::parts::by_claim(number, conformance).is_some() {
+        return None;
+    }
+    Some(match conformance {
+        Some(level) => format!("part {number:?} conformance {level:?}"),
+        None => format!("part {number:?}"),
+    })
+}
+
+/// Remove the claim that [`unknown_claim`] names, as [`crate::SET`] removes a known one: every
+/// `pdfaid` property of the identification; the rest of the packet stays byte for byte.
+pub fn drop_unknown_claim(batch: &mut Batch<'_>) -> Result<(), Error> {
+    remove(batch)
+}
+
 /// Remove the claim: the `pdfaid` properties (`part`, `conformance`, `amd`, `corr`) are deleted in
 /// place (`ifpdf_xmp::remove`, the other bytes of the packet — as they were), the `/Metadata`
 /// stream is laid down anew without `/Filter` (`StreamData::Encoded`). No properties — nothing
 /// changes.
 pub(crate) fn drop_pdfaid(batch: &mut Batch<'_>, _claim: &Claim) -> Result<(), Error> {
+    remove(batch)
+}
+
+fn remove(batch: &mut Batch<'_>) -> Result<(), Error> {
     let store = batch.store();
     let root = store.root().ok_or_else(|| Error::new(XMP, "no catalog"))?;
     let catalog = match batch.get(root)?.as_deref().map(|parsed| &parsed.body) {
