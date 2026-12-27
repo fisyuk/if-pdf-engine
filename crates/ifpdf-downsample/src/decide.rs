@@ -58,21 +58,31 @@ struct Facts {
     smask: bool,
 }
 
+/// The class (T4). `/SMask` (`soft`) — class G at any bit depth; the sample choice at 1 bit — as
+/// for the others ([`downsampling`]).
+fn class_of(soft: bool, stencil: bool, components: usize, bits: u8, indexed: bool) -> Class {
+    if soft && components == 1 {
+        Class::Gray
+    } else if stencil || (components == 1 && bits == 1 && !indexed) {
+        Class::Mono
+    } else if components == 1 && !indexed {
+        Class::Gray
+    } else {
+        Class::Color
+    }
+}
+
 fn facts(image: &Image, opened: &Opened<'_>, dict: &Dict, soft: bool) -> Facts {
     let layout = opened.layout();
     let space = image.space.as_deref();
     let indexed = matches!(space, Some(ColorSpace::Indexed { .. }));
-    // `/SMask` — class G at any bit depth; the sample choice at 1 bit — as for the others
-    // (`action`).
-    let class = if soft && layout.components == 1 {
-        Class::Gray
-    } else if layout.stencil || (layout.components == 1 && layout.bits == 1 && !indexed) {
-        Class::Mono
-    } else if layout.components == 1 && !indexed {
-        Class::Gray
-    } else {
-        Class::Color
-    };
+    let class = class_of(
+        soft,
+        layout.stencil,
+        usize::from(layout.components),
+        layout.bits,
+        indexed,
+    );
     let rgb = match space {
         Some(ColorSpace::DeviceRGB | ColorSpace::CalRGB(_)) => true,
         Some(ColorSpace::IccBased {
@@ -90,6 +100,259 @@ fn facts(image: &Image, opened: &Opened<'_>, dict: &Dict, soft: bool) -> Facts {
         smask: dict.get(b"SMask").is_some(),
         layout,
     }
+}
+
+/// What the plan's answer takes from an image besides its size and drawings.
+#[derive(Clone, Copy, Debug)]
+struct Traits {
+    class: Class,
+    codec: Codec,
+    bits: u8,
+    indexed: bool,
+    color_key: bool,
+    smask: bool,
+}
+
+impl Facts {
+    fn traits(&self) -> Traits {
+        Traits {
+            class: self.class,
+            codec: self.layout.codec,
+            bits: self.layout.bits,
+            indexed: self.indexed,
+            color_key: self.color_key,
+            smask: self.smask,
+        }
+    }
+}
+
+/// What is known without decoding of an image the step cannot convert: a refusal counts only if
+/// the plan would change the image ([`Known::changes`]).
+struct Known {
+    /// Every combination the image may have: one if it opened.
+    traits: Vec<Traits>,
+    /// `/Width` and `/Height`; `None` — absent or not a size.
+    size: Option<(u32, u32)>,
+}
+
+impl Known {
+    fn opened(f: &Facts) -> Known {
+        Known {
+            traits: vec![f.traits()],
+            size: Some((f.layout.width, f.layout.height)),
+        }
+    }
+
+    /// An image that does not open, by its event and dictionary; `soft` — an `/SMask`.
+    fn image(doc: &Document, image: &Image, dict: &Dict, soft: bool) -> Known {
+        let space = image
+            .space
+            .as_deref()
+            .map(|s| (s.components(), matches!(s, ColorSpace::Indexed { .. })));
+        Known {
+            traits: traits(
+                doc,
+                dict,
+                &[soft],
+                image.masks.stencil,
+                space,
+                image.bits,
+                codec_of(image.filters.iter().map(Name::as_bytes)),
+            ),
+            size: size_of(image.width, image.height),
+        }
+    }
+
+    /// An image XObject without an event, by its dictionary; `stencil` — a `/Mask` stream. One
+    /// that is no `/Mask` may be the `/SMask` of an image not drawn: both classes count.
+    fn dict(doc: &Document, d: &Dict, stencil: bool) -> Known {
+        let get = |key: &[u8]| d.get(key).and_then(|o| deref(doc, o));
+        let number = |key: &[u8]| match get(key) {
+            Some(Object::Int(i)) => i as f64,
+            Some(Object::Real(r)) => r.value(),
+            _ => 0.0,
+        };
+        // The filters of an external file are `/FFilter` (Table 5).
+        let filters = match get(if d.get(b"F").is_some() {
+            b"FFilter"
+        } else {
+            b"Filter"
+        }) {
+            Some(Object::Array(a)) => a.iter().filter_map(|o| deref(doc, o)).collect(),
+            Some(o) => vec![o],
+            None => Vec::new(),
+        };
+        let stencil = stencil || matches!(get(b"ImageMask"), Some(Object::Bool(true)));
+        Known {
+            traits: traits(
+                doc,
+                d,
+                &[false, true],
+                stencil,
+                dict_space(doc, d),
+                get(b"BitsPerComponent").as_ref().and_then(Object::as_int),
+                codec_of(filters.iter().filter_map(Object::as_name)),
+            ),
+            size: size_of(number(b"Width"), number(b"Height")),
+        }
+    }
+
+    /// Whether the plan would change the image if it could be converted. `matrices` — its
+    /// drawings, `None` if not all of them are seen. An unknown size or resolution counts as one
+    /// above the threshold.
+    fn changes(&self, plan: &ImagePlan, matrices: Option<&[[f64; 4]]>) -> bool {
+        self.traits.iter().any(|t| {
+            reencodes(plan, t)
+                || match (self.size, matrices) {
+                    (Some((w, h)), Some(m)) => resampled(plan, t, w, h, m).is_some(),
+                    _ => downsampling(plan, t).is_some(),
+                }
+        })
+    }
+
+    /// Counts an image left as written because the plan asks nothing of it.
+    fn count(&self, matrices: &[[f64; 4]], report: &mut Report) {
+        let class = self.traits.first().map_or(Class::Color, |t| t.class);
+        let c = class_report(report, class);
+        if Painted::ppi(matrices, 1, 1).is_some() {
+            c.below += 1;
+        } else {
+            c.unpainted += 1;
+        }
+    }
+}
+
+/// The combinations an image that does not open may have: the space, the bits (for JPX they are
+/// those of the codestream) and the effect of a colour key, where they are not known.
+fn traits(
+    doc: &Document,
+    dict: &Dict,
+    soft: &[bool],
+    stencil: bool,
+    space: Option<(usize, bool)>,
+    bits: Option<i64>,
+    codec: Codec,
+) -> Vec<Traits> {
+    let spaces = match space {
+        _ if stencil => vec![(1, false)],
+        Some(s) => vec![s],
+        None => vec![(3, false), (1, false)],
+    };
+    let bits = match bits {
+        _ if stencil => vec![1],
+        Some(b @ (1 | 2 | 4 | 8 | 16)) if codec != Codec::Jpx => vec![b as u8],
+        _ => vec![8, 1],
+    };
+    let key = dict
+        .get(b"Mask")
+        .and_then(|o| deref(doc, o))
+        .is_some_and(|o| matches!(o, Object::Array(_)));
+    let keys: &[bool] = if key { &[true, false] } else { &[false] };
+    let mut out = Vec::new();
+    for &(components, indexed) in &spaces {
+        for &bits in &bits {
+            for &soft in soft {
+                for &color_key in keys {
+                    out.push(Traits {
+                        class: class_of(soft, stencil, components, bits, indexed),
+                        codec,
+                        bits,
+                        indexed,
+                        color_key,
+                        smask: dict.get(b"SMask").is_some(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn size_of(width: f64, height: f64) -> Option<(u32, u32)> {
+    let side = |v: f64| (v >= 1.0 && v <= f64::from(u32::MAX)).then_some(v as u32);
+    side(width).zip(side(height))
+}
+
+/// The image codec of a filter chain (Table 6; the abbreviations of inline images, Table 92).
+fn codec_of<'a>(mut filters: impl Iterator<Item = &'a [u8]>) -> Codec {
+    filters
+        .find_map(|name| match name {
+            b"DCTDecode" | b"DCT" => Some(Codec::Dct),
+            b"JPXDecode" => Some(Codec::Jpx),
+            b"JBIG2Decode" => Some(Codec::Jbig2),
+            b"CCITTFaxDecode" | b"CCF" => Some(Codec::Ccitt),
+            _ => None,
+        })
+        .unwrap_or(Codec::None)
+}
+
+/// [`Known`] of a drawn image whose refusal came before it was opened: by the opened image, else by
+/// its dictionary.
+fn known(
+    doc: &Document,
+    image: &Image,
+    dict: &Dict,
+    data: Option<&[u8]>,
+    limits: &Limits,
+) -> Known {
+    let mut work = Work::new(usize::MAX);
+    match ifpdf_image::open(doc, image, data, &limits.image, &mut work) {
+        Ok(opened) => Known::opened(&facts(image, &opened, dict, false)),
+        Err(_) => Known::image(doc, image, dict, false),
+    }
+}
+
+/// The dictionary of an image XObject event.
+fn event_dict(image: &Image) -> Option<&Dict> {
+    Some(&image.dict.value()?.stream()?.dict)
+}
+
+/// [`Known`] of a mask without `/Matte` whose parent is kept.
+fn mask_known(
+    doc: &Document,
+    scan: &Scan,
+    mid: ObjId,
+    u: &MaskUse,
+    limits: &Limits,
+) -> Option<Known> {
+    let (dict, _) = stream_dict(doc, mid)?;
+    if !u.soft {
+        return Some(Known::dict(doc, &dict, true));
+    }
+    let (pid, _) = u.parents.first()?;
+    let parent = scan.painted.get(&Target::Object(*pid))?.image.as_ref()?;
+    let mut sm = smask_image(doc, parent).ok()?;
+    let by_dict = Known::image(doc, &sm, &dict, true);
+    let mut work = Work::new(usize::MAX);
+    Some(
+        match ifpdf_image::smask::open_smask(doc, &mut sm, &limits.image, &mut work) {
+            Ok((opened, sm)) => Known::opened(&facts(sm, &opened, &dict, true)),
+            Err(_) => by_dict,
+        },
+    )
+}
+
+/// The drawings to judge an image kept for `reason` by: on a page with an incomplete run not all
+/// of them are seen.
+fn seen<'a>(reason: &Reason, matrices: &'a [[f64; 4]]) -> Option<&'a [[f64; 4]]> {
+    (*reason != Reason::IncompleteRun).then_some(matrices)
+}
+
+/// The reason to keep an image that did not open with the error `e`; `None` — the plan would not
+/// change it, and it stays as written without a refusal, a limit included.
+fn unopened(
+    plan: &ImagePlan,
+    known: &Known,
+    matrices: &[[f64; 4]],
+    target: Target,
+    e: ifpdf_image::Error,
+    report: &mut Report,
+) -> Result<Option<Reason>, Error> {
+    if known.changes(plan, Some(matrices)) {
+        return refused(target, e).map(Some);
+    }
+    known.count(matrices, report);
+    Ok(None)
 }
 
 fn class_report(report: &mut Report, class: Class) -> &mut ClassReport {
@@ -208,7 +471,72 @@ fn mask_route(
     })
 }
 
-/// Decision without decompression: downsample, recompress or keep (T2, T4, T8, T9).
+/// The downsampling rule of the image: target, threshold, kind (T4).
+fn downsampling(plan: &ImagePlan, t: &Traits) -> Option<(f64, f64, resample::Kind)> {
+    let rule = match t.class {
+        Class::Mono => {
+            return plan
+                .mono
+                .downsample
+                .map(|d| (d.target, d.threshold, resample::Kind::Pick));
+        }
+        Class::Color => &plan.color,
+        Class::Gray => &plan.gray,
+    };
+    let pick = t.indexed || t.color_key || t.bits == 1;
+    rule.downsample.map(|d| {
+        let kind = match (pick, d.kind) {
+            (true, _) => resample::Kind::Pick,
+            (false, Kind::Subsample) => resample::Kind::Subsample,
+            (false, Kind::Average) => resample::Kind::Average,
+            (false, Kind::Bicubic) => resample::Kind::Bicubic,
+        };
+        (d.target, d.threshold, kind)
+    })
+}
+
+/// The size the plan downsamples an image `width × height` to; `None` — it does not (T2).
+fn resampled(
+    plan: &ImagePlan,
+    t: &Traits,
+    width: u32,
+    height: u32,
+    matrices: &[[f64; 4]],
+) -> Option<Size> {
+    let (target, threshold, kind) = downsampling(plan, t)?;
+    let ppi = Painted::ppi(matrices, width, height)?;
+    resample::plan(width, height, ppi, target, threshold, kind)
+}
+
+/// Whether the plan re-encodes the image without downsampling (T8, T9).
+fn reencodes(plan: &ImagePlan, t: &Traits) -> bool {
+    let rule = match t.class {
+        Class::Mono => return false,
+        Class::Color => &plan.color,
+        Class::Gray => &plan.gray,
+    };
+    match t.codec {
+        Codec::Dct => match plan.reencode_dct {
+            Reencode::All => true,
+            Reencode::Masked => t.smask || t.color_key,
+            Reencode::Off => false,
+        },
+        Codec::Jpx => plan.reencode_jpx,
+        Codec::None => {
+            let lossless = matches!(t.bits, 8 | 16) && !t.indexed && !t.color_key;
+            lossless
+                && matches!(
+                    (rule.recompress, rule.encode),
+                    (Recompress::Lossy, ClassEncode::Dct(_))
+                        | (Recompress::Auto, ClassEncode::Dct(_) | ClassEncode::Auto(_))
+                )
+        }
+        Codec::Ccitt | Codec::Jbig2 => false,
+    }
+}
+
+/// Decision without decompression: downsample, recompress or keep (T2, T4, T8, T9). A JPX the step
+/// cannot write back is refused only where the plan would change it.
 fn action(
     plan: &ImagePlan,
     f: &Facts,
@@ -216,6 +544,12 @@ fn action(
     matrices: &[[f64; 4]],
 ) -> Result<Action, Reason> {
     let l = &f.layout;
+    let t = f.traits();
+    let act = match resampled(plan, &t, l.width, l.height, matrices) {
+        Some(size) => Action::Resample(size),
+        None if reencodes(plan, &t) => Action::Reencode,
+        None => return Ok(Action::Below),
+    };
     if l.codec == Codec::Jpx {
         let in_data = dict
             .get(b"SMaskInData")
@@ -231,66 +565,7 @@ fn action(
             return Err(Reason::Jpx);
         }
     }
-    let pick = f.indexed || f.color_key || l.bits == 1;
-    let rule = match f.class {
-        Class::Mono => plan
-            .mono
-            .downsample
-            .map(|d| (d.target, d.threshold, resample::Kind::Pick)),
-        Class::Color | Class::Gray => {
-            let r = if f.class == Class::Color {
-                &plan.color
-            } else {
-                &plan.gray
-            };
-            r.downsample.map(|d| {
-                let kind = match (pick, d.kind) {
-                    (true, _) => resample::Kind::Pick,
-                    (false, Kind::Subsample) => resample::Kind::Subsample,
-                    (false, Kind::Average) => resample::Kind::Average,
-                    (false, Kind::Bicubic) => resample::Kind::Bicubic,
-                };
-                (d.target, d.threshold, kind)
-            })
-        }
-    };
-    if let (Some((target, threshold, kind)), Some(ppi)) =
-        (rule, Painted::ppi(matrices, l.width, l.height))
-        && let Some(size) = resample::plan(l.width, l.height, ppi, target, threshold, kind)
-    {
-        return Ok(Action::Resample(size));
-    }
-    if f.class == Class::Mono {
-        return Ok(Action::Below);
-    }
-    let rule = if f.class == Class::Color {
-        &plan.color
-    } else {
-        &plan.gray
-    };
-    let reencode = match l.codec {
-        Codec::Dct => match plan.reencode_dct {
-            Reencode::All => true,
-            Reencode::Masked => f.smask || f.color_key,
-            Reencode::Off => false,
-        },
-        Codec::Jpx => plan.reencode_jpx,
-        Codec::None => {
-            let lossless = matches!(l.bits, 8 | 16) && !f.indexed && !f.color_key;
-            lossless
-                && matches!(
-                    (rule.recompress, rule.encode),
-                    (Recompress::Lossy, ClassEncode::Dct(_))
-                        | (Recompress::Auto, ClassEncode::Dct(_) | ClassEncode::Auto(_))
-                )
-        }
-        Codec::Ccitt | Codec::Jbig2 => false,
-    };
-    Ok(if reencode {
-        Action::Reencode
-    } else {
-        Action::Below
-    })
+    Ok(act)
 }
 
 /// Output samples: decompression of all rows and downsampling; `Err(Reason)` — damaged (T17).
@@ -903,15 +1178,28 @@ fn inline_images(
         let (Some(image), Some((span, page))) = (&painted.image, painted.inline) else {
             continue;
         };
+        let source = match (&image.dict, image.inline_data()) {
+            (Src::Inline(Object::Dict(dict)), Some(data)) => Some((dict, data)),
+            _ => None,
+        };
         if let Some(r) = scan
             .kept(target)
             .or_else(|| plan.skip.contains(&stream).then_some(Reason::Skip))
         {
-            kept.insert(*target, r);
+            // A refusal only of an image the plan may change; not every drawing is seen.
+            let idle = source
+                .filter(|_| r.refuses())
+                .map(|(dict, data)| known(doc, image, dict, Some(data), limits))
+                .filter(|k| !k.changes(plan, None));
+            match idle {
+                Some(k) => k.count(&painted.matrices, report),
+                None => {
+                    kept.insert(*target, r);
+                }
+            }
             continue;
         }
-        let (Src::Inline(Object::Dict(dict)), Some(data)) = (&image.dict, image.inline_data())
-        else {
+        let Some((dict, data)) = source else {
             continue;
         };
         // An unfiltered image whose `EI` is not at its W·H bytes is drawn but never written back,
@@ -932,7 +1220,10 @@ fn inline_images(
         let mut opened = match ifpdf_image::open(doc, image, Some(data), &limits.image, &mut work) {
             Ok(o) => o,
             Err(e) => {
-                kept.insert(*target, refused(*target, e)?);
+                let known = Known::image(doc, image, dict, false);
+                if let Some(r) = unopened(plan, &known, &painted.matrices, *target, e, report)? {
+                    kept.insert(*target, r);
+                }
                 continue;
             }
         };
@@ -989,17 +1280,53 @@ fn inline_images(
     Ok(batch)
 }
 
-/// Class of an undrawable image by its dictionary (T4, T13): without an interpreter event the space
-/// is not parsed; `/ImageMask` or 1 bit not Indexed — M, a one-component space (a name or
-/// `/ICCBased` with `/N 1`) — G, other — C.
-fn dict_class(doc: &Document, d: &Dict) -> Class {
-    let deref = |o: &Object| match o {
+/// An object past one reference; a stream — its dictionary.
+fn deref(doc: &Document, o: &Object) -> Option<Object> {
+    match o {
         Object::Ref(r) => doc.get(*r).ok().flatten().map(|p| match &p.body {
             Body::Object(x) => x.clone(),
             Body::Stream(s) => Object::Dict(s.dict.clone()),
         }),
         x => Some(x.clone()),
+    }
+}
+
+/// The components of `/ColorSpace` and whether it is Indexed, by the dictionary alone; `None` —
+/// absent or not told by it.
+fn dict_space(doc: &Document, d: &Dict) -> Option<(usize, bool)> {
+    let space = d.get(b"ColorSpace").and_then(|o| deref(doc, o))?;
+    let (family, second) = match &space {
+        Object::Name(n) => (n.as_bytes(), None),
+        Object::Array(a) => (
+            a.first().and_then(Object::as_name)?,
+            a.get(1).and_then(|o| deref(doc, o)),
+        ),
+        _ => return None,
     };
+    let components = match family {
+        b"DeviceGray" | b"CalGray" | b"Separation" => 1,
+        b"DeviceRGB" | b"CalRGB" | b"Lab" => 3,
+        b"DeviceCMYK" => 4,
+        b"Indexed" => return Some((1, true)),
+        b"ICCBased" => second?
+            .as_dict()?
+            .get(b"N")
+            .and_then(Object::as_int)
+            .and_then(|n| usize::try_from(n).ok())?,
+        b"DeviceN" => match second? {
+            Object::Array(names) => names.len(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((components, false))
+}
+
+/// Class of an undrawable image by its dictionary (T4, T13): without an interpreter event the space
+/// is not parsed; `/ImageMask` or 1 bit not Indexed — M, a one-component space (a name or
+/// `/ICCBased` with `/N 1`) — G, other — C.
+fn dict_class(doc: &Document, d: &Dict) -> Class {
+    let deref = |o: &Object| deref(doc, o);
     if matches!(d.get(b"ImageMask"), Some(Object::Bool(true))) {
         return Class::Mono;
     }
@@ -1037,9 +1364,10 @@ fn dict_class(doc: &Document, d: &Dict) -> Class {
 /// Undrawable (T13): image XObjects reachable from the trailer, without drawings and not masks of
 /// drawable ones. The same in the 'hidden layer' and the 'incomplete run' (they have no drawings: a
 /// form behind a hidden `Do`, an annotation with `/OC` off) — into `kept` with the pass reason
-/// (T1).
+/// (T1); in the 'incomplete run' only where the plan may change the image.
 fn unpainted(
     doc: &Document,
+    plan: &ImagePlan,
     scan: &Scan,
     masks: &BTreeSet<ObjId>,
     reached: &BTreeSet<ObjId>,
@@ -1058,10 +1386,12 @@ fn unpainted(
             continue;
         }
         match scan.kept(&target) {
-            Some(reason) => {
+            Some(reason)
+                if !reason.refuses() || Known::dict(doc, &d, false).changes(plan, None) =>
+            {
                 kept.entry(target).or_insert(reason);
             }
-            None => class_report(report, dict_class(doc, &d)).unpainted += 1,
+            _ => class_report(report, dict_class(doc, &d)).unpainted += 1,
         }
     }
     Ok(())
@@ -1083,6 +1413,8 @@ pub(crate) fn decide(
     let mut kept: BTreeMap<Target, Reason> = BTreeMap::new();
     // Masks of a forbidden shape: no target of their own, not counted as unpainted images.
     let mut untargeted: BTreeSet<ObjId> = BTreeSet::new();
+    // Images with a reason to refuse that the plan would not change: left as written.
+    let mut idle: BTreeSet<Target> = BTreeSet::new();
     for (target, painted) in &scan.painted {
         let Target::Object(id) = *target else {
             continue;
@@ -1151,7 +1483,18 @@ pub(crate) fn decide(
             }
         }
         if let Some(r) = reason {
-            kept.insert(*target, r);
+            let known = event_dict(image)
+                .filter(|_| r.refuses())
+                .map(|dict| known(doc, image, dict, None, limits));
+            match known {
+                Some(k) if !k.changes(plan, seen(&r, &painted.matrices)) => {
+                    k.count(&painted.matrices, report);
+                    idle.insert(*target);
+                }
+                _ => {
+                    kept.insert(*target, r);
+                }
+            }
         }
     }
     for (mid, u) in &mut masks {
@@ -1198,24 +1541,35 @@ pub(crate) fn decide(
         let Target::Object(id) = *target else {
             continue;
         };
-        if kept.contains_key(target) {
+        if kept.contains_key(target) || idle.contains(target) {
             continue;
         }
         let Some(image) = &painted.image else {
+            continue;
+        };
+        let Some(dict) = event_dict(image) else {
             continue;
         };
         let matte = matte_parents.get(&id).copied();
         if let Some(mid) = matte
             && masks.get(&mid).is_some_and(|u| u.kept.is_some())
         {
-            kept.insert(*target, Reason::Matte);
+            let known = known(doc, image, dict, None, limits);
+            if known.changes(plan, Some(&painted.matrices)) {
+                kept.insert(*target, Reason::Matte);
+            } else {
+                known.count(&painted.matrices, report);
+            }
             continue;
         }
         let mut work = Work::new(usize::MAX);
         let mut opened = match ifpdf_image::open(doc, image, None, &limits.image, &mut work) {
             Ok(o) => o,
             Err(e) => {
-                kept.insert(*target, refused(*target, e)?);
+                let known = Known::image(doc, image, dict, false);
+                if let Some(r) = unopened(plan, &known, &painted.matrices, *target, e, report)? {
+                    kept.insert(*target, r);
+                }
                 if let Some(mid) = matte {
                     matte_sizes.entry(mid).or_default().insert("kept".into());
                 }
@@ -1353,13 +1707,28 @@ pub(crate) fn decide(
     for (mid, u) in &masks {
         let target = Target::Object(*mid);
         if u.matte {
-            if let Some(r) = &u.kept {
+            // Its size follows the parents: a refusal only with one of theirs.
+            if let Some(r) = &u.kept
+                && (!r.refuses()
+                    || u.parents
+                        .iter()
+                        .any(|(p, _)| kept.get(&Target::Object(*p)).is_some_and(Reason::refuses)))
+            {
                 kept.entry(target).or_insert_with(|| r.clone());
             }
             continue;
         }
         if let Some(r) = &u.kept {
-            kept.insert(target, r.clone());
+            let known = r
+                .refuses()
+                .then(|| mask_known(doc, scan, *mid, u, limits))
+                .flatten();
+            match known {
+                Some(k) if !k.changes(plan, seen(r, &u.matrices)) => k.count(&u.matrices, report),
+                _ => {
+                    kept.insert(target, r.clone());
+                }
+            }
             continue;
         }
         let (pid, src) = &u.parents[0];
@@ -1370,6 +1739,7 @@ pub(crate) fn decide(
             };
             match smask_image(doc, parent) {
                 Ok(mut sm) => {
+                    let known = event_dict(&sm).map(|d| Known::image(doc, &sm, d, true));
                     match ifpdf_image::smask::open_smask(doc, &mut sm, &limits.image, &mut work) {
                         Ok((mut opened, sm)) => one(
                             doc,
@@ -1386,7 +1756,11 @@ pub(crate) fn decide(
                             &mut held,
                             report,
                         )?,
-                        Err(e) => Err(refused(target, e)?),
+                        Err(e) => match known {
+                            Some(k) => unopened(plan, &k, &u.matrices, target, e, report)?
+                                .map_or(Ok(None), Err),
+                            None => Err(refused(target, e)?),
+                        },
                     }
                 }
                 Err(e) => Err(refused(target, e)?),
@@ -1416,7 +1790,14 @@ pub(crate) fn decide(
                         report,
                     )?
                 }
-                (_, Err(e)) => Err(refused(target, e)?),
+                (_, Err(e)) => match stream_dict(doc, *mid) {
+                    Some((d, _)) => {
+                        let known = Known::dict(doc, &d, true);
+                        unopened(plan, &known, &u.matrices, target, e, report)?
+                            .map_or(Ok(None), Err)
+                    }
+                    None => Err(refused(target, e)?),
+                },
                 (None, _) => continue,
             }
         };
@@ -1430,7 +1811,7 @@ pub(crate) fn decide(
     }
     let mut mask_ids: BTreeSet<ObjId> = masks.keys().copied().collect();
     mask_ids.extend(untargeted.iter().filter(|id| !masks.contains_key(id)));
-    unpainted(doc, scan, &mask_ids, &reached, &mut kept, report)?;
+    unpainted(doc, plan, scan, &mask_ids, &reached, &mut kept, report)?;
     let batch = inline_images(doc, plan, limits, scan, &mut kept, &mut held, report)?;
     report.kept.extend(kept);
     report.kept.sort();

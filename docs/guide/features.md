@@ -214,8 +214,8 @@ Every raster device of the command line draws pages with this renderer
 - Whole-document changes of the kind Ghostscript's `pdfwrite` makes:
   - downsampling and recompressing images (`ifpdf-downsample`); on the command line the
     `pdfwrite` switches `-dDownsample*Images`, `-d*ImageResolution` and the image
-    filter switches; an image it cannot convert (for example JPEG 2000 it cannot write back, damaged
-    data, an inline image whose new data would hold `EI`) stops the run with
+    filter switches; an image they would change and it cannot convert (for example JPEG 2000 it
+    cannot write back, damaged data, an inline image whose new data would hold `EI`) stops the run with
     `transform.image_kept`, naming the images; with `-difPDFKeepUnconverted=true` the
     images are left as written, with a warning of the same code;
   - transparency flattening (`ifpdf-flatten`, Rust API): finding transparency,

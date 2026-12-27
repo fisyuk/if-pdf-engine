@@ -70,7 +70,7 @@ pub mod codes {
     pub const LIMIT: &str = "transform.limit";
     /// An inline image reads back differently from what was written (a code error, T10).
     pub const IMAGE_INLINE: &str = "transform.image_inline";
-    /// An image the step cannot convert (a D1): the run's error without
+    /// An image the plan would change and the step cannot convert (a D1): the run's error without
     /// [`crate::ImagePlan::keep_unconverted`]; with it the image is left as written and named in
     /// [`crate::Report::kept`].
     pub const IMAGE_KEPT: &str = "transform.image_kept";
@@ -89,7 +89,8 @@ pub struct ImagePlan {
     pub reencode_jpx: bool,
     /// Object numbers that `run` does not touch.
     pub skip: BTreeSet<ObjId>,
-    /// Leave an image the step cannot convert (a D1, D2 or D4 [`Reason`]) as written, named in
+    /// Leave an image the plan would change and the step cannot convert (a D1, D2 or D4
+    /// [`Reason`]) as written, named in
     /// [`Report::kept`]; false: such an image fails the run with [`codes::IMAGE_KEPT`].
     ///
     pub keep_unconverted: bool,
@@ -234,8 +235,9 @@ pub enum Reason {
 
 impl Reason {
     /// An image the step cannot convert, refused without [`ImagePlan::keep_unconverted`] (D1
-    /// `Jpx`, `SMaskInData`; D2 `Damaged`; D4 `FalseEi`, `Matte`, `IncompleteRun`).
-    ///
+    /// `Jpx`, `SMaskInData`; D2 `Damaged`; D4 `FalseEi`, `Matte`, `IncompleteRun`). [`run`] gives
+    /// such a reason only to an image the plan would change if it could be converted, or may
+    /// change where its class or resolution is not known.
     pub fn refuses(&self) -> bool {
         matches!(
             self,
@@ -296,7 +298,8 @@ pub struct Report {
     pub color: ClassReport,
     pub gray: ClassReport,
     pub mono: ClassReport,
-    /// Those left, with the reason, in ascending order.
+    /// Those left, with the reason, in ascending order. An image the step cannot convert and the
+    /// plan would not change is not among them: it is in `below` or `unpainted`.
     pub kept: Vec<(Target, Reason)>,
     /// Those rewritten with a Flate filter instead of the requested one, with the reason (T7; P1,
     /// 'Result', (v)).

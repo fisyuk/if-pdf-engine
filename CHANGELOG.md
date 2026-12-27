@@ -13,6 +13,1220 @@ exit codes and the diagnostic codes of [Diagnostic codes](docs/guide/codes.md)) 
 public API of the library crates. While the major version is 0, anything may change at
 any time (Semantic Versioning, item 4).
 
+## [0.6.0] - 2026-12-27
+
+Thin lines stay sharp with anti-aliasing, and more is drawn that 0.5.0 left out: JPEG 2000
+and JBIG2 images, OpenType `CFF2` fonts, broken shadings, images and CMaps, annotations
+without an appearance. A visibility expression decides optional content by the standard. A
+render of a window leaves out what misses it, so its time follows the window, and its
+memory too, but for the cases the guide lists. A program that embeds the engine gets the
+records of the objects drawn with a repair, a rough first picture of a window, a reading
+of ICC CMYK as DeviceCMYK, and the answer whether a picture depends on the output profile.
+No device, switch, subcommand or diagnostic code is removed; `pdfwrite` stops with exit
+code 1, where it passed without a message, on an image that its switches would downsample
+or re-encode and that the engine cannot convert, and on some broken inline images, unless
+`-difPDFKeepUnconverted=true` leaves them as written (its item under "Added" names what it
+does not cover). With `-dPreserveAnnots=false` it also stops so on some form fields whose
+value it cannot draw. The library API changes in ways that break code built on 0.5.0 (see
+"Changed" and "Removed"). Each difference from Ghostscript is in
+[Ghostscript compatibility](docs/guide/compatibility.md), the codes in
+[Diagnostic codes](docs/guide/codes.md), the library calls in
+[Using the engine as a library](docs/guide/embedding.md), the records in
+[Objects a page leaves out](docs/guide/omitted.md) and
+[Objects a page draws with a repair](docs/guide/repaired.md).
+
+### Added
+
+#### ifpdf
+
+- The switch `-difPDFKeepUnconverted=true` on `pdfwrite`: an object that colour conversion
+  cannot convert, or an image that has to be downsampled or re-encoded and cannot be, is
+  left as written and named in a warning. Without it such an object stops the run with
+  exit code 1, naming the object. The run still stops with the switch where the cause is
+  no single object (for example `/NeedAppearances` true), or where colour conversion would
+  leave an object as written in a run that also converts spot colours, sets black
+  (`-dBlackText`, `-dBlackVector`) or flattens transparency (`transform.not_ready`). On
+  every other device the switch has no action.
+- Rendering draws the text of a `FreeText` or `Widget` without `/AP` whose `/DA` font is a
+  Type 0 font, as Ghostscript does, and `pdfwrite -dPreserveAnnots=false` writes it;
+  before, it was left out. A `FreeText` and a multi-line `Widget` pass each byte to the
+  CMap on its own, so under `Identity-H` every byte is CID 0; a one-line `Widget` passes
+  the whole string.
+- More `Widget` annotations without `/AP` that have a `/Parent` are drawn and flattened:
+  their `/MK` colours, and for `/Tx` and `/Ch` the text of the value, also where `/V` or
+  `/FT` stands on the `/Parent` chain (ISO 32000-2 Table 226), there with
+  `pdf.by_standard`; Ghostscript draws the `/MK` colours alone there. A `/Btn` or `/Sig`
+  widget without its own `/T` draws the `/MK` colours alone.
+- More annotations without `/AP` are drawn and flattened that were reported with
+  `render.unmodelled` and refused by flattening (`annots.own_view`): a `/DA` with a
+  negative size, a Type 3 font (text height up to 194 points), a font found nowhere whose
+  name the engine's font map holds (drawn in that face), or a named colour space set by
+  `cs` and `scn`; a `Highlight` with an arc of length 0, or under `-dNOTRANSPARENCY`; a
+  `PolyLine` `/Path` with `/LE`; an `Ink` `/Path` without `/BS`; a `Line` of width 0 from
+  `/Border` or of negative width with `/LE` (its ending fills alone); a `Squiggly` of up
+  to 1,000,000 teeth (before 100,000). A `PolyLine` with filled endings, and a `FreeText`
+  whose callout has an ending, take `/CA` and `/ca` (ISO 32000-2 Table 166), with a
+  `pdf.by_standard` note; Ghostscript reads neither key there.
+- A `FreeText` with a callout and `w`, `d` or `J` in its `/DA` is drawn: `/BS` styles the
+  callout line, `/DA` the text (ISO 32000-2 Table 177). Ghostscript draws the callout with
+  them; the warning is `pdf.by_standard`.
+- After a hidden marked-content sequence that the page leaves open, the graphics of an
+  annotation without `/AP` are drawn and its text is not.
+
+#### ifpdf-blend
+
+- `Rules::gs_ko_iso_zero`, `Rules::gs_mask_lost`, `Work::ko_iso_zero` and
+  `Stack::alpha_is_shape`.
+
+#### ifpdf-color
+
+- `builtin_romm_rgb_profile`.
+- `function::Function::fault_free_unit`: proves whether a parsed PDF function (types 0, 2,
+  3, and 4) cannot return `function::Fault` and yields finite outputs across `[0.0,
+  1.0]^m` without calling `Function::eval` or emitting `function::Quirks`.
+- `Converter::tint_safe`: checks (and caches per target and colour space) whether
+  evaluating an image in that space is free of tint function faults.
+- `Converter::image_fork` gives an `ImageFork`, a copy of what the conversions of one
+  image's samples read, which another thread can use, or `None` where the converter has to
+  convert them all. It is public for `ifpdf-render` alone, not an interface for other
+  callers. `ImageFork::image` answers `Event` for a sample it leaves to the converter;
+  `ImageFork::take_marks` and `Converter::add_image_marks` carry the colour marks of the
+  converted samples back.
+- `Converter::image_row_begin` and `Converter::image_row_end` enclose a row of image
+  samples, which converts faster and gives the same values, notes and `Spent` as single
+  calls. Between the two nothing else may use the converter, and the object kind and the
+  target stay as they are.
+- `Converter::indexed_table_filled`: the table of an `Indexed` space with the missing
+  bytes as 0, and whether any were missing; `SHORT_TABLE`, the text of that fault, is
+  public.
+- `Function::quiet_unit`: whether it is proved that evaluating the function on [0, 1]
+  gives no fault and no note but that of a stitching bound.
+- `Converter::shade_quiet`: whether it is proved that a shading may convert any colour of
+  a space without a note, a refusal, a repair or a colour count.
+- `Options::icc_cmyk` (`IccCmyk`): ICCBased spaces of four components can be read as
+  DeviceCMYK, all of them or those whose profiles are listed by SHA-256. By default they
+  are converted, as before. `Converter::cmyk_replaced` tells whether a space is read so.
+- `Converter::output_dependence` (`OutputDependence`): whether the converted colours can
+  change with the output profile, and the CMYK profiles met. `page_group_dependence` tells
+  the same of a page's `/CS`, beside the answer of `page_group_composes`.
+- `Converter::read_as_device_cmyk`, `mark_group_space`, `mark_page_space` and
+  `mark_plates`: a caller that reads a space as DeviceCMYK or opens a group by itself
+  reports it through them; otherwise `cmyk_sources` may miss a profile, and `plates` may
+  wrongly say "no".
+
+#### ifpdf-content
+
+- The field `mask_no_g` of `GState` and `GStateOwned`.
+- `cmap::CMapFault` and `cmap::CMapFaultKind` tell why a CMap could not be read;
+  `Font::cmap_fault` returns the fault of a font.
+- `Sink::draws_broken_cmaps`: a sink that answers `true` draws a Type0 font whose CMap
+  name or base is unknown, or whose CMap stream maps nothing, instead of refusing it; a
+  circular or too deep `/UseCMap` chain is still refused. It is `false` unless the sink
+  overrides it; a sink that wraps another one forwards it.
+- `cmap::repaired` tells whether a warning is the `pdf.gs_repair` note of a Type0 font's
+  CMap.
+- `Sink::repaired` takes the records of the objects the interpreter draws with a repair,
+  `Sink::takes_repairs` asks for them; a sink that does not implement them gets none.
+- The page census names an image whose own `/SMask` has a direct `/Interpolate true`:
+  `Feature::ImageSmaskInterpolate` (`image_smask_interpolate`). `/Interpolate` of the
+  image itself stays `ImageInterpolate`.
+- `image::Masks::soft_interpolate`, the same fact for a sink; code that builds a `Masks`
+  by its fields sets it.
+- `edit::annots::flatten_for_drawing` writes the shown annotations of pages that have one
+  without `/AP` into the page content of a document that is drawn and never written;
+  `edit::annots::Drawing` is its answer.
+- `edit::annots::Prepared::draws` says whether a drawing of the engine's own or a blend
+  mode is written.
+- `PagePlan::operands`, `edit::annots::Drawing::closing` and `edit::annots::leftover` tell
+  a page whose content ends with operands without an operator, and where they stand.
+
+#### ifpdf-cos
+
+- `Store::hold`, `Store::release` and `Store::undo` keep one journal over several
+  transactions.
+
+#### ifpdf-downsample
+
+- `ImagePlan::keep_unconverted` (the plan has no default: every caller sets it), the
+  warning and error code `transform.image_kept`, `Reason::NotDrawn` and `Report::notes`
+  (the notes of the `/SMask` and `/Matte` reading), `Reason::refuses` (whether a reason
+  stops the run without `keep_unconverted`) and `Reason` as text (`Display`).
+
+#### ifpdf-font
+
+- A simple TrueType font whose `loca` table holds more glyphs than `maxp.numGlyphs` says
+  now draws those glyphs, as Ghostscript does, with a `pdf.gs_repair` note when the page
+  uses one; a symbolic font keeps its own bound.
+- A Type 1 program whose encrypted part puts `/FontMatrix` into the font dictionary after
+  the glyphs is drawn with the last definition, with a `pdf.by_standard` note; Ghostscript
+  takes the clear-text matrix where there is one, and draws nothing where the only matrix
+  is put so. One whose only `/FontMatrix` is defined by `def` in the encrypted part,
+  before `/Private`, inside it or after the glyphs, is drawn with it, as in Ghostscript,
+  with `pdf.gs_repair`; one that `put` alone sets before the glyphs is refused as
+  `pdf.content`.
+- Embedded OpenType `CFF2` font programs (ISO 32000-2 Table 125), for simple fonts and
+  `CIDFontType0` fonts under `/FontFile3 /OpenType` or other font-file keys, are drawn,
+  with a `pdf.by_standard` warning that names Table 125; Ghostscript rejects OpenType
+  `CFF2` and draws the font without its program
+  ([Ghostscript compatibility](docs/guide/compatibility.md)). A bare `CFF2` stream outside
+  an OpenType container is refused as broken (`Refusal::Broken`, `pdf.content` naming ISO
+  32000-2 9.9).
+- Text whose glyph matrix overflows 16.16 fixed point is drawn, not left out as
+  `render.unmodelled`: `Fonts::glyph` and `Fonts::charpath` return scaled outlines there,
+  where they refused with `Refusal::Later`.
+
+#### ifpdf-image
+
+- `smask::read`, the one reading of an image's `/SMask` that the render, colour conversion
+  and downsampling share, with its outcome `Soft`; `Error::Forbidden` for a `/Mask` stream
+  whose `/BitsPerComponent` is not 1 (ISO 32000-2, Table 87).
+- `mask_bits_text` and `MASK_BITS_CLAUSE`, the text and clause of a `/Mask` stream that is
+  not 1 bit; `smask::SMASK_NAME`, `smask::SMASK_NO_BPC`, `smask::MATTE_ITEMS` and
+  `smask::MATTE_TYPE`, the texts of the `/SMask` reading's notes and refusals.
+- A JBIG2 image with a pattern dictionary and a halftone region, a refinement region or a
+  table segment is drawn; it was left out as `unmodelled`. A halftone region equals the
+  generic-region image of the same bitmap, as Ghostscript draws it. A refinement region or
+  a table segment is drawn by the standard with a `pdf.by_standard` note; Ghostscript
+  10.08 leaves out the measured synthetic images that hold them. The memory and work of
+  these segments, the dictionaries of `/JBIG2Globals` included, are counted before
+  decoding and stay under the `codec_memory` limit. An arithmetic pattern dictionary of
+  patterns wider than 127 pixels is still left out as `unmodelled`.
+- A JPEG 2000 image without `/ColorSpace` of `colr` EnumCS 14 (CIELab, illuminant D50) or
+  21 (ROMM RGB) is drawn; it was left out as `unmodelled`. CIELab takes the ranges of the
+  box, with a `pdf.by_standard` note where they differ from the fixed ones Ghostscript
+  reads. EnumCS 20 and 24 are still left out.
+- A JPEG 2000 image without `/ColorSpace` of `colr` EnumCS 18 (sYCC) is drawn: Y, Cb and
+  Cr are converted into sRGB by IEC 61966-2-1 Amd. 1, Annex F, as Ghostscript does, within
+  1 level on the measured image, and a colour-key `/Mask` is compared with the coded
+  values. The page's `/DefaultRGB` does not replace it (ISO 32000-2, 8.6.5.6), with a
+  `pdf.by_standard` note; Ghostscript replaces it. Signed components are still not drawn.
+- A JPEG 2000 image without `/ColorSpace` is drawn with a `colr` box of method 3 or with a
+  Lab ICC profile, as in Ghostscript.
+- A JPEG 2000 image with subsampled components is drawn, each sample repeated over its
+  cell, as in Ghostscript; `image_bytes` and `codec_memory` count the repeated samples.
+- A JPEG 2000 image of 17 to 31 bits per component with a colour-key `/Mask` is drawn, the
+  key compared with the coded values; it was left out as `unmodelled`.
+- A raw JPEG 2000 codestream under `/ColorSpace` is drawn, as in Ghostscript, with
+  `pdf.gs_repair`; it was left out as `unmodelled`.
+- `JpxColor::SYcc`, `JpxColor::Lab`, `JpxColor::RommRgb`, `LabRange`, `ColorKey::hides_at`
+  and `ColorKey::is_coded`. Ask `hides_at` for every key: `hides` does not answer for a
+  coded one.
+
+#### ifpdf-info
+
+- Each form placement in `Data::forms` has a `parent` that names the placement enclosing
+  it: the enclosing form's `id` and the index of its placement in that form's
+  `placements`. It is `null` for a form the page's content paints and for an annotation's
+  appearance stream, so the nesting of the forms on a page can be rebuilt from the report.
+  The enclosing placement is always listed, on the same page. The index refers to the same
+  report: a request with `forms_hidden` can index the same placement differently. The type
+  is `FormParent`.
+- The `features` of a page in the report list `image_smask_interpolate` where an image's
+  own `/SMask` has a direct `/Interpolate true`.
+- `Request::file_sha256`: a host that already holds the SHA-256 of the file passes it, and
+  the report carries it as given, unchecked, instead of hashing the file again
+  ([Using the engine as a library](docs/guide/embedding.md)).
+- `Request::features_shown` fills `Data::features_shown` (`ShownFeatures`): for each page
+  where optional content hides something, its features with all optional content shown,
+  for a viewer that draws with a choice of layers. A list is `null`, with a note, when the
+  run that gives it fails or is past the call ceiling.
+- `FormOc::printed` says whether content under an optional content entry of a form
+  placement prints, as the engine draws the page; `FormOc::expression` says that a
+  membership dictionary has a visibility expression `/VE`. `FormOc::layers` and
+  `FormOc::printed` follow the expression.
+- Each entry of `profiles` gains `object`, the object `"N G"` of the profile's stream,
+  also in the output of `ifpdf info`.
+
+#### ifpdf-jpx
+
+- `Colr::CieLab`, and the fields `x0` and `y0` of `Header` and `Component`.
+
+#### ifpdf-model
+
+- The omission reason `font_missing` (`REASONS`): a non-embedded font is missing from the
+  environment. Such a show had the reason `font` and `render.unmodelled`; it now gives
+  `pdf.content` ([Objects a page leaves out](docs/guide/omitted.md)).
+- `Repaired`, `RepairedSet` and `REPAIR_REASONS`: the record of an object painted while an
+  operator, an operand, an entry or data the file gives for it was skipped or replaced
+  because it violates the standard, with the place of the object and the place of the
+  cause. A page keeps 128 records of one defect and 1024 in all; the rest are counted by
+  reason ([Objects a page draws with a repair](docs/guide/repaired.md)).
+- `ANNOT_LINK_UNDERLINE`, `ANNOT_LINK_ROUNDED` and `ANNOT_OWN_NULL_ALPHA`: the texts of
+  the `pdf.by_standard` notes of a print `Link` without `/AP` with an underline border
+  (`/BS /S /U`), of one whose `/Border` has corner radii, and of an annotation without
+  `/AP` with a null `/CA` or `/ca`. `Annotation::own_appearance_noted` gives the last note
+  beside the drawing.
+- `Document::all_or_nothing` runs several edits as one: an error undoes them all.
+- `Annotation::link_ap_noted` says whether a `Link` with an appearance gets the
+  `pdf.by_standard` note that it is drawn without a border of its own.
+- `Layers::visible_metered` and `Layers::members_metered` are `Layers::visible` and
+  `Layers::members` under the caller's budget: each array is charged by its length before
+  it is read. `visible_metered` gives an `Evaluation`: whether the content prints, and the
+  `OcKind` of the value (a group or a membership dictionary).
+- `text` and `marked_text` read a PDF text string: UTF-16BE or UTF-8 by the byte order
+  mark, else PDFDocEncoding (`marked_text` answers `None` there).
+- For own appearances: `OwnSpace`, `OwnText::space`, `OwnKind::Stroked`,
+  `OwnPiece::opaque`, the provided methods `Resolve::charge` and `Resolve::hold`, the new
+  `ANNOT_OWN_*` texts and `ANNOT_NOT_PRINTED_3D`.
+- The `icc` module: `description` reads the text of the `desc` tag of an ICC profile.
+
+#### ifpdf-preview
+
+- `Encoded`, `Preview`, `PageRows`, `DevicePage`, `PreviewPlates` and `ScreenPage` have a
+  `repaired` field: the records of what the same render drew with a repair.
+- `PreviewPlates::output_dependence`: whether the plates of a preview and the CMYK
+  equivalents of its spots can change with the output profile, as
+  `Rendered::output_dependence`.
+
+#### ifpdf-raster
+
+- `fill_walk` and `stroke_walk`: the pixels of a fill or a stroke given a piece at a time,
+  not built as one set.
+- `clip::start` with `clip::Start`, `clip::Shape` and `clip::Chains`, to fill a clip a
+  part of its rows at a time, `clip::Facts`, to make an `Area` from such parts, and
+  `clip::Shape::covers`: whether a clip path is a rectangle around the whole old clip,
+  which it then leaves as it is.
+- `Area::holds`, `Band`, `Runs::append`, `Runs::from_bands`, `Runs::bands_memory`,
+  `PixelRect::join`, `block_rows`, `FIRST_BLOCK` and `path_memory`.
+- `image::FilterSpec::reads` tells which input rows, and which samples of a row, a filter
+  of the given output columns and rows reads, before the filter is made.
+
+#### ifpdf-render
+
+- `Options::rough_window` (`false` by default): a rough first picture of a window, for a
+  viewer that shows it at once after a zoom and replaces it with the exact render of the
+  same window. It acts only with `Options::window`. The render leaves out what its box
+  puts outside the window, forms, groups, paths, shows, images and shading patterns
+  included, and builds clips, groups and masks over the window alone, which is much faster
+  at a high zoom. Its pixels, warnings and omissions may differ from the exact render's. A
+  rough render puts no page record into the store and takes none, so leave the option off
+  for a window that holds the whole page. A preview takes it
+  (`PreviewOptions::render.rough_window`) only when it is asked at `max_k` 1; at a larger
+  `max_k` the picture is exact
+  ([Windows of a page](docs/guide/embedding.md#windows-of-a-page)).
+- `Spent::ko_iso_zero`, and the `GS_MODE_RECORDS` entries `mask_no_g_stroke_ca`,
+  `ko_iso_zero`, `mask_after_q` and those of the underlined and the rounded `Link` border.
+- `Rendered::repaired`: the objects of the page drawn with a repair
+  ([Objects a page draws with a repair](docs/guide/repaired.md)). Among them a `shading`
+  record for each shading drawn by one of the readings listed under "Fixed", and for one
+  whose `/BBox`, radial `/Domain`, `/Extend` or `/Coords` has a wrong length, or whose
+  mesh `/Decode` lacks the pairs of some colour components (`pdf.content`). The warnings
+  of a page are unchanged, and the command line prints nothing new.
+- `KeptStats::census`, the ink lists held, and `KeptStats::census_hits`, the times an ink
+  list was taken from the store, one per pass of a render.
+- `Options::icc_cmyk`: the mode of `ifpdf-color` that can read ICCBased CMYK as
+  DeviceCMYK, for a render; by default such a space is converted through its profile, as
+  before. Where the `cmyk` and `output` profiles are the same bytes, the plates hold the
+  percentages the file gives.
+- `Rendered::output_dependence`: whether the plates and the CMYK equivalents of the spots
+  can change with the output profile, and the CMYK profiles of the page's objects. When
+  the output profile changes, a viewer renders again only what depends on it.
+- `Options::output_pixel` (1 to 16, default 1; another value is refused with
+  `render.options`): the side, in pixels of the raster, of one pixel of the picture the
+  caller makes by averaging the raster. Above 1 a line of width 0, and a line thinner than
+  that under `/SA true`, is drawn that many pixels thick (ISO 32000-2, 8.4.3.2 and
+  10.7.5), and the straight horizontal and vertical lines of width 0, and under `/SA true`
+  those of any width, stand on whole pixels of the finished picture and are a whole number
+  of them thick. At 1 nothing changes. The previews set it by themselves; a caller that
+  averages a `render` or `render_rows` raster sets it, and starts its blocks at column 0
+  and row H_k − k·H of the whole page's raster, otherwise such a line is spread over two
+  pixels ([Windows of a page](docs/guide/embedding.md#windows-of-a-page)). An opaque line
+  placed so counts in `stroke_thin_pixels` at any width. Pages are kept apart by it: 72
+  ppi at k 4 and 288 ppi at k 1 were one page record and are now two; the census of a page
+  is still shared.
+
+#### ifpdf-separate
+
+- `PageData::repaired`: the same records for a page; the JSON report does not carry them.
+- `Options::leftover` names the operands that page content leaves without an operator at
+  its end, before an operator the caller appended: no `pdf.content` line on extra operands
+  is given for them.
+
+#### ifpdf-transform
+
+- `Plan::keep_unconverted` (false by default): an object colour conversion cannot convert
+  is left as written, with a warning of the refusal's own code (`transform.not_ready`,
+  `transform.matte`, `transform.color_key`, `transform.context`) that names the object
+  after `left as written:`. What keeps the object's meaning stays with it: a page keeps
+  all its content, an image its `/SMask` and `/Mask`, a colour space resource every
+  content stream that looks it up, a form or Type 3 glyph that sets colour values in the
+  colour space its caller set keeps that caller (`transform.not_ready`, "kept stream
+  inherits caller's color"). A run that leaves an object as written while `inks`, `black`
+  or `flatten` is set stops with `transform.not_ready`.
+
+### Changed
+
+- Rust API, breaking for code that builds these structs field by field, matches these
+  enums exhaustively, implements these traits or calls these functions. New public fields:
+  `Rules::gs_ko_iso_zero` and `Rules::gs_mask_lost` in `ifpdf-blend`; `Options::icc_cmyk`
+  in `ifpdf-color`; `Masks::soft_interpolate`, `Outcome::device_read` and
+  `PagePlan::operands` in `ifpdf-content`; `ImagePlan::keep_unconverted` and
+  `Report::notes` in `ifpdf-downsample`; `dictionaries`, `dictionary_work`,
+  `pattern_cell`, `grid_cells`, `tables` and `refinements` of `Scan` in `ifpdf-image`;
+  `Data::features_shown`, `FormOc::printed`, `FormOc::expression`, `FormPlacement::parent`
+  and `ProfileUseData::object` in `ifpdf-info`; `x0` and `y0` of `Header` and `Component`
+  in `ifpdf-jpx`; `OwnText::space` in `ifpdf-model`; `repaired` in `Encoded`, `Preview`,
+  `PageRows`, `DevicePage`, `PreviewPlates` and `ScreenPage` and
+  `PreviewPlates::output_dependence` in `ifpdf-preview`; `Stroke::output_pixel` and
+  `Stroke::grid` in `ifpdf-raster`; `Rendered::repaired` and `Rendered::output_dependence`
+  in `ifpdf-render`; `PageData::repaired` and `Options::leftover` in `ifpdf-separate`. New
+  enum variants: `Feature::ImageSmaskInterpolate` in `ifpdf-content` (the numeric values
+  of the variants after it move by one), `Reason::NotDrawn` in `ifpdf-downsample`,
+  `Error::Forbidden`, `JpxColor::SYcc`, `JpxColor::Lab` and `JpxColor::RommRgb` in
+  `ifpdf-image`, `Colr::CieLab` in `ifpdf-jpx`, `OwnKind::Stroked` in `ifpdf-model`,
+  `Area::Cut` in `ifpdf-raster`. In `ifpdf-model` the trait `Resolve` has a new required
+  method, `loops`, and `ANNOT_OWN_STOP` has 12 texts instead of 9. Other arguments or
+  results: `cmap::load_stream` returns `Result<CMap, CMapFault>` instead of a `String`
+  error in `ifpdf-content`, and `Refusal::CMap` holds a `CMapFault` in `ifpdf-font`;
+  `open_smask` takes `&mut Image` and returns `(Opened, &Image)` in `ifpdf-image`;
+  `fill_search`, `stroke_search`, `stroke_reaches` and `image::Filter::push_window` in
+  `ifpdf-raster` (below); `pdfwrite::images::run` of the command-line crate takes `(doc,
+  switches, label, steps)`. `Converter` of `ifpdf-color` is no longer `Sync`. The
+  constants `pdfwrite::keys::COLOUR_QUEUE` and `QUEUE_WITH_CONVERSION` of the command-line
+  crate are now `COLOUR_UNSUPPORTED` and `UNSUPPORTED_WITH_CONVERSION`. What is gone is
+  listed under "Removed".
+- The descriptive strings of `pdfwrite::keys::Key` and `gs::devices::Device::landing` in
+  the command-line crate, `Feature::task` in `ifpdf-content` and `Entry::landing` in
+  `ifpdf-pdfa` changed; they are not an interface to compare against.
+- The website of the engine is now `https://ifpdf.app/engine` ([README](README.md)), and
+  the public repository receives an export after each change instead of a daily one
+  ([CONTRIBUTING](CONTRIBUTING.md)).
+
+#### ifpdf
+
+- Downsampling errors on the command line carry the input's label and the places of the
+  images, as the colour conversion errors do: `<label>: <text> [places]`.
+- A note of the `/SMask` reading is printed once, as a `pdf.content` warning that names
+  the mask (`obj N G`), whichever of the two steps meets the mask first.
+- `pdfwrite` stops with `transform.image_kept` and exit code 1, names the images and
+  writes no file, where its switches ask to downsample or re-encode an image that the
+  engine cannot convert; before, it left the image as it was, without a message. The
+  switches are `-dDownsampleColorImages`, `-dDownsampleGrayImages` and
+  `-dDownsampleMonoImages` with `true`, `-dAutoFilterColorImages` and
+  `-dAutoFilterGrayImages` (with `true`, or with `false` and no `/FlateEncode` filter),
+  `-dPassThroughJPEGImages`, and `-dPassThroughJPXImages=false`. The engine cannot convert
+  JPEG 2000 with `/SMaskInData`, or without `/ColorSpace` where its `colr` box gives a
+  space other than CMYK (sRGB, gray, an ICC profile); damaged or unreadable data; a soft
+  mask with `/Matte` that cannot be rewritten or whose images cannot all be scaled alike;
+  an inline image that cannot be replaced or whose new data would hold `EI`. Where the
+  class or the resolution of such an image is not known (a JPEG 2000 header that cannot be
+  read, a page whose content did not run to the end), it stops the run if the switches
+  could change it. An image that needs no change stays byte for byte as written, without a
+  message. With `-difPDFKeepUnconverted=true` the images are left as written, one warning
+  per reason.
+- An unfiltered inline image with bytes before its `EI` or with no `EI`, or an inline
+  image whose `EI` is in the next part of `/Contents`, stops the run with exit code 1
+  where it would be changed: with `transform.image_kept` by downsampling or re-encoding,
+  with `transform.not_ready` by a colour conversion; with `-difPDFKeepUnconverted=true`
+  the image is left as written, with a warning, but for the runs the item on the switch
+  under "Added" names. An inline image of these shapes that neither step changes passes.
+  Before, a run over bytes before `EI` or an `EI` in the next part succeeded without a
+  message.
+- Rendering, `-dNoOutputFonts`, flattening and the geometry walk draw a Type0 font whose
+  CMap is unknown with Helvetica and WinAnsiEncoding, with a `pdf.gs_repair` note, as
+  Ghostscript does, instead of leaving its text out; an ExtGState `/Font` with such a font
+  is not set. `ifpdf info`, `txtwrite`, PDF/A and PDF/X still judge the document's own
+  font ([Ghostscript compatibility](docs/guide/compatibility.md)).
+- Broken CMap streams are read as Ghostscript reads them, with `pdf.gs_repair`. A valid
+  CMap with a codespace range and no mapping is still read by the standard, now with
+  `pdf.by_standard` where Ghostscript differs ([Diagnostic codes](docs/guide/codes.md)).
+- A `/UseCMap` chain of up to 129 streams is read, where a chain deeper than 8 was not; a
+  circle of two or more streams is refused as `pdf.content`.
+- A ToUnicode CMap that breaks off, or whose `bfrange` array holds an item that is no
+  hexadecimal string, no longer loses the whole map: the sections closed before the break
+  are read, and such an item alone is skipped, with `pdf.gs_reading`.
+- `/PaintType` of a Type 1 or CFF program is ignored (ISO 32000-2 9.9.1) instead of
+  leaving the text out; Ghostscript strokes such Type 1 glyphs, and the engine notes
+  `pdf.by_standard` for a Type 1 program.
+- A `/FontFile3` program that holds several fonts is read as the font without a program,
+  with `pdf.gs_repair`, as Ghostscript draws it, for `/Type1`, `/MMType1`, `/TrueType` and
+  `/CIDFontType0` fonts; it was left out as `render.unmodelled`. A CIDFont keeps its
+  refusal under `-dPDFSTOPONERROR`.
+- The file of `-sifPDFOmitted`, as `Rendered::omitted` and `Sink::omitted` in the library,
+  gives `bounds` where it gave none for a text show left out, wholly or in part, and for
+  what a tiling pattern cell or a Type 3 glyph inside it leaves out. A show in a font
+  other than Type 3 without a font descriptor still has none. The number and the order of
+  the records are unchanged.
+- Rendering a page with transparency uses less CPU time where it paints upright images at
+  less than 8 device pixels per sample: `tiffsep` of one production page at 300 ppi used
+  20 % less. Images turned by a quarter turn or skewed, images with `/Interpolate` or an
+  explicit `/Mask`, and image masks are as before, and so is a whole-page render on one
+  thread in one band. The plates do not change.
+- A `Widget` with nothing to draw whose `/DA` font is not found now gets a `pdf.content`
+  note, no longer a `pdf.gs_repair` one. The `pdf.gs_repair` note on a circular `/Parent`
+  reference has a new text and covers every drawn `/Tx` or `/Ch` widget with a `/Parent`
+  and a `/DA` that names a font.
+- `pdfwrite -dPreserveAnnots=false` refuses a `/Tx` or `/Ch` `Widget` without `/AP` that
+  has `/MK` colours, a `/Parent` and neither its own `/FT` nor its own `/T`, where the
+  value of the field is no string, such as the array of several choices or a text stream
+  (`annots.own_view`, exit code 1); before, it wrote the colours without the value.
+  Rendering draws the colours and reports the value left out (`render.unmodelled`).
+- `pdfwrite -dPreserveAnnots=false` writes annotations rendering draws that it refused
+  before (`annots.own_view`, `annots.unsupported`; a looping `/BM` of PDF 1.x,
+  `pdf.malformed`), each as the render draws it and with its notes: NoRotate on a rotated
+  page, the underlined, beveled, inset and rounded borders of a `Link`, `/BM` of a PDF 2.0
+  file (`/CA` and `/ca` beside an appearance are not applied), `/FixedPrint`, an `/AP`
+  without `/N`, and a `Link` with `/AP` whose `/Border` is short or broken. A file with an
+  annotation it cannot write is still refused; the refusal no longer lists the other
+  annotations of the page. Ghostscript applies no NoRotate, `/FixedPrint`, `/BM`,
+  underline or rounded corner ([Ghostscript compatibility](docs/guide/compatibility.md)).
+- A flattened file knows no target media, so `pdfwrite -dPreserveAnnots=false` places a
+  `/FixedPrint` annotation on the page's `MediaBox` (ISO 32000-2 Table 193): on a page
+  with `/Rotate` or `/UserUnit`, or on another canvas, it differs from the raster.
+- `-dBlackText` and `-dBlackVector` on a raster device convert what the engine draws of an
+  annotation without `/AP`, as Ghostscript does; before, such a page was refused
+  (`render.not_ready`), or with `-difPDFDraft=true` drawn without it. Pages where the
+  engine cannot do this still are
+  ([Ghostscript compatibility](docs/guide/compatibility.md)).
+- `sh` in a cell of an uncoloured tiling pattern, and in a form the cell invokes, is
+  ignored (ISO 32000-2, 8.6.8) with a `pdf.content` warning and an omitted-object record
+  of the reason `place`; it was painted. Ghostscript fills the area of the shading with
+  the colour of `scn`, without a message. Colour conversion leaves a shading that only
+  such a cell uses unconverted.
+- A membership dictionary with a visibility expression `/VE` is drawn by the expression,
+  as ISO 32000-2 8.11.2.2 says, not by `/OCGs` and `/P`; Ghostscript reads only `/OCGs`
+  and `/P`, so such content can now show or hide where Ghostscript does otherwise. The
+  `pdf.by_standard` warning says so where the result differs, in place of the former
+  `pdf.gs_reading` one. A `/VE` that is not a visibility expression is passed over for
+  `/OCGs` and `/P`, with `pdf.oc`. An expression of more than 64 levels or 1,000,000
+  elements is refused with `pdf.limit`.
+- A membership dictionary whose `/OCGs` is empty or names only null or undefined objects
+  is visible also under `/BaseState /OFF`, with `pdf.by_standard`; Ghostscript hides it
+  there.
+- A text string of an annotation without `/AP` that begins with a byte order mark
+  (`/Contents`, `/T` of a `Popup`, `/V`, also in a multi-line field, which was not drawn
+  with such a value) is shown as its characters, without the mark and without language
+  escape sequences; Ghostscript shows its bytes or pairs of bytes, and where it shows the
+  mark as text there is a `pdf.by_standard` note. A character the font has no code for is
+  left out, with `render.unmodelled` unless it is white space or invisible, and flattening
+  then refuses the annotation (`annots.own_view`).
+- A string without a mark in a font of the engine (a `/DA` font not found) is read in
+  PDFDocEncoding; Ghostscript shows its bytes in WinAnsiEncoding. The warning
+  `pdf.by_standard` is given where the two differ for a byte of the string.
+- The value of a password field is no longer drawn or flattened (ISO 32000-2 Table 231),
+  with `pdf.by_standard`; Ghostscript draws it.
+- `/CA` and `/ca` set the opacity of strokes and of all else in an `Underline`,
+  `StrikeOut`, `Squiggly`, `Text` or `Widget` without `/AP`, with `pdf.by_standard`;
+  Ghostscript reads neither there.
+- A key of an annotation without `/AP` that is null or refers to a missing object, `/CA`
+  and `/ca` among them, is an absent key (ISO 32000-2 7.3.7, 7.3.10). Ghostscript mostly
+  ends the annotation there, and exits 1 under `-dPDFSTOPONERROR`; the engine draws it as
+  without the key and exits 0, with `pdf.by_standard` where the pictures differ.
+- A `PolyLine` or `Polygon` without `/AP` whose `/Vertices` holds any item that is not a
+  number draws nothing, with `pdf.gs_repair`. A `FreeText` `/Rotate` that is a real with a
+  fraction ends the annotation before its text, with `pdf.gs_repair`.
+- `pdfwrite -dPreserveAnnots=false` writes an appearance stream without `/BBox`, which it
+  refused (`annots.unsupported`), as a copy with `/BBox [0 0 1 1]`, as rendering draws it;
+  a stream without `/Resources` too is still refused. For a `3D` annotation without the
+  Print flag, which it leaves out and Ghostscript writes, it now warns `pdf.by_standard`.
+- The arrays, strings and `/Parent` chains of annotations without `/AP` count against the
+  limits of the run.
+- `ifpdf info`, and the PDF/X, PDF/A and ink readings of text strings, remove a language
+  escape sequence only where it is one (`ESC`, 2 or 4 letters, `ESC`), now also in UTF-8
+  strings; any other `ESC` stays with the text after it.
+- The refusal of a `pdfwrite` switch or value that is not supported yet no longer ends
+  with a note in parentheses about the engine's plans: it says `not supported yet` and,
+  where it did so before, names what is missing. The notes of these switches in the
+  command line help read the same way.
+
+#### ifpdf-blend
+
+- Transparency compositing uses less CPU time, with byte-identical output. For layouts of
+  up to 13 colourants (for example four process and nine spot colourants) its inner loops
+  make fewer memory allocations; wider layouts allocate as before, with nothing truncated.
+  On one large production page, rendered in two zoomed windows, the second of two calls
+  used 11.5 % and 6.7 % less CPU time than before (one round, under unequal load); its
+  wall time stayed within the run-to-run spread of about 8 % measured on this page.
+
+#### ifpdf-color
+
+- A Pattern colour space met by `Converter::prepare` inside another space or object, where
+  the standard excludes it, is refused as broken (a `pdf.content` note naming the clauses,
+  the object left out), not as not ready.
+- `Spent::color.memory`, the estimate of the colour caches, is higher on pages with
+  images, by 20 to 24 bytes on the measured ones, the same at every thread count.
+
+#### ifpdf-content
+
+- The omission records of a font name its clause (`Omitted::clause`) also for ISO 32000-2
+  9.7.4.3, 9.7.5.3, 9.9 and Table 110, where the warnings name them
+  ([Objects a page leaves out](docs/guide/omitted.md)).
+- `Image::past_ei` is set for every unfiltered inline image whose W·H bytes are drawn
+  though its `EI` does not follow them, also with bytes before `EI` or with no `EI`.
+- `OcValue::membership` is `true` also when the `/Type /OCMD` of the dictionary is a
+  reference.
+
+#### ifpdf-downsample
+
+- An image whose `/SMask` or `/Mask` the standard forbids is counted as not drawn and does
+  not stop the run. An image that the plan would change and the step cannot convert stops
+  it with `transform.image_kept`, unless `ImagePlan::keep_unconverted` is set. One that
+  the plan would not change stays as written, also where opening it meets a size or memory
+  limit.
+- An `/SMask` without `/BitsPerComponent` is read at 1 bit with a `pdf.content` note, and
+  downsampling now downsamples such an image and its mask instead of keeping them.
+
+#### ifpdf-flatten
+
+- `Annotations::Render` paints what the engine draws of an annotation without `/AP` into
+  the raster and removes the annotation; before, such a page was refused
+  (`flatten.render`).
+
+#### ifpdf-font
+
+- A TrueType program with no `loca`, `hhea` or `hmtx` table, or with bitmaps only and no
+  `glyf`, leaves the show out with `pdf.content` naming ISO 32000-2 9.9; it was
+  `render.unmodelled`.
+- Under `-dPDFSTOPONERROR` a Multiple Master Type 1 program is drawn with the substitute
+  of an unknown name with flags 32 for every `/Flags` value, not only 32 and 34.
+- Embedded `/FontFile2` streams of a `/TrueType` font whose sfnt table directory extends
+  past the end of the program or is shorter than its header are now repaired as not
+  embedded with `pdf.gs_repair`, as Ghostscript draws them, and keep the refusal under
+  `-dPDFSTOPONERROR` ([Diagnostic codes](docs/guide/codes.md)).
+- Valid TrueType programs with a `glyf` table and embedded bitmap strikes (`EBLC`, `EBDT`,
+  `CBLC`, `CBDT`, `bloc`, `bdat`, `sbix`) that FreeType marks non-scalable now strip their
+  bitmap-strike tables and draw from their `glyf` outlines, matching Ghostscript on
+  `.notdef`-only outline fonts with bitmap strikes
+  ([Ghostscript compatibility](docs/guide/compatibility.md)).
+
+#### ifpdf-geometry
+
+- The geometry walk keeps the objects of a `Watermark` with a valid `/FixedPrint`, placed
+  on the page's `MediaBox` (ISO 32000-2, Table 193); before, they were left out. The
+  `geometry.content` warning for it is now raised only on a page with no usable media.
+- `OcEntry::Membership` names the groups of the visibility expression. The elements of
+  optional content dictionaries the walk reads are bounded by `Limits::content.items`
+  (`geometry.limit`).
+
+#### ifpdf-image
+
+- An `/SMask` dictionary outside Table 143 and a `/Mask` stream that is not 1 bit are read
+  as the render reads them: the image is not drawn (`Error::Forbidden` for the `/Mask`
+  stream), where they were refused as errors. A `/Matte` that is not an array of numbers
+  reads as absent.
+- A JBIG2 region larger than its page is drawn clipped to the page, as Ghostscript draws
+  it, no longer left out as `unmodelled`.
+- A JBIG2 stream without a page information segment is not drawn, with `image_data` and a
+  `pdf.gs_repair` note, as Ghostscript draws no such image; it was left out as
+  `unmodelled`.
+- An image with a filter name outside ISO 32000-2 Table 6 (`/FooDecode`), `/BrotliDecode`
+  apart, or an image XObject with a chain of more than 4 general filters, is not drawn,
+  with `image_data` and a `pdf.gs_repair` note, as Ghostscript draws no such image; it was
+  left out as `unmodelled`.
+- A JPEG 2000 image without `/ColorSpace` whose only `colr` boxes are of a method other
+  than 1, 2 and 3, or hold an ICC profile of a data space other than gray, RGB, CMYK or
+  Lab, is read as a device space by its 1, 3 or 4 colour channels, with `pdf.by_standard`.
+  Ghostscript applies such a profile.
+- A JPEG 2000 `colr` box of method 2 that holds no ICC profile leaves the image out, as in
+  Ghostscript, now reported as `pdf.gs_repair` instead of `unmodelled`.
+- A JPEG 2000 image left out because it has no supported `colr` box and a number of colour
+  channels other than 1, 3 and 4, or because the decoded data does not match its header,
+  is now recorded with the reason `image_data` and `pdf.gs_repair` instead of
+  `unmodelled`.
+- `image_work` counts at least one byte per decoded sample of a JPEG 2000 image, up to 8
+  times more than before for an image below 8 bits per component. A page near a lowered
+  limit may now be refused.
+- `Notes::drawn` reports DCT data that end early on every image route, not only for the
+  own data of an image XObject: a caller that draws the image passes over the `not_ready`
+  entry named in `DrawnNote::was`.
+
+#### ifpdf-info
+
+- The data schema number goes from 14 to 17 by the additions above
+  ([info-schema.json](docs/guide/info-schema.json)); `features_shown` is in the output of
+  `ifpdf info` too, `null` there.
+- A page's `features` no longer lists `annotation_fixed_print` for a `Watermark` with a
+  valid `/FixedPrint` on a page with usable media: the page content run now places it on
+  the `MediaBox`.
+- The elements of the `/OCGs` and `/VE` arrays read for the entries of `forms` are bounded
+  by `FORM_ITEMS` in a count of their own (`info.limit`).
+
+#### ifpdf-model
+
+- `OwnField::text` gives the bytes of the whole value, a UTF-16BE mark included, and also
+  answers for a multi-line field whose value has the mark.
+- `Annotation::placement_on_page` no longer refuses an annotation for NoRotate,
+  `/FixedPrint`, `/BM`, the `/CA` or `/ca` of PDF 2.0, the border of a `Link` or an `/AP`
+  without `/N`: it places the appearance alone, without the turn, the target media or the
+  blend mode. `Annotation::placement` refuses as before.
+- The text of the reason `place` in `REASONS` names a shading too.
+- The `pdf.oc` and `pdf.gs_reading` messages on optional content cite the tables of ISO
+  32000-2.
+- `Layers::members` names the groups of a valid visibility expression in place of those of
+  `/OCGs`, and `Layers::visible` follows the expression.
+- `Layers::visible` returns a value, not an error, for an `/OC` that is null, refers to an
+  undefined object or is not a dictionary: the content is visible.
+- The count of hiding membership dictionaries in the `transfer.oc_revived` warning follows
+  the visibility expression. The `/VE` elements read for the count are bounded by
+  `Limits::value_items` of the source; past it the message says "at least" before the
+  number.
+
+#### ifpdf-pdfx
+
+- Reasons for what a check leaves unchecked say `not supported yet` where they said
+  `queued`: the OPI level of PDF/X-1:2001, and the encryption rules of an encrypted file
+  at that level.
+
+#### ifpdf-preview
+
+- `preview_plates_max_k` takes less time: its k x k averaging reads whole rows and runs on
+  up to `Options::threads` threads, and at k 1 the rows are only copied. The plates do not
+  change.
+- Screen-sized windows of two production pages at 144 ppi, a call at k 1 followed by one
+  at k 2, 17 threads on a loaded machine, took 1.36 s where they took 2.09, and 0.83 s
+  where they took 1.17, with this change and the one in `ifpdf-render` together.
+- A call of `preview_plates_max_k` that renders in several passes may keep up to 32 MiB of
+  rows while the next pass renders. `Limits::memory` is not charged for them.
+
+#### ifpdf-raster
+
+- `Placement::rows_meeting` of `ifpdf_raster::image` gives a skewed placement only the
+  rows whose band box meets `visible` (none for an empty `visible`), not every row.
+- `fill_search` and `stroke_search` take one more argument, `within: Rows`, the only rows
+  searched (`None`: every row, as before). `Area::Cut` is a set whose pixels are known in
+  some rows only; `clip::clip` and `clip::clip_with` never return it.
+- The callback of `image::Filter::push_window` returns `std::ops::ControlFlow<()>`:
+  `Break` ends the push at that output row, and the filter is of no further use after it.
+  `Filter::push` takes the same callback as before.
+- `Stroke` has the fields `output_pixel` (1: as before) and `grid` (`Option<Grid>`, the
+  pixels of the finished picture on which the straight lines of a smoothed stroke stand;
+  `None`: as before). `stroke_reaches` takes `margin: f64`, how far past the widened path
+  it looks: half the pixels across a thin segment, which the new `thin_side` gives, and
+  that whole number more for a stroke with a grid.
+
+#### ifpdf-render
+
+- The device pixels of large image draws are walked on worker threads, while the paints
+  stay in content order on the calling thread, also on a page that renders in one band at
+  more than one thread (a small preview), and, for skewed images (neither upright nor
+  turned by a quarter turn), on a page that takes the fill list (a large page at a higher
+  resolution) and in a window. The output is the same bytes, `Err` values and notes at any
+  thread count. A call may use up to `2 * threads - 1` threads, and a draw goes to the
+  workers only where `limits.memory` leaves room for what they hold: at most 4 MiB of rows
+  a draw in one band without a window, 32 MiB otherwise, and up to 5 MiB for each worker.
+  On one production sheet at 17 threads `tiffsep` at 300 ppi took 11.3 s against 21.4, and
+  two large windows 5.1 and 2.4 s against 11.2 and 4.7; on a sheet with 812 image draws
+  `tiffsep` at 36 ppi took about 9 % less time (one run each). The peak memory of the
+  measured windows rose by up to 314 MiB, or about 10 %.
+- A render with `Options::window` leaves out the objects that miss the window: a fill,
+  stroke, shading, image or glyph whose box, cut by its clip, misses the window's area
+  widened by a small margin is in most cases left out, not decoded, converted or drawn. It
+  is still processed inside a tiling pattern cell or a Type 3 glyph, when painted with a
+  pattern, as Type 3 text, and under some transparency and overprint states. A window over
+  a large page with many images renders faster. Pixels are unchanged: every window still
+  equals the crop of the whole-page render, and a render without a window changes in
+  nothing, records included.
+- The records, warnings, repairs and notes of a window render are those of what the window
+  processes. An object left out gives none, and a window can pass where the whole page is
+  refused by a limit reached only by an object it leaves out (building its clip, decoding
+  its image); an image cut to the window reports only on the samples, rows and paints
+  inside it. The records of one window are still the same along threads, bands, passes and
+  the kept store, but the window is no longer one of the axes along which the
+  omitted-object records stay unchanged
+  ([Objects a page leaves out](docs/guide/omitted.md)).
+- A page record put into the kept store by a window render that left an object out or cut
+  a draw serves that window only; one that did neither serves renders without a window and
+  windows that hold its window; one put by a render without a window serves only renders
+  without a window. The store's prepared page serves the other windows, so a sequence of
+  windows of one page (the tiles of a zoom, a pan) still walks the content once.
+  `KeptStats::redone` counts a served render that took a shading or image record and then
+  refused, and no text show takes a shortcut in place of its glyphs
+  ([Repeated renders](docs/guide/embedding.md#repeated-renders)).
+- A window render cuts an image draw to the window in more cases, with the output of the
+  whole page's crop and a lower `Spent::work`: in every colour space but a tint space
+  (`Separation`, `DeviceN`, or `Indexed` or `ICCBased` over one) whose function is not
+  proven free of faults; such an image stays uncut in an exact render, so that a fault
+  outside the window still leaves it out. Cut draws report notes only on the samples
+  inside the window ([Objects a page leaves out](docs/guide/omitted.md)). The rows of a
+  skewed image that miss the window are no longer walked in full.
+- The window cull, and the speed work of `ifpdf-blend`, draw on ideas from a preview speed
+  package by Stanislav Khoffman.
+- A `Watermark` annotation with a valid `/FixedPrint` is now placed on a canvas (`-g`,
+  `-dFIXEDMEDIA`, `-dPDFFitPage`) relative to the canvas, and, where no target media is
+  known (page space), relative to the page's `MediaBox` (ISO 32000-2, Table 193). It was
+  left out with a `render.unmodelled` warning. The `pdf.by_standard` note stays;
+  Ghostscript ignores the key.
+- A DeviceN `/DefaultRGB` space of the calling stream met in a soft mask group is
+  substituted as a default of the mask's own stream (8.6.5.6, 11.6.5.1) and drawn, with a
+  `pdf.by_standard` note (`/DefaultGray` and `/DefaultCMYK` do not replace in a soft mask
+  group). The objects under the mask were left out before.
+- `/Interpolate` of an Indexed image over a Lab or ICCBased base, and of a stencil mask
+  where transparency is composited, is taken as a hint (8.9.5.3): the object is drawn
+  without interpolation, with a `pdf.by_standard` note. It was left out before.
+- Font input the standard forbids leaves its show out with a record of the reason `font`
+  and a `pdf.content` note that names the clause, no longer a `render.unmodelled` warning:
+  a font program outside the bounds of its format (9.9), a Type 3 font without `/FontBBox`
+  or `/Encoding` (Table 110), a vertical CID font whose `/W2` does not parse (9.7.4.3,
+  Table 115). A show left out for another cause stays `unmodelled`.
+- An RGB, CMYK or Lab colour painted in an isolated group nested in a luminosity soft mask
+  is drawn for every pair of group colour spaces, also in a nested group inside another
+  one; such objects were left out as `unmodelled`. Colours and group buffers go through
+  the mask's own internal profiles, as Ghostscript does: 876 of 879 measured mask patches
+  equal Ghostscript's, 3 differ by one level, and the measured CMYK shading in a nested
+  `/DeviceRGB` group equals Ghostscript's on `tiffsep` and `psdcmyk16`. On `psdcmyk16` a
+  nested `/DeviceRGB` group inside a nested `/DeviceCMYK` group differs from Ghostscript
+  by 16 of 65535 in the measured case.
+- A transparency group drawn inside a soft mask is converted into the mask's buffer by
+  relative colorimetric with black point compensation, whatever the rendering intent at
+  its `Do`, as Ghostscript does (21 of 21 measured cases), and such a group no longer adds
+  to the `pdf.by_standard` warning on the intent at `Do`. Outside a mask the intent at
+  `Do` still applies.
+- `/Matte` of an image painted in the content of a luminosity soft mask is de-matted by
+  ISO 32000-2, 11.6.5.2 and drawn, with no note; it was left out (`unmodelled`). On the
+  measured image the picture differs from Ghostscript's by one level in 12 samples at 72
+  ppi on `tiffsep`, and beyond one level in up to 25 samples at 150 to 600 ppi.
+- `/Matte` of an image over an ICCBased parent space the engine builds no image group of
+  (a profile with Lab data in the measured case) is de-matted by 11.6.5.2 and drawn
+  through the image's own ICCBased path; it was left out (`unmodelled`).
+- A Type 3 glyph with `d0` shown at `/TK false` is composited as one knockout group (ISO
+  32000-2, 9.3.8, 11.4.6), each paint with the `ca`, blend mode and soft mask of its own
+  state. A paint under a soft mask the glyph sets itself, inside a show under a soft mask,
+  is drawn under that mask only, with a `pdf.by_standard` note; Ghostscript applies both
+  masks (up to 51 levels in the measured case). It was left out (`unmodelled`) from that
+  mask on. On `psdcmyk16` at 72 ppi the measured glyph strips under the show's mask now
+  equal Ghostscript's, where they were within one 8-bit step.
+- A `d1` glyph whose fills the glyph cache does not collect composes them in one knockout
+  group under the show's soft mask, as Ghostscript does in the measured case. Its
+  overlapping fills were left out from the first overlap on (`unmodelled`).
+- A print `Link` without `/AP` whose `/BS /S` is `/U` draws one line along the bottom of
+  its `/Rect` (Table 168), and one whose `/Border` holds corner radii both above 0 draws a
+  rounded frame (Table 166), each with a `pdf.by_standard` note; `/S /B` and `/S /I` draw
+  the solid frame with a `pdf.gs_reading` note, and one radius 0 leaves the solid frame
+  with no note. Ghostscript draws the solid frame in all these cases. These shapes were
+  left out (`unmodelled`).
+- A print `Link` with `/AP` whose `/Border` is an array with a name or a string item, a
+  boolean or a stream, whose `/BS` is a number or a name, or whose `/C` is a string or of
+  mixed items is drawn as its appearance alone (12.5.5), with a `pdf.by_standard` note.
+  Ghostscript draws nothing of it with an error, or the appearance with a border over it
+  for an array with a name or a string item. It was left out (`unmodelled`).
+- The NoRotate flag turns what the engine draws of an annotation without `/AP` (a `Text`
+  icon, the border of a `Link`) back on a turned page, with a `pdf.by_standard` note, as
+  it does for an appearance stream. In a PDF 2.0 file its `/BM` is applied to that
+  drawing, and the note that the annotation is drawn from its other entries is
+  `pdf.gs_repair`, not `pdf.gs_reading`.
+- With `Options::viewer_appearances` off, the render draws none of the appearances a
+  reader draws by its own means and records none of them: no `render.unmodelled` warning
+  and no record of the reason `unmodelled` for them. Under `-difPDFDraft=true` the black
+  step of the command line reports no `render.unmodelled` for a `Link` border any more.
+- A JPEG 2000 image without `/ColorSpace` that Ghostscript's own tables do not cover is
+  drawn in its own space (7.4.9), through a profile the engine holds: `colr` method 2 with
+  the file's profile, EnumCS 16 as sRGB under a default RGB profile that is not the
+  recipe's, EnumCS 17 as gray of the sRGB curve where Ghostscript's table does not cover
+  it (12 or 4 bits, or an output profile that is not the recipe's), with a
+  `pdf.by_standard` note where Ghostscript departs. These images were left out
+  (`unmodelled`).
+- A tiling pattern painted at `/ca` other than 1 under a soft mask, whose cell names
+  `/ca`, `/CA` or `/SMask` in its resources without using it, or paints with a `/BM`,
+  keeps the standard's single `ca` (11.6.7) and reports a `pdf.by_standard` note on the
+  pattern; Ghostscript applies the `ca` twice (64 of 255 where the engine gives 128 in the
+  measured case).
+- An image with a `/Mask` stream in a tiling pattern cell, and any image in a cell whose
+  resources name transparency, paints the pixels whose centres lie inside it (10.7.4),
+  also under a soft mask. The page reports `pdf.by_standard` where Ghostscript's placement
+  gives other pixels (256 to 592 pixels in the three measured cases).
+- `KeptStats` splits its misses by kind: `image_misses` (image records), `page_misses`
+  (page records), `link_misses` (colour links) and `entry_misses` (`KeptDocument::entry`).
+  `misses` stays their sum. The struct is `#[non_exhaustive]`, so code that reads it keeps
+  compiling.
+- An image with its own `/SMask` paints the pixels whose centres lie inside it;
+  Ghostscript grows it to whole pixels. Such pages render differently than before, with
+  `pdf.by_standard` where the pixels differ; `Options::gs_mode` keeps the grown placement.
+- A soft mask of the graphics state stays after the `Q` of a deeper level where an object
+  has used it. Ghostscript loses it there. `pdf.by_standard`.
+- A stroke after an `/SMask` dictionary without `/G` takes the stroke alpha `CA`;
+  Ghostscript takes `ca`. `pdf.by_standard`.
+- In a knockout group, an isolated group painted at an alpha other than 1 knocks out also
+  where it is painted with opacity 0. Ghostscript leaves what was there.
+  `pdf.by_standard`.
+- The group of an `Alpha` soft mask follows the same `/CS` rule as that of a `Luminosity`
+  mask: for a space that cannot be a group colour space, with `pdf.content`, `/CS` is
+  ignored (Lab, ICCBased Lab, Indexed, Pattern, DeviceN) or the object under the mask is
+  not drawn (Separation, NChannel).
+- New `pdf.by_standard` notes, the output unchanged: a turned or skewed `/BBox` of a soft
+  mask group, and a later one-sample-wide or one-sample-high stencil mask under a soft
+  mask. Ghostscript paints both larger.
+- Glyphs of unknown position caused by a CMap stream that cannot be read (ISO 32000-2
+  9.7.5.3) or by a broken embedded font program (9.9) are left out with `pdf.content`
+  instead of `render.unmodelled`
+  ([Ghostscript compatibility](docs/guide/compatibility.md)).
+- Every render with `Options::window` (and `Options::rough_window` off) takes the fill
+  list, also in one band. Plates, warnings and refusals do not change, with two exceptions
+  on a composed page (transparency) that took one band before: `Spent::memory`, and with
+  it the least `Limits::memory` of the call, may differ; and `Spent::pixels` may differ
+  when the render is refused, with the same error. So under a memory limit between the two
+  least values `preview_plates_max_k` may choose another k; on the pages measured the
+  least value did not move. The list costs a cheap page little: 40 fills on 960 x 800 px
+  take 1.40 ms instead of 1.26 at 17 threads, and 1.02 instead of 1.08 at one.
+- `Limits::cut_page_bytes` bounds the page record of every window render that left an
+  object out or cut a draw, as the record grows: past the limit the record is freed and no
+  more of it is collected, where a finished record was dropped at the end. Under `0`, on
+  one production sheet, the peak memory of the process after one window at 652 ppi, drawn
+  at k 1 and then at k 2, fell from 4.7 to 1.8 GiB. The record of a window that holds the
+  whole page is not bounded by it and does not leave the store before the other entries.
+  `KeptStats::cut_pages_dropped` counts the dropped records, whose prepared page is kept.
+  No output changes.
+- `ColorLimits::spots` is no longer part of the key of a kept page or of a kept link: a
+  page drawn under one spot ceiling serves a render under another, and its links are not
+  built again. A page with more spot planes than the ceiling is refused as before, also
+  when the store holds it.
+- One window over a page of images now uses more of the threads it is given. The colours
+  of image rows, and the ink records made from them, are made ahead on `Options::threads -
+  1` workers; before, the calling thread made them alone, so 17 threads took as long as 4.
+  On two production sheets with their images in `Options::kept`, at 17 threads: a window
+  of 2900 x 2304 px at 72 ppi took about 1,190 ms and now takes about 330, one of 3840 x
+  2560 px at 144 ppi 1,050 and now 315; on the lighter sheet a window of 3840 x 2560 px at
+  72 ppi 660 and now 120. Plates, warnings and refusals do not change.
+- This applies to a call with `Options::window`, and to a whole page that takes the fill
+  list, for upright and quarter-turned image draws that paint at least 32,768 samples,
+  whose decoded rows are already in memory (`Options::kept` holds them), in a gray, RGB,
+  CMYK or ICC-based space or an `Indexed` space over one. Images in Separation, DeviceN or
+  Lab, images smoothed by `/Interpolate`, images under a `/UseBlackPtComp` that goes
+  against `Options::bpc` and rows decoded in the call itself stay on the calling thread;
+  [the guide](docs/guide/embedding.md) lists the other cases.
+- The workers hold at most 32 MiB of converted rows per draw and a colour map each (1.6
+  MiB for an RGB image on four plates), and only where `Limits::memory` leaves that much
+  above the live bytes. The process took 60 to 105 MiB more on such windows, up to 140
+  with `Options::rough_window`. `Spent::memory` may differ by a few bytes between thread
+  counts.
+- A call may use more CPU time in all while it returns sooner, since the same work is
+  spread over more cores: on the lighter sheet 12 to 19 % more CPU time (22 % with
+  `Options::rough_window`) for 77 to 82 % less time, on the other sheet at most 2 % more.
+  A page of many small images of few colours gains least: 200 images of 200 x 200 samples
+  use about a tenth more CPU time and take about 7 % less time.
+- One thread is faster too: the heavier sheet's window at 72 ppi took 3,030 ms at one
+  thread and now takes 2,690.
+- A window served from the store's prepared page passes the paths, images and shadings
+  whose boxes miss it without a visit, on pages with transparency too, where it tested
+  each of them before: a small block of a page with many objects is served sooner. Text,
+  paints with a pattern or under a soft mask and a few others are still visited one by
+  one. The output bytes, `Spent` and the warnings of every window are unchanged.
+- `KeptStats::units_skipped` counts the paints passed this way. Before, it counted the
+  path and text paints of pages without transparency that the record served
+  ([Repeated renders](docs/guide/embedding.md#repeated-renders)).
+- A prepared page takes 36 bytes more for each path, image or shading it can pass this
+  way: 1.2 MB a resolution on a measured production page.
+- The window render that puts a prepared page may take a few per cent longer: about 5 % on
+  a measured production page, within the spread between runs.
+- The first render of a page at another `Options::ppi` through one `KeptDocument` takes
+  the page's ink list from the store instead of reading the content for it once more,
+  rough windows and renders without a window too, and so does each later pass of a render
+  in several passes (not under `Options::pass_bytes`): on a measured production page the
+  first 512 px window at 2304 ppi takes about 0.2 s less. The output bytes, `Spent`, the
+  warnings and the refusals are unchanged. `Options::resolution` is part of the ink list's
+  key, so a zoom set by it reads the list again. None is kept for a page with a valid
+  `/FixedPrint`, a document that reads external files and one opened with
+  `Document::open_gs_reading_stop`
+  ([Repeated renders](docs/guide/embedding.md#repeated-renders)).
+- The ink list is one more entry of the store, in `KeptStats::items` and
+  `KeptStats::held`.
+- Several first calls at one new zoom level at once through one `KeptDocument` record its
+  prepared page once, not once each: the store no longer drops the levels beside it for
+  the copies. No call waits for another. If the recording call is cancelled or refused
+  after another has started without recording, the next new window there is a first call
+  once more.
+- The memory of a render under `Options::window` follows the window's size in pixels, not
+  the resolution: for one content, in the tests, the peak at 4608 ppi is at most twice the
+  peak at 72 ppi for a window of as many pixels, and 2 MiB more. Before, long straight
+  sides, clips, composed or pattern-painted paths and text, shadings with a `/BBox`,
+  tiling patterns and Type 3 glyphs made it grow with the resolution, to over 400 MiB for
+  a 128 × 128 pixel window at 4608 ppi. The pixels are unchanged. Where a cell sets a clip
+  or has a turned lattice, and where a Type 3 glyph with `d1` is painted under a clip that
+  is no rectangle, the memory follows the size of the cell or glyph; the guide lists what
+  still grows with the resolution
+  ([Windows of a page](docs/guide/embedding.md#windows-of-a-page)). A window over such a
+  region takes longer at 1152 and 4608 ppi: in the measured cases about 1.5 times for a
+  tiling over a path in a rough render, up to 2.7 times in the gs mode, 3 times for a
+  shading with a `/BBox` and twice for small `d1` glyphs.
+- Under a window, a note or a count of pixels painted twice or of parts that overlap, from
+  a path, a clip, a text or a shading with a `/BBox`, comes from the window's rows alone.
+  `Spent`, the counters and a refusal by `pixels`, `work`, `records` or `memory` may
+  differ from before.
+- In an exact render under `Options::window`, a fill of a path, without a stroke, by an
+  axial or radial shading pattern that misses the window is no longer evaluated where its
+  graphics state and its dictionary prove that it would give no omission record, repair,
+  refusal, warning or colour count. The pixels and the records are unchanged but for one
+  warning, which does not arise for such a fill: `pdf.by_standard` for a stitching
+  function whose input falls exactly on a value of `/Bounds`. A window over a page with
+  many such fills outside it renders faster: on a measured production page in a little
+  over half the time.
+- For a fill left out so, the work counters of `Spent` are lower: `work`, `memory`,
+  `pixels`, `records`, `edges`, `shade_pieces`, `color.function_ops` and `color.memory`. A
+  limit on them is reached later or not at all, so a window refused before with
+  `render.limit` may now render. `KeptStats::shadings` no longer counts such a fill. A
+  fill of this kind that is still processed may count slightly more `work`, `memory` and
+  `color.decoded` than before.
+- A fresh exact window (`Options::window`, not `Options::rough_window`) can be slower
+  where small clips lie inside a tall clip that is no rectangle: the tall clip is now read
+  over all its rows, a block at a time, never held whole. On a measured page of 1,000
+  clips in triangles the window that fills `Options::kept` went from 34 to 166 ms at 576
+  ppi and from 0.3 to 1.1 s at 4608 ppi; windows served from the store are not slower
+  there.
+- A window may now search objects outside it: for the first one that used a soft mask, to
+  give the soft mask notes as the whole page does, and for the first one that paints on
+  the page, which decides how later groups are rounded. Outside the gs mode a render makes
+  up to four such searches; past them the note is not given
+  ([The contract](docs/guide/omitted.md#the-contract)). On measured pages under soft masks
+  a window took up to about 0.1 s longer at 4608 ppi, a served one too.
+- `Spent` and `KeptStats::units_skipped` of a window may differ from before.
+- Two grouping keys have new values: `Missing::task` of the repairs that fail a page is
+  `gs-repair`, and `PROOF_TASK` is `Soft proof`. The keys are never printed: the words of
+  `task_words`, the messages and the reports are the same.
+- A window over an image or a stencil mask with `/Interpolate true` is filtered for the
+  part the window holds, not for the whole visible image, and costs far less; its samples
+  are the same. On a measured page of one 2160 x 2160 RGB image over 2160 x 2160 pt, a
+  fresh window of 512 x 512 pixels at 144 ppi went from 0.9 s to 59 ms at k 1 and from
+  11.3 s to 172 ms at k 4. A fresh window still decodes the image whole.
+- `Spent::work`, `Spent::pixels` and `Spent::memory` of such a window are lower;
+  `Spent::image_work`, which counts the decode, is not.
+- The `pdf.by_standard` warnings on DeviceGray converted to K, and their counts, now
+  follow the samples such a window converts: a window may lack a warning it gave before,
+  or count fewer events. The warnings of the whole page are the same.
+- A window is still filtered as before for a draw in a tiling pattern cell, in a tiling
+  pattern collected as a region or in a Type 3 glyph, and for an image in a tint space
+  whose function may fault.
+- Whole pages with such images and stencil masks render somewhat faster: by 5 to 15 % on
+  measured pages at 144 ppi.
+- Pages with images turned by other than a quarter turn render faster, the samples the
+  same: on a measured page of six CMYK images of 2850 x 2200 turned by 7 degrees, with
+  soft masks from 2.1 to 1.3 s at 110 ppi and from 10.1 to 5.1 s at 300 ppi, opaque ones
+  from 5.3 to 3.7 s at 88 ppi.
+- A window at a very large scale renders faster, the samples the same: on measured
+  production pages a window of 3456 x 2160 at 4608 ppi from 3.0 to 1.7 s where the page
+  has many clips taller than the window's memory allows to hold, and from 0.68 to 0.39 s
+  with 2 x 2 smoothing (1.67 to 1.15 s with 4 x 4) where rectangular clips lie around tall
+  clips of other shapes; one of 4352 x 3072 at 1152 ppi from 0.67 to 0.58 s where few
+  commands paint large areas; one of 4352 x 2816 at 4608 ppi from 542 to 377 ms where
+  heavy bands are painted on several threads, which holds for whole pages too. The rows of
+  images and the pieces of shadings are found faster as well.
+
+#### ifpdf-text
+
+- `page_text` lists the text of a `Watermark` with a valid `/FixedPrint`, placed on the
+  page's `MediaBox`; the `text.annotation` warning for it is now raised only on a page
+  with no usable media.
+
+#### ifpdf-transform
+
+- Colour conversion reads an image's `/SMask` and `/Matte` as the render does: a `/Matte`
+  that is not an array of numbers is read as absent (ISO 32000-2, Table 144), with a
+  `pdf.content` warning, and the image is converted instead of stopping with
+  `transform.matte`. An image whose `/SMask` dictionary the standard forbids, which the
+  render does not draw, is converted as without `/Matte`.
+- A run with `keep_unconverted` counts `limits.work` over all its repeats.
+- `run` takes `annotations` together with `flatten`: the annotations are written first,
+  and the flattening sees them. Before, it refused (`transform.not_ready`).
+- With `colors`, `black` or `inks`, what the engine draws of an annotation is written
+  before these steps, which see it as page content.
+
+### Fixed
+
+#### ifpdf
+
+- The text of the warning `preview.equivalent`, which the previews and the print proof
+  (`-difPDFProof`) give for a plate without a CMYK equivalent, no longer gives draft mode
+  as the cause: the warning also comes where an equivalent cannot be computed, for example
+  from a tint transform that gives fewer results than its alternate colour space needs.
+- A `Widget` takes `/DA`, `/Q` and `/Ff` from its `/Parent` chain; before, a `/Parent`
+  value was ignored without a record.
+- A `/CA`, `/ca` or `/BM` whose reference chain loops no longer refuses the page or leaves
+  the annotation out without `-dPDFSTOPONERROR`: it is drawn as Ghostscript draws it, with
+  a `pdf.gs_repair` note where the key is read. A `Highlight` gets no note, and a few
+  kinds are not drawn yet, listed in [Diagnostic codes](docs/guide/codes.md).
+- `pdfwrite -dPreserveAnnots=false` converts what the engine draws of an annotation
+  without `/AP` by `-sColorConversionStrategy`, `-dBlackText` and `-dBlackVector`, as
+  Ghostscript does; before, it wrote it in the colour of the file, with exit 0 and no
+  message.
+- `pdfwrite -dPreserveAnnots=false` gives the `pdf.by_standard` note of a `Link` with
+  `/AP` and a border, which it wrote without one before.
+- `pdfwrite -dPreserveAnnots=false -dPDFSTOPONERROR` no longer stops on a broken `/Border`
+  of a `Link` after a cut of the page content, as Ghostscript.
+- A shading in an `/Indexed` space whose table is shorter than the standard requires is
+  drawn, the missing bytes as 0, with `pdf.gs_repair`, at `sh` and in a shading pattern;
+  it was left out. Ghostscript also takes the end-of-line bytes before `endstream` into
+  the table of an unfiltered stream, so a few levels can differ there.
+- A type 5 lattice whose data end inside a row, after at least one whole row, is drawn
+  with `pdf.gs_repair`: the whole vertices of that row, then the vertex above the first
+  missing one, where the row ends. It was left out. Samples along the slanted edge of that
+  row can differ from Ghostscript by a few levels.
+- Under `-dPDFSTOPONERROR` a short `/Indexed` table and a cut lattice still refuse the
+  page, also where Ghostscript exits 0: a short table in a shading pattern or a soft mask,
+  and a cut lattice at `sh`.
+- A mesh shading whose `/Decode` has an odd length, or lacks the pair of its function's
+  `t`, is read with 0 for the missing numbers, as Ghostscript reads it, with
+  `pdf.content`. An odd length left the shading out; without the pair of `t` nothing was
+  drawn.
+- A page is no longer refused for an annotation's `/OC` that is null, undefined or not a
+  dictionary, for an undefined `/OC` of an XObject or of an appearance stream, for an item
+  of an OCMD's `/OCGs` that refers to a null object, or for a `/Type` of an `/OC`
+  dictionary that refers to an undefined object.
+- A null `/OC` of an XObject or of an appearance stream is read as no `/OC`, without a
+  `pdf.gs_repair` warning, and does not stop the page under `-dPDFSTOPONERROR`.
+- A key of an annotation without `/AP` whose reference chain loops ends that annotation
+  with `pdf.gs_repair`, or is passed over, where a loop in `/C`, `/Border`, `/L`,
+  `/Vertices` or `/Open` refused the page (`pdf.malformed`).
+- `-dBlackText` and `-dBlackVector` on a raster device no longer warn of extra operands of
+  an operator the engine itself added, where page content ends in operands without an
+  operator.
+- With anti-aliasing (`-dGraphicsAlphaBits` or `-dTextAlphaBits` above 1, `-difPDFProof`
+  included, and `pngalpha`) a line of width 0, and a line thinner than one pixel under
+  `/SA true`, is one pixel thick, as without anti-aliasing; before, it was a fraction of a
+  pixel thick and pale. Straight horizontal and vertical lines of width 0, and under `/SA
+  true` those of any width, stand on whole pixels of the output: `1 w` under `/SA true` at
+  72 ppi is one pixel, two without anti-aliasing. Dashes, and lines shorter than one
+  pixel, stay paler than without anti-aliasing. Ghostscript draws the line of width 0 one
+  sample thick and places such lines on the samples: with 4 alpha bits that `1 w` lies on
+  two pixels there. `0 w` is now darker than a nonzero hair line such as `0.1 w` without
+  `/SA`; both follow the standard. Output changes on pages with such lines. What stays as
+  before: [Ghostscript compatibility](docs/guide/compatibility.md).
+
+#### ifpdf-content
+
+- An unfiltered inline image with bytes between its W·H bytes and `EI` is drawn from the
+  W·H bytes after `ID`. The other bytes are skipped; Ghostscript runs them as operators.
+- An unfiltered inline image with no `EI` of its own is drawn from its W·H bytes, and the
+  content is read on right after them. Before, the image of either of these two shapes was
+  left out, or the content after it was lost.
+- An unfiltered inline image whose `/L` or `/Length` holds and is less than W·H is drawn
+  with those bytes, and the rows after them stay unpainted; Ghostscript ignores the key
+  and fills them with the content after `EI`. Before, it was left out.
+- An inline image whose data are whole in one part of `/Contents` and whose `EI` is in the
+  next one is drawn without a note. Before, it was left out as cut by the boundary.
+
+#### ifpdf-cos
+
+- A stream whose `/F` is a name, a number, an array or a dictionary without a file name
+  has no data (`pdf.external_file`): in an image, a mask, a form or a content part it is
+  never the short name of `/Filter`. What needs the stream is skipped and the page drawn;
+  under `-dPDFSTOPONERROR` a form or a content part still stops the page, as in
+  Ghostscript. Before, the page could be refused (`pdf.unsupported` or
+  `render.not_ready`).
+- `/F null` and an `/F` that refers to no object are no `/F` (ISO 32000-2, 7.3.9, 7.3.10):
+  drawing reads the stream from the input. Ghostscript draws nothing of such a stream.
+
+#### ifpdf-geometry
+
+- The groups of an `/OCGs` written as a reference to an array are named, and `BDC` with
+  more than two operands is read by its last two.
+
+#### ifpdf-image
+
+- An image with a soft mask (`/SMask`) in `/DeviceCMYK` or `/DeviceRGB`, on a page that
+  replaces that space with `/DefaultCMYK` or `/DefaultRGB`, is drawn whole. Before, a part
+  of its rows, or all of them, was missing, and `omitted` did not tell of it.
+
+#### ifpdf-preview
+
+- With anti-aliasing (k 2 and 4) a line of width 0, and a line thinner than one pixel
+  under `/SA true`, is one pixel of the picture thick, as at k 1; before, it was 1/k of
+  that and pale. A straight horizontal or vertical line of width 0 is one full pixel, and
+  under `/SA true` such lines of every width are full pixels, the number nearest the width
+  and at least one: `1 w` at 72 ppi is one, `1.5 w` two; before, `1 w` lay on two pixels.
+  Dashes, and lines shorter than one pixel, gain the same k times but stay paler than at k
+  1. The k a preview falls back to under its limits does not change.
+- A line of width 0 exactly on the bottom edge of the page, or on the right edge where the
+  page is a whole number of pixels wide, which k 1 does not show, is drawn in the last
+  pixel. Where the page ends in a part of a pixel that the picture drops (the right edge
+  of A4 at 72 ppi, the top of a page 100.3 pt high), such a line, pale before, is not
+  drawn, as at k 1.
+- An area hatched with touching strokes stays solid: a line that touches one of the last
+  two parallel ones is widened to meet it, by a pixel at most, where whole pixels would
+  leave a gap. Touching strokes drawn in another order can show a gap of a pixel.
+- As before stay: a path with a slanted or curved piece, a path with a line on or within a
+  pixel of an edge of its clip (such as table cells clipped to themselves), a path of more
+  than four straight lines one of which is shorter than a pixel, Type 3 glyphs, stroked
+  text, pattern cells, and nonzero widths without `/SA`. The ends of dashes, and of
+  separate lines shorter than 8 pixels, can be gray, and so can a line in an edge pixel
+  that the k-times raster holds only in part.
+- Pictures and hashes kept for k > 1 change on pages with such lines; at k 1 these lines
+  stay byte for byte.
+
+#### ifpdf-raster
+
+- A very thin vertical line (about 1/128 of a pixel or less, width not 0) that lies
+  exactly on the edge between two pixels is drawn. Before, it left no pixel. A horizontal
+  line of that width on an edge now covers the pixels on both sides of it, as a wider line
+  does.
+
+#### ifpdf-render
+
+- An 8-bit image over an ICCBased space whose profile holds Lab data, drawn on `png16m`,
+  had its Lab values read as plain 8-bit samples and came out saturated; they are read as
+  Lab data now (144 pixels of the measured image differed from Ghostscript's up to 191
+  levels, now none).
+- An image with `/Matte` whose own `/SMask` Ghostscript does not draw (a mask whose data
+  do not inflate) builds no image group, so the page no longer adds the `pdf.by_standard`
+  note on the rendering intent at `Do` for it.
+- A render whose window holds the whole page (a viewer's overview) is served from
+  `Options::kept` when it repeats, at any height of the window and any thread count. A
+  page painted in one band (a small page, or any page at one thread) put no record before,
+  so every repeat walked the page again: on one production sheet at 36 ppi (595 x 806 px,
+  17 threads) a repeat took about 1,015 ms and now takes about 165. A page rendered
+  without a window in one band and a render in several passes still put no record.
+- The place of an omitted soft mask in a render with a store is that of a render without
+  one.
+- A DCT image, image mask, `/Mask`, `/SMask` or inline image whose data end inside a scan,
+  baseline or progressive, is drawn as far as it decodes, with `pdf.gs_repair`, also under
+  `-dPDFSTOPONERROR`. Before, such an image could be reported as left out, and an image
+  under such a mask or soft mask was left out. The output differs from Ghostscript's in
+  the block, or the row of blocks, where the data end; after cut DCT data of an inline
+  image Ghostscript also takes the content after `EI` as image data.
+- An image or image mask whose external file, or that of its `/Mask` or `/SMask`, gives no
+  data or is over the image work of the page is left out with `pdf.external_file` and a
+  record `external_file`, and the page is drawn. Before, the page could be refused
+  (`render.not_ready` or `render.limit`).
+- An image under a `/Mask` stream without `/Filter` whose data are in an external file is
+  drawn through that mask. Before, the image was left out.
+- `Limits::memory` now counts the pixels of each glyph while they are joined, for a
+  showing that a shading pattern strokes without filling it (`Tr` 1, 5). Before, a long
+  showing held them outside the limit. Near the limit it may now be refused with
+  `render.limit`, and `Spent::memory` may differ.
+- An exact window, fresh or served from `Options::kept`, paints what the whole page
+  paints: a clip inside a larger clip does not lose or move a pixel at the end of a span;
+  a shading pattern inside a Type 3 `d1` glyph is cut by the glyph's box; at 16 bits a
+  first object of the page outside the window leaves no sample one unit off, but where
+  that object paints nothing, a broken image say
+  ([Windows of a page](docs/guide/embedding.md#windows-of-a-page)). A served window gives
+  the notes of the same window rendered fresh, and an exact window gives no
+  `pdf.by_standard` note that the whole page does not give on a soft mask in force after a
+  `Q`, an image's `/Mask` that cancels the mask of the graphics state, a pixel touched
+  twice by one fill or stroke, or a text knockout group composed with Normal at alpha 1.
+- A window over a large image with `/Interpolate true` at a high resolution is no longer
+  refused with `render.limit` (`work`) for filtering what lies outside it: on a measured
+  page of one 2160 x 2160 image, a window of 512 x 512 pixels at 4608 ppi takes 59 ms.
+- A cancelled render (`render.cancelled`) stops sooner inside a filtered image or a
+  stencil mask: the longest stop measured there went from 106 to 3 ms.
+- A page with an image turned by other than a quarter turn, inside a group whose space is
+  an ICC profile, no longer takes minutes: the time does not depend on the size of the
+  profile any more. On a measured page of four CMYK images of 1200 x 900 with soft masks,
+  turned by 7 degrees, with a CMYK profile of 1 MB at 110 ppi, it went from 424 to 1.2 s.
+  The samples are the same.
+
+### Removed
+
+#### ifpdf-content
+
+- `formatted_lines` and `own_text_content` are no longer exported.
+- `Sink::mask_left_out`: a sink no longer hears of a soft mask left out.
+
+#### ifpdf-image
+
+- `smask::soft_mask` and `smask::SoftMask`, whose place `smask::read` and `smask::Soft`
+  take, and `Scan::region_area`.
+
+#### ifpdf-info
+
+- `text`; `ifpdf_model::text` reads a PDF text string.
+
+#### ifpdf-raster
+
+- `Placement::first_sample` of `ifpdf_raster::image`: a window no longer keeps the records
+  of samples it does not process.
+
+#### ifpdf-render
+
+- `KeptStats::units_jumped`: a served render no longer replays the end of a page in place
+  of its units.
+
 ## [0.5.0] - 2026-12-20
 
 The engine serves a viewer: the painted geometry, the text, the forms, the layers and the

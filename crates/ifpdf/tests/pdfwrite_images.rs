@@ -520,3 +520,102 @@ fn unconverted_images_and_notes() {
         both.err
     );
 }
+
+/// The JP2 `jp2` with its `colr` box replaced by one with an ICC profile (method 2, ISO/IEC
+/// 15444-1 I.5.3.3): the header of an RGB profile alone.
+fn with_rgb_profile(jp2: &[u8]) -> Vec<u8> {
+    let at = |tag: &[u8]| jp2.windows(4).position(|w| w == tag).unwrap() - 4;
+    let len = |i: usize| u32::from_be_bytes(jp2[i..i + 4].try_into().unwrap()) as usize;
+    let (colr, jp2h) = (at(b"colr"), at(b"jp2h"));
+    let mut profile = vec![0u8; 128];
+    profile[..4].copy_from_slice(&128u32.to_be_bytes());
+    profile[12..24].copy_from_slice(b"mntrRGB XYZ ");
+    profile[36..40].copy_from_slice(b"acsp");
+    let boxed = [&139u32.to_be_bytes(), b"colr", &[2, 0, 0][..], &profile].concat();
+    let mut out = [&jp2[..colr], &boxed, &jp2[colr + len(colr)..]].concat();
+    let grown = (len(jp2h) + boxed.len() - len(colr)) as u32;
+    out[jp2h..jp2h + 4].copy_from_slice(&grown.to_be_bytes());
+    out
+}
+
+/// JPEG 2000 images the step cannot write back, drawn at 100 pt: without `/ColorSpace` and with an
+/// own `colr` (sRGB, gray, ICC), with `/SMaskInData 1`, with data that do not open. Below the
+/// target resolution nothing is to be converted: code 0, no warning, the image byte for byte. Above
+/// the threshold, and where the keys ask to re-encode JPX, the run stops naming the image; with
+/// `-difPDFKeepUnconverted=true` the image is written with a warning.
+#[test]
+fn unconvertible_images_stop_only_a_change() {
+    let d = dir("s352");
+    let rgb = include_bytes!("../../ifpdf-jpx/tests/fixtures/rgb8_97_ict.jp2").as_slice();
+    let gray = include_bytes!("../../ifpdf-jpx/tests/fixtures/gray8_53.jp2").as_slice();
+    let icc = &with_rgb_profile(rgb);
+    let down = |resolution: u32| {
+        vec![
+            "-dDownsampleColorImages=true".to_owned(),
+            "-dDownsampleGrayImages=true".to_owned(),
+            format!("-dColorImageResolution={resolution}"),
+            format!("-dGrayImageResolution={resolution}"),
+        ]
+    };
+    // At most 96 samples over 100 pt: under 70 ppi. At least 23: over 16 ppi, three times 5.
+    let (below, above) = (down(72), down(5));
+    let mut reencode = below.clone();
+    reencode.push("-dPassThroughJPXImages=false".to_owned());
+    for (what, w, h, extra, data) in [
+        ("sRGB", 96, 64, "", rgb),
+        ("gray", 37, 23, "", gray),
+        ("ICC", 96, 64, "", icc),
+        ("SMaskInData", 96, 64, "/SMaskInData 1", rgb),
+        ("not opened", 96, 64, "", b"no codestream".as_slice()),
+    ] {
+        let hex: String = data.iter().map(|b| format!("{b:02X}")).collect();
+        let input = page_pdf(
+            "q 100 0 0 100 0 0 cm /Im0 Do Q",
+            "/XObject << /Im0 5 0 R >>",
+            "",
+            "",
+            &[stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width {w} /Height {h} {extra} \
+                     /Filter [/ASCIIHexDecode /JPXDecode]"
+                ),
+                &format!("{hex}>"),
+            )],
+        );
+        std::fs::write(d.join("in.pdf"), &input).unwrap();
+        let written = |keys: &[String], keep: bool| {
+            let _ = std::fs::remove_file(d.join("o.pdf"));
+            let mut keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+            if keep {
+                keys.push("-difPDFKeepUnconverted=true");
+            }
+            let ran = pdfwrite(&d, &keys);
+            if ran.code == 0 {
+                let output = std::fs::read(d.join("o.pdf")).unwrap();
+                assert_eq!(raws(&output)[&5], raws(&input)[&5], "{what}");
+            }
+            ran
+        };
+        for keep in [false, true] {
+            let ran = written(&below, keep);
+            assert_eq!((ran.code, ran.err.as_str()), (0, ""), "{what}, {keep}");
+        }
+        for keys in [&above, &reencode] {
+            let ran = written(keys, false);
+            assert_eq!(ran.code, 1, "{what} {keys:?}: {}", ran.err);
+            assert!(
+                ran.err.contains("Error: transform.image_kept") && ran.err.contains("object 5 0"),
+                "{what} {keys:?}: {}",
+                ran.err
+            );
+            let ran = written(keys, true);
+            assert_eq!(ran.code, 0, "{what} {keys:?}: {}", ran.err);
+            assert!(
+                ran.err.contains("Warning: transform.image_kept:")
+                    && ran.err.contains("object 5 0"),
+                "{what} {keys:?}: {}",
+                ran.err
+            );
+        }
+    }
+}

@@ -1406,6 +1406,52 @@ fn shared_matte_different_f_keeps_all() {
     assert_matte_kept(&doc, &plain, &report);
 }
 
+/// The reasons that do not come from the image itself refuse only where the plan may change it. A
+/// `/Matte` mask shared with an image not drawn: A at 216 ppi under a target of 300 stays without a
+/// refusal. An incomplete run hides drawings, so the resolution is not known: the gray image
+/// refuses under any gray downsampling and passes where the plan has a rule for color only.
+#[test]
+fn no_refusal_of_an_image_the_plan_leaves() {
+    let rgb300 = rgb(300, 300);
+    let mut doc = shared_matte((B_DICT, &rgb300), "q 100 0 0 100 0 0 cm /A Do Q", AB_RES);
+    let plain = saved(&doc);
+    let report = run(&mut doc, &plan(300.0), &Limits::default()).unwrap();
+    assert_eq!(report.kept, [], "{report:?}");
+    assert_eq!(saved(&doc), plain);
+
+    let content = "q 100 0 0 100 0 0 cm /Im0 Do Q q Q q Q q Q q Q";
+    let mut limits = Limits::default();
+    limits.content.operators = 6;
+    let mut doc = page(content, "<< /XObject << /Im0 5 0 R >> >>", &[image5()]);
+    let plain = saved(&doc);
+    let error = run(&mut doc, &plan(300.0), &limits).unwrap_err();
+    assert_eq!(error.code, ifpdf_downsample::codes::IMAGE_KEPT, "{error:?}");
+    let mut color_only = plan(36.0);
+    color_only.gray.downsample = None;
+    let report = run(&mut doc, &color_only, &limits).unwrap();
+    assert_eq!(report.kept, [], "{report:?}");
+    assert_eq!(saved(&doc), plain);
+}
+
+/// An image over `Limits::image` is not opened: at 216 ppi under a target of 300 it needs no change
+/// and stays without an error, under a target of 72 it is `transform.limit`.
+#[test]
+fn image_limit_stops_only_a_change() {
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::new(6));
+    z.write_all(&gray(300, 300)).unwrap();
+    let img = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode";
+    let mut doc = image_page(img, &z.finish().unwrap(), &[]);
+    let plain = saved(&doc);
+    let mut limits = Limits::default();
+    limits.image.image_bytes = 300 * 300 - 1;
+    let report = run(&mut doc, &plan(300.0), &limits).unwrap();
+    assert_eq!(report.kept, [], "{report:?}");
+    assert_eq!(saved(&doc), plain);
+    let error = run(&mut doc, &plan(72.0), &limits).unwrap_err();
+    assert_eq!(error.code, ifpdf_downsample::codes::LIMIT, "{error:?}");
+    assert_eq!(saved(&doc), plain);
+}
+
 /// `/SMask` — class G at 1 bit too. The parent RGB 300×300 at 100 pt (216 ppi), the mask DeviceGray
 /// 1 bit 300×300; target G 54, M has no downsampling: the mask — by the G rule, f = 216 / 54 = 4 →
 /// 75×75 (by the M rule it would stay 300×300).
