@@ -548,7 +548,15 @@ what the engine did; what Ghostscript does is listed on this page.
 - `-dPDFX=4`: the engine writes the PDF/X-4 claim only when the written file passes its
   PDF/X-4 check. It invents no `/Trapped` (ISO 15930-7, 6.9), and device colour other
   than that of the output intent is a violation (ISO 15930-7, 6.4.3.2): such a file gets
-  no claim and a `pdfx.no_claim` warning. Ghostscript writes the claim there too.
+  no claim and a `pdfx.no_claim` warning. Ghostscript writes the claim there too. The
+  author states `/Trapped` and a missing date in the `/DOCINFO` of a definition file that
+  follows the input; the engine repairs some other violations itself (`output.md`,
+  `pdfwrite`).
+- Halftones under `-dPDFX`: the engine keeps the `/HT` halftones of the file. Under `=4`,
+  and under `=1` and `=3` when the input or the definition file states a PDF/X claim the
+  engine can check, it removes only `/HalftoneName` and `/TransferFunction /Identity`
+  where PDF/X forbids them (ISO 15930-7, 6.13); Ghostscript 10.08.0 writes no `/HT` there
+  (measured).
 - Annotations under `-dPDFX`: only an annotation not entirely outside the BleedBox
   breaks PDF/X (ISO 15930-7, 6.17), and `-dPDFACompatibilityPolicy=1` removes those.
   Ghostscript treats every annotation but TrapNet and PrinterMark as not allowed,
@@ -1331,6 +1339,18 @@ what the engine did; what Ghostscript does is listed on this page.
   10.7.4), also under a soft mask; the page reports `pdf.by_standard` where Ghostscript's
   placement gives other pixels (256 to 592 pixels in the three measured cases on `tiff32nc`;
   measure `m6_fit`).
+- `pdfwrite` with `-sColorConversionStrategy=Gray` or `=RGB`, also under `-dPDFA`: the
+  `/Process` of a DeviceN space whose colour space is neither the Device space of the
+  strategy nor an ICC profile equal to the output profile (DeviceCMYK included) is removed,
+  and an NChannel is written as a DeviceN. Both entries are optional there, and the values
+  of `/Process` are the operands themselves, so another colour space cannot take its place
+  (ISO 32000-2, 8.6.6.5, Tables 70 and 71). Ghostscript removes it too, but leaves an
+  NChannel whose alternate already is the Device space of the strategy as it is, a
+  DeviceCMYK `/Process` included (measured); a PDF/A claim fails on such a `/Process`
+  (ISO 19005-2, 6.2.4.3), so the engine removes it there as well. A component of a removed
+  `/Process` with another name than `Cyan`, `Magenta`, `Yellow` or `Black` is then a spot
+  colourant without a `/Colorants` entry: the output is a valid DeviceN, and the PDF/A-2
+  claim is withheld (`pdfa2:6.2.4.4-1`).
 
 ## Differs by decision
 
@@ -1555,6 +1575,27 @@ what the engine did; what Ghostscript does is listed on this page.
 - A version below 1.4 flattens transparency to a CMYK output profile: an output intent
   of a definition file, or `-sColorConversionStrategy=CMYK`; without one the run stops
   with `version.lower`. Ghostscript writes such a page as one RGB image.
+- A version below 1.5 writes 16-bit images with 8 bits, each the nearest 8-bit sample,
+  and warns with `version.changed`; Ghostscript takes the high byte.
+- A version below 1.5 writes JPEG 2000 images without loss, with Flate or CCITT, so lossy
+  ones take much more space; Ghostscript can write them as lossy JPEG (measured on RGB
+  images of 1,000 by 1,000 pixels and more).
+- A JPEG 2000 image that is an `/SMask` without `/BitsPerComponent` keeps the depth of its
+  data; Ghostscript writes it at 1.4 with 1 bit per pixel, and the picture changes
+  (measured).
+- A version below 2 of a PDF 2.0 input writes its UTF-8 text strings in UTF-16BE (ISO
+  32000-2, 7.9.2.2); Ghostscript copies them into the older file (measured).
+- A version below 2 of a PDF 2.0 input with an annotation blend mode (`/BM`) other than
+  Normal or Compatible stops with `version.lower`; Ghostscript copies the key without a
+  message (measured). `/UserUnit` below 1.6 and a colour key mask whose values would no
+  longer fit the converted image stop the run too.
+- `/VE` at version 1.5, and `/UseBlackPtComp` and a page's `/OutputIntents` of a PDF 2.0
+  input at a version below 2, stay with the warning `version.changed`. Ghostscript keeps
+  `/VE` and leaves the other two out, without a message (measured).
+- A lowered file can render differently from its input in two cases of JPEG 2000, where
+  the written image follows ISO 32000-2, 7.4.9 and the engine does not yet draw the input
+  so: `/Decode` beside `/ColorSpace`, which the renderer ignores in the input, and an
+  image in the gray space of its data, without `/ColorSpace`, on a CMYK device.
 - `-dCompatibilityLevel=2` on a file with transfer functions stops with `version.lower`;
   Ghostscript applies them and writes the colour under them as DeviceRGB.
 - Encrypted input is refused with `pdf.encrypted`. Ghostscript draws files encrypted
@@ -1581,6 +1622,34 @@ what the engine did; what Ghostscript does is listed on this page.
   Ghostscript reads it: Ghostscript ends the whole run ("Unrecoverable error"), exit code 1
   also without `-dPDFSTOPONERROR`; the engine refuses only that space, nested too deeply
   through resource names, so `cs` is skipped, a stop under the switch (measured): a bad value fails only the object that holds it ([Principles](#principles)).
+- Spot colours and Indexed colour under `pdfwrite` with `-sColorConversionStrategy=Gray`
+  or `=RGB`, also under `-dPDFA`: as in Ghostscript (measured), a spot ink stays an ink
+  and only its alternate space goes to the Device space of the strategy. The engine samples
+  its tint transform anew and writes the table of an Indexed space over a device or ICC-based
+  space in the components of the strategy. Where it does otherwise than Ghostscript:
+  - at `=RGB` DeviceGray without `/DefaultGray` stays DeviceGray, also as the alternate of
+    a spot colour; Ghostscript moves such an alternate to DeviceRGB (measured);
+  - an Indexed space over DeviceCMYK stays Indexed; Ghostscript writes a fill in it as a
+    plain colour (measured);
+  - the `/Colorants` entries of an NChannel are converted too; Ghostscript leaves them in
+    their own colour space (measured);
+  - `-dPreserveSeparation=false` alone does not act on an NChannel, which is a DeviceN
+    space and follows `-dPreserveDeviceN`; Ghostscript turns an NChannel with `/Process`
+    and `/Colorants` into process colour with it (measured);
+  - with `-dPreserveDeviceN=false` an NChannel whose alternate is the Device space of the
+    strategy is converted whole, through its alternate and tint transform: its
+    `/Colorants` are not mixed and `inks.convert_nchannel` is not reported;
+  - a new tint transform of a DeviceN can take megabytes in the output, where
+    Ghostscript's takes a few kilobytes.
+
+  What this output does not keep or convert:
+  - soft masks stay as written, so the output can still hold DeviceCMYK and spot inks over
+    DeviceCMYK inside them; a PDF/A-2 claim is then withheld (`pdfa2:6.2.4.3-3`,
+    `pdfa2:6.2.4.4-2`);
+  - black that overprints in the source knocks out: its overprint is not carried over;
+  - the converted colour of an NChannel comes from its tint transform, where the engine's
+    raster devices paint it by its components: if the tint transform and `/Colorants` of a
+    file disagree, the output follows the tint transform.
 
 ## CPU requirements
 

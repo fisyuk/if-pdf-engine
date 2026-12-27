@@ -3,10 +3,14 @@
 //! [`convert`] judges every PDF/X claim present (and under [`Mode::X4`] the target) by its own
 //! part (R0), refuses before any edit on the plan of rule classes ([`class`]) and on the census
 //! of the lowering, then runs the steps, each in its own transaction: the output intent field,
-//! the lowering of the mode through `ifpdf_version::lower` (flattening below PDF 1.4, optional
-//! content below 1.5, the header), boxes, transfer functions, `LZWDecode` streams, fonts, the
-//! annotations of class `Remove`, the `X4` metadata; last R1 by every judged part. It never
-//! writes a claim: [`write`](crate::write) does.
+//! transfer functions, the keys of halftones 6.13 forbids, the lowering of the mode through
+//! `ifpdf_version::lower` (flattening below PDF 1.4, optional content below 1.5, the header),
+//! under `X4` the default optional content configuration and `/Colorants`, boxes, `LZWDecode`
+//! streams, fonts, the annotations of class `Remove`, the `X4` metadata; last R1 by every judged
+//! part. It never writes a claim: [`write`](crate::write) does.
+mod colorants;
+mod halftone;
+mod layers;
 pub mod lzw;
 mod plan;
 mod steps;
@@ -16,7 +20,7 @@ pub use plan::{Class, Field, Item, class};
 pub(crate) use xmp::claim;
 
 use ifpdf_conform::{Claim, Date, Edit, Error, Limits, Note, Options, Part, Report};
-use ifpdf_cos::{ErrorKind, Version};
+use ifpdf_cos::{ErrorKind, ObjId, Version};
 use ifpdf_model::{Batch, Bytes, Document};
 
 /// The input is PDF 2.0 (D2).
@@ -209,6 +213,117 @@ fn check(doc: &Document, part: &'static Part, limits: &Limits) -> Result<Report,
     ifpdf_conform::check(doc, &crate::SET, &options)
 }
 
+/// How many different reasons [`Left`] names.
+const REASONS: usize = 20;
+
+/// What a step had to leave, by reason: the number of places and the first of them.
+#[derive(Default)]
+pub(crate) struct Left {
+    reasons: Vec<(String, usize, Option<ObjId>)>,
+    more: usize,
+}
+
+impl Left {
+    pub(crate) fn add(&mut self, object: Option<ObjId>, reason: impl Into<String>) {
+        let reason = reason.into();
+        let known = self.reasons.iter().position(|(known, ..)| *known == reason);
+        if let Some((_, count, _)) = known.and_then(|at| self.reasons.get_mut(at)) {
+            *count += 1;
+        } else if self.reasons.len() < REASONS {
+            self.reasons.push((reason, 1, object));
+        } else {
+            self.more += 1;
+        }
+    }
+
+    /// `left <n> (first: object 7 0): <reason>; …`; nothing left: `None`.
+    fn text(&self) -> Option<String> {
+        let mut text: Vec<String> = self
+            .reasons
+            .iter()
+            .map(|(reason, count, object)| {
+                let first = object
+                    .map(|id| format!(" (first: object {} {})", id.num, id.r#gen))
+                    .unwrap_or_default();
+                format!("left {count}{first}: {reason}")
+            })
+            .collect();
+        if self.more > 0 {
+            text.push(format!("left {} more", self.more));
+        }
+        (!text.is_empty()).then(|| text.join("; "))
+    }
+}
+
+/// The objects it wrote, what its note says beyond their number, and what it left.
+///
+#[derive(Default)]
+pub(crate) struct Done {
+    pub(crate) objects: usize,
+    pub(crate) tail: String,
+    pub(crate) left: Left,
+}
+
+impl Done {
+    /// The step `kind` in `fixed` with the tail of its note in `tails`; with nothing changed, what
+    /// it left as a `pdfx.kept` note in `kept`.
+    fn record(
+        self,
+        kind: &'static str,
+        fixed: &mut Vec<Step>,
+        tails: &mut Vec<(&'static str, String)>,
+        kept: &mut Vec<Note>,
+    ) {
+        let left = self.left.text();
+        if self.objects > 0 {
+            let left = left.map(|text| format!("; {text}")).unwrap_or_default();
+            tails.push((kind, format!("{}{left}", self.tail)));
+            fixed.push(Step {
+                kind,
+                objects: self.objects,
+            });
+        } else if let Some(text) = left {
+            kept.push(Note {
+                code: KEPT,
+                text: format!("{kind}: {text}"),
+            });
+        }
+    }
+}
+
+/// Whether a report of `reports` has a finding or an `unchecked` item of one of `rules`.
+fn reported(reports: &[(&'static Part, Report)], rules: &[&str]) -> bool {
+    reports.iter().any(|(_, report)| {
+        let found = report.findings.iter().map(|finding| finding.rule);
+        let unchecked = report.unchecked.iter().map(|item| item.rule);
+        found.chain(unchecked).any(|rule| rules.contains(&rule))
+    })
+}
+
+/// What only the author can state of what keeps the PDF/X-4 claim away, for the end of a message:
+/// `/Trapped` by its rule, the date keys as [`xmp::undated`] gives them; nothing: empty.
+fn asked(blockers: &[Item], dates: &[&'static str]) -> String {
+    let trapped = blockers
+        .iter()
+        .any(|item| item.rule == "pdfx.trapped.value")
+        .then_some("/Trapped");
+    let keys: Vec<&str> = trapped.into_iter().chain(dates.iter().copied()).collect();
+    if keys.is_empty() {
+        return String::new();
+    }
+    format!(
+        "; only the author can state this: {} in the /DOCINFO of a definition file after the input",
+        keys.join(", ")
+    )
+}
+
+/// The refusal of R1 of PDF/X-4 under `X4`, with what the author can do.
+fn refused(blockers: &[Item], dates: &[&'static str]) -> Error {
+    let mut error = plan::cannot_conform(blockers);
+    error.message.push_str(&asked(blockers, dates));
+    error
+}
+
 /// `pdfx.kept` notes: one per rule with its number of places.
 fn kept_notes(items: &[Item]) -> Vec<Note> {
     let mut counts: Vec<(&str, &str, usize)> = Vec::new();
@@ -337,6 +452,9 @@ pub fn convert(
     let mut warnings = Vec::new();
     let mut fixed = Vec::new();
     let mut removed = Vec::new();
+    // The tails of the notes of `fixed`, and the notes of steps that only left something.
+    let mut tails: Vec<(&'static str, String)> = Vec::new();
+    let mut idle: Vec<Note> = Vec::new();
     // 3. Fields and steps.
     if plan.intent
         && let Some(intent) = &target.output_intent
@@ -356,6 +474,12 @@ pub fn convert(
             objects,
         });
     }
+    // After the intent: the primary inks are those of its profile's space.
+    let intent = fixed.iter().any(|step| step.kind == "output_intent");
+    if intent || reported(&before, &[crate::walk::HALFTONE]) {
+        let judged: Vec<&'static Part> = before.iter().map(|(part, _)| *part).collect();
+        halftone::run(doc, &judged, limits)?.record("halftones", &mut fixed, &mut tails, &mut idle);
+    }
     let order = ifpdf_version::Lower {
         version: goal,
         flatten: target.flatten.clone(),
@@ -366,6 +490,12 @@ pub fn convert(
             kind: "flatten",
             objects: lowered.flattened.len(),
         });
+    }
+    if mode == Mode::X4 && reported(&before, &[crate::oc::NAME, crate::oc::ORDER]) {
+        layers::run(doc)?.record("layers", &mut fixed, &mut tails, &mut idle);
+    }
+    if mode == Mode::X4 && reported(&before, &[crate::color::DEVICEN_COLORANTS]) {
+        colorants::run(doc, limits)?.record("colorants", &mut fixed, &mut tails, &mut idle);
     }
     let objects = steps::boxes(doc, mode)?;
     if objects > 0 {
@@ -421,7 +551,13 @@ pub fn convert(
             ),
         });
     }
+    // Without a date of the edit: the date keys the author has to give, before the metadata step
+    // writes over what it reads.
+    let mut dates = Vec::new();
     if mode == Mode::X4 {
+        if target.date.is_none() {
+            dates = batch(doc, |batch| xmp::undated(batch))?;
+        }
         let fields = xmp::Fields {
             date: target.date.as_ref(),
             title: target.title.as_deref(),
@@ -442,10 +578,20 @@ pub fn convert(
             })?;
         }
     }
+    // Before R1, which judges the packet as it is written.
+    if batch(doc, crate::keep::drop_pdfa)? {
+        warnings.push(Note {
+            code: NO_CLAIM,
+            text: "the PDF/A claim is dropped: the conversion to PDF/X does not check PDF/A"
+                .to_owned(),
+        });
+    }
     for step in &fixed {
+        let tail = tails.iter().find(|(kind, _)| *kind == step.kind);
+        let tail = tail.map(|(_, tail)| tail.as_str()).unwrap_or_default();
         warnings.push(Note {
             code: FIXED,
-            text: format!("{}: {} object(s)", step.kind, step.objects),
+            text: format!("{}: {} object(s){tail}", step.kind, step.objects),
         });
     }
     // 4. R1: the claims of the file first; one R1 does not allow is dropped (`Keep`) or
@@ -472,7 +618,11 @@ pub fn convert(
         let mut allowed = blockers.is_empty();
         if !allowed {
             if target.policy != Policy::Keep {
-                return Err(plan::cannot_conform(&blockers));
+                return Err(if mode == Mode::X4 && **part == crate::X4 {
+                    refused(&blockers, &dates)
+                } else {
+                    plan::cannot_conform(&blockers)
+                });
             }
             for item in blockers {
                 if !kept.contains(&item) {
@@ -522,6 +672,7 @@ pub fn convert(
         }
     }
     let mut claimable = false;
+    let mut advice = String::new();
     if mode == Mode::X4 {
         let claimed = judged
             .iter()
@@ -547,8 +698,9 @@ pub fn convert(
         claimable = blockers.is_empty();
         if !claimable {
             if target.policy != Policy::Keep {
-                return Err(plan::cannot_conform(&blockers));
+                return Err(refused(&blockers, &dates));
             }
+            advice = asked(&blockers, &dates);
             for item in blockers {
                 if !kept.contains(&item) {
                     kept.push(item);
@@ -566,13 +718,15 @@ pub fn convert(
             });
         }
     }
-    warnings.splice(0..0, kept_notes(&kept));
+    let mut first = kept_notes(&kept);
+    first.append(&mut idle);
+    warnings.splice(0..0, first);
     let any = claimable || judged.iter().any(|judged| judged.claimed && judged.allowed);
     if !any {
         warnings.push(Note {
             code: NO_CLAIM,
             text: match mode {
-                Mode::X4 => "the file is written without the PDF/X-4 claim".to_owned(),
+                Mode::X4 => format!("the file is written without the PDF/X-4 claim{advice}"),
                 _ => format!(
                     "-dPDFX={} writes no GTS_PDFXVersion; a definition file's /DOCINFO gives it",
                     mode.number()

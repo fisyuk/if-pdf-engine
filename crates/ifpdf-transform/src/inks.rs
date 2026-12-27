@@ -158,6 +158,7 @@ fn plan(
     let compose = ifpdf_inks::Compose {
         alternates,
         scope: filter.clone(),
+        whole_nchannel: colors.is_some_and(|target| target.model != Model::Cmyk),
     };
     Ok(ifpdf_inks::plan_composed(
         doc,

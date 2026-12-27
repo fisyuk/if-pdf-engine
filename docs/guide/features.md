@@ -241,9 +241,12 @@ Every raster device of the command line draws pages with this renderer
     `-dPDFSTOPONERROR` narrows them; `info --repair` reports on the repaired file;
   - lowering the PDF version (`ifpdf-version`): on the command line `-dCompatibilityLevel`
     from 1.3 to 1.7 below the version of the input flattens transparency below PDF 1.4 to
-    a CMYK output profile and resolves optional content below PDF 1.5, removing what is
-    hidden; what the level cannot carry (JBIG2 and JPEG 2000 images, 16-bit images,
-    OpenType fonts, `/UserUnit`) stops the run with `version.lower`;
+    a CMYK output profile (without a transparent page, removes the keys of transparency),
+    resolves optional content below PDF 1.5, removing what is hidden, and converts JBIG2,
+    JPEG 2000 and 16-bit images, OpenType font programs and the UTF-8 text strings of a
+    PDF 2.0 file where the level has no such feature; what cannot be converted
+    (`/UserUnit`, for example) stops the run with `version.lower`, and what differs for
+    an older reader is reported with `version.changed`;
     `-dCompatibilityLevel=2` writes the PDF 2.0 header and changes nothing else, and a
     graphics state with transfer functions stops it with `version.lower`;
   - converting the colour of a document to CMYK, gray or RGB and keeping black text and
@@ -312,9 +315,13 @@ character code (ISO 32000-2, 9.10.2); positions follow `-r` and the page box swi
   warning. Conversion to PDF/X (`ifpdf-pdfx`): on the command line `-dPDFX=1` (PDF/X-1a)
   and `=3` (PDF/X-3) make `pdfwrite` write PDF 1.3 with transparency flattened, and `=4`
   writes PDF/X-4 in PDF 1.6; pages get a TrimBox and, under `=3` and `=4`, a BleedBox
-  where they have none, and transfer functions are removed. The output intent comes from
-  a pdfmark definition file; `=4` writes the PDF/X-4 claim when the written file passes
-  the PDF/X-4 check, `=1` and `=3` only the claim of the definition file's `/DOCINFO`.
+  where they have none, transfer functions are removed, and a PDF/A claim of the input is
+  dropped. `=4` also removes the halftone keys PDF/X forbids (`=1` and `=3` only when the
+  input or the definition file states a PDF/X claim the engine can check), names the
+  default layer configuration and completes its `/Order`, and adds missing `/Colorants`
+  from the Separations of the file. The output intent comes from a pdfmark definition
+  file; `=4` writes the PDF/X-4 claim when the written file passes the PDF/X-4 check,
+  `=1` and `=3` only the claim of the definition file's `/DOCINFO`.
   `-dPDFACompatibilityPolicy` chooses what happens when the file cannot conform.
 - PDF/A: a check by ISO 19005-1, -2 and -3 at levels A, B and U: structure, metadata,
   graphics and font rules, including XMP extension schemas (`ifpdf-pdfa`); conversion to

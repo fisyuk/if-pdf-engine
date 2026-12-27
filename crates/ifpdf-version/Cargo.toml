@@ -17,9 +17,13 @@ include = [
 ]
 
 [dependencies]
+ifpdf-color = { workspace = true }
 ifpdf-content = { workspace = true }
 ifpdf-cos = { workspace = true }
 ifpdf-flatten = { workspace = true }
+ifpdf-font = { workspace = true }
+ifpdf-image = { workspace = true }
+ifpdf-jpx = { workspace = true }
 ifpdf-model = { workspace = true }
 
 [dev-dependencies]

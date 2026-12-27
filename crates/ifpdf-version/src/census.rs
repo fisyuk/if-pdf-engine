@@ -1,10 +1,10 @@
 //! The census of the features above a target version (T303): each with its class, its version
 //! and its places. Read only; the document does not change.
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Body, Document, ObjId, Object, Version};
+use ifpdf_model::{Body, Dict, Document, ObjId, Object, Page, Version};
 
 use crate::error::{Error, LOWER};
-use crate::{LOWEST, Limits, V14, V15, V20, dotted, layers};
+use crate::{LOWEST, Limits, V14, V15, V20, dotted, fonts, images, layers, strings};
 
 const V16: Version = Version { major: 1, minor: 6 };
 
@@ -24,12 +24,26 @@ pub enum Class {
 pub enum Feature {
     /// The document itself is PDF 2.0.
     Pdf20,
+    /// A text string in UTF-8 (PDF 2.0; ISO 32000-2, 7.9.2.2).
+    Utf8,
+    /// The `/BM` of an annotation other than `/Normal` (PDF 2.0; Table 166).
+    AnnotationBlend,
+    /// `/UseBlackPtComp` of a graphics state other than `/Default` (PDF 2.0; Table 57).
+    BlackPoint,
+    /// `/HTO` of a graphics state (PDF 2.0; Table 57).
+    HalftoneOrigin,
+    /// The `/OutputIntents` of a page (PDF 2.0; Table 31).
+    PageIntents,
+    /// `/VE` of an optional content membership dictionary (PDF 1.6; Table 97).
+    Membership,
     /// A stream filtered by `JBIG2Decode` (PDF 1.4).
     Jbig2,
     /// A stream filtered by `JPXDecode` (PDF 1.5).
     Jpx,
     /// An image with 16 bits per component (PDF 1.5).
     Image16,
+    /// An inline image with 16 bits per component (PDF 1.5).
+    Inline16,
     /// An OpenType font program, `/FontFile3 /Subtype /OpenType` (PDF 1.6).
     OpenType,
     /// A page `/UserUnit` other than 1 (PDF 1.6; ISO 32000-2, Table 31).
@@ -45,6 +59,13 @@ pub enum Feature {
     XrefStream,
     /// An ICC profile newer than the target's row of ISO 32000-2, Table 66.
     IccProfile,
+    /// An image or a font program the change does not convert; the text names it and says why.
+    Unconvertible(String),
+}
+
+/// The text of [`Feature::Unconvertible`].
+pub(crate) fn unconvertible(what: &str, why: &str) -> String {
+    format!("{what} cannot be converted: {why}")
 }
 
 impl Feature {
@@ -52,14 +73,20 @@ impl Feature {
     pub fn name(&self) -> String {
         match self {
             Feature::Pdf20 => "a PDF 2.0 document".into(),
+            Feature::Utf8 => "a UTF-8 text string".into(),
+            Feature::AnnotationBlend => "an annotation /BM".into(),
+            Feature::BlackPoint => "/UseBlackPtComp".into(),
+            Feature::HalftoneOrigin => "/HTO".into(),
+            Feature::PageIntents => "/OutputIntents of a page".into(),
+            Feature::Membership => "/VE of an optional content membership dictionary".into(),
             Feature::Jbig2 => "JBIG2Decode".into(),
             Feature::Jpx => "JPXDecode".into(),
-            Feature::Image16 => "a 16-bit image".into(),
+            Feature::Image16 | Feature::Inline16 => "a 16-bit image".into(),
             Feature::OpenType => "an OpenType font program".into(),
             Feature::UserUnit => "a page /UserUnit other than 1".into(),
             Feature::Transparency => "transparency".into(),
             Feature::OptionalContent => "optional content".into(),
-            Feature::HiddenContent(why) => why.clone(),
+            Feature::HiddenContent(why) | Feature::Unconvertible(why) => why.clone(),
             Feature::XrefStream => "a cross-reference stream".into(),
             Feature::IccProfile => "an ICC profile".into(),
         }
@@ -90,14 +117,18 @@ impl Found {
             page: None,
             object: None,
         });
-        Error {
-            code: LOWER.into(),
-            text: format!(
+        let text = match &self.feature {
+            Feature::Unconvertible(text) => format!("lowering to PDF {}: {text}", dotted(target)),
+            feature => format!(
                 "lowering to PDF {}: {} needs PDF {}",
                 dotted(target),
-                self.feature.name(),
+                feature.name(),
                 dotted(self.version)
             ),
+        };
+        Error {
+            code: LOWER.into(),
+            text,
             object: place.object,
             page: place.page,
         }
@@ -136,6 +167,22 @@ impl Census {
 /// depth, font programs, ICC profiles), every page for `/UserUnit` and, below 1.4, for transparency;
 /// below 1.5 the optional content is analysed by T306.
 pub fn census(doc: &Document, target: Version, limits: &Limits) -> Result<Census, Error> {
+    Ok(survey(doc, target, limits, crate::threads())?.census)
+}
+
+/// The census and what it read already, for the lowering to write.
+pub(crate) struct Survey {
+    pub(crate) census: Census,
+    pub(crate) fonts: fonts::Plan,
+    pub(crate) strings: strings::Plan,
+}
+
+pub(crate) fn survey(
+    doc: &Document,
+    target: Version,
+    limits: &Limits,
+    threads: usize,
+) -> Result<Survey, Error> {
     let mut census = Census {
         target,
         features: Vec::new(),
@@ -153,10 +200,17 @@ pub fn census(doc: &Document, target: Version, limits: &Limits) -> Result<Census
             ),
         ));
     }
-    if doc.version() >= V20 {
-        census.add(Feature::Pdf20, Class::Refuse, V20, nowhere);
+    // Entries of PDF 2.0 that change no page are neither touched nor named (ISO 32000-2, I.3).
+    let two = doc.version() >= V20 && target < V20;
+    let mut strings = strings::Plan::default();
+    if two {
+        census.add(Feature::Pdf20, Class::Convert, V20, nowhere);
+        strings = strings::plan(doc)?;
+        for id in strings.ids() {
+            census.add(Feature::Utf8, Class::Convert, V20, at(id));
+        }
     }
-    objects(doc, limits, &mut census)?;
+    let fonts = objects(doc, limits, threads, two, &mut census)?;
     for number in 1..=doc.page_count() {
         let Some(page) = doc.page(number) else {
             continue;
@@ -173,6 +227,9 @@ pub fn census(doc: &Document, target: Version, limits: &Limits) -> Result<Census
                     object: page.id(),
                 },
             );
+        }
+        if two {
+            page_2(doc, &page, number, &mut census)?;
         }
         if target < V14 {
             let detection = ifpdf_flatten::detect(doc, (number - 1) as u32, limits)?;
@@ -204,7 +261,7 @@ pub fn census(doc: &Document, target: Version, limits: &Limits) -> Result<Census
             );
         }
         for place in plan.images16() {
-            census.add(Feature::Image16, Class::Refuse, V15, *place);
+            census.add(Feature::Inline16, Class::Refuse, V15, *place);
         }
         if plan.present() {
             census.add(Feature::OptionalContent, Class::Convert, V15, nowhere);
@@ -218,108 +275,245 @@ pub fn census(doc: &Document, target: Version, limits: &Limits) -> Result<Census
             census.add(Feature::XrefStream, Class::Convert, V15, nowhere);
         }
     }
-    Ok(census)
+    Ok(Survey {
+        census,
+        fonts,
+        strings,
+    })
 }
 
-/// Every live object: filters, image depth, font programs, ICC profiles.
-fn objects(doc: &Document, limits: &Limits, census: &mut Census) -> Result<(), Error> {
-    let store = doc.store();
-    let next = store.next_id().num;
-    let mut profiles = Vec::new();
-    for number in 1..next {
-        let Some(r#gen) = store.live_gen(number) else {
-            continue;
-        };
-        if store.is_service(number) {
-            continue;
-        }
-        let id = ObjId::new(number, r#gen);
-        let Some(parsed) = doc.get(id)? else {
-            continue;
-        };
-        let place = Place {
-            page: None,
-            object: Some(id),
-        };
-        let dict = match &parsed.body {
-            Body::Stream(stream) => &stream.dict,
-            Body::Object(Object::Dict(dict)) => dict,
-            Body::Object(object) => {
-                icc_refs(object, &mut profiles);
-                continue;
-            }
-        };
-        if let Body::Stream(stream) = &parsed.body {
-            // `/Filter` and its items may be indirect (ISO 32000-2, 7.3.10).
-            let items = match resolve(doc, stream.dict.get(b"Filter"))? {
-                Some(Object::Array(items)) => items,
-                Some(other) => vec![other],
-                None => Vec::new(),
-            };
-            let mut filters: Vec<Object> = Vec::new();
-            for item in &items {
-                filters.extend(resolve(doc, Some(item))?);
-            }
-            let has = |name: &[u8]| filters.iter().any(|f| f.as_name() == Some(name));
-            if has(b"JBIG2Decode") {
-                census.add(Feature::Jbig2, Class::Refuse, V14, place);
-            }
-            if has(b"JPXDecode") {
-                census.add(Feature::Jpx, Class::Refuse, V15, place);
-            }
-            let image = dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Image");
-            let depth = resolve(doc, dict.get(b"BitsPerComponent"))?;
-            if image && depth.as_ref().and_then(Object::as_int) == Some(16) {
-                census.add(Feature::Image16, Class::Refuse, V15, place);
-            }
-            if dict.get(b"Subtype").and_then(Object::as_name) == Some(b"OpenType") {
-                census.add(Feature::OpenType, Class::Refuse, V16, place);
-            }
-        }
-        icc_refs(&Object::Dict(dict.clone()), &mut profiles);
+fn at(id: ObjId) -> Place {
+    Place {
+        page: None,
+        object: Some(id),
     }
-    profiles.sort();
-    profiles.dedup();
-    for id in profiles {
-        if let Some(version) = icc_version(doc, id, limits.content.decoded)? {
-            census.add(
-                Feature::IccProfile,
-                Class::Keep,
-                version,
-                Place {
-                    page: None,
-                    object: Some(id),
-                },
-            );
+}
+
+/// The entries of PDF 2.0 in a page dictionary and its annotations.
+fn page_2(
+    doc: &Document,
+    page: &Page<'_>,
+    number: usize,
+    census: &mut Census,
+) -> Result<(), Error> {
+    let place = |object| Place {
+        page: Some(number),
+        object,
+    };
+    let intents = resolve(doc, page.dict().get(b"OutputIntents"))?;
+    if !matches!(intents, None | Some(Object::Null)) {
+        census.add(Feature::PageIntents, Class::Keep, V20, place(page.id()));
+    }
+    for annotation in page.annotations()?.value {
+        // A `Popup` has no blend mode (Table 166); an unknown mode is `/Normal`.
+        if annotation.subtype.as_bytes() != b"Popup"
+            && resolve(doc, annotation.dict().get(b"BM"))?
+                .as_ref()
+                .and_then(Object::as_name)
+                .is_some_and(blends)
+        {
+            let place = place(annotation.id.or(page.id()));
+            census.add(Feature::AnnotationBlend, Class::Refuse, V20, place);
         }
     }
     Ok(())
 }
 
-/// The profiles an object names: the stream of `[/ICCBased …]` and `/DestOutputProfile`.
-fn icc_refs(object: &Object, out: &mut Vec<ObjId>) {
-    match object {
-        Object::Array(items) => {
-            if let [Object::Name(name), Object::Ref(id), ..] = items.as_slice()
-                && name.as_bytes() == b"ICCBased"
+/// A known blend mode (ISO 32000-2, Tables 134 and 135, and `CompatibleOverprint`, which the
+/// renderer reads too) other than `/Normal` and its twin `/Compatible`.
+fn blends(mode: &[u8]) -> bool {
+    matches!(
+        mode,
+        b"Multiply"
+            | b"Screen"
+            | b"Overlay"
+            | b"Darken"
+            | b"Lighten"
+            | b"ColorDodge"
+            | b"ColorBurn"
+            | b"HardLight"
+            | b"SoftLight"
+            | b"Difference"
+            | b"Exclusion"
+            | b"Hue"
+            | b"Saturation"
+            | b"Color"
+            | b"Luminosity"
+            | b"CompatibleOverprint"
+    )
+}
+
+/// Every live object: filters, image depth, font programs, ICC profiles.
+fn objects(
+    doc: &Document,
+    limits: &Limits,
+    threads: usize,
+    two: bool,
+    census: &mut Census,
+) -> Result<fonts::Plan, Error> {
+    let mut seen = Seen {
+        profiles: Vec::new(),
+        two,
+        // Below 1.5 optional content is resolved.
+        membership: (V15..V16).contains(&census.target),
+        kept: Vec::new(),
+    };
+    let mut programs = Vec::new();
+    for id in live(doc) {
+        let Some(parsed) = doc.get(id)? else {
+            continue;
+        };
+        let place = at(id);
+        let dict = match &parsed.body {
+            Body::Stream(stream) => &stream.dict,
+            Body::Object(Object::Dict(dict)) => dict,
+            Body::Object(object) => {
+                seen.object(object);
+                seen.places(id, census);
+                continue;
+            }
+        };
+        if let Body::Stream(_) = &parsed.body {
+            image(doc, dict, place, census)?;
+            if census.target < V16
+                && dict.get(b"Subtype").and_then(Object::as_name) == Some(b"OpenType")
             {
-                out.push(*id);
-            }
-            for item in items {
-                icc_refs(item, out);
+                programs.push(id);
             }
         }
-        Object::Dict(dict) => {
-            for (key, value) in dict.iter() {
-                if key.as_bytes() == b"DestOutputProfile"
-                    && let Object::Ref(id) = value
+        seen.dict(dict);
+        seen.places(id, census);
+    }
+    let fonts = fonts::plan(doc, &programs, limits, threads)?;
+    for refused in &fonts.refused {
+        let text = unconvertible(&Feature::OpenType.name(), &refused.why);
+        let feature = Feature::Unconvertible(text);
+        census.add(feature, Class::Refuse, V16, at(refused.object));
+    }
+    for id in fonts.ids() {
+        census.add(Feature::OpenType, Class::Convert, V16, at(id));
+    }
+    let mut profiles = seen.profiles;
+    profiles.sort();
+    profiles.dedup();
+    for id in profiles {
+        if let Some(version) = icc_version(doc, id, limits.content.decoded)? {
+            census.add(Feature::IccProfile, Class::Keep, version, at(id));
+        }
+    }
+    Ok(fonts)
+}
+
+/// The live objects but for the service ones (object and cross-reference streams), by number.
+pub(crate) fn live(doc: &Document) -> impl Iterator<Item = ObjId> {
+    let store = doc.store();
+    (1..store.next_id().num).filter_map(move |number| {
+        let r#gen = store.live_gen(number)?;
+        (!store.is_service(number)).then(|| ObjId::new(number, r#gen))
+    })
+}
+
+/// A stream whose filter or depth is above the target: converted, or refused by its dictionary.
+fn image(doc: &Document, dict: &Dict, place: Place, census: &mut Census) -> Result<(), Error> {
+    // The filters of an external file are `/FFilter` (ISO 32000-2, Table 5).
+    let key: &[u8] = if dict.contains_key(b"F") {
+        b"FFilter"
+    } else {
+        b"Filter"
+    };
+    // `/Filter` and its items may be indirect (ISO 32000-2, 7.3.10).
+    let items = match resolve(doc, dict.get(key))? {
+        Some(Object::Array(items)) => items,
+        Some(other) => vec![other],
+        None => Vec::new(),
+    };
+    let mut filters: Vec<Object> = Vec::new();
+    for item in &items {
+        filters.extend(resolve(doc, Some(item))?);
+    }
+    let has = |name: &[u8]| filters.iter().any(|f| f.as_name() == Some(name));
+    let jpx = has(b"JPXDecode");
+    let (feature, version) = if jpx {
+        (Feature::Jpx, V15)
+    } else if dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Image")
+        && resolve(doc, dict.get(b"BitsPerComponent"))?
+            .as_ref()
+            .and_then(Object::as_int)
+            == Some(16)
+    {
+        (Feature::Image16, V15)
+    } else if has(b"JBIG2Decode") {
+        (Feature::Jbig2, V14)
+    } else {
+        return Ok(());
+    };
+    if version <= census.target {
+        return Ok(());
+    }
+    match images::blocked(doc, dict, jpx, feature == Feature::Image16)? {
+        Some(why) => {
+            let text = unconvertible(&feature.name(), why);
+            census.add(Feature::Unconvertible(text), Class::Refuse, version, place);
+        }
+        None => census.add(feature, Class::Convert, version, place),
+    }
+    Ok(())
+}
+
+/// What the walk over the values of an object looks for.
+struct Seen {
+    /// The profiles named: the stream of `[/ICCBased …]` and `/DestOutputProfile`.
+    profiles: Vec<ObjId>,
+    /// The document is PDF 2.0: the keys of its graphics states count.
+    two: bool,
+    membership: bool,
+    /// The kept keys of the object being read, one for each dictionary.
+    kept: Vec<(Feature, Version)>,
+}
+
+impl Seen {
+    fn places(&mut self, id: ObjId, census: &mut Census) {
+        for (feature, version) in self.kept.drain(..) {
+            census.add(feature, Class::Keep, version, at(id));
+        }
+    }
+
+    fn object(&mut self, object: &Object) {
+        match object {
+            Object::Array(items) => {
+                if let [Object::Name(name), Object::Ref(id), ..] = items.as_slice()
+                    && name.as_bytes() == b"ICCBased"
                 {
-                    out.push(*id);
+                    self.profiles.push(*id);
                 }
-                icc_refs(value, out);
+                for item in items {
+                    self.object(item);
+                }
             }
+            Object::Dict(dict) => self.dict(dict),
+            _ => {}
         }
-        _ => {}
+    }
+
+    fn dict(&mut self, dict: &Dict) {
+        for (key, value) in dict.iter() {
+            match (key.as_bytes(), value) {
+                (_, Object::Null) => {}
+                (b"DestOutputProfile", Object::Ref(id)) => self.profiles.push(*id),
+                (b"UseBlackPtComp", value) if self.two && value.as_name() != Some(b"Default") => {
+                    self.kept.push((Feature::BlackPoint, V20));
+                }
+                (b"HTO", _) if self.two => self.kept.push((Feature::HalftoneOrigin, V20)),
+                (b"VE", _)
+                    if self.membership
+                        && dict.get(b"Type").and_then(Object::as_name) == Some(b"OCMD") =>
+                {
+                    self.kept.push((Feature::Membership, V16));
+                }
+                _ => {}
+            }
+            self.object(value);
+        }
     }
 }
 
@@ -360,7 +554,7 @@ fn of_icc(major: u8, minor: u8) -> Version {
 }
 
 /// `value` with a reference followed (`None` for a missing value or a dangling reference).
-fn resolve(doc: &Document, value: Option<&Object>) -> Result<Option<Object>, Error> {
+pub(crate) fn resolve(doc: &Document, value: Option<&Object>) -> Result<Option<Object>, Error> {
     match value {
         Some(Object::Ref(id)) => Ok(doc.value(*id)?.and_then(|v| v.object().cloned())),
         Some(other) => Ok(Some(other.clone())),

@@ -39,6 +39,27 @@ pub(crate) struct Plan {
     /// `/Popup` of parents of popups.
     unlink: Option<Unlink>,
     report: Report,
+    /// [`keys_only`]: the annotations [`prepare`] would remove, kept with their keys; `None`: they
+    /// are removed.
+    spared: Option<Vec<AnnotRef>>,
+}
+
+/// Key edits alone, for a document without a page to flatten: as [`prepare`], but an annotation it
+/// removes stays and keeps its keys. The document does not change.
+pub(crate) fn keys_only(doc: &Document, limits: &Limits) -> Result<Plan, Error> {
+    let count =
+        u32::try_from(doc.page_count()).map_err(|_| Error::new(INPUT, "pages exceed u32"))?;
+    let mut detector = Detector::new(doc, limits, false)?;
+    let mut detections = Vec::with_capacity(doc.page_count());
+    for number in 0..count {
+        detections.push(detector.page(number)?);
+    }
+    let mut plan = Plan {
+        spared: Some(Vec::new()),
+        ..Plan::default()
+    };
+    walk_document(doc, &detections, &BTreeSet::new(), false, limits, &mut plan)?;
+    Ok(plan)
 }
 
 /// Preparation: detection, decisions, edits. The document does not change.
@@ -164,6 +185,20 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
         plan.rasters.push((raster, names));
     }
 
+    walk_document(doc, &detections, &flattened, render, limits, &mut plan)?;
+    Ok(plan)
+}
+
+/// The key edits, the removals and the warnings of a document whose pages `flattened` have their
+/// rasters in `plan`.
+fn walk_document(
+    doc: &Document,
+    detections: &[Detection],
+    flattened: &BTreeSet<u32>,
+    render: bool,
+    limits: &Limits,
+    plan: &mut Plan,
+) -> Result<(), Error> {
     let mut walker = Walker::new(doc, limits.walk, false);
     // Remainder of the limit of the search for direct dictionary places per document.
     let mut left = limits.walk;
@@ -174,7 +209,7 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
     walker.run()?;
     // Page roots — and the traversal at once: a refusal by limit or place carries the page
     // number; what was passed earlier is not traversed again (`seen`).
-    for (number, detection) in (0..count).zip(&detections) {
+    for (number, detection) in (0u32..).zip(detections) {
         // The resources of a flattened page are no longer taken by the raster; they are traversed
         // only if the appearances of kept annotations take names from them (they are carried into a
         // new dictionary).
@@ -188,7 +223,7 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
             (number, walk_resources, flattened.contains(&number), render),
             detection,
             &mut walker,
-            &mut plan,
+            plan,
             &mut arrays,
             (&mut left, &mut claims),
         )
@@ -196,7 +231,7 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
         .map_err(|error| error.on_page(number))?;
     }
     plan.changes = std::mem::take(&mut walker.changes);
-    move_to_pages(&mut plan, &arrays);
+    move_to_pages(plan, &arrays);
     let neutralized: BTreeSet<(ObjId, Name)> = plan
         .changes
         .iter()
@@ -206,7 +241,7 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
         })
         .collect();
     plan.report.neutralized = neutralized.into_iter().collect();
-    Ok(plan)
+    Ok(())
 }
 
 /// Traversal roots of page `number` (resources, kept annotations), removal of annotations and
@@ -243,7 +278,12 @@ fn page_roots(
             index,
             id: annotation.id,
         };
-        if let Some(cause) = removed.get(&index) {
+        if let Some(spared) = &mut plan.spared {
+            if matches!(removed.get(&index), Some(Cause::Transparent)) {
+                spared.push(at);
+                continue;
+            }
+        } else if let Some(cause) = removed.get(&index) {
             plan.dropped.entry(number).or_default().insert(index);
             if let Some(list) = rendered_list(&mut plan.report, number, *cause) {
                 list.push(at);
@@ -441,6 +481,16 @@ impl Plan {
             .collect()
     }
 
+    /// The annotations [`keys_only`] left with their keys.
+    pub(crate) fn spared(&self) -> &[AnnotRef] {
+        self.spared.as_deref().unwrap_or_default()
+    }
+
+    /// The warnings so far: all of them without rasters.
+    pub(crate) fn warnings(&self) -> &[Warning] {
+        &self.report.warnings
+    }
+
     /// Result without writing.
     pub(crate) fn into_report(self) -> Report {
         self.report
@@ -457,6 +507,7 @@ impl Plan {
             rasters,
             unlink,
             mut report,
+            spared: _,
         } = self;
         // Pages with removal: their edits go together with the rewrite of `/Annots`.
         let mut pages = BTreeMap::new();

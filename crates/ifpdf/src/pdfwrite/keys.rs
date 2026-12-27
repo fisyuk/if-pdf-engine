@@ -1100,8 +1100,9 @@ pub const KEYS: &[Key] = &[
         Version,
         S188,
         "the output version is N: a higher input version is lowered (transparency flattened \
-         below 1.4 to a CMYK output profile, optional content resolved below 1.5); features the \
-         level cannot carry are refused (version.lower)",
+         below 1.4 to a CMYK output profile, optional content resolved below 1.5, newer images, \
+         font programs and text strings converted); what cannot be converted is refused \
+         (version.lower)",
     ),
     key(
         &["CompatibilityLevel"],

@@ -107,12 +107,80 @@ fn document_id(batch: &Batch<'_>, create: &str) -> String {
     uuid(&bytes)
 }
 
-/// An `/Info` date as the XMP text.
-fn info_date(dict: &Dict, key: &[u8]) -> Option<String> {
-    match dict.get(key) {
-        Some(Object::Str(raw)) => Date::parse_pdf(raw).ok()?.xmp().ok(),
-        _ => None,
+/// The value of an `/Info` key past references, as the check reads it; one that is not read is
+/// absent.
+fn value(batch: &Batch<'_>, dict: &Dict, key: &str) -> Option<Object> {
+    let value = keep::resolved(batch, dict.get(key.as_bytes()));
+    value.ok().flatten()
+}
+
+/// An `/Info` date as the XMP text. One without a zone stays without (ISO 16684-1, 8.2.1.2: the
+/// designator need not be present): the zone is unknown, and [`Date::same`] compares such dates by
+/// their components.
+fn info_date(batch: &Batch<'_>, dict: &Dict, key: &str) -> Option<String> {
+    let Some(Object::Str(raw)) = value(batch, dict, key) else {
+        return None;
+    };
+    let date = Date::parse_pdf(&raw).ok()?;
+    if date.zone.is_some() {
+        return date.xmp().ok();
     }
+    Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        date.year, date.month, date.day, date.hour, date.minute, date.second
+    ))
+}
+
+/// The first text of `dc:title` that is not empty, `x-default` before the other languages, and
+/// whether it is `x-default`.
+fn title(packet: &Packet) -> Option<(String, bool)> {
+    let Value::Alt(items) = &packet.get(DC, "title")?.value else {
+        return Some((text(packet, DC, "title")?.to_owned(), false)).filter(|(t, _)| !t.is_empty());
+    };
+    let mut texts: Vec<(String, bool)> = items
+        .iter()
+        .filter_map(|(language, value)| match value {
+            Value::Text(text) if !text.is_empty() => {
+                Some((text.clone(), language.as_deref() == Some("x-default")))
+            }
+            _ => None,
+        })
+        .collect();
+    texts.sort_by_key(|(_, default)| !default);
+    texts.into_iter().next()
+}
+
+/// The date keys of `/Info` the author has to give when no date of the edit can be told from the
+/// file. A date of the packet that is no date is none of them: `/DOCINFO` would leave it in the
+/// packet. Else every date key of `/Info` that is no PDF date; else, with no date at all,
+/// `/CreationDate`.
+pub(crate) fn undated(batch: &Batch<'_>) -> Result<Vec<&'static str>, Error> {
+    let mut found = false;
+    if let Some(Ok(metadata)) = keep::metadata(batch)? {
+        for property in metadata.packet.properties() {
+            let names = ["CreateDate", "ModifyDate", "MetadataDate"];
+            if property.uri != XMP || !names.contains(&property.name.as_str()) {
+                continue;
+            }
+            found = true;
+            if !matches!(&property.value, Value::Text(text) if Date::parse_xmp(text).is_ok()) {
+                return Ok(Vec::new());
+            }
+        }
+    }
+    let info = keep::info(batch)?.map(|(_, dict)| dict).unwrap_or_default();
+    let mut bad = Vec::new();
+    for (key, shown) in [("CreationDate", "/CreationDate"), ("ModDate", "/ModDate")] {
+        match keep::resolved(batch, info.get(key.as_bytes())) {
+            Ok(None | Some(Object::Null)) => {}
+            Ok(Some(Object::Str(raw))) if Date::parse_pdf(&raw).is_ok() => found = true,
+            _ => bad.push(shown),
+        }
+    }
+    if bad.is_empty() && !found {
+        bad.push("/CreationDate");
+    }
+    Ok(bad)
 }
 
 /// Write the packet bytes into the catalog `/Metadata` (`id`) or a new stream.
@@ -179,6 +247,7 @@ pub(crate) fn metadata(batch: &mut Batch<'_>, fields: &Fields<'_>) -> Result<usi
         .unwrap_or_default();
     // Table 3 text keys of `/Info` win over the packet: `/Info` carries the definition
     // file's `/DOCINFO`, the latest edit.
+    let mut untitled = false;
     for (key, uri, prefix, name) in [
         ("Title", DC, "dc", "title"),
         ("Author", DC, "dc", "creator"),
@@ -187,9 +256,13 @@ pub(crate) fn metadata(batch: &mut Batch<'_>, fields: &Fields<'_>) -> Result<usi
         ("Creator", XMP, "xmp", "CreatorTool"),
         ("Producer", PDF, "pdf", "Producer"),
     ] {
-        let Some(value) = crate::facts::text_of(dict.get(key.as_bytes())) else {
+        let Some(value) = crate::facts::text_of(value(batch, &dict, key).as_ref()) else {
             continue;
         };
+        if key == "Title" && value.is_empty() {
+            untitled = true;
+            continue;
+        }
         let value = match key {
             "Title" | "Subject" => alt(&value),
             "Author" => Value::Seq(vec![Value::Text(value)]),
@@ -197,15 +270,26 @@ pub(crate) fn metadata(batch: &mut Batch<'_>, fields: &Fields<'_>) -> Result<usi
         };
         set(&mut packet, uri, prefix, name, value)?;
     }
-    if packet.get(DC, "title").is_none()
-        && let Some(title) = fields.title
-    {
+    // An empty title is none (6.10.2): the packet's, else the caller's, on both sides.
+    let found = title(&packet);
+    let vacant = match packet.get(DC, "title").map(|property| &property.value) {
+        None | Some(Value::Text(_) | Value::Alt(_)) => found.is_none(),
+        Some(_) => untitled,
+    };
+    let given = fields.title.filter(|title| !title.is_empty());
+    if vacant && let Some(title) = given {
         set(&mut packet, DC, "dc", "title", alt(title))?;
+    }
+    if untitled && let Some(title) = found.as_ref().map(|(title, _)| title.as_str()).or(given) {
+        if found.as_ref().is_some_and(|(_, default)| !default) {
+            set(&mut packet, DC, "dc", "title", alt(title))?;
+        }
+        dict.insert(Name::new("Title"), crate::output_intents::text(title));
     }
     // Dates: CreateDate from `/Info`, else the date; ModifyDate and MetadataDate by T31
     // (the content was edited) with the date; `/ModDate` only when present.
     let stamp = fields.date.map(Date::xmp).transpose()?;
-    if let Some(created) = info_date(&dict, b"CreationDate").or_else(|| {
+    if let Some(created) = info_date(batch, &dict, "CreationDate").or_else(|| {
         text(&packet, XMP, "CreateDate")
             .is_none()
             .then(|| stamp.clone())
@@ -234,22 +318,26 @@ pub(crate) fn metadata(batch: &mut Batch<'_>, fields: &Fields<'_>) -> Result<usi
             }
         }
         _ => {
-            if let Some(modified) = info_date(&dict, b"ModDate") {
+            if let Some(modified) = info_date(batch, &dict, "ModDate") {
                 set(&mut packet, XMP, "xmp", "ModifyDate", Value::Text(modified))?;
             }
         }
     }
     // Trapped (6.10.2, 6.9): `/Info` first, else the packet, else the caller; both ways.
-    let trapped = match dict.get(b"Trapped") {
+    let own = match value(batch, &dict, "Trapped") {
         Some(Object::Name(name)) => Some(String::from_utf8_lossy(name.as_bytes()).into_owned()),
-        _ => text(&packet, PDF, "Trapped")
+        _ => None,
+    };
+    let stated = own.is_some();
+    let trapped = own.or_else(|| {
+        text(&packet, PDF, "Trapped")
             .map(str::to_owned)
             .or_else(|| {
                 fields
                     .trapped
                     .map(|on| if on { "True" } else { "False" }.to_owned())
-            }),
-    };
+            })
+    });
     if let Some(trapped) = trapped {
         set(
             &mut packet,
@@ -258,7 +346,7 @@ pub(crate) fn metadata(batch: &mut Batch<'_>, fields: &Fields<'_>) -> Result<usi
             "Trapped",
             Value::Text(trapped.clone()),
         )?;
-        if info.is_some() {
+        if info.is_some() && !stated {
             dict.insert(
                 Name::new("Trapped"),
                 Object::Name(Name::new(trapped.as_str())),

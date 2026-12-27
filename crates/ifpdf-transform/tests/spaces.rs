@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use ifpdf_color::quant::{path_c, unit};
 use ifpdf_content::edit::{OpTarget, operators, resolve};
-use ifpdf_model::{Bytes, Dict, Document, Limits as OpenLimits, Name, ObjId, Object, SaveOptions};
+use ifpdf_model::{
+    Body, Bytes, Dict, Document, Limits as OpenLimits, Name, ObjId, Object, SaveOptions,
+};
 use ifpdf_transform::{ColorTarget, Limits, Model, Plan, Report, Sources, code, run};
 
 fn profile(rel: &str) -> Arc<[u8]> {
@@ -493,6 +495,141 @@ fn spaces_shared_with_soft_mask_copied() {
     }
 }
 
+/// A Separation object that a soft mask reaches through the `/ColorSpace` of its shading, of a
+/// pattern's shading or of its image, or deep inside a space it looks up, and the page through a
+/// resource, through the image 8 alone or through the `/Colorants` 9 of a DeviceN: the mask
+/// keeps the object 5, the page gets a copy over the Device space of the target. In place, the
+/// tint of the mask, and so its luminosity, would change with the alternate.
+#[test]
+fn space_of_a_mask_shading_or_image_copied() {
+    let cmyk = "/DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>";
+    let rgb = "/DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0.9 0.2 0.1] /N 1 >>";
+    let shading = "/ShadingType 2 /ColorSpace 5 0 R /Coords [0 0 8 0] /Function << /FunctionType 2 \
+                   /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>";
+    let image = |samples: &[u8]| {
+        stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace \
+             5 0 R",
+            samples,
+        )
+    };
+    for (model, source, target) in [
+        (Model::Rgb, cmyk, "DeviceRGB"),
+        (Model::Cmyk, rgb, "DeviceCMYK"),
+    ] {
+        let masks = [
+            (
+                "/Shading << /S0 7 0 R >>",
+                "/S0 sh",
+                format!("<< {shading} >>").into_bytes(),
+            ),
+            (
+                "/Pattern << /P0 << /PatternType 2 /Shading 7 0 R >> >>",
+                "/Pattern cs /P0 scn 0 0 8 8 re f",
+                format!("<< {shading} >>").into_bytes(),
+            ),
+            (
+                "/XObject << /I0 7 0 R >>",
+                "8 0 0 8 0 0 cm /I0 Do",
+                image(&[0, 128]),
+            ),
+            (
+                "/ColorSpace << /M0 7 0 R >>",
+                "/M0 cs 1 sc 0 0 8 8 re f",
+                format!("[/DeviceN [/Spot] {source} << /Colorants << /Spot 5 0 R >> >>]")
+                    .into_bytes(),
+            ),
+        ];
+        // The path from the page resources to the space, by keys and array indices.
+        let own = [
+            (
+                "/ColorSpace << /CS0 5 0 R >>".to_owned(),
+                "/CS0 cs 1 sc 0 0 8 8 re f",
+                vec![],
+                "ColorSpace CS0",
+            ),
+            (
+                "/XObject << /I1 8 0 R >>".to_owned(),
+                "8 0 0 8 0 0 cm /I1 Do",
+                vec![image(&[255, 128])],
+                "XObject I1 ColorSpace",
+            ),
+            (
+                format!("/ColorSpace << /CS0 [/DeviceN [/Spot] {source} 8 0 R] >>"),
+                "/CS0 cs 1 sc 0 0 8 8 re f",
+                vec![
+                    b"<< /Colorants 9 0 R >>".to_vec(),
+                    b"<< /Spot 5 0 R >>".to_vec(),
+                ],
+                "ColorSpace CS0 4 Colorants Spot",
+            ),
+        ];
+        for (resources, content, painted) in &masks {
+            for (seen, paint, held, path) in &own {
+                let name = format!("{target}: {resources}, {seen}");
+                let mut rest = vec![
+                    format!("[/Separation /Spot {source}]").into_bytes(),
+                    stream(
+                        &format!(
+                            "/Type /XObject /Subtype /Form /BBox [0 0 8 8] /Group << /S \
+                             /Transparency /CS /DeviceCMYK >> /Resources << {resources} >>"
+                        ),
+                        content.as_bytes(),
+                    ),
+                    painted.clone(),
+                ];
+                rest.extend(held.iter().cloned());
+                let mut shared = doc(
+                    &format!(
+                        "/Resources << {seen} /ExtGState << /G0 << /SMask << /S /Luminosity \
+                         /G 6 0 R >> >> >> >>"
+                    ),
+                    format!("/G0 gs {paint}").as_bytes(),
+                    rest,
+                );
+                let report = run(&mut shared, &plan_for(model), &Limits::default())
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                let changed: Vec<u32> = shared.store().changed().map(|id| id.num).collect();
+                assert!(
+                    !changed.iter().any(|id| (5..=7).contains(id)),
+                    "{name}: {changed:?}"
+                );
+                assert_eq!(report.copy_kinds.get("color space"), Some(&1), "{name}");
+                let page = shared.page(1).expect("page").expect("page");
+                let mut at = page.dict().get(b"Resources").cloned().expect("resources");
+                for key in path.split(' ') {
+                    let stored = match &at {
+                        Object::Ref(id) => shared.get(*id).expect("get"),
+                        _ => None,
+                    };
+                    let value = match stored.as_deref().map(|parsed| &parsed.body) {
+                        Some(Body::Stream(stream)) => &Object::Dict(stream.dict.clone()),
+                        Some(Body::Object(object)) => object,
+                        None => &at,
+                    };
+                    at = match value {
+                        Object::Dict(dict) => dict.get(key.as_bytes()).cloned(),
+                        Object::Array(items) => {
+                            items.get(key.parse::<usize>().expect("index")).cloned()
+                        }
+                        _ => None,
+                    }
+                    .unwrap_or_else(|| panic!("{name}: no {key}"));
+                }
+                assert_ne!(at, Object::Ref(ObjId { num: 5, r#gen: 0 }), "{name}");
+                let Some(Object::Array(items)) = resolve(&shared, &at).expect("resolve") else {
+                    panic!("{name}: the space of the page is not an array");
+                };
+                assert_eq!(
+                    items.get(2),
+                    Some(&Object::Name(Name::new(target.as_bytes()))),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
 /// `[/Pattern /DeviceRGB]` under `/DefaultRGB`: the base takes it (§8.6.5.6), the plates are equal,
 /// the entry is removed (T2).
 #[test]
@@ -857,113 +994,427 @@ fn plan_for(model: Model) -> Plan {
     plan
 }
 
-/// Rd1: gray and RGB targets with each composite kind — Indexed, a pattern base, Separation,
-/// DeviceN, DeviceN with only convertible `/Colorants` — give `transform.not_ready` of their kind
-/// with a place; the saved bytes are the old ones. The base and the alternate — a space convertible
-/// at the target: DeviceRGB and DeviceCMYK for gray, DeviceCMYK for RGB. A type 2 pattern with a
-/// translatable shading (rd10) converts into the model's space.
-///
-#[test]
-fn p1b_kinds_refused_for_gray_and_rgb() {
-    let tint = |n: usize| {
-        format!(
-            "<< /FunctionType 2 /Domain [0 1] /C0 [{}] /C1 [{}] /N 1 >>",
-            vec!["0"; n].join(" "),
-            vec!["0.5"; n].join(" ")
-        )
-    };
-    let gray = "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>";
-    let models: [(Model, &[(&str, usize)]); 2] = [
-        (Model::Gray, &[("/DeviceRGB", 3), ("/DeviceCMYK", 4)]),
-        (Model::Rgb, &[("/DeviceCMYK", 4)]),
-    ];
-    for (model, bases) in models {
-        let plan = plan_for(model);
-        for &(base, n) in bases {
-            let f = tint(n);
-            let tone = "/CS0 cs 0.4 sc 0 0 8 8 re f".to_string();
-            let cases: [(&str, String, String, Vec<Vec<u8>>); 6] = [
-                (
-                    "Indexed",
-                    format!(
-                        "/ColorSpace << /CS0 [/Indexed {base} 1 <{}>] >>",
-                        "80".repeat(2 * n)
-                    ),
-                    "/CS0 cs 1 sc 0 0 8 8 re f".to_string(),
-                    vec![],
-                ),
-                (
-                    "Pattern base",
-                    format!("/ColorSpace << /CS0 [/Pattern {base}] >> /Pattern << /P0 5 0 R >>"),
-                    format!("/CS0 cs {} /P0 scn 0 0 8 8 re f", vec!["0.5"; n].join(" ")),
-                    vec![pattern_cell()],
-                ),
-                (
-                    "Separation",
-                    format!("/ColorSpace << /CS0 [/Separation /Spot {base} {f}] >>"),
-                    tone.clone(),
-                    vec![],
-                ),
-                (
-                    "DeviceN",
-                    format!("/ColorSpace << /CS0 [/DeviceN [/Spot] {base} {f}] >>"),
-                    tone.clone(),
-                    vec![],
-                ),
-                (
-                    "DeviceN /Colorants entry",
-                    format!(
-                        "/ColorSpace << /CS0 [/DeviceN [/Spot] /DeviceGray {gray} << /Colorants \
-                         << /Spot [/Separation /Spot {base} {f}] >> >>] >>"
-                    ),
-                    tone.clone(),
-                    vec![],
-                ),
-                (
-                    "shading",
-                    format!(
-                        "/Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 \
-                         /ColorSpace {base} /Coords [0 0 1 0] /Function {f} >> >> >>"
-                    ),
-                    "/Pattern cs /P0 scn 0 0 8 8 re f".to_string(),
-                    vec![],
-                ),
-            ];
-            for (kind, resources, content, rest) in cases {
-                let page = format!("/Resources << {resources} >>");
-                let make = || doc(&page, content.as_bytes(), rest.clone());
-                if kind == "shading" {
-                    // The entry's shading converts into the model's space.
-                    let mut after = make();
-                    let report = run(&mut after, &plan, &Limits::default())
-                        .unwrap_or_else(|e| panic!("{model:?} {base} {kind}: {e}"));
-                    assert_eq!(report.shadings, 1, "{model:?} {base}: {report}");
-                    let shading = pattern_entry(&after)
-                        .get(b"Shading")
-                        .and_then(Object::as_dict)
-                        .cloned()
-                        .expect("/Shading");
-                    assert_eq!(
-                        shading.get(b"ColorSpace").and_then(Object::as_name),
-                        Some(match model {
-                            Model::Gray => &b"DeviceGray"[..],
-                            _ => &b"DeviceRGB"[..],
-                        }),
-                        "{model:?} {base}"
-                    );
-                    continue;
-                }
-                refused_by(
-                    &format!("{model:?} {base} {kind}"),
-                    &make,
-                    &plan,
-                    &Limits::default(),
-                    code::NOT_READY,
-                    kind,
-                );
+/// The Device space of the target `model`.
+fn device(model: Model) -> &'static str {
+    match model {
+        Model::Gray => "DeviceGray",
+        Model::Rgb => "DeviceRGB",
+        _ => "DeviceCMYK",
+    }
+}
+
+/// The Device names and the families of CIE spaces under `object`, references dereferenced, by its
+/// own walk.
+fn space_names(doc: &Document, object: &Object, out: &mut Vec<String>) {
+    match object {
+        Object::Ref(_) => {
+            // `None`: a stream (a function), no space in it.
+            if let Some(resolved) = resolve(doc, object).expect("resolve") {
+                space_names(doc, &resolved, out);
             }
         }
+        Object::Name(name) => {
+            let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+            let cie = ["ICCBased", "Lab", "CalRGB", "CalGray"].contains(&name.as_str());
+            if (name.starts_with("Device") && name != "DeviceN") || cie {
+                out.push(name);
+            }
+        }
+        Object::Array(items) => items.iter().for_each(|i| space_names(doc, i, out)),
+        Object::Dict(dict) => dict.iter().for_each(|(_, v)| space_names(doc, v, out)),
+        _ => {}
     }
+}
+
+/// The numbers of an array or of the operands.
+fn numbers(items: &[Object]) -> Vec<f64> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Object::Int(i) => Some(*i as f64),
+            Object::Real(r) => Some(r.value()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The operands of the last operator of the page whose name is one of `names`.
+fn operands(doc: &Document, names: &[&str]) -> Vec<Object> {
+    let page = doc.page(1).expect("page").expect("page");
+    operators(doc, OpTarget::Page(&page))
+        .expect("operators")
+        .iter()
+        .rfind(|r| names.contains(&String::from_utf8_lossy(&r.name).as_ref()))
+        .expect("operator")
+        .operands
+        .to_vec()
+}
+
+/// The tint function of the Separation or DeviceN `space` with `tone` in each input.
+fn tinted(doc: &Document, space: &[Object], tone: f32) -> Vec<f64> {
+    use ifpdf_color::function::{Function, Node, Reader};
+    let limits = ifpdf_color::Limits::default();
+    let mut work = ifpdf_model::filter::Work::new(1 << 24);
+    let node = match &space[3] {
+        Object::Ref(id) => Node::Value(doc.value(*id).expect("value").expect("function")),
+        direct => Node::Object(direct.clone()),
+    };
+    let mut reader = Reader {
+        doc,
+        limits: &limits,
+        work: &mut work,
+        reading: ifpdf_color::Reading::Gs,
+    };
+    let Ok(Ok(function)) = Function::parse(&mut reader, node) else {
+        panic!("function");
+    };
+    let mut out = vec![0f32; function.outputs()];
+    assert!(
+        function
+            .eval(
+                &vec![tone; function.inputs()],
+                &mut out,
+                ifpdf_color::Reading::Gs
+            )
+            .is_ok()
+    );
+    out.iter().map(|v| f64::from(*v)).collect()
+}
+
+/// The items of the array `object`.
+fn items_of(object: &Object) -> Vec<Object> {
+    let Object::Array(items) = object else {
+        panic!("not an array: {object:?}");
+    };
+    items.clone()
+}
+
+/// `a` and `b` have the same length and differ by no more than `by` in each number.
+fn close(what: &str, a: &[f64], b: &[f64], by: f64) {
+    assert_eq!(a.len(), b.len(), "{what}: {a:?} and {b:?}");
+    for (x, y) in a.iter().zip(b) {
+        assert!((x - y).abs() <= by, "{what}: {a:?} and {b:?}");
+    }
+}
+
+/// At gray and RGB each composite kind converts — Indexed, a pattern base, Separation, DeviceN, a
+/// `/Colorants` entry of a DeviceN over the target's own space, a shading of a type 2 pattern. In
+/// the written tree only the target's Device space is left; the table, the pattern operands and the
+/// tint function give the numbers that the plain colour of the base gets when it is converted
+/// alone.
+///
+/// At RGB also a base and an alternate ICC = P: the Device name, the table and the function as they
+/// were (the road without a conversion).
+#[test]
+fn composite_kinds_convert_for_gray_and_rgb() {
+    // One colour in each kind: components 0.2, 0.4, 0.6, 0.8 as operands, as table bytes, and as
+    // the tint function at 0.5.
+    let color = ["0.2", "0.4", "0.6", "0.8"];
+    let bytes = ["33", "66", "99", "CC"];
+    let (c0, c1) = (["0.1", "0.2", "0.5", "0.7"], ["0.3", "0.6", "0.7", "0.9"]);
+    for (model, base, n, op) in [
+        (Model::Gray, "/DeviceRGB", 3, "rg"),
+        (Model::Rgb, "/DeviceCMYK", 4, "k"),
+    ] {
+        let own = device(model);
+        let count = if model == Model::Gray { 1 } else { 3 };
+        let plan = plan_for(model);
+        let mut plain = doc(
+            "",
+            format!("{} {op} 0 0 8 8 re f", color[..n].join(" ")).as_bytes(),
+            vec![],
+        );
+        run(&mut plain, &plan, &Limits::default()).expect("plain");
+        let want = numbers(&operands(&plain, &["g", "rg"]));
+        assert_eq!(want.len(), count);
+
+        let f = format!(
+            "<< /FunctionType 2 /Domain [0 1] /C0 [{}] /C1 [{}] /N 1 >>",
+            c0[..n].join(" "),
+            c1[..n].join(" ")
+        );
+        let own_f = format!(
+            "<< /FunctionType 2 /Domain [0 1] /C0 [{0}] /C1 [{0}] /N 1 >>",
+            vec!["0.5"; count].join(" ")
+        );
+        let tone = "/CS0 cs 0.5 sc 0 0 8 8 re f".to_string();
+        let cases: [(&str, String, String); 5] = [
+            (
+                "Indexed",
+                format!(
+                    "[/Indexed {base} 1 <{}{}>]",
+                    "00".repeat(n),
+                    bytes[..n].concat()
+                ),
+                "/CS0 cs 1 sc 0 0 8 8 re f".to_string(),
+            ),
+            (
+                "Pattern base",
+                format!("[/Pattern {base}]"),
+                format!("/CS0 cs {} /P0 scn 0 0 8 8 re f", color[..n].join(" ")),
+            ),
+            (
+                "Separation",
+                format!("[/Separation /Spot {base} {f}]"),
+                tone.clone(),
+            ),
+            (
+                "DeviceN",
+                format!("[/DeviceN [/Spot] {base} {f}]"),
+                tone.clone(),
+            ),
+            (
+                "DeviceN /Colorants entry",
+                format!(
+                    "[/DeviceN [/Spot] /{own} {own_f} << /Colorants << /Spot [/Separation /Spot \
+                     {base} {f}] >> >>]"
+                ),
+                tone.clone(),
+            ),
+        ];
+        for (kind, space, content) in cases {
+            let what = format!("{model:?} {kind}");
+            let page =
+                format!("/Resources << /ColorSpace << /CS0 {space} >> /Pattern << /P0 5 0 R >> >>");
+            let mut after = doc(&page, content.as_bytes(), vec![pattern_cell()]);
+            run(&mut after, &plan, &Limits::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let written = entry(&after, b"CS0");
+            let mut names = Vec::new();
+            space_names(&after, &written, &mut names);
+            names.dedup();
+            assert_eq!(names, [own], "{what}: {written:?}");
+            let items = items_of(&written);
+            match kind {
+                "Indexed" => {
+                    let Object::Str(table) = &items[3] else {
+                        panic!("{what}: {items:?}");
+                    };
+                    assert_eq!(table.len(), 2 * count, "{what}");
+                    let got: Vec<f64> = table[count..]
+                        .iter()
+                        .map(|b| f64::from(*b) / 255.0)
+                        .collect();
+                    close(&what, &got, &want, 0.51 / 255.0);
+                }
+                "Pattern base" => {
+                    let operands = operands(&after, &["scn"]);
+                    assert_eq!(operands.len(), count + 1, "{what}");
+                    assert_eq!(numbers(&operands), want, "{what}");
+                }
+                "DeviceN /Colorants entry" => {
+                    let spot = items[4]
+                        .as_dict()
+                        .and_then(|d| d.get(b"Colorants")?.as_dict()?.get(b"Spot"))
+                        .map(items_of)
+                        .expect("Spot");
+                    close(&what, &tinted(&after, &spot, 0.5), &want, 0.002);
+                    close(&what, &tinted(&after, &items, 0.5), &vec![0.5; count], 1e-6);
+                }
+                _ => close(&what, &tinted(&after, &items, 0.5), &want, 0.002),
+            }
+        }
+        // The shading of a direct pattern entry converts into the model's space.
+        let page = format!(
+            "/Resources << /Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 \
+             /ColorSpace {base} /Coords [0 0 1 0] /Function {f} >> >> >> >>"
+        );
+        let mut after = doc(&page, b"/Pattern cs /P0 scn 0 0 8 8 re f", vec![]);
+        let report = run(&mut after, &plan, &Limits::default()).expect("shading");
+        assert_eq!(report.shadings, 1, "{model:?}: {report}");
+        let shading = pattern_entry(&after);
+        let space = shading
+            .get(b"Shading")
+            .and_then(|s| s.as_dict()?.get(b"ColorSpace")?.as_name());
+        assert_eq!(space, Some(own.as_bytes()), "{model:?}");
+    }
+
+    let make = || {
+        doc(
+            "/Resources << /ColorSpace << /CS0 [/Indexed [/ICCBased 5 0 R] 1 <000000336699>] /CS1 \
+             [/Separation /Spot [/ICCBased 5 0 R] 6 0 R] >> >>",
+            b"/CS0 cs 1 sc 0 0 4 4 re f /CS1 cs 0.5 sc 0 0 8 8 re f",
+            vec![
+                icc("ifpdf-color/profiles/sRGB.icc", 3),
+                b"<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0 0.5 1] /N 1 >>".to_vec(),
+            ],
+        )
+    };
+    let mut after = make();
+    run(&mut after, &plan_for(Model::Rgb), &Limits::default()).expect("ICC = P");
+    for (name, at) in [(&b"CS0"[..], 1), (b"CS1", 2)] {
+        let mut want = items_of(&entry(&make(), name));
+        want[at] = Object::Name(Name::new(&b"DeviceRGB"[..]));
+        assert_eq!(entry(&after, name), Object::Array(want));
+    }
+    assert_eq!(object(&after, 6), object(&make(), 6));
+}
+
+/// The sampled tint function of a DeviceN of 7 inks (7⁷ samples) is read back, and at a node of its
+/// grid gives the gray that the alternate's colour gets when it is converted alone.
+#[test]
+fn large_tint_table_is_read_back() {
+    let plan = plan_for(Model::Gray);
+    let mut plain = doc("", b"0.5 0.5 0.5 rg 0 0 8 8 re f", vec![]);
+    run(&mut plain, &plan, &Limits::default()).expect("plain");
+    let page = format!("/Resources << /ColorSpace << /CS0 {} >> >>", device_n(7));
+    let content = b"/CS0 cs 0.5 0.5 0.5 0.5 0.5 0.5 0.5 sc 0 0 8 8 re f";
+    let mut after = doc(&page, content, vec![tint_fn(7)]);
+    run(&mut after, &plan, &Limits::default()).expect("DeviceN");
+    let space = items_of(&entry(&after, b"CS0"));
+    let want = numbers(&operands(&plain, &["g"]));
+    close("7 inks", &tinted(&after, &space, 0.5), &want, 0.002);
+}
+
+/// A `/Process` in DeviceCMYK is removed and the space is written as a DeviceN — over an alternate
+/// that converts, and over the target's own one, whose alternate and function stay; a `/Process` in
+/// the target's Device space stays; one in ICC = P gets the Device name. `/MixingHints` stay in
+/// each.
+///
+/// The second row is a space whose numbers stay: it is not a reason to refuse a soft mask that
+/// paints with it as the inherited colour, a form of an OFF layer that starts with `scn` in it, a
+/// `/DefaultRGB` on another page beside a `/Colorants` entry over DeviceRGB.
+#[test]
+fn process_of_another_space_is_removed() {
+    let cmyk = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.6 1 0] /N 1 >>";
+    let rgb = "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0.4 0] /N 1 >>";
+    let hints = "/MixingHints << /Solidities << /Spot 0.5 >> >>";
+    let names = |space: &str| match space {
+        "/DeviceCMYK" => "[/Cyan /Magenta /Yellow /Black]",
+        _ => "[/Red /Green /Blue]",
+    };
+    let name = |text: &str| Some(Object::Name(Name::new(text.as_bytes())));
+    for (what, alternate, tint, process, written) in [
+        ("converts", "/DeviceCMYK", cmyk, "/DeviceCMYK", None),
+        ("own alternate", "/DeviceRGB", rgb, "/DeviceCMYK", None),
+        (
+            "own process",
+            "/DeviceCMYK",
+            cmyk,
+            "/DeviceRGB",
+            name("DeviceRGB"),
+        ),
+        (
+            "ICC = P",
+            "/DeviceCMYK",
+            cmyk,
+            "[/ICCBased 5 0 R]",
+            name("DeviceRGB"),
+        ),
+    ] {
+        let resources = |space: &str| format!("/Resources << /ColorSpace << {space} >> >>");
+        let space = format!(
+            "/CS0 [/DeviceN [/Spot] {alternate} 6 0 R << /Subtype /NChannel {hints} /Process << \
+             /ColorSpace {process} /Components {} >> /Colorants << /Spot [/Separation /Spot \
+             {alternate} 6 0 R] >> >>]",
+            names(process)
+        );
+        let own = what == "own alternate";
+        let (page, content) = if own {
+            (
+                format!(
+                    "/Resources << /ColorSpace << {space} >> /ExtGState << /GS1 << /SMask << /S \
+                     /Luminosity /G 7 0 R >> >> /GS0 << /SMask /None >> >> /XObject << /Fm0 8 0 R \
+                     >> >>"
+                ),
+                "/CS0 cs 0.5 scn /GS1 gs 0 0 4 4 re f /GS0 gs /Fm0 Do 4 4 4 4 re f",
+            )
+        } else {
+            (resources(&space), "/CS0 cs 0.5 scn 0 0 8 8 re f")
+        };
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [9 0 R] /D << /OFF [9 0 R] >> \
+              >> >>"
+                .to_vec(),
+            format!(
+                "<< /Type /Pages /Count {} /Kids [3 0 R{}] /MediaBox [0 0 8 8] >>",
+                1 + usize::from(own),
+                if own { " 10 0 R" } else { "" }
+            )
+            .into_bytes(),
+            format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R {page} >>").into_bytes(),
+            stream("", content.as_bytes()),
+            icc("ifpdf-color/profiles/sRGB.icc", 3),
+            tint.as_bytes().to_vec(),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 8 8] /Group << /S /Transparency /CS \
+                 /DeviceGray >>",
+                b"0 0 4 4 re f",
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 8 8] /OC 9 0 R",
+                b"0.7 scn 0 0 3 3 re f",
+            ),
+            b"<< /Type /OCG /Name (L) >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Contents 11 0 R {} >>",
+                resources(
+                    "/DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>]"
+                )
+            )
+            .into_bytes(),
+            stream("", b"0.2 0.4 0.6 rg 0 0 8 8 re f"),
+        ];
+        let bytes = ifpdf_cos::testing::document(&objects);
+        let make =
+            || Document::open(Bytes::from(bytes.clone()), &OpenLimits::default()).expect("open");
+        let mut after = make();
+        run(&mut after, &plan_for(Model::Rgb), &Limits::default())
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let array = |doc: &Document| items_of(&entry(doc, b"CS0"));
+        let (new, old) = (array(&after), array(&make()));
+        assert_eq!(new[2], Object::Name(Name::new(&b"DeviceRGB"[..])), "{what}");
+        assert_eq!(new[3] == old[3], own, "{what}");
+        if own {
+            assert_eq!(object(&after, 6), object(&make(), 6));
+        }
+        let of =
+            |space: &[Object], key: &[u8]| space[4].as_dict().and_then(|d| d.get(key)).cloned();
+        let process = of(&new, b"Process");
+        let space = |p: Option<Object>| p.and_then(|p| p.as_dict()?.get(b"ColorSpace").cloned());
+        assert_eq!(process.is_some(), written.is_some(), "{what}");
+        assert_eq!(space(process), written, "{what}");
+        let subtype = if written.is_some() {
+            "NChannel"
+        } else {
+            "DeviceN"
+        };
+        assert_eq!(of(&new, b"Subtype"), name(subtype), "{what}");
+        assert_eq!(of(&new, b"MixingHints"), of(&old, b"MixingHints"), "{what}");
+        let mut left = Vec::new();
+        space_names(&after, &Object::Array(new), &mut left);
+        left.dedup();
+        assert_eq!(left, ["DeviceRGB"], "{what}");
+    }
+}
+
+/// `override_embedded` at RGB with `sources.rgb` ≠ P. An Indexed table over an ICCBased of
+/// three components holds the numbers that operands of the same base get: both go through the
+/// link of `sources.rgb` to P. Catches the table copied under the name DeviceRGB.
+#[test]
+fn indexed_over_icc_overridden_at_rgb() {
+    let mut plan = plan_for(Model::Rgb);
+    let target = plan.colors.as_mut().expect("colors");
+    target.destination = profile(WIDE);
+    target.override_embedded = true;
+    let mut after = doc(
+        "/Resources << /ColorSpace << /CS0 [/Indexed [/ICCBased 5 0 R] 1 <000000336699>] /CS1 \
+         [/ICCBased 5 0 R] >> >>",
+        b"/CS0 cs 1 sc 0 0 4 4 re f /CS1 cs 0.2 0.4 0.6 scn 0 0 8 8 re f",
+        vec![icc("ifpdf-color/profiles/sRGB.icc", 3)],
+    );
+    run(&mut after, &plan, &Limits::default()).expect("run");
+    let want = numbers(&operands(&after, &["scn"]));
+    let written = entry(&after, b"CS0");
+    let items = items_of(&written);
+    let Object::Str(table) = &items[3] else {
+        panic!("{items:?}");
+    };
+    let got: Vec<f64> = table[3..].iter().map(|b| f64::from(*b) / 255.0).collect();
+    close("table", &got, &want, 0.51 / 255.0);
+    assert!(
+        (want[0] - 0.2).abs() > 0.02,
+        "the link changes the numbers: {want:?}"
+    );
 }
 
 /// Identity (T3): an ICC alternate = P — `/DeviceCMYK`, the function is the old one (the same

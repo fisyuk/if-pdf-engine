@@ -448,36 +448,68 @@ fn combinations_with_black() {
     }
 }
 
-/// At a gray target the Separation over DeviceCMYK painted as `/CS1` is in the alternate map with
-/// g of one output, and the `/Colorants` entry of the NChannel is the same definition (alternate
-/// and tint record 6). The NChannel mix sums CMYK, so `ifpdf-inks` refuses the mix itself instead
-/// of adding a gray value into the cyan slot. Bytes unchanged.
+/// At gray and RGB a replaced NChannel converts whole, through its alternate and tint function. The
+/// mix of `/Colorants` adds CMYK, which has no meaning at another target. The painted numbers are
+/// those of the tint function's value converted alone; no `inks.convert_nchannel`, which names a
+/// fallback. Two roads into `ifpdf-inks`: with an alternate the pass composes (the map holds it)
+/// and with the target's own (the map is empty).
 #[test]
-fn nchannel_colorant_mix_refused_off_cmyk() {
-    let spot = "[/Separation /SpotA /DeviceCMYK 6 0 R]";
-    let d = doc(
-        &format!(
-            "/Resources << /ColorSpace << /CS1 {spot} /CS2 [/DeviceN [/Cyan /SpotA] /DeviceCMYK \
-             5 0 R << /Subtype /NChannel /Process << /ColorSpace /DeviceCMYK /Components [/Cyan \
-             /Magenta /Yellow /Black] >> /Colorants << /SpotA {spot} >> >>] >> >>"
-        ),
-        b"/CS1 cs 0.5 scn 0 0 4 4 re f /CS2 cs 0.4 0.5 scn 0 0 4 4 re f",
-        vec![
-            dn_function(),
-            b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0.1 0.8 0 0.05] /N 1 >>".to_vec(),
-        ],
-    );
-    let before = saved(&d);
-    let (result, after) = ran(d, &plan(Some(model_target(Model::Gray))));
-    let error = result.expect_err("mix at gray");
-    assert_eq!(
-        (error.code.as_str(), error.message.as_str()),
+fn nchannel_converts_whole_off_cmyk() {
+    // The tint function gives one colour at every point, far from the mix of the `/Colorants`.
+    for (what, alternate, body, direct) in [
         (
-            "inks.convert_unsupported",
-            "NChannel colorant mix: the mapped alternate of a colorant is not DeviceCMYK"
-        )
-    );
-    assert_eq!(after, before);
+            "composed",
+            "/DeviceCMYK",
+            "pop pop 0.6 0.1 0.3 0.2",
+            "0.6 0.1 0.3 0.2 k",
+        ),
+        ("own", "/DeviceRGB", "pop pop 0.3 0.7 0.5", "0.3 0.7 0.5 rg"),
+    ] {
+        let range = "0 1 ".repeat(alternate.len() - 7);
+        let d = doc(
+            &format!(
+                "/Resources << /ColorSpace << /CS2 [/DeviceN [/Cyan /SpotA] {alternate} 5 0 R << \
+                 /Subtype /NChannel /Process << /ColorSpace /DeviceCMYK /Components [/Cyan \
+                 /Magenta /Yellow /Black] >> /Colorants << /SpotA {} >> >>] >> >>",
+                sep("/DeviceCMYK", "[0.1 0.8 0 0.05]")
+            ),
+            b"/CS2 cs 0.4 0.5 scn 0 0 4 4 re f",
+            vec![stream(
+                &format!("/FunctionType 4 /Domain [0 1 0 1] /Range [{range}]"),
+                format!("{{ {body} }}").as_bytes(),
+            )],
+        );
+        let painted = |bytes: Vec<u8>| {
+            let out = Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open");
+            paint_color(&content(&out))
+        };
+        let (result, bytes) = ran(d, &plan(Some(model_target(Model::Rgb))));
+        let report = result.unwrap_or_else(|e| panic!("{what}: {e}"));
+        let inks = report.inks.expect("inks");
+        assert_eq!(inks.definitions, 1, "{what}");
+        assert!(
+            !inks
+                .warnings
+                .iter()
+                .any(|w| w.code == "inks.convert_nchannel"),
+            "{what}: {:?}",
+            inks.warnings
+        );
+        assert_eq!(
+            space_entry(&bytes, 3, "CS2"),
+            Some(Object::Name(ifpdf_model::Name::new("DeviceRGB"))),
+            "{what}"
+        );
+        let plain = doc("", format!("{direct} 0 0 4 4 re f").as_bytes(), vec![]);
+        let colors = plan(Some(model_target(Model::Rgb))).without_inks();
+        let (result, plain) = ran(plain, &colors);
+        result.expect("colors alone");
+        let (got, want) = (painted(bytes), painted(plain));
+        assert_eq!(got.len(), want.len(), "{what}: {got:?} and {want:?}");
+        for (a, b) in got.iter().zip(&want) {
+            assert!((a - b).abs() <= 0.002, "{what}: {got:?} and {want:?}");
+        }
+    }
 }
 
 /// A gray or RGB target with P of the model.

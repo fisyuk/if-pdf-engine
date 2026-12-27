@@ -169,6 +169,34 @@ fn x3_lowers_and_keeps_the_claim() {
     assert_eq!(verdict(&out, &X3_2002), Verdict::Conforms);
 }
 
+/// Catches advice that does not work in the order the message gives, and the date of the edit taken
+/// before `/DOCINFO` is applied.
+#[test]
+fn x4_names_what_the_author_states() {
+    let d = dir("s1345-pdfx-author");
+    let mut input = String::from_utf8(transparent("0 0.5 1 0 k")).expect("ASCII");
+    let unknown = format!("{:width$}", "<< /Trapped /Unknown >>", width = DATES.len());
+    assert!(input.contains(DATES));
+    input = input.replace(DATES, &unknown);
+    std::fs::write(d.join("in.pdf"), input).expect("input");
+    let keys = "/Trapped /False /CreationDate (D:20260101120000Z)";
+    definition(&d, "bare.ps", "/Title (Own title)");
+    definition(&d, "author.ps", &format!("/Title (Own title) {keys}"));
+    let output = |def: &str| {
+        let (code, err) = run(&d, &["-dPDFX=4", "-o", "out.pdf", "in.pdf", def]);
+        assert_eq!(code, 0, "{err}");
+        (std::fs::read(d.join("out.pdf")).expect("output"), err)
+    };
+    let (out, err) = output("bare.ps");
+    assert!(!claims_x4(&out), "a claim without the keys");
+    let advice = "only the author can state this: /Trapped, /CreationDate in the /DOCINFO of a \
+        definition file after the input";
+    assert!(err.contains(advice), "{err}");
+    let (out, err) = output("author.ps");
+    assert!(claims_x4(&out), "{err}");
+    assert_eq!(verdict(&out, &X4), Verdict::Conforms);
+}
+
 /// (c) Catches the policy not passed and a file left on refusal.
 #[test]
 fn x4_policy_on_annotations() {

@@ -414,12 +414,45 @@ Every other 8-bit image goes as above.
 - When pages are left out or several inputs are joined, objects that nothing in the
   output refers to are not written.
 - `-dCompatibilityLevel` sets the version of the output, from 1.3 to 1.7, or 2. A
-  version below that of the input is reached by changing the document: transparency is
-  flattened below 1.4, to a CMYK output profile, and optional content is resolved below
-  1.5, its hidden content removed; what the version cannot carry stops the run with
-  `version.lower`. Below 1.5 the file has a cross-reference table. `2` writes the PDF 2.0
-  header and changes nothing else; a graphics state with transfer functions stops the
-  run with `version.lower`.
+  version below that of the input is reached by changing the document:
+  - below 1.4 transparency is flattened, to a CMYK output profile. In a file with no
+    transparent page the keys of transparency are removed where a page, a kept
+    annotation or the default resources of the form (`/DR`) reach them. An annotation
+    that is not printed and has a transparent appearance keeps them, except a form field
+    or a popup, which loses them with the warning `flatten.annotation_view`, and one
+    hidden by a layer, which loses them with `flatten.layers`. An object that none of
+    these reaches keeps them too;
+  - JBIG2 images below 1.4, JPEG 2000 and 16-bit images below 1.5 are written with
+    Flate, or CCITT for 1 bit per pixel. Samples deeper than 8 bits are rounded to 8;
+    nothing else is lost, so the file grows, several times where the images of the input
+    are lossy;
+  - below 1.5 optional content is resolved, its hidden content removed;
+  - below 1.6 an OpenType font program is written as what it holds: a TrueType program
+    (`/FontFile2`) or a bare CFF program (`/FontFile3` with `/Type1C` or
+    `/CIDFontType0C`);
+  - a PDF 2.0 input is lowered by what it uses; its UTF-8 text strings become UTF-16BE.
+    Text kept in a stream (the rich text `/RV` of a field, a script `/JS`) keeps its
+    encoding, without a warning; an older reader may show UTF-8 there incorrectly.
+
+  The warning `version.changed` reports lost sample depth and what stays in the file for
+  an older reader to ignore: `/VE` at 1.5; `/UseBlackPtComp`, `/HTO` and a page's
+  `/OutputIntents` of a PDF 2.0 file; keys of transparency that could not be removed.
+  What cannot be converted stops the run with `version.lower`, which gives the reason:
+  - `/UserUnit` below 1.6;
+  - in a PDF 2.0 file, an annotation with a blend mode other than Normal or Compatible;
+  - an image with opacity in its JPEG 2000 data (`/SMaskInData`), with a colour key
+    `/Mask` whose values would no longer fit the new samples, with data in an external
+    file, or with data that do not decode or are damaged; an indexed image of 16 bits;
+    a 16-bit inline image;
+  - a JPEG 2000 image without `/ColorSpace` used as a soft mask that has more than one
+    component, or that is used as an image too while its data name a colour space;
+  - an OpenType program with a `CFF2` table, with tables that do not fit the type of its
+    font, that cannot be read, or in an external file;
+  - hidden optional content that cannot be removed.
+
+  Below 1.5 the file has a cross-reference table. `2` writes the PDF 2.0 header and
+  changes nothing else; a graphics state with transfer functions stops the run with
+  `version.lower`.
 - With `-dWriteObjStms=false` and `-dWriteXRefStm=false` the file has a cross-reference
   table and no object streams; without them the layout of the input is kept.
 - Numbers without an object are free. When there are more than 100000 of them, a
@@ -438,6 +471,25 @@ Every other 8-bit image goes as above.
   single reference, which the engine and Ghostscript read as absent, is removed, or
   replaced where a box is written at that key; the box rules are then judged on the
   written file.
+- `-dPDFX=4` removes `/HalftoneName` from a halftone that defines its screen without it,
+  and `/TransferFunction /Identity` where ISO 15930-7, 6.13 forbids it; the other entries
+  of the halftones stay. `=1` and `=3` do so only when the input or the definition file
+  states a PDF/X claim the engine can check; without one the halftones stay as they are,
+  with no warning. Every `-dPDFX` mode drops the PDF/A identification of the input, which
+  this conversion does not check.
+- `-dPDFX=4` names a default optional content configuration without a name `Default` and
+  adds the groups its `/Order` lacks to the end, so a viewer lists layers it hid. It adds
+  to a DeviceN the `/Colorants` entries it lacks from the Separations of the file.
+- `-dPDFX=4` never invents `/Trapped`, and has no date to write when the file has none.
+  When only the author can state what is missing, the warning (or, under
+  `-dPDFACompatibilityPolicy=1` and `=2`, the error) names the keys. Give them in the
+  `/DOCINFO` of a definition file that follows the input, as in
+  `ifpdf -sDEVICE=pdfwrite -dPDFX=4 -o out.pdf in.pdf author.ps` with this `author.ps`
+  (use your own values):
+
+  ```postscript
+  [ /Trapped /False /CreationDate (D:20261226120000Z) /DOCINFO pdfmark
+  ```
 - With a number in the output name, each page is its own PDF; `-` writes to standard
   output.
 - The help lists the rest: what happens to references to pages that are left out, to

@@ -273,6 +273,44 @@ pub(crate) fn extract_cff(data: &[u8]) -> Result<Vec<u8>, Fault> {
         .ok_or(Fault::Broken("OpenType: CFF table past the end"))
 }
 
+/// The Top DICT operator `ROS` (12 30) of a CID-keyed CFF (Adobe Technical Note 5176, table 10).
+const CFF_ROS: u16 = 1230;
+
+/// What an OpenType font program holds, by its tables (ISO 32000-2, Table 124).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenType {
+    /// TrueType outlines (`glyf`).
+    Glyf,
+    /// A `CFF ` table: its bytes, a bare CFF program; `cid`: its Top DICT has `ROS`.
+    Cff { table: Vec<u8>, cid: bool },
+    /// A `CFF2` table: no program of an earlier PDF version holds it.
+    Cff2,
+}
+
+/// The tables of the OpenType program `data`, in the order the engine draws by them: `glyf`, then
+/// `CFF2`, then `CFF `. `Err`: the program cannot be read, with the reason.
+pub fn open_type(data: &[u8]) -> Result<OpenType, &'static str> {
+    let read = || {
+        if slice(data, 0, 4) == Some(b"ttcf") {
+            return Err(Fault::Broken("a font collection"));
+        }
+        if has_glyf(data)? {
+            check_truetype(data)?;
+            return Ok(OpenType::Glyf);
+        }
+        if has_cff2(data)? {
+            return Ok(OpenType::Cff2);
+        }
+        let table = extract_cff(data)?;
+        let top = crate::cff::parse(&table)?.entries;
+        let cid = top.iter().any(|entry| entry.op == CFF_ROS);
+        Ok(OpenType::Cff { table, cid })
+    };
+    read().map_err(|fault: Fault| match fault {
+        Fault::Broken(text) | Fault::Later(text) | Fault::GsOnly(text) => text,
+    })
+}
+
 /// The `name` table strings except ID 0, 7, 13, 14 (the Reserved Font Name test, R15): (ID, bytes
 /// as is).
 #[cfg(test)]

@@ -11,7 +11,7 @@ use ifpdf_content::{
     Sink, Span, Src, StreamRef,
 };
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Body, Category, Chain, Document, Name, ObjId, Object, Resources, Value};
+use ifpdf_model::{Body, Category, Chain, Dict, Document, Name, ObjId, Object, Resources, Value};
 
 use crate::numbers;
 use crate::plan::{ColorTarget, Model};
@@ -239,7 +239,7 @@ pub(crate) enum Kind {
     No,
     /// Converted through the `Converter`.
     Translate,
-    /// ICCBased = P (T3): `/DeviceCMYK` with the same numbers.
+    /// ICCBased = P (T3): the target's Device space with the same numbers.
     Identity,
     /// The space object is edited (Indexed, `[/Pattern base]` with a convertible base), the
     /// tone and index operators are not.
@@ -255,7 +255,7 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// The kinds whose numbers stay as they are when the space is written by another name:
-    /// ICC = P (`/DeviceCMYK`, T3) and a replaced grey (`/DeviceGray`). Indexed tables and
+    /// ICC = P (the target's Device space, T3) and a replaced grey (`/DeviceGray`). Indexed tables and
     /// tint functions of such a base or alternate are kept.
     pub(crate) fn as_is(self) -> bool {
         matches!(self, Kind::Identity | Kind::GrayDevice)
@@ -465,7 +465,7 @@ type PendingCs = (Vec<u8>, ResEntry, Object, Option<ObjId>);
 #[derive(Default)]
 pub(crate) struct Collected {
     pub places: BTreeMap<Span, Place>,
-    /// Resource entries written as `/DeviceCMYK` → the previous value.
+    /// Resource entries written as the target's Device space → the previous value.
     pub resources: BTreeMap<ResEntry, Object>,
     /// `gray: KOnly`: entries of [`Collected::resources`] written `/DeviceGray`.
     pub gray_entries: BTreeSet<ResEntry>,
@@ -488,11 +488,12 @@ pub(crate) struct Collected {
     /// Sampled places with a ceiling below 8 or that failed the midpoint threshold at the ceiling
     /// (`transform.sampled`).
     pub coarse: BTreeSet<String>,
-    /// Device alternates of `/Colorants` entries and DeviceCMYK `/Process`: the family and the
+    /// Device alternates of `/Colorants` entries and a kept Device `/Process`: the family and the
     /// place (the scope's `/Default*` are not substituted for them — a refusal if the document has
     /// one).
     pub colorant_devices: BTreeSet<(&'static str, String, Unit)>,
-    /// Indirect objects found by a space in a mask (and the references of its array, T6).
+    /// Objects of the colour spaces a mask looks up or paints with, at any depth (T6;
+    /// [`space_objects`]).
     pub mask_spaces: BTreeSet<ObjId>,
     pub defaults: BTreeMap<ResEntry, DefaultUse>,
     /// Resource dictionaries where a space was looked up in a mask.
@@ -934,6 +935,9 @@ impl<'d> Colors<'d> {
 
     /// The space kind for the lexical path (a hidden form inherits it, T9).
     pub(crate) fn lexical_space(&mut self, space: &ColorSpace) -> crate::lexical::Space {
+        if self.keeps_numbers(space) {
+            return crate::lexical::Space::Other;
+        }
         match self.kind(space) {
             Kind::No | Kind::Identity | Kind::GrayDevice => crate::lexical::Space::Other,
             Kind::Translate if matches!(space, ColorSpace::DeviceRGB) => crate::lexical::Space::Rgb,
@@ -999,11 +1003,11 @@ impl<'d> Colors<'d> {
             }
             ColorSpace::Indexed { base, .. } => {
                 let base = self.kind(base);
-                self.object_kind(base, "Indexed")
+                Self::object_kind(base)
             }
             ColorSpace::Pattern { base: Some(base) } => {
                 let base = self.kind(base);
-                self.object_kind(base, "Pattern base")
+                Self::object_kind(base)
             }
             ColorSpace::Pattern { base: None } => Kind::No,
             ColorSpace::Separation { alternate, .. } => {
@@ -1022,7 +1026,7 @@ impl<'d> Colors<'d> {
                 match attributes {
                     Some(src) => {
                         let parsed = self.attributes(src);
-                        self.device_n_kind(own, &parsed, name)
+                        self.device_n_kind(own, &parsed)
                     }
                     None => own,
                 }
@@ -1048,14 +1052,59 @@ impl<'d> Colors<'d> {
         parsed
     }
 
-    /// The kind of DeviceN with attributes: a convertible alternate of a `/Colorants` entry or
-    /// `/Process` ICC = P — [`Kind::Object`]; `/Process` neither DeviceCMYK nor P, an entry with
-    /// a special alternate — `transform.not_ready`.
+    /// The `/Process` with the space `process` is removed from the written DeviceN — at gray and
+    /// RGB any but the target's Device space and P. Its values are the operands themselves (ISO
+    /// 32000-2 Table 71), so another space cannot be put under them; without it the space paints
+    /// through the alternate.
+    pub(crate) fn drops_process(&mut self, process: &ColorSpace) -> bool {
+        self.target.model != Model::Cmyk
+            && self.own_family(process).is_none()
+            && self.kind(process) != Kind::Identity
+    }
+
+    /// The `/Default*` family of `space` when it is the target's Device space.
+    fn own_family(&self, space: &ColorSpace) -> Option<&'static str> {
+        match (self.target.model, space) {
+            (Model::Cmyk, ColorSpace::DeviceCMYK) => Some("CMYK"),
+            (Model::Gray, ColorSpace::DeviceGray) => Some("Gray"),
+            (Model::Rgb, ColorSpace::DeviceRGB) => Some("RGB"),
+            _ => None,
+        }
+    }
+
+    /// At gray and RGB, a space of [`Kind::Object`] that paints as before with the same numbers —
+    /// a DeviceN whose alternate is not converted (only its attributes are), and an Indexed or
+    /// Pattern space over one. It meets no refusal that asks whether the numbers or the painted
+    /// colour change.
+    pub(crate) fn keeps_numbers(&mut self, space: &ColorSpace) -> bool {
+        if self.target.model == Model::Cmyk {
+            return false;
+        }
+        match space {
+            ColorSpace::Indexed { base, .. } | ColorSpace::Pattern { base: Some(base) } => {
+                self.keeps_numbers(base)
+            }
+            ColorSpace::DeviceN { alternate, .. } => {
+                self.kind(space) == Kind::Object && self.kind(alternate) == Kind::No
+            }
+            _ => false,
+        }
+    }
+
+    /// The space changes the numbers or the colour of what is painted with it: not
+    /// [`Kind::No`] and not [`Self::keeps_numbers`].
+    fn moves(&mut self, space: &ColorSpace) -> bool {
+        self.kind(space) != Kind::No && !self.keeps_numbers(space)
+    }
+
+    /// The kind of DeviceN with attributes: a convertible alternate of a `/Colorants` entry,
+    /// `/Process` ICC = P or, at gray and RGB, one to remove ([`Self::drops_process`]) —
+    /// [`Kind::Object`]; at CMYK `/Process` neither DeviceCMYK nor P, an entry with a special
+    /// alternate — `transform.not_ready`.
     fn device_n_kind(
         &mut self,
         own: Kind,
         parsed: &Result<crate::attributes::Attributes, &'static str>,
-        name: &'static str,
     ) -> Kind {
         if let Kind::Later(_) = own {
             return own;
@@ -1068,7 +1117,10 @@ impl<'d> Colors<'d> {
         let mut object = own == Kind::Object;
         if let Some(process) = &parsed.process {
             match (process.as_ref(), self.kind(process)) {
-                (ColorSpace::DeviceCMYK, _) => {}
+                // The target's Device space stays; at gray and RGB P gets its name and any
+                // other `/Process` is removed.
+                _ if self.own_family(process).is_some() => {}
+                _ if self.target.model != Model::Cmyk => object = true,
                 (_, Kind::Identity) => object = true,
                 // `gray: KOnly`: the `OFF` refusal stays.
                 (_, Kind::GrayDevice) => {
@@ -1090,25 +1142,14 @@ impl<'d> Colors<'d> {
                 _ => {}
             }
         }
-        if object {
-            self.object_kind(Kind::Translate, name)
-        } else {
-            own
-        }
+        if object { Kind::Object } else { own }
     }
 
     /// The kind of Indexed and `[/Pattern base]` by the kind of the base: a convertible one —
-    /// [`Kind::Object`]; a non-CMYK target — `transform.not_ready` (by comparison, the base
-    /// has one variant).
-    fn object_kind(&self, base: Kind, name: &'static str) -> Kind {
+    /// [`Kind::Object`].
+    fn object_kind(base: Kind) -> Kind {
         match base {
-            Kind::Translate | Kind::Identity | Kind::Object | Kind::GrayDevice => {
-                if self.target.model != Model::Cmyk {
-                    Kind::Later(name)
-                } else {
-                    Kind::Object
-                }
-            }
+            Kind::Translate | Kind::Identity | Kind::Object | Kind::GrayDevice => Kind::Object,
             other => other,
         }
     }
@@ -1118,9 +1159,7 @@ impl<'d> Colors<'d> {
     /// part.
     fn alternate_kind(&self, alternate: Kind, name: &'static str) -> Kind {
         match alternate {
-            Kind::Translate | Kind::Identity | Kind::GrayDevice => {
-                self.object_kind(alternate, name)
-            }
+            Kind::Translate | Kind::Identity | Kind::GrayDevice => Self::object_kind(alternate),
             Kind::Object => Kind::Later(name),
             other => other,
         }
@@ -1504,9 +1543,9 @@ fn rule_in(
     })
 }
 
-/// `scn`/`SCN` of a pattern with a base: the components before the pattern name are the plates of
-/// the base by T15 (`numbers::cmyk`), the name as is; an ICC base = P (T3) and Indexed — numbers as
-/// is, `None`. Indexed (`sc`/`scn` of an index) — `None` (item 1).
+/// `scn`/`SCN` of a pattern with a base: the components before the pattern name are the base in the
+/// target's Device space (`numbers::values`), the name as is; an ICC base = P (T3) and Indexed —
+/// numbers as is, `None`. Indexed (`sc`/`scn` of an index) — `None` (item 1).
 fn pattern_operands(
     colors: &mut Colors<'_>,
     name: &[u8],
@@ -1532,7 +1571,12 @@ fn pattern_operands(
     let plates = colors.plates_operand(&base, components, intent, kept)?;
     let op = String::from_utf8_lossy(name);
     Ok(Some(Edit::Replace(
-        format!("{} {} {op}", numbers::cmyk(&plates), name_token(pattern)).into_bytes(),
+        format!(
+            "{} {} {op}",
+            numbers::values(colors.target.model, &plates),
+            name_token(pattern)
+        )
+        .into_bytes(),
     )))
 }
 
@@ -1700,6 +1744,8 @@ pub(crate) struct Pass<'c, 'd> {
     /// Direct `/Pattern` (`true`) and `/Shading` entries of the resource dictionaries whose
     /// direct shadings were painted, read once.
     direct: BTreeMap<(ResDict, bool), Arc<DirectEntries>>,
+    /// Objects of the colour spaces the region looks up or paints with ([`space_objects`]).
+    held_spaces: BTreeSet<ObjId>,
     /// The name of the `/ColorSpace` entry that the inks step replaces, before `cs`/`CS` — in any
     /// frame except an uncoloured one.
     pending_inks: Option<(Vec<u8>, Option<ifpdf_inks::DefinitionKey>)>,
@@ -1751,6 +1797,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             callers: Vec::new(),
             pending_cs: None,
             direct: BTreeMap::new(),
+            held_spaces: BTreeSet::new(),
             pending_inks: None,
             pending_form: None,
             after_do: None,
@@ -1883,7 +1930,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     fn kept_image(&mut self, id: Option<ObjId>) -> bool {
         match id {
             Some(id) if self.out.unconverted.object(id) => {
-                self.out.mask_images.insert(id);
+                self.keep_image(id);
                 true
             }
             _ => false,
@@ -1980,7 +2027,10 @@ impl<'c, 'd> Pass<'c, 'd> {
             }
             Kind::Translate | Kind::Identity | Kind::Object | Kind::GrayDevice => {}
         }
-        if self.colors.target.blend == Some(crate::Blend::Keep) && self.chain() == Some(false) {
+        if self.colors.target.blend == Some(crate::Blend::Keep)
+            && self.chain() == Some(false)
+            && !self.colors.keeps_numbers(space)
+        {
             self.out.refuse(
                 crate::code::GROUP_SPACE,
                 "Keep: CIE group /CS ≠ destination",
@@ -2039,6 +2089,9 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
         if kind == Kind::Object {
             self.note_object(space, intent, true, place.clone());
+        }
+        if !self.out.images.contains_key(&id) {
+            self.region_holder(&Object::Ref(id));
         }
         let used = self.out.images.entry(id).or_insert_with(|| ImageUse {
             contexts: Vec::new(),
@@ -2124,15 +2177,11 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     /// Shadings a paint draws: `sh`, and type 2 patterns of the colours a path or text uses.
-    fn shadings_of(&mut self, paint: &Paint<'_>) -> Vec<ShadingAt> {
+    fn shadings_of(&mut self, paint: &Paint<'_>) -> Vec<(ShadingAt, Option<Value>)> {
         let state = paint.state;
         let (fill, stroke) = match &paint.kind {
             PaintKind::Shading { shading, .. } => {
-                return self
-                    .shading_targets(shading, None, paint.resources)
-                    .into_iter()
-                    .map(|(at, _)| at)
-                    .collect();
+                return self.shading_targets(shading, None, paint.resources);
             }
             PaintKind::Path { fill, stroke, .. } => (fill.is_some(), *stroke),
             PaintKind::Text { .. } => (true, true),
@@ -2145,8 +2194,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 && pattern.shading.is_some()
                 && let Some(shading) = pattern.pattern.key(b"Shading")
             {
-                let targets = self.shading_targets(&shading, Some(pattern), paint.resources);
-                found.extend(targets.into_iter().map(|(at, _)| at));
+                found.extend(self.shading_targets(&shading, Some(pattern), paint.resources));
             }
         }
         found
@@ -2171,9 +2219,9 @@ impl<'c, 'd> Pass<'c, 'd> {
             .first()
             .map_or_else(|| self.unit_at(at), |(at, _)| shading_unit(at));
         if self.out.unconverted.has(&unit) {
-            self.out
-                .mask_shadings
-                .extend(targets.into_iter().map(|(at, _)| at));
+            for (at, value) in targets {
+                self.keep_shading(at, value);
+            }
             return;
         }
         match kind {
@@ -2184,7 +2232,10 @@ impl<'c, 'd> Pass<'c, 'd> {
             }
             Kind::Translate | Kind::Identity | Kind::Object | Kind::GrayDevice => {}
         }
-        if self.colors.target.blend == Some(crate::Blend::Keep) && self.chain() == Some(false) {
+        if self.colors.target.blend == Some(crate::Blend::Keep)
+            && self.chain() == Some(false)
+            && !self.colors.keeps_numbers(space)
+        {
             self.out.refuse(
                 crate::code::GROUP_SPACE,
                 "Keep: CIE group /CS ≠ destination",
@@ -2201,6 +2252,10 @@ impl<'c, 'd> Pass<'c, 'd> {
             return;
         }
         if targets.is_empty() {
+            // No entry to rewrite: a space that paints as before stays as in the file.
+            if self.colors.keeps_numbers(space) {
+                return;
+            }
             self.out.refuse(
                 crate::code::NOT_READY,
                 "direct shading",
@@ -2217,6 +2272,11 @@ impl<'c, 'd> Pass<'c, 'd> {
         // first counts against the memory limit.
         let mut stored = 0usize;
         for (index, (at, entry)) in targets.into_iter().enumerate() {
+            if !self.out.shadings.contains_key(&at)
+                && let Some(holder) = shading_holder(&at, entry.as_ref())
+            {
+                self.region_holder(&holder);
+            }
             let used = self.out.shadings.entry(at).or_insert_with(|| ShadingUse {
                 contexts: Vec::new(),
                 places: BTreeSet::new(),
@@ -2336,6 +2396,10 @@ impl<'c, 'd> Pass<'c, 'd> {
             let Some((_, entry, value, id)) =
                 pending.filter(|(name, ..)| Some(name.as_slice()) == named)
             else {
+                // No entry to rewrite: a space that paints as before stays as in the file.
+                if self.colors.keeps_numbers(space) {
+                    return;
+                }
                 self.out.refuse(
                     crate::code::NOT_READY,
                     "inline image color space resource not found",
@@ -2385,10 +2449,50 @@ impl<'c, 'd> Pass<'c, 'd> {
             && let Src::Value(value) = &image.dict
             && let Some(id) = value.id()
         {
-            self.out.mask_images.insert(id);
+            self.keep_image(id);
         }
-        for at in self.shadings_of(paint) {
-            self.out.mask_shadings.insert(at);
+        for (at, value) in self.shadings_of(paint) {
+            self.keep_shading(at, value);
+        }
+    }
+
+    /// A painted image or shading holds its colour space itself, past the resources: a copy of a
+    /// space shared with a mask is written into it.
+    fn region_holder(&mut self, holder: &Object) {
+        self.out.region_objs.extend(holder.as_ref_id());
+        if let Some(space) = held_space(self.colors.doc, holder) {
+            self.region_space(&space);
+        }
+    }
+
+    /// The objects of a colour space that the region paints with or finds by name.
+    fn region_space(&mut self, space: &Object) {
+        let found = space_objects(self.colors.doc, space, &mut self.held_spaces);
+        self.out.region_objs.extend(found);
+    }
+
+    /// The objects of a colour space that keeps its bytes.
+    fn keep_space(&mut self, space: &Object) {
+        space_objects(self.colors.doc, space, &mut self.out.mask_spaces);
+    }
+
+    /// An image XObject that keeps its bytes, with the objects of its colour space.
+    fn keep_image(&mut self, id: ObjId) {
+        if self.out.mask_images.insert(id)
+            && let Some(space) = held_space(self.colors.doc, &Object::Ref(id))
+        {
+            self.keep_space(&space);
+        }
+    }
+
+    /// A shading that keeps its bytes, with the objects of its colour space; `value`: the direct
+    /// entry of `at`.
+    fn keep_shading(&mut self, at: ShadingAt, value: Option<Value>) {
+        let holder = shading_holder(&at, value.as_ref());
+        if self.out.mask_shadings.insert(at)
+            && let Some(space) = holder.and_then(|held| held_space(self.colors.doc, &held))
+        {
+            self.keep_space(&space);
         }
     }
 
@@ -2416,7 +2520,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             (fill, fill_inherited, &state.fill),
             (stroke, stroke_inherited, &state.stroke),
         ] {
-            let translated = used && self.colors.kind(&color.space) != Kind::No;
+            let translated = used && self.colors.moves(&color.space);
             if translated && inherited {
                 let place = paint
                     .spans
@@ -2439,7 +2543,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     /// `sc`/`scn` in a mask in an inherited convertible space: the conversion rewrites the caller's
-    /// space to `/DeviceCMYK`, while the operand count here stays as it was (§8.6.8).
+    /// space to the target's Device space, while the operand count here stays as it was (§8.6.8).
     fn mask_color(&mut self, op: &Operator<'_>) {
         let fill = match op.name {
             b"sc" | b"scn" => true,
@@ -2459,7 +2563,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         } else {
             &op.state.stroke
         };
-        if inherited && self.colors.kind(&color.space) != Kind::No {
+        if inherited && self.colors.moves(&color.space) {
             self.out.refuse(
                 crate::code::NOT_READY,
                 MASK_INHERITS,
@@ -2497,7 +2601,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         } else {
             stroke_inherited
         };
-        if !inherited || self.colors.kind(&color.space) == Kind::No {
+        if !inherited || !self.colors.moves(&color.space) {
             return;
         }
         // The outermost level of the kept frame and the frame that called it.
@@ -2725,7 +2829,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
         // T6 (a): a conversion in a CIE group with N of the model ≠ P would be interpreted in its
         // space.
-        if self.colors.target.blend == Some(crate::Blend::Keep) && self.chain() == Some(false) {
+        if self.colors.target.blend == Some(crate::Blend::Keep)
+            && self.chain() == Some(false)
+            && !self.colors.keeps_numbers(&color.space)
+        {
             let place = color
                 .set_by
                 .as_ref()
@@ -2899,8 +3006,8 @@ impl<'c, 'd> Pass<'c, 'd> {
 
     /// Functions of a Separation or DeviceN `space`: its own — with a convertible alternate; for
     /// DeviceN — also of `/Colorants` entries with a convertible alternate (each as a Separation).
-    /// Device alternates of entries and DeviceCMYK `/Process` — places to check `/Default*`
-    /// ([`Collected::colorant_defaults`]).
+    /// Device alternates of entries and a `/Process` that stays in the target's Device space —
+    /// places to check `/Default*` ([`Collected::colorant_defaults`]).
     fn note_tints(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -2930,17 +3037,23 @@ impl<'c, 'd> Pass<'c, 'd> {
         let Ok(parsed) = parsed.as_ref() else {
             return;
         };
-        if matches!(parsed.process.as_deref(), Some(ColorSpace::DeviceCMYK)) {
+        let process = parsed.process.as_deref();
+        if let Some(family) = process.and_then(|process| self.colors.own_family(process)) {
             let unit = self.here.clone();
             self.out
                 .colorant_devices
-                .insert(("CMYK", place.clone(), unit));
+                .insert((family, place.clone(), unit));
         }
+        let keeps = self.colors.keeps_numbers(space);
         for colorant in &parsed.colorants {
             let ColorSpace::Separation { alternate, .. } = colorant.space.as_ref() else {
                 continue;
             };
-            if let Some(family) = colorant.device {
+            // An entry that stays as in the file beside an alternate that stays has nothing to
+            // protect from a `/Default*`.
+            if let Some(family) = colorant.device
+                && !(keeps && self.colors.kind(alternate) == Kind::No)
+            {
                 let unit = self.here.clone();
                 self.out
                     .colorant_devices
@@ -2995,7 +3108,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 let table = if self.colors.kind(base).as_is() {
                     None
                 } else {
-                    match crate::spaces::indexed_cmyk(self.colors, indexed, intent) {
+                    match crate::spaces::converted_table(self.colors, indexed, intent) {
                         Ok(Ok(table)) => Some(table),
                         Ok(Err(kind)) => {
                             self.out
@@ -3826,6 +3939,11 @@ impl Sink for Pass<'_, '_> {
                         .extend(items.iter().filter_map(Object::as_ref_id));
                 }
             }
+            if lookup.category == Category::ColorSpace
+                && let Some(space) = found_space(value)
+            {
+                self.region_space(&space);
+            }
         }
         match lookup.category {
             Category::ColorSpace => {
@@ -3848,10 +3966,8 @@ impl Sink for Pass<'_, '_> {
                     self.out.mask_dicts.insert(dict);
                     // The space object shared by a mask and a convertible one.
                     //
-                    let spaces = &mut self.out.mask_spaces;
-                    spaces.extend(value.id());
-                    if let Some(Object::Array(items)) = value.object() {
-                        spaces.extend(items.iter().filter_map(Object::as_ref_id));
+                    if let Some(space) = found_space(value) {
+                        self.keep_space(&space);
                     }
                 }
                 if lookup.name.starts_with(b"Default") {
@@ -3916,6 +4032,69 @@ impl Sink for Pass<'_, '_> {
             _ => {}
         }
     }
+}
+
+/// What holds a shading: the object of the shading or the pattern, or the direct entry.
+fn shading_holder(at: &ShadingAt, entry: Option<&Value>) -> Option<Object> {
+    match at {
+        ShadingAt::Object(id) | ShadingAt::Pattern(id) => Some(Object::Ref(*id)),
+        ShadingAt::Entry { .. } => entry.and_then(|value| value.object().cloned()),
+    }
+}
+
+/// The `/ColorSpace` of an image, a shading or a type 2 pattern: no resource names it, so a
+/// lookup does not see it.
+fn held_space(doc: &Document, holder: &Object) -> Option<Object> {
+    let dict = |object: &Object| -> Option<Dict> {
+        match object {
+            Object::Dict(dict) => Some(dict.clone()),
+            Object::Ref(id) => match &doc.get(*id).ok()??.body {
+                Body::Object(Object::Dict(dict)) => Some(dict.clone()),
+                Body::Stream(stream) => Some(stream.dict.clone()),
+                Body::Object(_) => None,
+            },
+            _ => None,
+        }
+    };
+    let mut held = dict(holder)?;
+    if let Some(shading) = held.get(b"Shading").and_then(dict) {
+        held = shading;
+    }
+    held.get(b"ColorSpace").cloned()
+}
+
+/// The colour space a lookup found: the reference to its object, or the direct value.
+fn found_space(value: &Value) -> Option<Object> {
+    match value.id() {
+        Some(id) => Some(Object::Ref(id)),
+        None => value.object().cloned(),
+    }
+}
+
+/// The objects of a colour space at any depth. They go into `found`; the ones that were not
+/// there are the answer. An object already in `found` is not read again: whoever put it there
+/// put its children too, so nothing else may write into such a set.
+fn space_objects(doc: &Document, space: &Object, found: &mut BTreeSet<ObjId>) -> Vec<ObjId> {
+    let mut new = Vec::new();
+    let mut work = vec![space.clone()];
+    while let Some(object) = work.pop() {
+        match object {
+            Object::Ref(id) => {
+                if found.insert(id) {
+                    new.push(id);
+                    if let Ok(Some(parsed)) = doc.get(id)
+                        && let Body::Object(object) = &parsed.body
+                    {
+                        work.push(object.clone());
+                    }
+                }
+            }
+            Object::Array(items) => work.extend(items.iter().cloned()),
+            Object::Dict(dict) => work.extend(dict.iter().map(|(_, value)| value.clone())),
+            _ => {}
+        }
+    }
+    new
 }
 
 /// The refusal of painting with an inherited colour in a mask (T6).

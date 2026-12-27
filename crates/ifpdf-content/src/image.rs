@@ -8,10 +8,13 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use ifpdf_model::{Name, Object};
+use ifpdf_model::{Name, Object, Page, Value};
 
+use crate::Interpreter;
 use crate::color::{ColorSpace, Src};
-use crate::events::Span;
+use crate::events::{NoSink, Span};
+use crate::ops::ImageRefusal;
+use crate::run::{Repeats, Run};
 
 /// The masks of an image (§8.9.6).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -101,6 +104,23 @@ pub(crate) enum Skip {
     Paint,
     /// Neither a space nor a drawing.
     All,
+}
+
+impl<'d> Interpreter<'d> {
+    /// The image XObject `value` read without page content, as `Do` reads it in a stream whose
+    /// resources are empty: no `/Default*` replaces its space, and `/Alternates` is not asked. The
+    /// data is not unpacked. `page`, any page of the document, gives the run its context only.
+    /// `Err` holds the text of the refusal: a stream that is no image, a colour space that does
+    /// not parse, an object that cannot be read, a limit.
+    pub fn image(&self, page: &Page<'d>, value: &Value) -> Result<Image, String> {
+        let mut sink = NoSink;
+        let mut run = Run::new(self, page, &mut sink, Repeats::Run);
+        match run.image_uncached(value, None, &mut Vec::new()) {
+            Ok(Ok(image)) => Ok(image),
+            Ok(Err(ImageRefusal::Space(text) | ImageRefusal::Other(text))) => Err(text),
+            Err(error) => Err(error.to_string()),
+        }
+    }
 }
 
 impl Image {

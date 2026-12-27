@@ -340,19 +340,25 @@ fn equal_intent_is_kept_untouched() {
     assert!(matches!(done.profile, ProfileUse::Existing(_)));
     assert_eq!(changed(&back), 0);
     // A dictionary with its own keys outside Table 365, the same strings and profile.
-    let foreign = pdf(
-        "1.6",
-        "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier \
-         (Custom) /Info (PSO Uncoated ISO12647 \\(basICColor\\)) /Own1 (x) /Own2 5 \
-         /DestOutputProfile 4 0 R >>] ",
-        &[stream("/N 4", &pso())],
-    );
+    let with_info = |info: &str| {
+        let item = format!(
+            "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier \
+             (Custom) /Info ({info}) /Own1 (x) /Own2 5 /DestOutputProfile 4 0 R >>] "
+        );
+        pdf("1.6", &item, &[stream("/N 4", &pso())])
+    };
+    let foreign = with_info("PSO Uncoated ISO12647 \\(basICColor\\)");
     let mut doc = open(&foreign);
     let done = replace(&mut doc, "GTS_PDFX", PSO_INFO, pso());
     assert_eq!(
         (done.action, done.profile),
         (IntentAction::Kept, ProfileUse::Existing(ObjId::new(4, 0)))
     );
+    assert_eq!(changed(&doc), 0);
+    // The same `/Info` as a UTF-8 string with its mark (ISO 32000-2, 7.9.2.2).
+    let mut doc = open(&with_info("\u{FEFF}PSO Uncoated ISO12647 \\(basICColor\\)"));
+    let done = replace(&mut doc, "GTS_PDFX", PSO_INFO, pso());
+    assert_eq!(done.action, IntentAction::Kept);
     assert_eq!(changed(&doc), 0);
     // Another string — a replacement.
     let mut doc = open(&foreign);

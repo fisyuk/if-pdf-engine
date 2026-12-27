@@ -230,6 +230,44 @@ pub fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Result<Pre
     Ok(Prepared { plan })
 }
 
+/// Prepared removal of the keys of transparency from a document without a page to flatten
+/// ([`neutralize`]).
+pub struct Neutralized {
+    plan: neutralize::Plan,
+}
+
+impl Neutralized {
+    /// Nothing to write.
+    pub fn is_empty(&self) -> bool {
+        self.plan.is_empty()
+    }
+
+    /// The annotations that are not drawn when printing and keep their transparent appearance.
+    pub fn spared(&self) -> &[AnnotRef] {
+        self.plan.spared()
+    }
+
+    /// What changes on a screen: the lines [`prepare`] gives for the same edits
+    /// ([`error::ANNOTATION_VIEW`], [`error::LAYERS`]).
+    pub fn warnings(&self) -> &[Warning] {
+        self.plan.warnings()
+    }
+
+    /// Writes the key edits in the transaction `edit`.
+    pub fn commit(self, edit: &mut PageEdit<'_>) -> Result<Report, ifpdf_model::Error> {
+        self.plan.commit(edit)
+    }
+}
+
+/// The key edits of [`prepare`] for a document no page of which has transparency
+/// ([`Detection::transparent`]): the keys of transparency that a page, a kept annotation or
+/// `/AcroForm /DR` reaches go. No raster and no profile, and no annotation leaves `/Annots`. An
+/// error ([`error::NOT_READY`], [`error::LIMIT`]): the keys cannot all be removed; the document does not change.
+pub fn neutralize(doc: &Document, limits: &Limits) -> Result<Neutralized, Error> {
+    let plan = neutralize::keys_only(doc, limits)?;
+    Ok(Neutralized { plan })
+}
+
 /// Flattens document transparency (without flattenable pages, neutralization only): [`prepare`],
 /// then one transaction: `/LastModified` of the flattenable pages with `/PieceInfo` (ISO 32000-2
 /// §7.7.3.3, Table 31) and [`Prepared::commit`]. Nothing to write: the document is not touched.

@@ -1483,70 +1483,74 @@ impl<'d> Converter<'d> {
                     None => error,
                 });
             }
-            let colorants = match attributes.get(b"Colorants") {
-                Some(object) => self.deref(object)?.as_dict().cloned().unwrap_or_default(),
-                None => Dict::default(),
-            };
-            let mut parts = Vec::with_capacity(names.len());
-            let mut whole = false;
-            for name in &names {
-                if let Some(k) = ifpdf_content::process_place(cmyk.iter().map(Vec::as_slice), name)
-                    .or_else(|| PROCESS.iter().position(|p| *p == name.as_slice()))
-                {
-                    parts.push(Part::Process(k));
-                    continue;
-                }
-                if !self.targets.contains(name) {
-                    parts.push(Part::Skip);
-                    continue;
-                }
-                let entry = match colorants.get(name) {
-                    Some(object) => self.deref(object)?,
-                    None => Object::Null,
+            // Off DeviceCMYK the whole space at once, with no mix.
+            if !self.compose.whole_nchannel {
+                let colorants = match attributes.get(b"Colorants") {
+                    Some(object) => self.deref(object)?.as_dict().cloned().unwrap_or_default(),
+                    None => Dict::default(),
                 };
-                let separation = match &entry {
-                    Object::Array(list) if matches!(list.first(), Some(Object::Name(n)) if n.as_bytes() == b"Separation") =>
+                let mut parts = Vec::with_capacity(names.len());
+                let mut whole = false;
+                for name in &names {
+                    if let Some(k) =
+                        ifpdf_content::process_place(cmyk.iter().map(Vec::as_slice), name)
+                            .or_else(|| PROCESS.iter().position(|p| *p == name.as_slice()))
                     {
-                        let (alternate, tint) = (list.get(2).cloned(), list.get(3).cloned());
-                        match alternate.map(|o| self.deref(&o)).transpose()? {
-                            Some(Object::Name(n)) if n.as_bytes() == b"DeviceCMYK" => tint,
-                            _ => None,
+                        parts.push(Part::Process(k));
+                        continue;
+                    }
+                    if !self.targets.contains(name) {
+                        parts.push(Part::Skip);
+                        continue;
+                    }
+                    let entry = match colorants.get(name) {
+                        Some(object) => self.deref(object)?,
+                        None => Object::Null,
+                    };
+                    let separation = match &entry {
+                        Object::Array(list) if matches!(list.first(), Some(Object::Name(n)) if n.as_bytes() == b"Separation") =>
+                        {
+                            let (alternate, tint) = (list.get(2).cloned(), list.get(3).cloned());
+                            match alternate.map(|o| self.deref(&o)).transpose()? {
+                                Some(Object::Name(n)) if n.as_bytes() == b"DeviceCMYK" => tint,
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    match separation {
+                        Some(tint) => {
+                            let g = self.mapped_colorant(&tint)?;
+                            let function = Box::new(self.function(&tint, g)?);
+                            parts.push(Part::Spot(function, tint));
+                        }
+                        None => {
+                            whole = true;
+                            break;
                         }
                     }
-                    _ => None,
-                };
-                match separation {
-                    Some(tint) => {
-                        let g = self.mapped_colorant(&tint)?;
-                        let function = Box::new(self.function(&tint, g)?);
-                        parts.push(Part::Spot(function, tint));
-                    }
-                    None => {
-                        whole = true;
-                        break;
-                    }
                 }
+                // Process components are interpreted in `/Process /ColorSpace` (ISO 32000-2, Table 71):
+                // not on the caller's output profile — mixing in DeviceCMYK changes the colour; the
+                // caller refuses.
+                if !whole
+                    && !matches!(self.destination, crate::plan::Destination::Render)
+                    && parts.iter().any(|part| matches!(part, Part::Process(_)))
+                    && !self.process_on_destination(&attributes)?
+                {
+                    self.process_off.insert(self.holder.or(id));
+                }
+                if !whole {
+                    return Ok(Some((
+                        Rc::new(Conv::Mix {
+                            id: self.values.id(),
+                            parts,
+                        }),
+                        Object::Name(Name::new("DeviceCMYK")),
+                    )));
+                }
+                self.nchannel += 1;
             }
-            // Process components are interpreted in `/Process /ColorSpace` (ISO 32000-2, Table 71):
-            // not on the caller's output profile — mixing in DeviceCMYK changes the colour; the
-            // caller refuses.
-            if !whole
-                && !matches!(self.destination, crate::plan::Destination::Render)
-                && parts.iter().any(|part| matches!(part, Part::Process(_)))
-                && !self.process_on_destination(&attributes)?
-            {
-                self.process_off.insert(self.holder.or(id));
-            }
-            if !whole {
-                return Ok(Some((
-                    Rc::new(Conv::Mix {
-                        id: self.values.id(),
-                        parts,
-                    }),
-                    Object::Name(Name::new("DeviceCMYK")),
-                )));
-            }
-            self.nchannel += 1;
         } else if !others.is_empty() {
             self.devicen
                 .extend(others.into_iter().map(String::into_bytes));

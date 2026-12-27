@@ -420,6 +420,9 @@ pub fn space_key(alternate: &ifpdf_content::ColorSpace, tint: &Object) -> Option
 pub struct Compose<'a> {
     pub alternates: Option<&'a Alternates>,
     pub scope: Filter,
+    /// The caller's target is not DeviceCMYK: an NChannel converts whole, through its alternate and
+    /// tint function. The mix of `/Colorants` adds CMYK and has no meaning there.
+    pub whole_nchannel: bool,
 }
 
 /// [`plan_to`] with the caller's composition: the alternate map and the definition scope.

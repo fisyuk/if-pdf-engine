@@ -1,6 +1,6 @@
 //! Object steps of [`convert`](super::convert): boxes (D4), transfer functions (D7), the
 //! annotations of class `Remove` (D7, D8) and the output intent field (D9).
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ifpdf_conform::Error;
@@ -238,7 +238,7 @@ fn table_strip(table: &mut Dict, old: bool, states: &mut BTreeSet<ObjId>) -> boo
 }
 
 /// The body of `id` as an object to edit: a dictionary or a stream dictionary.
-fn body(doc: &Document, id: ObjId) -> Option<Object> {
+pub(super) fn body(doc: &Document, id: ObjId) -> Option<Object> {
     match &doc.get(id).ok()??.body {
         Body::Object(object) => Some(object.clone()),
         Body::Stream(stream) => Some(Object::Dict(stream.dict.clone())),
@@ -246,7 +246,7 @@ fn body(doc: &Document, id: ObjId) -> Option<Object> {
 }
 
 /// Lay the edited dictionary `object` back into `id` (a stream keeps its data).
-fn lay(batch: &mut Batch<'_>, id: ObjId, object: Object) -> Result<(), Error> {
+pub(super) fn lay(batch: &mut Batch<'_>, id: ObjId, object: Object) -> Result<(), Error> {
     batch.edit(id, move |put| {
         match (put, object) {
             (Put::Object(slot), object) => *slot = object,
@@ -256,6 +256,120 @@ fn lay(batch: &mut Batch<'_>, id: ObjId, object: Object) -> Result<(), Error> {
         Ok(())
     })?;
     Ok(())
+}
+
+/// A step of the way from an object to a direct value in it.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Hop {
+    Key(Vec<u8>),
+    Index(usize),
+}
+
+/// The ways of the key paths `paths` of the check in `object`, in one descent: a path spells names
+/// as text, so one that leads nowhere, or to two values, has none.
+pub(super) fn ways(object: &Object, paths: &BTreeSet<&str>) -> BTreeMap<String, Vec<Hop>> {
+    let list: Vec<(&str, &str)> = paths.iter().map(|path| (*path, *path)).collect();
+    let mut found = Vec::new();
+    descend(object, &list, &mut Vec::new(), &mut found);
+    let mut out = BTreeMap::new();
+    let mut twice = BTreeSet::new();
+    for (path, way) in found {
+        if out.insert(path.to_owned(), way).is_some() {
+            twice.insert(path);
+        }
+    }
+    out.retain(|path, _| !twice.contains(path.as_str()));
+    out
+}
+
+/// [`ways`] below `at`: `list` holds a path and what is left of it, sorted by what is left.
+fn descend<'p>(
+    at: &Object,
+    list: &[(&'p str, &'p str)],
+    way: &mut Vec<Hop>,
+    out: &mut Vec<(&'p str, Vec<Hop>)>,
+) {
+    let ends = list.partition_point(|(_, rest)| rest.is_empty());
+    let (here, list) = list.split_at(ends);
+    out.extend(here.iter().map(|(path, _)| (*path, way.clone())));
+    if list.is_empty() {
+        return;
+    }
+    // The paths whose next part is `head`, without it; `head/` is a run of the sorted list.
+    let below = |head: &str| -> Vec<(&'p str, &'p str)> {
+        let run = |from: &str| list.partition_point(|(_, rest)| *rest < from);
+        let whole = list.get(run(head)..).unwrap_or_default().iter();
+        let whole = whole.take_while(|(_, rest)| *rest == head);
+        let whole = whole.map(|(path, _)| (*path, ""));
+        let head = format!("{head}/");
+        let longer = list.get(run(&head)..).unwrap_or_default().iter();
+        let longer = longer.map_while(|(path, rest)| Some((*path, rest.strip_prefix(&*head)?)));
+        whole.chain(longer).collect()
+    };
+    match at {
+        Object::Dict(dict) => {
+            for (key, value) in dict.iter() {
+                let below = below(&String::from_utf8_lossy(key.as_bytes()));
+                if !below.is_empty() {
+                    way.push(Hop::Key(key.as_bytes().to_vec()));
+                    descend(value, &below, way, out);
+                    way.pop();
+                }
+            }
+        }
+        Object::Array(items) => {
+            let heads: BTreeSet<&str> = list
+                .iter()
+                .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
+                .collect();
+            for head in heads {
+                if let Ok(index) = head.parse()
+                    && let Some(value) = items.get(index)
+                {
+                    way.push(Hop::Index(index));
+                    descend(value, &below(head), way, out);
+                    way.pop();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The value at the end of `way`.
+pub(super) fn reach<'o>(object: &'o Object, way: &[Hop]) -> Option<&'o Object> {
+    way.iter().try_fold(object, |at, step| match (step, at) {
+        (Hop::Key(key), Object::Dict(dict)) => dict.get(key),
+        (Hop::Index(index), Object::Array(items)) => items.get(*index),
+        _ => None,
+    })
+}
+
+/// Edit the value at the end of `way` in `object`; whether it was reached.
+pub(super) fn edit(object: &mut Object, way: &[Hop], f: impl FnOnce(&mut Object)) -> bool {
+    let Some((step, rest)) = way.split_first() else {
+        f(object);
+        return true;
+    };
+    match (step, object) {
+        (Hop::Key(key), Object::Dict(dict)) => {
+            if !dict.contains_key(key) {
+                return false;
+            }
+            // Out of its place and back: the entry keeps its position, nothing is copied.
+            let key = Name::new(key.as_slice());
+            let mut value = dict
+                .insert(key.clone(), Object::Null)
+                .unwrap_or(Object::Null);
+            let done = edit(&mut value, rest, f);
+            dict.insert(key, value);
+            done
+        }
+        (Hop::Index(index), Object::Array(items)) => items
+            .get_mut(*index)
+            .is_some_and(|value| edit(value, rest, f)),
+        _ => false,
+    }
 }
 
 /// D7 `pdfx.gs.transfer` over every live object; returns the number of objects changed.

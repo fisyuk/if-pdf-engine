@@ -54,6 +54,7 @@ pub use outline::{Outline, OutlineKey, OutlineSegment, OutlineSource, control_bb
 pub use program::{Format, Key};
 pub use scale::{Resolution, would_cache};
 pub use select::Pick;
+pub use sfnt::{OpenType, open_type};
 pub use type1::PRIVATE_MATRIX;
 pub use unicode::{FontBox, Source};
 

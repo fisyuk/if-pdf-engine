@@ -8,6 +8,9 @@ use ifpdf_model::ObjId;
 pub const LOWER: &str = "version.lower";
 /// Warning: optional content resolved by the default configuration, with counts (T306).
 pub const LAYERS: &str = "version.layers";
+/// Warning: what the lowering changed or kept that a reader of the target may show otherwise, one
+/// line for a kind with the number of places and the first object.
+pub const CHANGED: &str = "version.changed";
 
 /// Refusal: code (`version.lower` or a core code `pdf.*`), text, object and page (from 1). On a
 /// refusal of the census the document is unchanged.
@@ -20,6 +23,11 @@ pub struct Error {
 }
 
 impl Error {
+    /// An object the change does not convert; [`crate::lower`] adds the target to the text.
+    pub(crate) fn unconvertible(what: &str, why: &str) -> Error {
+        Error::new(LOWER, crate::census::unconvertible(what, why))
+    }
+
     pub(crate) fn new(code: &'static str, text: impl Into<String>) -> Error {
         Error {
             code: Cow::Borrowed(code),
@@ -68,7 +76,7 @@ impl From<ifpdf_flatten::Error> for Error {
     }
 }
 
-/// A warning of the change: its code (`version.layers` or a code of `ifpdf-flatten`), text, page
+/// A warning of the change: its code (`version.layers`, `version.changed` or a code of `ifpdf-flatten`), text, page
 /// (from 1) and object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {

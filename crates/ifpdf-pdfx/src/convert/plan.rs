@@ -34,17 +34,21 @@ pub enum Class {
     Cannot,
 }
 
-/// The rules a step fixes under every mode: boxes (D4), transfer functions (D7), the trailer
-/// `/ID` the writer gives, `LZWDecode` streams (D7).
-const FIX: [&str; 4] = [
+/// The rules a step fixes under every mode: boxes (D4), transfer functions (D7), the keys of a
+/// halftone 6.13 forbids, the trailer `/ID` the writer gives, `LZWDecode` streams (D7). What a
+/// step leaves, R1 finds.
+const FIX: [&str; 5] = [
     "pdfx.boxes.trim_xor_art",
     "pdfx.gs.transfer",
+    "pdfx.gs.halftone",
     "pdfx.trailer.id",
     "pdfx.filter.allowed",
 ];
 
-/// The metadata and identification rules the `X4` packet fixes (D6); `Cannot` under `X1`, `X3`.
-const FIX_X4: [&str; 15] = [
+/// The rules a step fixes under `X4` only; `Cannot` under `X1`, `X3`: metadata and identification,
+/// by the packet (D6), the name and `/Order` of the default optional content configuration
+/// and the `/Colorants` of a DeviceN.
+const FIX_X4: [&str; 18] = [
     "pdfx.meta.present",
     "pdfx.meta.prefixes",
     "pdfx.meta.unfiltered",
@@ -60,6 +64,9 @@ const FIX_X4: [&str; 15] = [
     "pdfx.id.other_pdfxid",
     "pdfx.id.conformance_key",
     "pdfx.trapped.value",
+    "pdfx.oc.name",
+    "pdfx.oc.order",
+    "pdfx.color.devicen_colorants",
 ];
 
 /// The output intent rules (field `output_intent`, D9).
@@ -90,14 +97,13 @@ const TRANSPARENCY: [&str; 4] = [
 
 /// Every other rule of [`RULES`](crate::RULES): class `Cannot` (D7). Listed so that a rule
 /// added later without a class fails the coverage test.
-const CANNOT: [&str; 70] = [
+const CANNOT: [&str; 66] = [
     "pdfx.preseparated",
     "pdfx.single_condition",
     "pdfx.color.device_space",
     "pdfx.color.icc_version",
     "pdfx.color.icc_cmyk_opm",
     "pdfx.color.icc_same_as_oi",
-    "pdfx.color.devicen_colorants",
     "pdfx.color.separation_consistent",
     "pdfx.color.spot_name_confusing",
     "pdfx.color.process_space",
@@ -118,7 +124,6 @@ const CANNOT: [&str; 70] = [
     "pdfx.meta.version_encoding",
     "pdfx.boxes.nesting",
     "pdfx.boxes.prefer_trim",
-    "pdfx.gs.halftone",
     "pdfx.ps.xobject",
     "pdfx.encrypt",
     "pdfx.perms",
@@ -131,8 +136,6 @@ const CANNOT: [&str; 70] = [
     "pdfx.viewer_prefs",
     "pdfx.presentations",
     "pdfx.intent",
-    "pdfx.oc.name",
-    "pdfx.oc.order",
     "pdfx.oc.as",
     "pdfx.limits.integer",
     "pdfx.limits.real",

@@ -137,7 +137,7 @@ fn named_note(site: &str, note: &DictNote) -> DictNote {
 /// The refusal of an image XObject: its `/ColorSpace` does not parse, or another reason;
 /// the text is the same either way.
 #[derive(Clone, Debug)]
-enum ImageRefusal {
+pub(crate) enum ImageRefusal {
     Space(Refusal),
     Other(Refusal),
 }
@@ -6527,7 +6527,7 @@ impl<'i, 'd> Run<'i, 'd> {
         }
     }
 
-    fn image_uncached(
+    pub(crate) fn image_uncached(
         &mut self,
         value: &Value,
         nested: Option<Nested>,

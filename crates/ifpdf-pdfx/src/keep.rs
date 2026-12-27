@@ -23,6 +23,10 @@ pub(crate) const CODE: &str = "pdfx.maintain";
 /// The Acrobat mirror namespace `pdfx:` (T35).
 const MIRROR: &str = "http://ns.adobe.com/pdfx/1.3/";
 
+/// The PDF/A identification namespace (ISO 19005-1, 6.7.11): `ifpdf_pdfa::PDFAID`, which this
+/// crate cannot use, since `ifpdf-pdfa` depends on it.
+const PDFAID: &str = "http://www.aiim.org/pdfa/ns/id/";
+
 const VERSION: &str = "GTS_PDFXVersion";
 const CONFORMANCE: &str = "GTS_PDFXConformance";
 
@@ -325,6 +329,46 @@ pub(crate) fn maintain(
     Ok(())
 }
 
+/// Remove `doomed` from the packet by their spans and write it.
+fn remove(
+    batch: &mut Batch<'_>,
+    metadata: &Metadata,
+    mut doomed: Vec<&Property>,
+) -> Result<(), Error> {
+    // From the end: a deletion does not shift the places of properties that lie earlier.
+    doomed.sort_by_key(|property| Reverse(property.whole.start));
+    let mut bytes = metadata.bytes.clone();
+    for property in doomed {
+        bytes = ifpdf_xmp::remove(&bytes, &metadata.packet, property).map_err(|error| {
+            fail(format!(
+                "{}:{}: {}",
+                property.prefix, property.name, error.message
+            ))
+            .at(metadata.id)
+        })?;
+    }
+    write(batch, metadata, bytes)
+}
+
+/// Removal of the PDF/A identification of the catalog packet: `part`, `conformance`, `amd` and
+/// `corr` of `pdfaid`. Whether there was one; a packet that is not read is not touched, as by
+/// [`drop_claim`].
+pub(crate) fn drop_pdfa(batch: &mut Batch<'_>) -> Result<bool, Error> {
+    let Some(Ok(metadata)) = metadata(batch)? else {
+        return Ok(false);
+    };
+    let own = |property: &&Property| {
+        let name = property.name.as_str();
+        property.uri == PDFAID && matches!(name, "part" | "conformance" | "amd" | "corr")
+    };
+    let doomed: Vec<&Property> = metadata.packet.properties().iter().filter(own).collect();
+    if doomed.is_empty() {
+        return Ok(false);
+    }
+    remove(batch, &metadata, doomed)?;
+    Ok(true)
+}
+
 /// Removal of claim `claim`: every occurrence of the carrier with value `claim.value` —
 /// `pdfxid:GTS_PDFXVersion`, the mirror `pdfx:GTS_PDFXVersion` (and with it
 /// `pdfx:GTS_PDFXConformance` of the same packet), `/Info GTS_PDFXVersion` (and with it `/Info
@@ -342,26 +386,14 @@ pub(crate) fn drop_claim(batch: &mut Batch<'_>, claim: &Claim) -> Result<(), Err
         let mirror = properties
             .iter()
             .any(|property| property.uri == MIRROR && claimed(property));
-        let mut doomed: Vec<&Property> = properties
+        let doomed: Vec<&Property> = properties
             .iter()
             .filter(|property| {
                 ((property.uri == PDFXID || property.uri == MIRROR) && claimed(property))
                     || (mirror && property.uri == MIRROR && property.name == CONFORMANCE)
             })
             .collect();
-        // From the end: a deletion does not shift the places of properties that lie earlier.
-        doomed.sort_by_key(|property| Reverse(property.whole.start));
-        let mut bytes = metadata.bytes.clone();
-        for property in doomed {
-            bytes = ifpdf_xmp::remove(&bytes, &metadata.packet, property).map_err(|error| {
-                fail(format!(
-                    "{}:{}: {}",
-                    property.prefix, property.name, error.message
-                ))
-                .at(metadata.id)
-            })?;
-        }
-        write(batch, &metadata, bytes)?;
+        remove(batch, &metadata, doomed)?;
     }
     if let Some((at, before)) = info(batch)? {
         let version = resolved(batch, before.get(VERSION.as_bytes()))?;

@@ -1,8 +1,10 @@
 //! Write numbers (T15): a 16-bit plate → a DeviceCMYK component that `ifpdf_color::quant::cmyk`
 //! reads into the same plate; for gray and RGB — a 16-bit target group value → the component that
 //! `ifpdf_color::quant::unit` reads into the same value; an Indexed table byte and a sample of an
-//! alternate's DeviceCMYK — the nearest by the renderer's reading through path C.
-//!
+//! alternate's DeviceCMYK — the nearest by the renderer's reading through path C; at gray and RGB —
+//! by the reading of the target group.
+use std::sync::OnceLock;
+
 use ifpdf_color::quant::{path_c, path_k};
 
 use crate::plan::Model;
@@ -87,64 +89,6 @@ fn read_c(x: u32, max: u32) -> u16 {
     ))
 }
 
-/// The first x of `0..=max` with `read_c(x) ≥ cv`; `max + 1` if there is none.
-fn first_at_least(cv: u16, max: u32, read: fn(u32, u32) -> u16) -> u32 {
-    let (mut lo, mut hi) = (0u32, max + 1);
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        if read(mid, max) >= cv {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    lo
-}
-
-/// The smallest x of `0..=max` whose reading through path C is closest to the plate `cv`. `read_c`
-/// is not decreasing in x, so the closest are the first x with a reading ≥ cv and the plateau below
-/// it; on a tie — the smaller.
-fn nearest_c(cv: u16, max: u32) -> u32 {
-    nearest(cv, max, read_c)
-}
-
-/// Smallest x of `0..=max` whose reading `read` is nearest to `cv` (`read` does not
-/// decrease in x); on a tie the smaller.
-fn nearest(cv: u16, max: u32, read: fn(u32, u32) -> u16) -> u32 {
-    let up = first_at_least(cv, max, read);
-    if up == 0 {
-        return 0;
-    }
-    let below = read(up - 1, max);
-    // The start of the plateau `below`: the first x with a reading ≥ below.
-    let down = first_at_least(below, max, read);
-    if up > max {
-        return down;
-    }
-    if cv.abs_diff(below) <= read(up, max).abs_diff(cv) {
-        down
-    } else {
-        up
-    }
-}
-
-/// The Indexed table byte with a DeviceCMYK base for the plate `cv`.
-pub(crate) fn table_byte(cv: u16) -> u8 {
-    nearest_c(cv, 255) as u8
-}
-
-/// A 16-bit sample of a sampled function with a DeviceCMYK alternate for the plate `cv`: the table
-/// for all 65,536 plates is built once (a sampled n = 2 — up to 4·2²⁰ samples).
-pub(crate) fn sample(cv: u16) -> u16 {
-    static TABLE: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        (0..=65535u32)
-            .map(|v| nearest_c(v as u16, 65535) as u16)
-            .collect()
-    });
-    table.get(usize::from(cv)).copied().unwrap_or(0)
-}
-
 /// Reading by the renderer of value `x` of `0..=max` of a Gray or RGB target-model image
 /// component (P2): c = f32(x/max), v = ⌊c·65535⌋ (`quant::unit`, as the vector value of
 /// [`unit`] is read).
@@ -152,15 +96,66 @@ fn read_unit(x: u32, max: u32) -> u16 {
     ifpdf_color::quant::unit((f64::from(x) / f64::from(max)) as f32)
 }
 
-/// 8-bit image sample of a Gray or RGB target for group value `v` (P2): the smallest of
-/// the nearest by the renderer's reading.
-pub(crate) fn unit_byte(v: u16) -> u8 {
-    nearest(v, 255, read_unit) as u8
+/// For each of the 65,536 values the smallest x of `0..=max` whose reading `read` is nearest to it.
+/// `read` does not decrease in x, so one ascending pass is enough: the nearest are the first x with
+/// a reading ≥ the value and the start of the plateau below it; on a tie the smaller.
+fn nearest_table(max: u32, read: fn(u32, u32) -> u16) -> Vec<u16> {
+    let mut table = Vec::with_capacity(65536);
+    // `up`: the first x with a reading ≥ the value, `above` its reading; `below`: the plateau under
+    // it, its reading and its first x.
+    let mut up = 0u32;
+    let mut above = read(0, max);
+    let mut below: Option<(u16, u32)> = None;
+    for value in 0..=65535u16 {
+        while up <= max && above < value {
+            if below.is_none_or(|(reading, _)| reading != above) {
+                below = Some((above, up));
+            }
+            up += 1;
+            if up <= max {
+                above = read(up, max);
+            }
+        }
+        table.push(match below {
+            Some((reading, start)) if up > max || value - reading <= above - value => start as u16,
+            _ => up as u16,
+        });
+    }
+    table
 }
 
-/// 16-bit image sample of a Gray or RGB target for group value `v` (P2).
+/// The entry `value` of the table `cell`, filled at the first use by [`nearest_table`].
+fn nearest(cell: &OnceLock<Vec<u16>>, value: u16, max: u32, read: fn(u32, u32) -> u16) -> u16 {
+    cell.get_or_init(|| nearest_table(max, read))
+        .get(usize::from(value))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The Indexed table byte with a DeviceCMYK base for the plate `cv`.
+pub(crate) fn table_byte(cv: u16) -> u8 {
+    static TABLE: OnceLock<Vec<u16>> = OnceLock::new();
+    nearest(&TABLE, cv, 255, read_c) as u8
+}
+
+/// A 16-bit sample of a sampled function with a DeviceCMYK alternate for the plate `cv`.
+///
+pub(crate) fn sample(cv: u16) -> u16 {
+    static TABLE: OnceLock<Vec<u16>> = OnceLock::new();
+    nearest(&TABLE, cv, 65535, read_c)
+}
+
+/// 8-bit image sample or Indexed table byte of a Gray or RGB target for group value `v` (P2): the
+/// smallest of the nearest by the renderer's reading.
+pub(crate) fn unit_byte(v: u16) -> u8 {
+    static TABLE: OnceLock<Vec<u16>> = OnceLock::new();
+    nearest(&TABLE, v, 255, read_unit) as u8
+}
+
+/// 16-bit sample of an image or a sampled function of a Gray or RGB target for group value `v` (P2).
 pub(crate) fn unit_sample(v: u16) -> u16 {
-    nearest(v, 65535, read_unit) as u16
+    static TABLE: OnceLock<Vec<u16>> = OnceLock::new();
+    nearest(&TABLE, v, 65535, read_unit)
 }
 
 /// The renderer's reading of the DeviceCMYK component `c` of an alternate from [0, 1] (path C,
@@ -246,7 +241,7 @@ mod tests {
 
     /// On all 65,536 plates the sample is the smallest of the nearest by the renderer's reading;
     /// the answer is a pass over the sorted readings of all samples (a different path from the
-    /// binary search of `sample`).
+    /// table of `sample`).
     #[test]
     fn sample_is_nearest_by_path_c() {
         let reads: Vec<u16> = (0..=65535).map(|s| render_reads(s, 65535)).collect();
@@ -268,6 +263,49 @@ mod tests {
                 }
             }
             assert_eq!(usize::from(sample(cv)), best, "cv {cv}");
+        }
+    }
+
+    /// The first x of `0..=max` with a reading ≥ `cv`; `max + 1` if there is none.
+    fn first_at_least(cv: u16, max: u32, read: fn(u32, u32) -> u16) -> u32 {
+        let (mut lo, mut hi) = (0u32, max + 1);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if read(mid, max) >= cv {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo
+    }
+
+    /// The smallest of the nearest by bisection for one value: the reference of the tables.
+    fn searched(cv: u16, max: u32, read: fn(u32, u32) -> u16) -> u32 {
+        let up = first_at_least(cv, max, read);
+        if up == 0 {
+            return 0;
+        }
+        let below = read(up - 1, max);
+        let down = first_at_least(below, max, read);
+        if up > max || cv.abs_diff(below) <= read(up, max).abs_diff(cv) {
+            down
+        } else {
+            up
+        }
+    }
+
+    /// On all 65,536 values the tables of `unit_byte` and `unit_sample` give what a search for each
+    /// value gives.
+    #[test]
+    fn rounding_tables_equal_the_search() {
+        for v in 0..=65535u16 {
+            assert_eq!(u32::from(unit_byte(v)), searched(v, 255, read_unit), "{v}");
+            assert_eq!(
+                u32::from(unit_sample(v)),
+                searched(v, 65535, read_unit),
+                "{v}"
+            );
         }
     }
 }

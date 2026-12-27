@@ -684,7 +684,10 @@ fn specials(content: &Content) -> Vec<(u32, &ColorSpace)> {
 }
 
 /// Spot names of a DeviceN: not process (CMYK names or NChannel `/Process`), not `None`.
-fn spots<'s>(names: &'s [ifpdf_model::Name], process: &[ifpdf_model::Name]) -> Vec<&'s [u8]> {
+pub(crate) fn spots<'s>(
+    names: &'s [ifpdf_model::Name],
+    process: &[ifpdf_model::Name],
+) -> Vec<&'s [u8]> {
     names
         .iter()
         .map(|n| n.as_bytes())
@@ -761,7 +764,7 @@ pub(crate) fn spot_name_confusing(facts: &Facts<'_>, out: &mut Collector) {
 
 /// Structural form of an object (6.4.3.4): streams by decoded data, dictionaries without
 /// `/Filter`, `/DecodeParms`, `/Length`; direct or indirect alike.
-fn structure(
+pub(crate) fn structure(
     facts: &Facts<'_>,
     value: &Value,
     depth: usize,

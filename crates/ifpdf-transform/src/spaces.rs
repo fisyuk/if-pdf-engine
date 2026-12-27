@@ -17,12 +17,13 @@ use crate::numbers;
 use crate::pass::{Colors, FunctionUse, Kind, TableUse, contains_ref};
 use crate::plan::Model;
 
-/// The Indexed table `space` (the base is converted) over DeviceCMYK at the intent `intent`: entry
-/// i — the render plates of the source for index i, the byte — the one nearest to the plate by the
-/// render's reading through path C ([`numbers::table_byte`]); the result — (hival + 1)·4 bytes.
-/// `Ok(Err(kind))` — the refusal `transform.not_ready` with this kind (a short table; an ICC gray
-/// base under `override_embedded`).
-pub(crate) fn indexed_cmyk(
+/// The Indexed table `space` (the base is converted) over the Device space of the target model at
+/// the intent `intent`: entry i — the render's plates (at gray and RGB the target group's values)
+/// of the source for index i, the byte — the one nearest by the render's reading
+/// ([`numbers::table_byte`] through path C, [`numbers::unit_byte`] at gray and RGB); the result —
+/// (hival + 1)·components bytes. `Ok(Err(kind))` — the refusal `transform.not_ready` with this
+/// kind (a short table; an ICC gray base under `override_embedded` at CMYK).
+pub(crate) fn converted_table(
     colors: &mut Colors<'_>,
     space: &Arc<ColorSpace>,
     intent: Intent,
@@ -35,38 +36,62 @@ pub(crate) fn indexed_cmyk(
     else {
         return Ok(Err("not an Indexed space"));
     };
-    let short = colors
+    let source = colors
         .converter
         .indexed_table(base, *hival, lookup, false)
-        .map_err(|e| format!("{e:?}"))?
-        .is_none();
-    if short {
+        .map_err(|e| format!("{e:?}"))?;
+    let Some(source) = source else {
         return Ok(Err("short Indexed table"));
+    };
+    let model = colors.target.model;
+    let components = model.components();
+    let mut table = Vec::with_capacity((usize::from(*hival) + 1) * components);
+    // `override_embedded` at gray and RGB — an entry goes the way of an operand of the base,
+    // through the link of the `sources` profile where the base has the target's N; the component
+    // is b/255, as the render reads an ICCBased base.
+    if colors.target.override_embedded
+        && model != Model::Cmyk
+        && matches!(base.as_ref(), ColorSpace::IccBased { .. })
+    {
+        let base = Arc::new(base.as_ref().clone());
+        for entry in source.chunks_exact(base.components().max(1)) {
+            let entry: Vec<f64> = entry.iter().map(|b| f64::from(*b) / 255.0).collect();
+            let values = colors.plates(&base, &entry, intent)?;
+            table.extend(
+                values
+                    .iter()
+                    .take(components)
+                    .map(|v| numbers::unit_byte(*v)),
+            );
+        }
+        return Ok(Ok(table));
     }
     let space = match overridden(colors, base, *hival, lookup) {
         Ok(Some(replaced)) => replaced,
         Ok(None) => space.clone(),
         Err(kind) => return Ok(Err(kind)),
     };
-    let mut table = Vec::with_capacity((usize::from(*hival) + 1) * 4);
     for index in 0..=*hival {
         let mut plates = [0u16; 4];
         colors
             .converter
             .convert(&space, &[f32::from(index)], intent, &mut plates)
             .map_err(|e| format!("{e:?}"))?;
-        table.extend(plates.map(numbers::table_byte));
+        table.extend(plates.iter().take(components).map(|plate| match model {
+            Model::Cmyk => numbers::table_byte(*plate),
+            Model::Gray | Model::Rgb => numbers::unit_byte(*plate),
+        }));
     }
     Ok(Ok(table))
 }
 
-/// A new sample of a DeviceCMYK alternate (§7.10.2): `/Size` — `m` for each of the `inputs`
-/// inputs, samples of 16 bits big-endian, 4 outputs each, the first input varies fastest.
-///
+/// A new sample of an alternate in the target's Device space (§7.10.2): `/Size` — `m` for each of
+/// the `inputs` inputs, samples of 16 bits big-endian, the model's components each, the first
+/// input varies fastest.
 #[derive(Clone, Debug)]
 pub(crate) struct Sampled {
     pub inputs: usize,
-    /// Outputs: 4 for a DeviceCMYK alternate; the model's components for a shading (P3).
+    /// Outputs: the model's components.
     pub outputs: usize,
     /// `/Domain` (2 numbers per input); empty: `[0 1]` per input.
     pub domain: Vec<f64>,
@@ -159,15 +184,22 @@ impl Sampled {
     /// The function stream for writing: a dictionary with `/Filter /FlateDecode` (§7.4.4) and
     /// compressed samples — Flate by a new compressor per stream, level 6, like the other new
     /// streams of the engine. With [`PREDICTOR`] — PNG rows (§7.4.4.4) of `m` samples of the first
-    /// input, 4 outputs of 16 bits. In `/DecodeParms` — `/Colors 8 /BitsPerComponent 8`: the same 8
-    /// bytes per sample and the same row bytes as `/Colors 4 /BitsPerComponent 16`, but 16 bits of
-    /// the predictor — since PDF 1.5, and `Colors` over 4 — since PDF 1.3 (ISO 32000-2, Table 8);
-    /// transform does not change the header.
+    /// input (more in a large table, [`ROWS`]), `outputs` outputs of 16 bits. In `/DecodeParms` — for 4
+    /// outputs `/Colors 8 /BitsPerComponent 8`: the same 8 bytes per sample and the same row bytes as
+    /// `/Colors 4 /BitsPerComponent 16`, but 16 bits of the predictor — since PDF 1.5, and `Colors`
+    /// over 4 — since PDF 1.3 (ISO 32000-2, Table 8); transform does not change the header.
     ///
     pub(crate) fn stream(&self) -> std::io::Result<(Dict, Vec<u8>)> {
         use std::io::Write as _;
         let mut dict = self.dict();
-        let row = self.m as usize * 2 * self.outputs;
+        let mut row = self.m as usize * 2 * self.outputs;
+        let mut columns = i64::from(self.m);
+        // A row is as many whole powers of `m` as keep the rows in [`ROWS`]. The CMYK table
+        // keeps the row of one `m`.
+        while self.outputs != 4 && self.m > 1 && self.data.len() > row.saturating_mul(ROWS) {
+            row *= self.m as usize;
+            columns *= i64::from(self.m);
+        }
         let filtered;
         let data: &[u8] = match PREDICTOR {
             Some(kind) if row > 0 && self.data.len().is_multiple_of(row) => {
@@ -177,7 +209,7 @@ impl Sampled {
                 parms.insert(Name::new(&b"Predictor"[..]), int(10 + i64::from(kind)));
                 parms.insert(Name::new(&b"Colors"[..]), int(2 * self.outputs as i64));
                 parms.insert(Name::new(&b"BitsPerComponent"[..]), int(8));
-                parms.insert(Name::new(&b"Columns"[..]), int(i64::from(self.m)));
+                parms.insert(Name::new(&b"Columns"[..]), int(columns));
                 dict.insert(Name::new(&b"DecodeParms"[..]), Object::Dict(parms));
                 &filtered
             }
@@ -200,8 +232,13 @@ impl Sampled {
 ///
 const PREDICTOR: Option<u8> = Some(4);
 
+/// The most PNG rows of a new gray or RGB function. A row begins with one byte of the filter type
+/// (§7.4.4.4), and the reader of functions (`ifpdf-color`, `DECODE_SLACK`) allows 64 KiB over the
+/// samples: a table of more rows would not be read back.
+const ROWS: usize = 1 << 16;
+
 /// PNG rows of the filter `kind` (1 Sub, 2 Up, 4 Paeth) of `row` bytes, `bpp` bytes per sample
-/// (8 for a DeviceCMYK alternate; 2 per model output for a shading, P3).
+/// (2 per model output).
 fn png_rows(data: &[u8], row: usize, kind: u8, bpp: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + data.len() / row);
     let zero = vec![0u8; row];
@@ -292,10 +329,11 @@ fn point(index: u64, n: usize, m: u32, cells: u64, shift: f64, out: &mut [f32]) 
 
 /// A sample of a Separation or DeviceN `space` over a convertible alternate at the intent
 /// `intent`: a node — the old function (`ifpdf_color::function`, as the render) → the alternate →
-/// plates (`Colors::plates`) → the sample [`numbers::sample`]; m — the smallest of [`series`] at
-/// which, at the midpoints of all cells, the render's reading of the new sample (the mean of the
-/// 2ⁿ corners, path C) differs from the direct conversion by ≤ 128 on every plate. `work` — the
-/// work left; the result — the sample and the work spent (nodes and midpoints).
+/// plates (`Colors::plates`) → the sample [`numbers::sample`], at gray and RGB
+/// [`numbers::unit_sample`]; m — the smallest of [`series`] at which, at the midpoints of all
+/// cells, the render's reading of the new sample (the mean of the 2ⁿ corners, path C) differs from
+/// the direct conversion by ≤ 128 on every plate. `work` — the work left; the result — the sample
+/// and the work spent (nodes and midpoints).
 pub(crate) fn sampled(
     colors: &mut Colors<'_>,
     space: &ColorSpace,
@@ -372,8 +410,8 @@ pub(crate) fn sampled_parts(
             let components: Vec<f64> = out.iter().map(|v| f64::from(*v)).collect();
             colors.plates(&alternate, &components, intent).map(Ok)
         };
-    // The written outputs: DeviceCMYK plates, at gray and RGB (the inks step's
-    // compositions) the target group's values of the model.
+    // The written outputs: DeviceCMYK plates, at gray and RGB the target group's values of the
+    // model.
     let model = colors.target.model;
     let written = model.components();
     let sample = |plates: [u16; 4]| match model {
@@ -495,8 +533,8 @@ fn is_lab_icc(colors: &Colors<'_>, alternate: &ColorSpace) -> bool {
         .is_some_and(|bytes| bytes.get(16..20) == Some(&b"Lab "[..]))
 }
 
-/// `override_embedded` with a CMYK target (as `Colors::plates`; another model — the refusal
-/// `object_kind`): an ICCBased base N = 3, 4 — DeviceRGB, DeviceCMYK (the `sources` profiles); N =
+/// `override_embedded` with a CMYK target (as `Colors::plates`; another model —
+/// [`converted_table`]): an ICCBased base N = 3, 4 — DeviceRGB, DeviceCMYK (the `sources` profiles); N =
 /// 1 — a refusal (the link `sources.gray` into four colourants for an Indexed base is not ready).
 /// `Ok(None)` — the base does not change.
 fn overridden(
@@ -523,13 +561,13 @@ fn overridden(
     })))
 }
 
-/// New values of the objects of composite spaces: Indexed — base `/DeviceCMYK` and the written
-/// table as a string (an ICC base = P — the table is the old one, T3; a base Separation or DeviceN
-/// — by item 4, the table is the same); `[/Pattern base]` — the base by the same rule; Separation
-/// and DeviceN — alternate `/DeviceCMYK`, the function — a reference to the new sample (an ICC
-/// alternate = P — the function is the old one). An indirect array is edited in place under the
-/// same number (`objects`), a direct one — by a new value of the entry. New functions — numbers
-/// from `next` in the order of the walk, an identical sample — one function (principle 3).
+/// New values of the objects of composite spaces: Indexed — the base is the target's Device space
+/// and the written table as a string (an ICC base = P — the table is the old one, T3; a base
+/// Separation or DeviceN — by item 4, the table is the same); `[/Pattern base]` — the base by the
+/// same rule; Separation and DeviceN — alternate the target's Device space, the function — a
+/// reference to the new sample (an ICC alternate = P — the function is the old one). An indirect
+/// array is edited in place under the same number (`objects`), a direct one — by a new value of the
+/// entry. New functions — numbers from `next` in the order of the walk, an identical sample — one function (principle 3).
 pub(crate) struct Rewrite<'a> {
     pub doc: &'a Document,
     pub tables: &'a [TableUse],
@@ -606,8 +644,9 @@ impl Rewrite<'_> {
         space: &ColorSpace,
     ) -> Result<Object, String> {
         // The Device name of a base or alternate of the kind `kind`: `/DeviceGray` for a
-        // grey replaced under `gray: KOnly`, else `/DeviceCMYK` (objects only at CMYK).
-        let device = |kind: Kind| Object::Name(Name::new(kind.device_name(b"DeviceCMYK")));
+        // grey replaced under `gray: KOnly`, else the target's.
+        let model = colors.target.model;
+        let device = |kind: Kind| Object::Name(Name::new(kind.device_name(model.device())));
         let Object::Array(items) = object else {
             return Err("color space object not an array".into());
         };
@@ -679,7 +718,7 @@ impl Rewrite<'_> {
         Ok(Object::Array(new))
     }
 
-    /// Alternate → `/DeviceCMYK`, function → a reference to the new sample (an ICC alternate = P —
+    /// Alternate → the target's Device space, function → a reference to the new sample (an ICC alternate = P —
     /// the function is the old one, T3).
     fn alternate(
         &mut self,
@@ -714,7 +753,7 @@ impl Rewrite<'_> {
         }
         self.replace(
             alternate_slot,
-            Object::Name(Name::new(kind.device_name(b"DeviceCMYK"))),
+            Object::Name(Name::new(kind.device_name(colors.target.model.device()))),
         );
         Ok(())
     }
@@ -746,7 +785,9 @@ impl Rewrite<'_> {
         Ok(false)
     }
 
-    /// DeviceN attributes: `/Colorants` and `/Process`.
+    /// DeviceN attributes: `/Colorants` and `/Process`; at gray and RGB a `/Process` of another
+    /// space is removed and the space is written as a DeviceN (`/Process` and `/Subtype` are
+    /// optional, ISO 32000-2 Table 70).
     fn attributes(
         &mut self,
         colors: &mut Colors<'_>,
@@ -757,6 +798,23 @@ impl Rewrite<'_> {
             return Ok(false);
         };
         let mut changed = false;
+        let process = value
+            .key(b"Process")
+            .and_then(|v| crate::attributes::resolved(self.doc, v))
+            .and_then(|v| v.key(b"ColorSpace"))
+            .and_then(|v| crate::attributes::resolved(self.doc, v))
+            .and_then(|v| crate::attributes::simple(self.doc, &v).ok());
+        if process.is_some_and(|(space, _)| colors.drops_process(&space)) {
+            if dict.get(b"Process").is_some_and(contains_ref) {
+                self.removed_refs += 1;
+            }
+            dict.remove(b"Process");
+            if let Some(mut subtype) = dict.get(b"Subtype").cloned() {
+                self.replace(&mut subtype, Object::Name(Name::new(&b"DeviceN"[..])));
+                dict.insert(Name::new(&b"Subtype"[..]), subtype);
+            }
+            changed = true;
+        }
         for (key, edit) in [
             (
                 &b"Colorants"[..],
@@ -805,7 +863,7 @@ impl Rewrite<'_> {
             else {
                 continue;
             };
-            // The alternate of an entry that is not converted (DeviceCMYK, special) — the entry as
+            // The alternate of an entry that is not converted (the target's, special) — the entry as
             // is (T4), even if the pass saw its function at another space.
             if !matches!(
                 colors.kind(alternate),
@@ -831,8 +889,9 @@ impl Rewrite<'_> {
         Ok(changed)
     }
 
-    /// `/Process`: `/ColorSpace` ICC = P → `/DeviceCMYK` (T3); DeviceCMYK — as is (anything else
-    /// the pass refused).
+    /// `/Process` that stays ([`Colors::drops_process`]): `/ColorSpace` ICC = P → the target's
+    /// Device space (T3); the target's Device space — as is (at CMYK the pass refused anything
+    /// else).
     fn process(
         &mut self,
         colors: &mut Colors<'_>,
@@ -851,13 +910,16 @@ impl Rewrite<'_> {
         let Ok((space, _)) = crate::attributes::simple(self.doc, &space) else {
             return Ok(false);
         };
-        if matches!(space, ColorSpace::DeviceCMYK) || colors.kind(&space) != Kind::Identity {
+        if colors.kind(&space) != Kind::Identity {
             return Ok(false);
         }
         let Some(mut slot) = dict.get(b"ColorSpace").cloned() else {
             return Ok(false);
         };
-        self.replace(&mut slot, Object::Name(Name::new(&b"DeviceCMYK"[..])));
+        self.replace(
+            &mut slot,
+            Object::Name(Name::new(colors.target.model.device())),
+        );
         dict.insert(Name::new(&b"ColorSpace"[..]), slot);
         Ok(true)
     }

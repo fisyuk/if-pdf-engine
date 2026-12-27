@@ -184,6 +184,30 @@ fn boxes() {
     );
 }
 
+/// `/JPXDecode` behind a reference, of the whole `/Filter` or of an item, gives the findings of
+/// the direct form.
+#[test]
+fn filter_behind_a_reference() {
+    let direct = "/Filter [/ASCIIHexDecode /JPXDecode]";
+    let findings = |filter: &str, object: &str| {
+        let gray12 = fixture("gray12.jp2");
+        let mut base = image(Base::x4(), &gray12, "/ColorSpace /DeviceGray");
+        assert!(base.extra[0].contains(direct));
+        base.extra[0] = base.extra[0].replacen(direct, filter, 1);
+        base.extra.push(object.to_string());
+        let report = base.report(Some(&X4));
+        let own = report.findings.iter().filter(|f| JPX.contains(&f.rule));
+        own.map(|f| (f.rule, f.level, f.place.object, f.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    let expected = findings(direct, "null");
+    assert_eq!(expected.iter().map(|f| f.0).collect::<Vec<_>>(), [DEPTH]);
+    let array = "[/ASCIIHexDecode /JPXDecode]";
+    assert_eq!(findings("/Filter 12 0 R", array), expected);
+    let item = "/Filter [/ASCIIHexDecode 12 0 R]";
+    assert_eq!(findings(item, "/JPXDecode"), expected);
+}
+
 #[test]
 fn bare_cmyk() {
     // No `/ColorSpace`: EnumCS 12 without a profile is DeviceCMYK (§6.27), an error under an

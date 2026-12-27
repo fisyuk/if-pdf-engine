@@ -603,7 +603,7 @@ fn inline_text(
             if colors.kind(base) != Kind::Translate {
                 return Ok(Ok(None));
             }
-            let table = match crate::spaces::indexed_cmyk(colors, &used.space, used.intent) {
+            let table = match crate::spaces::converted_table(colors, &used.space, used.intent) {
                 Ok(Ok(table)) => table,
                 Ok(Err(kind)) => return Ok(Err((code::NOT_READY, kind.into()))),
                 Err(message) => return Ok(Err((code::NOT_READY, message))),
@@ -839,7 +839,11 @@ fn convert(
     let mut data: Vec<u8> = Vec::with_capacity(usize::try_from(need).unwrap_or(0));
     let decode = opened.decode().clone();
     let pixel = m * usize::from(bits / 8);
+    // With `/Matte` the pixel depends on its alpha too: the plates are held. Without it the written
+    // bytes, and the pixel before the current one.
     let mut cache: HashMap<[u32; 4], [u16; 4]> = HashMap::new();
+    let mut written: HashMap<[u32; 4], [u8; 8]> = HashMap::new();
+    let mut last: Option<([u32; 4], [u8; 8])> = None;
     let mut values = vec![0f32; n];
     let mut components = vec![0f64; n];
     let mut failure = false;
@@ -878,6 +882,17 @@ fn convert(
             for (k, v) in key.iter_mut().zip(&values) {
                 *k = v.to_bits();
             }
+            if matte_out.is_none() {
+                let held = match last {
+                    Some((before, bytes)) if before == key => Some(bytes),
+                    _ => written.get(&key).copied(),
+                };
+                if let Some(bytes) = held {
+                    last = Some((key, bytes));
+                    data.extend_from_slice(bytes.get(..pixel).unwrap_or(&[]));
+                    continue;
+                }
+            }
             let mut plates = match cache.get(&key) {
                 Some(plates) => *plates,
                 None => {
@@ -888,10 +903,12 @@ fn convert(
                         failure = true;
                         return Flow::Stop;
                     };
-                    if cache.len() >= CACHE {
-                        cache.clear();
+                    if matte_out.is_some() {
+                        if cache.len() >= CACHE {
+                            cache.clear();
+                        }
+                        cache.insert(key, plates);
                     }
-                    cache.insert(key, plates);
                     plates
                 }
             };
@@ -903,6 +920,13 @@ fn convert(
                 }
             }
             let bytes = sample_bytes(model, bits, &plates);
+            if matte_out.is_none() {
+                if written.len() >= CACHE {
+                    written.clear();
+                }
+                written.insert(key, bytes);
+                last = Some((key, bytes));
+            }
             data.extend_from_slice(bytes.get(..pixel).unwrap_or(&[]));
         }
         Flow::Continue

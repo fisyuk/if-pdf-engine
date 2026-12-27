@@ -975,36 +975,25 @@ fn overprint_as_no() {
     }
 }
 
-/// Gray and RGB targets (decision 6): relations (1), (3), (4) on the vector, image and
-/// shading inputs; Indexed and alternates — the refusal of `OFF`.
+//
+//
 #[test]
 fn gray_and_rgb_models() {
     let mut failed = Vec::new();
     for model in [Model::Gray, Model::Rgb] {
         for page in inputs() {
-            let refused = page.name.starts_with("Indexed")
-                || page.name.starts_with("Separation")
-                || page.name.starts_with("PaintType");
-            if refused {
-                let off = outcome(page.doc(), &keep_plan(model, KeepBlack::OFF));
-                let mode = outcome(page.doc(), &keep_plan(model, KONLY));
-                if off.is_ok() || mode != off {
-                    failed.push(format!("{model:?} {}: not the OFF refusal", page.name));
-                }
-                continue;
-            }
-            let vector_image_shading = [
+            let kinds = [
                 "fill",
                 "CalGray",
                 "image",
                 "axial",
                 "type 4",
                 "/DefaultGray",
+                "PaintType",
+                "Indexed",
+                "Separation",
             ];
-            if !vector_image_shading
-                .iter()
-                .any(|p| page.name.starts_with(p))
-            {
+            if !kinds.iter().any(|p| page.name.starts_with(p)) {
                 continue;
             }
             if let Err(e) = relations(&page, model, true) {

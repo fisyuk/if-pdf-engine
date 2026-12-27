@@ -110,6 +110,36 @@ fn definition_file_failure_text_under_quiet() {
     );
 }
 
+/// An NChannel of a process and a spot ink over DeviceCMYK with a CMYK `/Process` goes to RGB and
+/// the claim is written. Catches a Device space that the PDF/A check walks and the conversion does
+/// not.
+#[test]
+fn nchannel_with_cmyk_process_claims_at_rgb() {
+    let d = dir("s1341-pdfa-nchannel");
+    definition(&d);
+    let space = "/ColorSpace << /CS0 [/DeviceN [/Cyan /Spot] /DeviceCMYK 5 0 R << /Subtype \
+                 /NChannel /Process << /ColorSpace /DeviceCMYK /Components [/Cyan /Magenta \
+                 /Yellow /Black] >> /Colorants << /Spot [/Separation /Spot /DeviceCMYK << \
+                 /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.6 1 0] /N 1 >>] >> >>] >>";
+    let body = "{ pop pop 0.4 0.3 0.5 0 }";
+    let tint = format!(
+        "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] /Length {} >>\nstream\n\
+         {body}\nendstream",
+        body.len()
+    );
+    let input = page_pdf(
+        "/CS0 cs 0.4 0.5 scn 10 10 30 20 re f",
+        space,
+        "",
+        "",
+        &[tint],
+    );
+    std::fs::write(d.join("in.pdf"), input).expect("input");
+    let (code, err) = run(&d, &["-dPDFA=2", "-o", "out.pdf", "def.ps", "in.pdf"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(claims(&d.join("out.pdf")), "no claim: {err}");
+}
+
 /// (e) Catches the policy not passed and a file left behind on refusal.
 #[test]
 fn policy_on_a_hidden_annotation() {

@@ -20,6 +20,7 @@
 //! undefined object or cannot be walked leads to no object; a chain that loops makes its link an
 //! object that cannot be read.
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use ifpdf_conform::Part;
 use ifpdf_model::{Body, Chain, Dict, Document, ObjId, Object, Store};
@@ -212,9 +213,34 @@ pub(crate) struct HeldName {
     pub name: Vec<u8>,
 }
 
+/// A halftone the rule `pdfx.gs.halftone` reports, for the step of the conversion.
+#[derive(Clone)]
+pub(crate) struct Screen {
+    pub object: ObjId,
+    /// The key path of a direct halftone from `object`; empty for the object itself.
+    pub key: String,
+    /// `/HalftoneName` is there.
+    pub name: bool,
+    /// `/TransferFunction` is there and some place forbids it.
+    pub transfer: Option<Forbidden>,
+}
+
+/// The places of a forbidden `/TransferFunction`.
+#[derive(Clone)]
+pub(crate) struct Forbidden {
+    /// Another place needs the key, or it is not known whether it does (no condition space).
+    pub needed: bool,
+    /// The halftone is the `/HT` of a graphics state.
+    pub top: bool,
+    /// The type 5 halftones (object, key path) whose primary ink leads here.
+    pub inks: Vec<(ObjId, String, Vec<u8>)>,
+}
+
 /// The walk result: findings by rule and the `unchecked` causes.
 pub(crate) struct Objects {
     pub found: Vec<Found>,
+    /// The halftones behind the findings of `pdfx.gs.halftone`, by object and key path.
+    pub screens: Vec<Screen>,
     /// Leaves of the tree from `/Root /Pages` by `/Kids`, in tree order.
     pub pages: Vec<Leaf>,
     /// Broken and unread objects: the `unchecked` text for all seven rules.
@@ -470,7 +496,8 @@ enum How {
     ProfileRef,
     /// The `/D` of MediaClipData: a specification, if not a stream.
     Mcd,
-    Filter,
+    /// `/Filter` of a stream; `true`: of an Image XObject (§6.27).
+    Filter(bool),
     Alternates,
     /// `/SMask` of an image (T39).
     ImageSMask,
@@ -552,8 +579,6 @@ struct Pass {
     held_refs: Vec<u32>,
     /// The objects of `held_refs` read as holders.
     held_whole: BTreeSet<ObjId>,
-    /// Image XObjects whose `/Filter` names `JPXDecode`.
-    jpx: Vec<usize>,
     /// The ends of the links, objects whose value is a reference, by the link's index: the index
     /// of the object at the chain's end (ISO 32000-2 §7.3.10). A link whose chain loops, ends at
     /// an undefined object or one of another generation, or cannot be walked has no entry.
@@ -836,24 +861,16 @@ impl<'p> Scan<'p> {
             self.pending(How::Group(false), "Group".to_string(), group);
         }
         if let Some(filter) = dict.get(b"Filter") {
-            self.pending(How::Filter, "Filter".to_string(), filter);
+            let image = subtype == Some(b"Image".as_slice());
+            self.pending(How::Filter(image), "Filter".to_string(), filter);
         }
         self.image_only(dict, subtype);
-        let jpx = |object: &Object| object.as_name() == Some(b"JPXDecode".as_slice());
-        let filtered = match dict.get(b"Filter") {
-            Some(Object::Array(items)) => items.iter().any(jpx),
-            Some(other) => jpx(other),
-            None => false,
-        };
-        if subtype == Some(b"Image") && filtered {
-            self.pass.jpx.push(self.index);
-        }
     }
 
     /// `pdfx.filter.image_only` (15930-1 §6.8): `DCTDecode` and `CCITTFaxDecode` name only
     /// filters of Image XObjects, and `CCITTFaxDecode` only of a 1-bit image. The `/Filter`
-    /// value is read as written in the stream dictionary (a name or an array of names), as
-    /// the JPX list above reads it; the rule applies to X-1:2001 and X-1a:2001 only.
+    /// value is read as written in the stream dictionary (a name or an array of names); the rule
+    /// applies to X-1:2001 and X-1a:2001 only.
     fn image_only(&mut self, dict: &Dict, subtype: Option<&[u8]>) {
         let names: Vec<&[u8]> = match dict.get(b"Filter") {
             Some(Object::Array(items)) => items.iter().filter_map(Object::as_name).collect(),
@@ -1058,10 +1075,13 @@ struct Resolve<'a> {
     exempt_places: BTreeSet<(usize, String)>,
     seen_objects: BTreeSet<usize>,
     seen_places: BTreeSet<(usize, String)>,
-    filters_seen: BTreeMap<usize, FilterSeen>,
+    /// [`filter_seen`] of the indirect values.
+    filters_seen: BTreeMap<usize, (FilterSeen, bool)>,
     alternates_seen: BTreeMap<usize, Option<usize>>,
     candidates: Vec<Candidate>,
     not_name: Vec<usize>,
+    /// Image XObjects whose `/Filter` names `JPXDecode`, in pass order.
+    jpx: Vec<usize>,
 }
 
 impl Resolve<'_> {
@@ -1159,8 +1179,8 @@ impl Resolve<'_> {
     }
 
     /// The holder's `/Filter`; an indirect object is parsed once for all holders.
-    fn filter(&mut self, holder: usize, value: &Lite) {
-        let (seen, direct) = match value {
+    fn filter(&mut self, holder: usize, value: &Lite, image: bool) {
+        let ((seen, jpx), direct) = match value {
             Lite::Ref(num) => {
                 let Some(index) = self.pass.target(*num) else {
                     return;
@@ -1177,6 +1197,9 @@ impl Resolve<'_> {
             }
             other => (filter_seen(self.pass, other, self.old), true),
         };
+        if image && jpx {
+            self.jpx.push(holder);
+        }
         match seen {
             FilterSeen::Bad(index, text) => {
                 let key = match (index, direct) {
@@ -1361,7 +1384,9 @@ enum FilterSeen {
     Fine,
 }
 
-fn filter_seen(pass: &Pass, top: &Lite, old: bool) -> FilterSeen {
+/// The verdict on a `/Filter` value, references resolved, and whether one of its names is
+/// `JPXDecode`.
+fn filter_seen(pass: &Pass, top: &Lite, old: bool) -> (FilterSeen, bool) {
     let names: Vec<(Option<usize>, Option<&[u8]>)> = match top {
         Lite::Name(name) => vec![(None, Some(name.as_slice()))],
         Lite::Array { len, items } => {
@@ -1378,13 +1403,16 @@ fn filter_seen(pass: &Pass, top: &Lite, old: bool) -> FilterSeen {
             }
             list
         }
-        _ => return FilterSeen::NotName,
+        _ => return (FilterSeen::NotName, false),
     };
+    let jpx = names
+        .iter()
+        .any(|(_, name)| *name == Some(b"JPXDecode".as_slice()));
     let bad = names.iter().find_map(|(index, name)| match name {
         Some(name) if !filter_allowed(name, old) => Some((*index, *name)),
         _ => None,
     });
-    match bad {
+    let seen = match bad {
         Some((index, name)) if old => FilterSeen::Bad(
             index,
             format!(
@@ -1401,7 +1429,8 @@ fn filter_seen(pass: &Pass, top: &Lite, old: bool) -> FilterSeen {
         ),
         None if names.iter().any(|(_, name)| name.is_none()) => FilterSeen::NotName,
         None => FilterSeen::Fine,
-    }
+    };
+    (seen, jpx)
 }
 
 /// The number of the first alternate with `/DefaultForPrinting true`.
@@ -1839,6 +1868,7 @@ fn finish(
         alternates_seen: BTreeMap::new(),
         candidates: Vec::new(),
         not_name: Vec::new(),
+        jpx: Vec::new(),
     };
     if resolve.x4p {
         let mut done = [BTreeSet::new(), BTreeSet::new()];
@@ -1874,7 +1904,7 @@ fn finish(
                 }
             }
             How::Mcd => resolve.mcd(holder, key, value),
-            How::Filter => resolve.filter(holder, value),
+            How::Filter(image) => resolve.filter(holder, value, image),
             How::Alternates => resolve.alternates(holder, value),
             How::ImageSMask => resolve.image_smask(holder, key, value),
             How::Group(page) => resolve.group(holder, key, value, page),
@@ -1884,6 +1914,7 @@ fn finish(
         resolve.embedded(catalog);
     }
     let (mut candidates, not_name) = (resolve.candidates, resolve.not_name);
+    let jpx = resolve.jpx;
     candidates.extend(std::mem::take(&mut pass.candidates));
     // Holders by place.
     let mut gs = Gs::new(&pass, all);
@@ -1907,8 +1938,8 @@ fn finish(
     }
     let unknown = gs.tones(!pass.unread.is_empty(), &space);
     candidates.extend(gs.candidates);
+    let screens = gs.screens;
     let held = std::mem::take(&mut pass.held);
-    let jpx = std::mem::take(&mut pass.jpx);
     let keep = |holder: usize| {
         if pass.service.get(holder).copied().unwrap_or(false) {
             true
@@ -1927,9 +1958,8 @@ fn finish(
     };
     // A direct value under a leaf's own `/Resources` is printing (T2), the leaf counts as P for
     // that path.
-    let own_resources = |candidate: &Candidate| {
-        at(&leaf_mask, candidate.holder)
-            && (candidate.key == "Resources" || candidate.key.starts_with("Resources/"))
+    let own_resources = |holder: usize, key: &str| {
+        at(&leaf_mask, holder) && (key == "Resources" || key.starts_with("Resources/"))
     };
     let id = |index: usize| {
         ObjId::new(
@@ -1942,7 +1972,9 @@ fn finish(
     let mut found: Vec<Found> = candidates
         .into_iter()
         .filter(|candidate| {
-            all || unsifted(candidate.rule) || keep(candidate.holder) || own_resources(candidate)
+            all || unsifted(candidate.rule)
+                || keep(candidate.holder)
+                || own_resources(candidate.holder, &candidate.key)
         })
         .map(|candidate| Found {
             rule: candidate.rule,
@@ -1952,6 +1984,23 @@ fn finish(
         })
         .collect();
     found.sort_by(|a, b| (a.object.num, a.rule, &a.key).cmp(&(b.object.num, b.rule, &b.key)));
+    let screens: Vec<Screen> = screens
+        .into_iter()
+        .filter(|((holder, key), ..)| all || keep(*holder) || own_resources(*holder, key))
+        .map(|((holder, key), name, transfer)| Screen {
+            object: id(holder),
+            key,
+            name,
+            transfer: transfer.map(|(needed, top, inks)| Forbidden {
+                needed,
+                top,
+                inks: inks
+                    .into_iter()
+                    .map(|(five, ink)| (id(five.0), five.1.clone(), ink))
+                    .collect(),
+            }),
+        })
+        .collect();
     let mut names: Vec<HeldName> = held
         .into_iter()
         .filter(|(holder, ..)| keep(*holder))
@@ -2012,6 +2061,7 @@ fn finish(
     });
     Objects {
         found,
+        screens,
         pages,
         unread,
         not_name,
@@ -2102,7 +2152,19 @@ struct Tone<'a> {
     /// A set, not a list: a common component under S colourants is S places.
     ///
     places: BTreeSet<Pos>,
+    /// The type 5 halftones that lead here under a primary colourant of any space.
+    inks: Vec<Ink>,
 }
+
+/// A place of a halftone: holder and key path.
+type At = (usize, String);
+
+/// A primary colourant of the type 5 halftone at the place.
+type Ink = (Rc<At>, Vec<u8>);
+
+/// A reported halftone: its place, `/HalftoneName` there, the forbidden `/TransferFunction`
+/// (needed elsewhere, the `/HT` of a graphics state, the primary inks that lead here).
+type Reported = (At, bool, Option<(bool, bool, Vec<Ink>)>);
 
 /// The verdict on `/TransferFunction` by place.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -2127,6 +2189,7 @@ struct Gs<'a> {
     colorants: BTreeSet<Vec<u8>>,
     values: BTreeMap<(Want, usize), Seen>,
     candidates: Vec<Candidate>,
+    screens: Vec<Reported>,
 }
 
 impl<'a> Gs<'a> {
@@ -2142,6 +2205,7 @@ impl<'a> Gs<'a> {
             colorants: BTreeSet::new(),
             values: BTreeMap::new(),
             candidates: Vec::new(),
+            screens: Vec::new(),
         }
     }
 
@@ -2452,8 +2516,8 @@ impl<'a> Gs<'a> {
     /// A halftone and its places; for type 5 — the components under colourants (without recursion:
     /// a queue).
     fn tone(&mut self, holder: usize, key: &str, value: &'a Lite, pos: Option<Pos>) {
-        let mut work = vec![(holder, key.to_string(), value, pos)];
-        while let Some((holder, key, value, pos)) = work.pop() {
+        let mut work = vec![(holder, key.to_string(), value, pos, None::<Rc<At>>)];
+        while let Some((holder, key, value, pos, five)) = work.pop() {
             let (holder, key, lite) = match value {
                 Lite::Ref(num) => match self.pass.target(*num) {
                     Some(index) => (index, String::new(), self.pass.lite(index)),
@@ -2469,7 +2533,15 @@ impl<'a> Gs<'a> {
             let tone = self.tones.entry(id).or_insert(Tone {
                 lite,
                 places: BTreeSet::new(),
+                inks: Vec::new(),
             });
+            if let (Some(five), Some(Pos::Component(name))) = (five, &pos)
+                && PRIMARY
+                    .iter()
+                    .any(|(_, names)| names.contains(&name.as_slice()))
+            {
+                tone.inks.push((five, name.clone()));
+            }
             if let Some(pos) = pos {
                 tone.places.insert(pos);
             }
@@ -2489,6 +2561,7 @@ impl<'a> Gs<'a> {
             if !five {
                 continue;
             }
+            let place = Rc::new((holder, key.clone()));
             for (name, component) in entries.iter().rev() {
                 if TONE_OWN.contains(&name.as_slice())
                     || !matches!(self.resolve(component), Some(Lite::Dict { .. }))
@@ -2503,6 +2576,7 @@ impl<'a> Gs<'a> {
                     append(&key, &lossy(name)),
                     component,
                     Some(Pos::Component(name.clone())),
+                    Some(place.clone()),
                 ));
             }
         }
@@ -2535,16 +2609,18 @@ impl<'a> Gs<'a> {
             };
             let (lite, places) = (tone.lite, tone.places.clone());
             let mut keys = Vec::new();
+            let mut transfer = None;
             match self.seen(lite.get(b"HalftoneType"), Want::ToneType) {
                 Seen::Absent => keys.push("no /HalftoneType".to_string()),
                 Seen::Bad(text) => keys.push(format!("/HalftoneType {text}")),
                 Seen::Fine => {}
             }
-            if self.present(lite.get(b"HalftoneName")) {
+            let named = self.present(lite.get(b"HalftoneName"));
+            if named {
                 keys.push("/HalftoneName".to_string());
             }
             if self.present(lite.get(b"TransferFunction")) {
-                let verdict = places
+                let verdicts: BTreeSet<Tf> = places
                     .iter()
                     .map(|pos| match pos {
                         Pos::Top => Tf::Bad,
@@ -2564,16 +2640,29 @@ impl<'a> Gs<'a> {
                             None => Tf::Fine,
                         },
                     })
-                    .max()
-                    .unwrap_or(Tf::Bad);
-                match verdict {
-                    Tf::Bad => keys.push("/TransferFunction".to_string()),
+                    .collect();
+                match verdicts.last().copied().unwrap_or(Tf::Bad) {
+                    Tf::Bad => {
+                        keys.push("/TransferFunction".to_string());
+                        let inks = self.tones.get(&id).map(|tone| {
+                            let ours =
+                                |name: &[u8]| primary.is_some_and(|list| list.contains(&name));
+                            let own = tone.inks.iter().filter(|(_, name)| ours(name));
+                            own.cloned().collect()
+                        });
+                        transfer = Some((
+                            verdicts.len() > 1,
+                            places.contains(&Pos::Top),
+                            inks.unwrap_or_default(),
+                        ));
+                    }
                     Tf::Unknown => unknown.push(id.0),
                     Tf::Fine => {}
                 }
             }
             if !keys.is_empty() {
                 self.candidate(HALFTONE, id.0, &id.1, keys.join(", "));
+                self.screens.push((id, named, transfer));
             }
         }
         unknown

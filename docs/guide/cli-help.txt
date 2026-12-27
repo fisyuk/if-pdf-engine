@@ -251,7 +251,7 @@ pdfwrite switches (base: done by the pdfwrite pipeline):
   -dShowAnnots (value: false): base; all annotations and their appearances removed; /AcroForm removed
   -dPreserveAnnots (value: false): base; no annotation stays: each is flattened when printable, else removed; /AcroForm removed
   -dPrinted (value: false): base; annotations outside the kept set are flattened when visible on screen (not Hidden, not NoView) rather than when printable; content layers untouched
-  -dCompatibilityLevel (value: 1.3, 1.4, 1.5, 1.6, 1.7): output version; the output version is N: a higher input version is lowered (transparency flattened below 1.4 to a CMYK output profile, optional content resolved below 1.5); features the level cannot carry are refused (version.lower)
+  -dCompatibilityLevel (value: 1.3, 1.4, 1.5, 1.6, 1.7): output version; the output version is N: a higher input version is lowered (transparency flattened below 1.4 to a CMYK output profile, optional content resolved below 1.5, newer images, font programs and text strings converted); what cannot be converted is refused (version.lower)
   -dCompatibilityLevel (value: 2): output version; PDF 2.0 header, nothing else; refused when a graphics state has transfer functions
   -dCompatibilityLevel (value: 1 to 1.299): refused (exit 1); the lowest level is 1.3
   -dCompatibilityLevel (value: 1.701 to 1.999): refused (exit 1); writing PDF 2.0 with transfer functions applied; not supported yet

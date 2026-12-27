@@ -74,14 +74,15 @@ pub struct Report {
     pub copies: usize,
     /// `/Default*` entries removed (T2).
     pub defaults_removed: usize,
-    /// Indexed space objects rewritten over DeviceCMYK: indirect arrays in
+    /// Indexed space objects rewritten over the target's Device space: indirect arrays in
     /// place and direct resource entries.
     pub indexed_spaces: usize,
-    /// `[/Pattern base]` objects rewritten with a DeviceCMYK base.
+    /// `[/Pattern base]` objects rewritten with a base in the target's Device space.
     pub pattern_spaces: usize,
-    /// Separation objects with the alternate rewritten to DeviceCMYK.
+    /// Separation objects with the alternate rewritten to the target's Device space.
     pub separation_spaces: usize,
-    /// DeviceN and NChannel objects with the alternate rewritten to DeviceCMYK.
+    /// DeviceN and NChannel objects with the alternate rewritten to the target's Device space
+    /// or, at gray and RGB, with a `/Process` of another space removed.
     pub device_n_spaces: usize,
     /// `/Colorants` entries of DeviceN attributes rewritten as Separation.
     pub colorants: usize,

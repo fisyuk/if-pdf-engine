@@ -25,6 +25,11 @@ near a work limit may be drawn at a smaller k.
 ifpdf -q --memory=512MiB -sDEVICE=tiffsep -r150 -o plates%d.tif input.pdf
 ```
 
+Lowering the PDF version (`-dCompatibilityLevel`, `-dPDFX`) limits the images it converts
+in one document: 34359738368 (2^35) bytes of decoded samples, counting for each image
+what exceeds 1024 times its stored size. A hit stops the run with `version.lower`; the
+message names the limit `image_work`.
+
 ## In a library
 
 Each operation takes a `Limits` value of its crate. `Limits::default()` gives the values
