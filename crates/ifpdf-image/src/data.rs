@@ -658,17 +658,9 @@ fn open_info<'a>(
         (1usize, 1u8, None)
     } else if codec == Codec::Jpx {
         let bytes = codec_input(
-            doc,
-            image.src,
-            here,
-            &links,
-            predictor,
-            limits,
-            work.left(),
-            &mut notes,
+            doc, image.src, here, &links, predictor, limits, work, &mut notes,
         )
         .map_err(|error| external_limit(error, external.is_some()))?;
-        charge(work, bytes.len())?;
         // The header of a one-tile image takes about 90 KB, whatever its size.
         let head = limits.codec_memory.max(jpx::HEADER);
         let header = ifpdf_jpx::read_header(
@@ -875,17 +867,9 @@ fn open_info<'a>(
         }
         Codec::Jbig2 => {
             let bytes = codec_input(
-                doc,
-                image.src,
-                here,
-                &links,
-                predictor,
-                limits,
-                work.left(),
-                &mut notes,
+                doc, image.src, here, &links, predictor, limits, work, &mut notes,
             )
             .map_err(|error| external_limit(error, external.is_some()))?;
-            charge(work, bytes.len())?;
             let mut scan = jbig2::scan(&bytes)?;
             // The headers of `/JBIG2Globals` segments: `hayro-jbig2` parses them the same way.
             let mut globals_headers = 0;
@@ -894,14 +878,14 @@ fn open_info<'a>(
                     let item = dict::resolve(doc, object)?;
                     match item.as_ref().and_then(Item::stream) {
                         Some(stream) => {
-                            let mut data = Vec::new();
-                            let budget = usize::try_from(limits.image_bytes).unwrap_or(usize::MAX);
-                            let left = work.left();
-                            doc.decode(stream, budget, &mut Work::new(left.min(budget)), |b| {
-                                data.extend_from_slice(b)
-                            })
-                            .map_err(|e| codec_input_error(e, limits, left))?;
-                            charge(work, data.len())?;
+                            let (data, _) = charged_decode(
+                                stream.data.len(),
+                                limits,
+                                work,
+                                |budget, work, out| {
+                                    doc.decode(stream, budget, work, |b| out.extend_from_slice(b))
+                                },
+                            )?;
                             let globals_scan = jbig2::scan(&data)?;
                             globals_headers = globals_scan.headers();
                             // Its dictionaries: kept through the page, decoded once a
@@ -1041,8 +1025,7 @@ fn ccitt_params(doc: &Document, parms: Option<&Dict>) -> Result<ccitt::Params, E
 }
 
 /// The codec input: the data after the filters before it, whole, within the `image_bytes` limit and
-/// the remainder `left` of the page counter: with `image_work` almost exhausted, decompression
-/// stops at the remainder. The caller charges the length of the input. `here`: the inline or
+/// what the page counter `work` has left, charged by [`charged_decode`]. `here`: the inline or
 /// external data, decoded here with the document's repair kind `adler32`, whose note goes to
 /// `notes`.
 #[allow(clippy::too_many_arguments)]
@@ -1053,43 +1036,68 @@ fn codec_input(
     links: &[Link],
     predictor: Option<Predictor>,
     limits: &Limits,
-    left: usize,
+    work: &mut Work,
     notes: &mut Notes,
 ) -> Result<Vec<u8>, Error> {
-    let budget = usize::try_from(limits.image_bytes).unwrap_or(usize::MAX);
-    let mut work = Work::new(left.min(budget));
-    let mut out = Vec::new();
     match (here, src) {
         (Some(data), _) => {
             let filters: Vec<Filter> = links.iter().map(|l| l.filter).collect();
             let params: Vec<Params> = links.iter().map(|l| l.params).collect();
-            let warnings = filter::decode_predicted_repair(
-                data,
-                &filters,
-                &params,
-                predictor,
-                budget,
-                &mut work,
-                |b| out.extend_from_slice(b),
-                adler32(doc),
-            )
-            .map_err(|e| codec_input_error(e, limits, left))?;
+            let (out, warnings) = charged_decode(data.len(), limits, work, |budget, work, out| {
+                filter::decode_predicted_repair(
+                    data,
+                    &filters,
+                    &params,
+                    predictor,
+                    budget,
+                    work,
+                    |b| out.extend_from_slice(b),
+                    adler32(doc),
+                )
+            })?;
             for warning in warnings.iter().filter(|w| w.code == "pdf.repair_adler32") {
                 note_warning(notes, warning, false, true);
             }
+            Ok(out)
         }
         (None, Src::Value(value)) => {
             let stream = value
                 .stream()
                 .ok_or_else(|| not_ready("image XObject is not a stream"))?;
-            doc.decode(stream, budget, &mut work, |b| out.extend_from_slice(b))
-                .map_err(|e| codec_input_error(e, limits, left))?;
+            charged_decode(stream.data.len(), limits, work, |budget, work, out| {
+                doc.decode(stream, budget, work, |b| out.extend_from_slice(b))
+            })
+            .map(|(out, _)| out)
         }
-        (None, Src::Inline(_)) => {
-            return Err(not_ready("inline image without data"));
-        }
+        (None, Src::Inline(_)) => Err(not_ready("inline image without data")),
     }
-    Ok(out)
+}
+
+/// Decode a chain of filters whole, within `image_bytes` and what the page counter `page` has
+/// left, and charge the page what was done, on an error too. `decode` gets the budget, a counter
+/// of its own, which tells the limit `image_work` from `image_bytes`, and the output. The charge
+/// is the largest of three: the output of every filter; the length of the result (data without a
+/// filter); half the `input` bytes, as the first filter can read any number of them and give
+/// nothing (encoders give at least a byte for two).
+///
+fn charged_decode<T>(
+    input: usize,
+    limits: &Limits,
+    page: &mut Work,
+    decode: impl FnOnce(usize, &mut Work, &mut Vec<u8>) -> Result<T, ifpdf_model::Error>,
+) -> Result<(Vec<u8>, T), Error> {
+    let budget = usize::try_from(limits.image_bytes).unwrap_or(usize::MAX);
+    let left = page.left();
+    let start = left.min(budget);
+    let mut work = Work::new(start);
+    let mut out = Vec::new();
+    let result = decode(budget, &mut work, &mut out);
+    let lost = start.saturating_sub(work.left());
+    charge(page, lost.max(out.len()).max(input / 2))?;
+    match result {
+        Ok(more) => Ok((out, more)),
+        Err(error) => Err(codec_input_error(error, limits, left)),
+    }
 }
 
 /// A codec input decompression error; `left` — the page counter's remainder at the start: less than
@@ -1203,7 +1211,7 @@ fn charge(work: &mut Work, bytes: usize) -> Result<(), Error> {
 }
 
 /// A codec's work in pixels (JBIG2, CCITT, JPX) — before decompression, into `image_work`.
-fn charge_pixels(work: &mut Work, pixels: u64) -> Result<(), Error> {
+pub(crate) fn charge_pixels(work: &mut Work, pixels: u64) -> Result<(), Error> {
     charge(work, usize::try_from(pixels).unwrap_or(usize::MAX))
 }
 
@@ -1445,26 +1453,21 @@ impl Opened<'_> {
                 }
             }
             codec => {
-                // The codec input is the output of the filters before it: into `image_work`, as for
-                // decompression without a codec. JPX and JBIG2 read and charged it (and
-                // `/JBIG2Globals`) at opening.
-                let input = match self.input.take() {
+                // The codec input is charged to `image_work` by [`codec_input`]. JPX and JBIG2 read
+                // and charged it (and `/JBIG2Globals`) at opening.
+                let mut input = match self.input.take() {
                     Some(bytes) => bytes,
-                    None => {
-                        let bytes = codec_input(
-                            self.doc,
-                            self.src,
-                            self.inline.or(self.external.as_deref()),
-                            &self.links,
-                            self.predictor,
-                            &self.limits,
-                            work.left(),
-                            &mut notes,
-                        )
-                        .map_err(|error| external_limit(error, self.external.is_some()))?;
-                        charge(work, bytes.len())?;
-                        bytes
-                    }
+                    None => codec_input(
+                        self.doc,
+                        self.src,
+                        self.inline.or(self.external.as_deref()),
+                        &self.links,
+                        self.predictor,
+                        &self.limits,
+                        work,
+                        &mut notes,
+                    )
+                    .map_err(|error| external_limit(error, self.external.is_some()))?,
                 };
                 // Every codec charges its work before decompression: DCT output × scans itself,
                 // JBIG2 and CCITT pixels, JPX its output of the codestream size
@@ -1499,7 +1502,7 @@ impl Opened<'_> {
                             work,
                             u64::from(params.columns).saturating_mul(u64::from(rows)),
                         )?;
-                        ccitt::decode(&input, params, rows, &mut notes)?
+                        ccitt::decode(&mut input, params, rows, work, &mut notes)?
                     }
                     CodecState::Dct(transform) => {
                         let (bytes, w, h) = crate::dct::decode(

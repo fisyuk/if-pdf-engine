@@ -266,7 +266,7 @@ The file reader: every operation opens its input with it. A hit gives `pdf.limit
 
 | Field | Default | Meaning |
 |---|---|---|
-| `file_bytes` | 268435456 (2^28) | bytes of the input file; also the bytes of the names and labels of the `/Configs` entries, summed over one call of `Layers::alternates` |
+| `file_bytes` | 268435456 (2^28) | bytes of the input file; also the bytes of the names and labels of the `/Configs` entries, summed over one call of `Layers::alternates`; on the command line also what the repeated annotations, pages and form fields of a joined input may take |
 | `entries` | 8388607 | cross-reference entries in one section, and live entries of the file |
 | `chain_entries` | 33554428 | cross-reference entries over all sections of the chain |
 | `index_bytes` | 2147483648 (2^31) | bytes of memory reckoned for the cross-reference index at open; while `by_length` is true, one open has at most 2^27 + 64 × the file length |
@@ -356,7 +356,7 @@ Page rendering: every raster device, preview and separation. Above 600 ppi, `ifp
 | `work` | 17179869184 (2^34) | fill work per page: edges plus records of all fills and clip areas |
 | `image_bytes` | 1073741824 (2^30) | bytes of one image's data or decoded output |
 | `codec_memory` | 1073741824 (2^30) | bytes of codec memory for one image |
-| `image_work` | 34359738368 (2^35) | bytes decoded by images per page, repeats included; for JPEG 2000 at least one per decoded sample |
+| `image_work` | 34359738368 (2^35) | bytes decoded by images per page, repeats included; for JPEG 2000 at least one per decoded sample; before an image codec (`/JBIG2Globals` too) the output of every filter and at least half of its input, also where the image is then not drawn |
 | `image_cache` | 268435456 (2^28) | bytes of the colour cache of one image |
 | `stroke_segments` | 67108864 (2^26) | stroke segments per page after flattening and dashing |
 | `stroke_edges` | 1073741824 (2^30) | edges of stroke pieces per page |

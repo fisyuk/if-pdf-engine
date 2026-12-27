@@ -274,6 +274,35 @@ impl Store {
         }
     }
 
+    /// Streams copied into this store from another document name external files:
+    /// [`File::foreign_externals`].
+    pub fn foreign_externals(
+        &mut self,
+        from: &crate::ExternalFiles,
+        names: impl IntoIterator<Item = Vec<u8>>,
+    ) {
+        if let Some(file) = self.file.as_mut() {
+            file.foreign_externals(from, names);
+        }
+    }
+
+    /// [`File::external_file`] with the references of `/F` resolved in the store: a stream copied
+    /// into it may refer to a new object.
+    pub fn external_file(
+        &self,
+        dict: &Dict,
+        budget: usize,
+    ) -> Option<Result<std::path::PathBuf, String>> {
+        let file = self.file.as_ref()?;
+        file.external_file_with(dict, budget, &|id| self.get(id))
+    }
+
+    /// [`File::external_bytes`], resolved as in [`Store::external_file`].
+    pub fn external_bytes(&self, dict: &Dict, budget: usize) -> Option<Result<Vec<u8>, String>> {
+        let file = self.file.as_ref()?;
+        file.external_bytes_with(dict, budget, &|id| self.get(id))
+    }
+
     pub fn file(&self) -> Option<&File> {
         self.file.as_ref()
     }
@@ -425,6 +454,7 @@ impl Store {
             self.file.as_ref().map_or(
                 crate::file::Externals {
                     setting: &crate::ExternalFiles::Off,
+                    foreign: &[],
                     file_bytes: self.limits().file_bytes,
                 },
                 File::externals,

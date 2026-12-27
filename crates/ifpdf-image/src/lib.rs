@@ -205,16 +205,17 @@ pub struct Notes {
     /// G drawn, as gs draws it: the rows are delivered as gs draws them and the image is drawn
     /// without a refusal (the warning `pdf.gs_repair`). Two sorts, by [`DrawnNote::was`]: a kind
     /// measured on synthetics that stands alone (a reader that does not draw as gs calls
-    /// [`Notes::undrawn`] first), and DCT data that end early, drawn as decoded (`was` is the
-    /// entry of `not_ready` it stands for, which stays there for a caller that does not draw the
-    /// kind).
+    /// [`Notes::undrawn`] first), and DCT data that end early or are damaged after the scan
+    /// began, drawn as decoded (`was` is the entry of `not_ready` it stands for, which stays
+    /// there for a caller that does not draw the kind).
+    ///
     pub drawn: Vec<DrawnNote>,
 }
 
 /// A kind of [`Notes::drawn`], of every image route: `text` is the `pdf.gs_repair` text. `was`:
 /// `None` for a kind that stands alone; `Some` the entry of [`Notes::not_ready`] the kind stands
-/// for (DCT data that end early): a caller that draws the image passes over that entry.
-///
+/// for (DCT data that end early or are damaged): a caller that draws the image passes over that
+/// entry.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DrawnNote {
     pub text: String,

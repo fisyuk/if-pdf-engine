@@ -262,11 +262,10 @@ fn row_codes() {
     let d = dir("pdfwrite_images_codes");
     std::fs::write(d.join("in.pdf"), image_pdf("/DeviceGray", 1, 64, 64, 50)).expect("record");
     for keys in [
-        &["-dPDFSETTINGS=/screen"][..],
         &[
             "-dDownsampleColorImages=true",
             "-dColorImageResolution=72.0",
-        ],
+        ][..],
         &["-dColorImageResolution=43.2"],
         &["-dColorImageFilter=/JPXEncode"],
         &["-dGrayImageFilter=/RunLengthEncode"],

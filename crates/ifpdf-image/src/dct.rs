@@ -456,6 +456,16 @@ fn decode_jpeg(
             was: Some(TRUNCATED.into()),
         });
     }
+    if let Some(fault) = &decoded.fault {
+        // A fault met after the last row (measure `jpeg`): gs draws the rows libjpeg gives,
+        // silently, whatever the fault. Drawn and refused as truncated data.
+        let was = format!("DCT: damaged data ({fault})");
+        notes.not_ready(&was);
+        notes.drawn_note(DrawnNote {
+            text: format!("{was}: drawn as decoded"),
+            was: Some(was),
+        });
+    }
     if decoded
         .warning_codes
         .iter()

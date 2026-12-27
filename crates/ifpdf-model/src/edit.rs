@@ -264,6 +264,15 @@ impl Batch<'_> {
         self.store.next_id()
     }
 
+    /// Streams of `source` copied here name the external files `names`: `File::foreign_externals`
+    /// of `ifpdf-cos`. It stays if the transaction is taken back: then a name is refused in vain.
+    pub(crate) fn foreign_externals(&mut self, source: &Document, names: BTreeSet<Vec<u8>>) {
+        let off = ifpdf_cos::ExternalFiles::Off;
+        let file = source.store.file();
+        let from = file.map_or(&off, ifpdf_cos::File::external_files);
+        self.store.foreign_externals(from, names);
+    }
+
     /// [`Store::live`]: the in-use objects with the edits of this transaction.
     pub fn live(&self) -> usize {
         self.store.live()

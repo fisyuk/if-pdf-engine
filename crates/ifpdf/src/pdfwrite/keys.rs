@@ -103,6 +103,8 @@ const S147: &str = "base";
 const S157: &str = "annotations";
 const S156: &str = "images";
 const S158: &str = "fonts";
+/// Hint `-dPDFSETTINGS`.
+const PRESETS: &str = "applies what the set changes against /default, an explicit switch wins in any order: /screen and /ebook convert colour to RGB, as -sColorConversionStrategy=RGB, and write PDF 1.5; all four downsample images and write lossless photographs as JPEG (-dAutoFilterColorImages=false -dColorImageFilter=/FlateEncode, and the same pair for Gray, keeps them lossless); /printer and /prepress embed fonts, the base 14 included; /default changes nothing; a part of a set the engine does not do is named in a warning switch.ignored";
 /// Hint `-dEmbedAllFonts`, `-dEmbedSubstituteFonts=true`.
 const EMBED: &str = "embeds the substitutes the engine draws with, except the base 14; warnings for fonts left unembedded";
 const ANY: When = When::Any;
@@ -956,9 +958,9 @@ pub const KEYS: &[Key] = &[
     key(
         &["PDFSETTINGS"],
         When::Names(&["default", "screen", "ebook", "printer", "prepress"]),
-        Refused,
-        "open/images",
-        "a set of defaults that change the content; not supported yet",
+        Base,
+        S156,
+        PRESETS,
     ),
     key(
         &[

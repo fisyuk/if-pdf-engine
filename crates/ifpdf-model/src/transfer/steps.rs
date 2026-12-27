@@ -2,7 +2,8 @@
 //! transaction. The engine does not call the extension: the extension calls the steps itself, in
 //! order, inside its own [`Document::batch`](crate::Document::batch) of the target, and plans and
 //! writes its own between them. The first consumer is the product (form fields on page transfer,
-//! merging the output intents of the inputs on assembly).
+//! merging the output intents of the inputs on assembly); the second is the command line, which
+//! joins the bookmarks, names, form fields and attachments of its inputs.
 //!
 //!
 //! # Transferring objects: [`Session`]

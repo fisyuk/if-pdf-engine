@@ -68,6 +68,9 @@ typedef struct {
   /* The codes of all warnings (msg_code, one bit per code 0…255): gs tells a truncation by the code
      JWRN_JPEG_EOF, not by the text. */
   uint64_t warning_codes[4];
+  /* 1: jpeg_finish_decompress met a fault after the last row, message is its text; the kind stays
+     PDFE_JPEG_OK. */
+  int32_t finish_fault;
 } pdfe_jpeg_report;
 
 typedef struct {
@@ -342,7 +345,8 @@ int32_t pdfe_jpeg_decoder_start(pdfe_jpeg_decoder *d, pdfe_jpeg_report *report) 
 }
 
 /* Rows from top to bottom without padding into out (exactly len bytes), then
-   jpeg_finish_decompress. */
+   jpeg_finish_decompress. A fault there, after the last row, does not take the rows back: it is
+   handed on in the report; a limit still fails. */
 int32_t pdfe_jpeg_decoder_read(pdfe_jpeg_decoder *d, uint8_t *out, size_t len,
                                pdfe_jpeg_report *report) {
   size_t stride;
@@ -362,6 +366,12 @@ int32_t pdfe_jpeg_decoder_read(pdfe_jpeg_decoder *d, uint8_t *out, size_t len,
   while (d->cinfo.output_scanline < d->cinfo.output_height) {
     row = out + (size_t)d->cinfo.output_scanline * stride;
     (void)jpeg_read_scanlines(&d->cinfo, &row, 1);
+  }
+  if (setjmp(d->err.jump)) {
+    if (decoder_failed(d, report) == PDFE_JPEG_LIMIT) return report->kind;
+    report->finish_fault = 1;
+    report->kind = PDFE_JPEG_OK;
+    return PDFE_JPEG_OK;
   }
   (void)jpeg_finish_decompress(&d->cinfo);
   report->kind = PDFE_JPEG_OK;

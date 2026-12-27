@@ -893,6 +893,7 @@ pub fn all() -> Vec<Case> {
         "Д-ccitt-K18-",
         "Д-ccitt-K20-",
         "Д-ccitt-M6.align_k_neg-",
+        "Д-ccitt-M6.align_k_pos-",
         "Д-ccitt-M6.damaged0-",
         "Д-ccitt-M6.damaged3_no_eol_flag-",
         "Д-jpx18-signed8",
@@ -900,11 +901,7 @@ pub fn all() -> Vec<Case> {
         // 'recoverable image error'): G. A valid input — 'D-jpx-pclr_rgb12v-std'.
         "Д-jpx16-pclr_rgb12",
     ];
-    const LEFT_OUT: &[&str] = &[
-        "Д-ccitt-M6.align_k_pos-",
-        "Д-ccitt-M6.damaged3-",
-        "Д-jbig2-generic_template0_ext",
-    ];
+    const LEFT_OUT: &[&str] = &["Д-ccitt-M6.damaged3-", "Д-jbig2-generic_template0_ext"];
     // By the standard with a `pdf.by_standard` entry (ISO 32000-2 §7.4.9): a precision that gs does
     // not draw, `colr` 14 in the range of its box, `colr` 17 in its gray, `/Decode` of JPX without
     // `/ColorSpace`, and no supported `colr` box — with a twin.

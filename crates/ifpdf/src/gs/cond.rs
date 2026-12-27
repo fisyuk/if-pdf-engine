@@ -2,10 +2,11 @@
 //! information is the document model and `ifpdf-info`, without render (principle 2).
 //!
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Document, Object, Warning};
+use ifpdf_model::{Document, ObjId, Object, Step, Warning};
 
 use super::parse::{Switch, Value};
 
@@ -282,40 +283,97 @@ pub fn device_intent(
     }))
 }
 
-/// `pdfwrite`, `-dPreserveHalftoneInfo=false`: the first selected page where the `ExtGState` of the
-/// page, its
-/// forms, patterns, soft masks or annotation appearances has `/HT`
-/// (gs removes it). The walk is by an explicit stack: nesting of forms deeper than the interpreter
-/// limit (`ifpdf_content::Limits::depth`) is `pdf.limit`, as in the page run (principle 7).
+/// `pdfwrite`, `-dPreserveHalftoneInfo=false`: the first selected page with `/HT` in a graphics
+/// state (gs removes it). What does not read and forms nested deeper than the interpreter limit
+/// are errors, as in the page run (principle 7).
 ///
 pub fn halftone(doc: &Document, pages: &[u32]) -> Result<Option<String>, CliError> {
+    let found = walk(doc, pages, &[Setting::Halftone], false)?;
+    Ok(found[0].map(|number| {
+        format!("page {number}: an ExtGState has /HT; not supported yet: removing device settings")
+    }))
+}
+
+/// The first selected page with each of `asks` in a graphics state. A page, annotation list or
+/// node that does not read or lies too deep is skipped.
+pub fn settings(
+    doc: &Document,
+    pages: &[u32],
+    asks: &[Setting],
+) -> Result<Vec<Option<u32>>, CliError> {
+    walk(doc, pages, asks, true)
+}
+
+/// A device setting of a graphics state (`ExtGState`; ISO 32000-2, Table 57).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Setting {
+    /// `/HT`.
+    Halftone,
+    /// `/OP true` or `/op true`.
+    Overprint,
+    /// `/BG`, `/BG2`, `/UCR` or `/UCR2` other than `/Default`.
+    BlackGeneration,
+}
+
+impl Setting {
+    fn keys(self) -> &'static [&'static [u8]] {
+        match self {
+            Setting::Halftone => &[b"HT"],
+            Setting::Overprint => &[b"OP", b"op"],
+            Setting::BlackGeneration => &[b"BG", b"BG2", b"UCR", b"UCR2"],
+        }
+    }
+
+    /// The value of one of [`Setting::keys`] sets it.
+    fn is_set(self, value: &ifpdf_model::Value) -> bool {
+        match self {
+            Setting::Halftone => true,
+            Setting::Overprint => value.object() == Some(&Object::Bool(true)),
+            Setting::BlackGeneration => {
+                value.object().and_then(Object::as_name) != Some(b"Default".as_slice())
+            }
+        }
+    }
+}
+
+/// One walk of the selected pages for all of `asks`: the `ExtGState` of a page, its forms,
+/// patterns, soft masks and annotation appearances. The answer is the first page of each.
+/// `skip` leaves out what does not read instead of returning its error.
+fn walk(
+    doc: &Document,
+    pages: &[u32],
+    asks: &[Setting],
+    skip: bool,
+) -> Result<Vec<Option<u32>>, CliError> {
+    let mut walk = Walk {
+        doc,
+        asks,
+        skip,
+        found: vec![None; asks.len()],
+        seen: BTreeSet::new(),
+    };
     for &number in pages {
         let Some(page) = doc.page(number as usize) else {
             continue;
         };
-        let page = page.map_err(model)?;
-        let mut seen = std::collections::BTreeSet::new();
-        let mut found = has_ht(
-            doc,
-            Node::Resources(page.resources().clone()),
-            number,
-            &mut seen,
-        )?;
-        for a in page.annotations().map_err(model)?.value {
-            if found {
+        let Some(page) = walk.read(page.map_err(model))? else {
+            continue;
+        };
+        walk.node(Node::Resources(page.resources().clone()), number)?;
+        if walk.done() {
+            break;
+        }
+        let annotations = walk.read(page.annotations().map_err(model))?;
+        for a in annotations.into_iter().flat_map(|read| read.value) {
+            if let Some(view) = a.appearance {
+                walk.node(Node::Form(view), number)?;
+            }
+            if walk.done() {
                 break;
             }
-            if let Some(view) = a.appearance {
-                found = has_ht(doc, Node::Form(view), number, &mut seen)?;
-            }
-        }
-        if found {
-            return Ok(Some(format!(
-                "page {number}: an ExtGState has /HT; not supported yet: removing device settings"
-            )));
         }
     }
-    Ok(None)
+    Ok(walk.found)
 }
 
 /// The value of dictionary key `value`: a reference is dereferenced.
@@ -331,7 +389,7 @@ fn child(
     }
 }
 
-/// A node of the `halftone` walk: resources, a form (pattern, annotation appearance, soft mask
+/// A node of the [`Walk`]: resources, a form (pattern, annotation appearance, soft mask
 /// group) or an `ExtGState` dictionary.
 enum Node<'a> {
     Resources(ifpdf_model::Resources<'a>),
@@ -339,69 +397,126 @@ enum Node<'a> {
     State(ifpdf_model::Value),
 }
 
-/// `/HT` in the `ExtGState` of the resources `start` and of nested forms, patterns and soft masks.
-/// The depth of a node is the number of forms above it; deeper than the limit — `pdf.limit`. `seen`
-/// — holders of the already walked resources (cycles and repeats).
-fn has_ht<'a>(
+/// The walk of [`walk`] over one document.
+struct Walk<'a, 's> {
     doc: &'a Document,
-    start: Node<'a>,
-    number: u32,
-    seen: &mut std::collections::BTreeSet<ifpdf_model::ObjId>,
-) -> Result<bool, CliError> {
-    use ifpdf_model::Category;
-    let limit = ifpdf_content::Limits::default().depth;
-    let mut stack = vec![(start, 0usize)];
-    while let Some((node, depth)) = stack.pop() {
-        if depth > limit {
-            return Err(CliError::new(
-                ifpdf_model::ErrorKind::Limit.code(),
-                format!("page {number}: forms nested deeper than {limit}"),
-            ));
+    asks: &'s [Setting],
+    skip: bool,
+    /// By question: the first page with the setting.
+    found: Vec<Option<u32>>,
+    /// The resources already walked, on any page (cycles and repeats): the holder and the way
+    /// inside it, since one object can hold several, as `/Kids` with direct page dictionaries.
+    seen: BTreeSet<(ObjId, Vec<Step>)>,
+}
+
+impl<'a> Walk<'a, '_> {
+    /// Every question has its page.
+    fn done(&self) -> bool {
+        self.found.iter().all(Option::is_some)
+    }
+
+    /// The value read; with `skip` an error is `None`.
+    fn read<T>(&self, result: Result<T, CliError>) -> Result<Option<T>, CliError> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(_) if self.skip => Ok(None),
+            Err(e) => Err(e),
         }
-        match node {
-            Node::Resources(resources) => {
-                if let Some(id) = resources.holder()
-                    && !seen.insert(id)
-                {
-                    continue;
-                }
-                for (_, state) in resources.entries(Category::ExtGState).map_err(model)?.value {
-                    stack.push((Node::State(state), depth));
-                }
-                for category in [Category::XObject, Category::Pattern] {
-                    for (_, object) in resources.entries(category).map_err(model)?.value {
-                        if object.dict().is_some_and(|d| {
-                            d.get(b"Subtype").and_then(Object::as_name) == Some(b"Image")
-                        }) {
-                            continue;
-                        }
-                        if let Some(state) = child(doc, &object, b"ExtGState")? {
-                            stack.push((Node::State(state), depth + 1));
-                        }
-                        stack.push((Node::Form(object), depth + 1));
+    }
+
+    /// Everything under `start` of page `number`, by an explicit stack. The depth of a node is the
+    /// number of forms above it; deeper than the limit (`ifpdf_content::Limits::depth`) —
+    /// `pdf.limit`.
+    fn node(&mut self, start: Node<'a>, number: u32) -> Result<(), CliError> {
+        let limit = ifpdf_content::Limits::default().depth;
+        let mut stack = vec![(start, 0usize)];
+        while let Some((node, depth)) = stack.pop() {
+            if self.done() {
+                break;
+            }
+            if depth > limit {
+                self.read::<()>(Err(CliError::new(
+                    ifpdf_model::ErrorKind::Limit.code(),
+                    format!("page {number}: forms nested deeper than {limit}"),
+                )))?;
+                continue;
+            }
+            match node {
+                Node::Resources(resources) => self.resources(&resources, depth, &mut stack)?,
+                Node::State(state) => self.state(&state, number, depth, &mut stack)?,
+                Node::Form(form) => {
+                    let read = ifpdf_model::Resources::of(self.doc, &form).map_err(model);
+                    if let Some(resources) = self.read(read)?.and_then(|read| read.value) {
+                        stack.push((Node::Resources(resources), depth));
                     }
                 }
             }
-            Node::State(state) => {
-                if child(doc, &state, b"HT")?.is_some() {
-                    return Ok(true);
-                }
-                if let Some(mask) = child(doc, &state, b"SMask")?
-                    && let Some(group) = child(doc, &mask, b"G")?
+        }
+        Ok(())
+    }
+
+    fn resources(
+        &mut self,
+        resources: &ifpdf_model::Resources<'a>,
+        depth: usize,
+        stack: &mut Vec<(Node<'a>, usize)>,
+    ) -> Result<(), CliError> {
+        use ifpdf_model::Category;
+        if let Some(id) = resources.holder()
+            && !self.seen.insert((id, resources.path().to_vec()))
+        {
+            return Ok(());
+        }
+        let entries = |category| resources.entries(category).map_err(model);
+        let states = self.read(entries(Category::ExtGState))?;
+        for (_, state) in states.into_iter().flat_map(|read| read.value) {
+            stack.push((Node::State(state), depth));
+        }
+        for category in [Category::XObject, Category::Pattern] {
+            let objects = self.read(entries(category))?;
+            for (_, object) in objects.into_iter().flat_map(|read| read.value) {
+                if object
+                    .dict()
+                    .is_some_and(|d| d.get(b"Subtype").and_then(Object::as_name) == Some(b"Image"))
                 {
-                    stack.push((Node::Form(group), depth + 1));
+                    continue;
                 }
+                let state = self.read(child(self.doc, &object, b"ExtGState"))?.flatten();
+                if let Some(state) = state {
+                    stack.push((Node::State(state), depth + 1));
+                }
+                stack.push((Node::Form(object), depth + 1));
             }
-            Node::Form(form) => {
-                if let Some(resources) =
-                    ifpdf_model::Resources::of(doc, &form).map_err(model)?.value
-                {
-                    stack.push((Node::Resources(resources), depth));
+        }
+        Ok(())
+    }
+
+    fn state(
+        &mut self,
+        state: &ifpdf_model::Value,
+        number: u32,
+        depth: usize,
+        stack: &mut Vec<(Node<'a>, usize)>,
+    ) -> Result<(), CliError> {
+        for (index, ask) in self.asks.iter().enumerate() {
+            for key in ask.keys() {
+                if self.found[index].is_some() {
+                    break;
+                }
+                let value = self.read(child(self.doc, state, key))?.flatten();
+                if value.is_some_and(|value| ask.is_set(&value)) {
+                    self.found[index] = Some(number);
                 }
             }
         }
+        let mask = self.read(child(self.doc, state, b"SMask"))?.flatten();
+        if let Some(mask) = mask
+            && let Some(group) = self.read(child(self.doc, &mask, b"G"))?.flatten()
+        {
+            stack.push((Node::Form(group), depth + 1));
+        }
+        Ok(())
     }
-    Ok(false)
 }
 
 #[cfg(test)]

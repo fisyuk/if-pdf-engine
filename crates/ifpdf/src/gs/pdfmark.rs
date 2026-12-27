@@ -1506,6 +1506,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The definition file before the first input and between two inputs sees
+    /// `-dPDFSETTINGS=/screen` and no strategy, as in gs. Catches the set's switches in
+    /// `plan.before`.
+    #[test]
+    fn sample_under_a_preset() {
+        let dir = folder("preset");
+        let permit = format!("--permit-file-read={PROFILE_DIR}/sRGB.icc");
+        let args: Vec<String> = [
+            "-sDEVICE=pdfwrite",
+            "-dPDFSETTINGS=/screen",
+            "-sProcessColorModel=DeviceCMYK",
+            &permit,
+            "-o",
+            "o.pdf",
+            "a.pdf",
+            "def.ps",
+        ]
+        .iter()
+        .map(|a| (*a).to_owned())
+        .collect();
+        let items = parse(&args, &mut |_| Err(String::new())).expect("the line parses");
+        let plan = crate::gs::plan::plan(&items, None).expect("the plan builds");
+        assert!(
+            plan.switches
+                .iter()
+                .any(|s| s.name == "ColorConversionStrategy"),
+            "the set asks for a conversion"
+        );
+        for switches in &plan.before {
+            let context = Context {
+                label: "def",
+                switches,
+                cwd: &dir,
+            };
+            let run = run(SAMPLE, &context).expect("run");
+            assert!(run.printed.contains("no ColorConversionStrategy"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// E5: no strategy, `-sProcessColorModel=DeviceCMYK` — `/N 4` from
     /// `currentpagedevice`, the sample's message on the output. Catches the fallback.
     #[test]

@@ -493,6 +493,7 @@ pub fn help() -> String {
          -dPDFSTOPONERROR before an input: a null or undefined /Kids item, or such an item of a page's /MediaBox, a content kind gs stops on (a colour operator fault, cs of a colour space that does not parse, a missing resource name, a form calling itself, a stray ] >> ) >, and the rest listed in docs/guide/codes.md), or a null or undefined page /Group, /Contents, /Annots, annotation /Rect or /AP, trailer /Info or inherited /Rotate where gs stops on it, gives exit 1 and no page (gs writes the pages before it, then exits 1), also on nullpage (not in a pattern cell) and txtwrite; inside a soft mask group set on the page or in its forms the group ends there and its soft mask is dropped, as gs paints it, and nothing stops; inside a text object or a Type 3 glyph run from the page or its forms (not from a pattern cell) the page is drawn cut there and stops only with an annotation appearance stream run after it (no own appearance, nor one hidden by its /OC); from an annotation appearance that appearance is cut there, no later annotation is drawn and nothing stops, a null annotation /Rect included (a null or undefined /AP still does)\n  \
          %PDF- starting at bytes 1019 to 1023 is read (gs: not a PDF); an xref entry with offset 0 is repaired for that number only (gs rebuilds the whole table)\n  \
          pdfwrite without switches copies the selected pages: gs defaults that change content are not applied\n  \
+         -dPDFSETTINGS applies what the set changes against /default, JPEG for lossless photographs included; an explicit switch wins over the set in any order; a part of the set the engine lacks is named in a warning\n  \
          an empty page selection on pdfwrite is an error (exit 1), also where every selected page is one gs does not draw (a null or undefined /MediaBox item)\n  \
          -sPageList pages past the end of a document are skipped with one warning per input on stderr (gs prints an error block for each to stdout); under -dPDFSTOPONERROR they give exit 1 and no page (gs writes the pages before them, then exits 1)\n  \
          a -sPageList number above 2147483647 is refused (gs reads it modulo 2^32)\n  \
@@ -501,10 +502,10 @@ pub fn help() -> String {
          default profiles are ours: sGrey, sRGB, ISO Coated v2\n  \
          device switches after the first input are not applied, as in gs: a warning switch.ignored (an error in strict mode)\n  \
          errors are also printed to stdout as **** Error: ... unless stdout carries data or -sstdout=%stderr\n  \
-         pdfwrite without -dCompatibilityLevel and -dPDFX keeps the input PDF version (gs writes 1.7)\n  \
+         pdfwrite without -dCompatibilityLevel, -dPDFX and -dPDFSETTINGS=/screen or /ebook keeps the input PDF version (gs writes 1.7)\n  \
          pdfwrite keeps /Rotate (gs bakes rotation into the content) and writes no new /ID or XMP; it writes no new dates unless the file claims PDF/X: then an edit sets ModDate, xmp:ModifyDate and xmp:MetadataDate 1 s after the latest date in the file, and a claim that the edit breaks or that cannot be checked is dropped with a warning (gs without -dPDFX or -dPDFA drops the claims and output intents)\n  \
-         pdfwrite: references to removed pages (outlines, destinations, links) become null\n  \
-         pdfwrite merging inputs: only the first input's outline is kept (a warning for each other input); named destinations of the other inputs become explicit\n  \
+         pdfwrite: destinations, names and GoTo actions on removed pages are removed; other references to them are removed or become null\n  \
+         pdfwrite merging inputs: bookmarks, page labels, named destinations, form fields and attachments of every input are kept; a field or attachment whose name is taken gets a new one (a warning; gs paints form fields into the page and keeps only the last attachment of a name); document scripts, metadata and the opening action come from the first input only\n  \
          pdfwrite: objects of removed pages are not written\n  \
          pdfwrite -dUse<Box>Box: a page without the box keeps its CropBox and is seen at the CropBox size (gs keeps the MediaBox size and clips the content by the CropBox)\n  \
          pdfwrite -dFIXEDMEDIA (any value) and -g: refused (gs clips the content to the old MediaBox)\n  \

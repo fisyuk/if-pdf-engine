@@ -173,7 +173,9 @@ pub struct Limits {
     /// or what the decoder holds beside them if above 512 KiB, pass this limit and all its decode
     /// holds, the output too, passes this limit and `image_bytes` together.
     pub codec_memory: u64,
-    /// The bytes decompressed by images per page, with repeats. 2^35.
+    /// The bytes decompressed by images per page, with repeats. 2^35. The chain before an image codec
+    /// (`/JBIG2Globals` too) counts the output of every filter and at least half of its input, also
+    /// where the image is then not drawn.
     pub image_work: u64,
     /// The colour value cache of one image (in the `memory` estimate). 256 MiB.
     pub image_cache: u64,

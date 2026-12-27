@@ -640,6 +640,7 @@ impl Opener<'_> {
             input: self.input,
             cache: Mutex::new(Cache::default()),
             external_files: super::ExternalFiles::Off,
+            foreign: Vec::new(),
             #[cfg(any(test, feature = "testing"))]
             parses: Default::default(),
         })

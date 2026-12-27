@@ -1357,6 +1357,52 @@ fn plate_samples_refuses_huge_page_before_pass() {
     }
 }
 
+/// zlib without compression (RFC 1950, 'stored' blocks).
+fn zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let last = data.chunks(65535).len();
+    for (at, chunk) in data.chunks(65535).enumerate() {
+        out.push(u8::from(at + 1 == last));
+        out.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(!(chunk.len() as u16)).to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + u32::from(byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    out
+}
+
+/// The chain before an image codec counts to the page also where it ends in nothing. One image of a
+/// DCT codec that gets no data (1 MiB of spaces between Flate and ASCIIHex), drawn 16 times: over
+/// `image_work` the page is refused, under it drawn without the image, each draw counted.
+///
+#[test]
+fn image_chain_that_ends_in_nothing_is_counted() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut spaces = vec![b' '; 1 << 20];
+    spaces.push(b'>');
+    let mut pdf = Pdf::new("0 0 100 100", &"q 10 0 0 10 0 0 cm /Im Do Q\n".repeat(16));
+    pdf.resources = "/XObject << /Im 5 0 R >>".into();
+    pdf.objects.push(stream(
+        "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8 /Filter [/FlateDecode /ASCIIHexDecode /DCTDecode]",
+        &zlib_stored(&spaces),
+    ));
+    let bytes = pdf.bytes();
+    let mut options = Options::new(72);
+    options.limits.image_work = 8 << 20;
+    let (what, _, _) = limit(&run(&bytes, &options));
+    assert_eq!(what, "image_work");
+    options.limits.image_work = 64 << 20;
+    let r = run(&bytes, &options);
+    assert!(r.result.is_ok(), "{:?}", r.result.err());
+    assert!(r.spent.image_work >= 16 << 20, "{}", r.spent.image_work);
+}
+
 /// R4: the work limits by resolution — up to 600 ppi the old ones, above that the area ones as (ppi
 /// / 600)², the row ones as ppi / 600, the others the old ones; `Options::new` takes them.
 #[test]

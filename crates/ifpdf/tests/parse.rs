@@ -1035,6 +1035,50 @@ fn downscale_on_jpegcmyk() {
     }
 }
 
+/// `-difPDFDraft` acts on the raster devices only: where nothing reads it, the class is
+/// `Ignored`. Catches the general row taken for every device.
+#[test]
+fn draft_by_device() {
+    for (kind, device, expected) in [
+        (Kind::Pdfwrite, "pdfwrite", Class::Ignored),
+        (Kind::Null, "nullpage", Class::Ignored),
+        (Kind::Text, "txtwrite", Class::Ignored),
+        (Kind::RgbDevice, "png16m", Class::Supported),
+    ] {
+        let got = classify(&switch("-difPDFDraft"), kind, device).class;
+        assert_eq!(got, expected, "{device}");
+    }
+}
+
+/// A colour key after the first input that would have acted or been refused before it is
+/// named, one with no meaning there is silent. Catches a late key dropped in silence and a
+/// false warning, with `-difPDFStrict` a false exit 1.
+#[test]
+fn late_colour_keys() {
+    let cases = [
+        ("-dPDFSETTINGS=/screen", "-dRenderIntent=0", true),
+        ("-sColorConversionStrategy=RGB", "-dUseFastColor", true),
+        (
+            "-sColorConversionStrategy=RGB -dOverrideICC",
+            "-dOverrideICC=false",
+            true,
+        ),
+        ("-sColorConversionStrategy=CMYK", "-dKPreserve=1", true),
+        ("-dBlackText", "-dKPreserve=1", true),
+        ("-sColorConversionStrategy=RGB", "-dBlackPtComp=1", false),
+        ("-sColorConversionStrategy=RGB", "-dKPreserve=1", false),
+        ("-dBlackText", "-dRenderIntent=0", false),
+        ("-dPDFSETTINGS=/prepress", "-dRenderIntent=1", false),
+        ("", "-dRenderIntent=1", false),
+    ];
+    for (before, late, warned) in cases {
+        let line = format!("-sDEVICE=pdfwrite -o o.pdf {before} a.pdf {late}");
+        let got = plan_of(&line).expect("plan").warnings;
+        let want = warned.then(|| format!("Warning: switch.ignored: {late}"));
+        assert_eq!(got, Vec::from_iter(want), "{line}");
+    }
+}
+
 /// Every R3 device has its own class: ready (`nullpage`, since P2 `pdfwrite`, since P3 the CMYK
 /// devices), not ready, absent; no device is an error. The expectation follows the row's landing,
 /// not `ready`: `code` reads the same `ready`, and a row made not ready again would equal itself.

@@ -2,63 +2,23 @@
 //! `ImagePlan` from the gs keys and defaults, and the call of `ifpdf_downsample::run`.
 //!
 //!
-//! The defaults are the gs set `/default` (without `-dPDFSETTINGS` gs applies it): downsampling is
-//! off; type C — Bicubic, G — Subsample, M — Subsample; target 150, 150, 300; threshold 1.5. The
-//! table of sets is [`preset`]; `-dPDFSETTINGS` itself is a refusal, the set is taken from it when
-//! the key row lets it pass. A threshold outside [1, 10] is replaced by gs: for C by 1.5, for G and
-//! M by 2.0; a target less than 1 — as 1. The last value of a key is stronger than the earlier
-//! ones, a key is stronger than a set.
-//!
+//! The defaults are those of the `-dPDFSETTINGS` set ([`preset`]); without the key gs applies
+//! `/default`. The threshold is 1.5 in every set. A threshold outside [1, 10] is replaced by gs:
+//! for C by 1.5, for G and M by 2.0; a target less than 1 — as 1. The last value of a key is
+//! stronger than the earlier ones, a key is stronger than a set.
 //!
 //!
 //!
 
 use ifpdf_downsample::{
-    ClassEncode, ClassRule, Dct, Downsample, ImagePlan, Kind, Limits, MonoDownsample, MonoEncode,
-    MonoRule, Recompress, Reencode, Subsampling, Target,
+    ClassEncode, ClassRule, Downsample, ImagePlan, Kind, Limits, MonoDownsample, MonoEncode,
+    MonoRule, Recompress, Reencode, Target,
 };
 use ifpdf_model::Document;
 
 use crate::CliError;
 use crate::gs::parse::{Switch, Value};
-
-/// The ACS dictionary and ImageDict of gs by default: s = 90, `[2 1 1 2]`.
-const DCT: Dct = Dct {
-    scale: 90,
-    sampling: Subsampling::S420,
-    transform: None,
-};
-
-/// The defaults of the `-dPDFSETTINGS` set: whether downsampling is on, the type of C and G, the
-/// target of C, G, M.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Preset {
-    pub downsample: bool,
-    pub kind: [Kind; 2],
-    pub target: [f64; 3],
-}
-
-/// The set by name; `None` and `/default` — the set without a key.
-pub fn preset(name: Option<&str>) -> Preset {
-    let (downsample, kind, target) = match name {
-        Some("screen") => (true, Kind::Average, [72.0, 72.0, 300.0]),
-        Some("ebook") => (true, Kind::Average, [150.0, 150.0, 300.0]),
-        Some("printer") => (true, Kind::Average, [300.0, 300.0, 1200.0]),
-        Some("prepress") => (true, Kind::Bicubic, [300.0, 300.0, 1200.0]),
-        _ => {
-            return Preset {
-                downsample: false,
-                kind: [Kind::Bicubic, Kind::Subsample],
-                target: [150.0, 150.0, 300.0],
-            };
-        }
-    };
-    Preset {
-        downsample,
-        kind: [kind, kind],
-        target,
-    }
-}
+use crate::pdfwrite::preset::{self, IMAGE_DICT, Preset};
 
 /// The last value of the key `name`.
 fn last<'s>(switches: &'s [Switch], name: &str) -> Option<&'s Value> {
@@ -125,11 +85,11 @@ fn class_rule(switches: &[Switch], class: &str, set: &Preset, i: usize) -> Class
             }
         });
     let (mut encode, mut recompress) = match flag(switches, &format!("AutoFilter{class}Images")) {
-        None => (ClassEncode::Auto(DCT), Recompress::Off),
-        Some(true) => (ClassEncode::Auto(DCT), Recompress::Auto),
+        None => (ClassEncode::Auto(set.dct), set.recompress),
+        Some(true) => (ClassEncode::Auto(set.dct), Recompress::Auto),
         Some(false) => match name(switches, &format!("{class}ImageFilter")) {
             Some("FlateEncode" | "LZWEncode") => (ClassEncode::Flate, Recompress::Off),
-            _ => (ClassEncode::Dct(DCT), Recompress::Lossy),
+            _ => (ClassEncode::Dct(IMAGE_DICT), Recompress::Lossy),
         },
     };
     if flag(switches, &format!("Encode{class}Images")) == Some(false) {
@@ -149,9 +109,9 @@ fn class_rule(switches: &[Switch], class: &str, set: &Preset, i: usize) -> Class
 
 /// `ImagePlan` from the keys; `None` — the keys ask for nothing (the document is not touched).
 pub fn plan(switches: &[Switch]) -> Option<ImagePlan> {
-    let set = preset(name(switches, "PDFSETTINGS"));
-    let color = class_rule(switches, "Color", &set, 0);
-    let gray = class_rule(switches, "Gray", &set, 1);
+    let set = preset::of(switches);
+    let color = class_rule(switches, "Color", set, 0);
+    let gray = class_rule(switches, "Gray", set, 1);
     let mono = MonoRule {
         downsample: flag(switches, "DownsampleMonoImages")
             .unwrap_or(set.downsample)
@@ -169,7 +129,7 @@ pub fn plan(switches: &[Switch]) -> Option<ImagePlan> {
         },
     };
     let reencode_dct = match flag(switches, "PassThroughJPEGImages") {
-        None => Reencode::Off,
+        None => set.reencode,
         Some(true) => Reencode::Masked,
         Some(false) => Reencode::All,
     };

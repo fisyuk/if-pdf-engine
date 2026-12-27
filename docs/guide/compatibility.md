@@ -1180,6 +1180,17 @@ what the engine did; what Ghostscript does is listed on this page.
   ([Limits](limits.md)). Symbol dictionaries and text regions, an arithmetic pattern
   dictionary of patterns wider than 127 pixels, and the segment shapes not listed here, are
   still left out (`unmodelled`).
+- CCITT Group 3 data (`/K` of 0 or above) under `/EncodedByteAlign true` without
+  `/EndOfLine`, with an EOL pattern before each row that ends on a byte boundary: the engine
+  accepts the patterns and draws all rows (ISO 32000-2, 7.4.6, Table 11), with a
+  `pdf.by_standard` note where Ghostscript's order gives other rows. Ghostscript skips to a
+  byte boundary after each row before it looks for the EOL, and so cuts such a pattern: it
+  draws 2 of 8 rows (measure `ccitt`, `k0_end_a`, `k2_end_a`: 54 pixels), and in images of
+  1792 columns or more it can draw wrong rows without a message (`k0_wide_a`: 602 pixels).
+  Patterns that start on a byte boundary are drawn as Ghostscript draws them. At `/K` above 0,
+  of data with an EOL before the first row but not before every row, the engine draws all
+  rows, without a note, where Ghostscript draws the first row and part of the second, with a
+  warning (`k2_only1_a`, `k2_some_a`: 59 pixels).
 - A printed `Watermark` with a valid `/FixedPrint` (ISO 32000-2, 12.5.6.22, Tables 193
   and 194): rendering places it relative to the target media: by default the
   output page upright as printed (the page box after `/UserUnit` and `/Rotate`), on a canvas
@@ -1271,7 +1282,14 @@ what the engine did; what Ghostscript does is listed on this page.
     Ghostscript also decodes the bytes of the file after them: 27 to 127 pixels differ by the
     bytes before `endstream`, none where nothing stands there or another filter comes before
     `/DCTDecode` (measures `t_*`, `k_*`). After the cut DCT data of an inline image
-    Ghostscript takes the content after `EI` as image data (measure `d_inline`: 141 pixels). A marker that breaks into the scan stays left out (`t_ff_t`).
+    Ghostscript takes the content after `EI` as image data (measure `d_inline`: 141 pixels).
+  - A baseline JPEG with one scan for all components that a stray marker breaks into, or that
+    is damaged between its last block and the end-of-image marker: drawn as decoded, as in
+    Ghostscript, with a `pdf.gs_repair` note, also under `-dPDFSTOPONERROR` (measure `jpeg`).
+    A progressive JPEG, or one with a scan per component, with such a fault is drawn by
+    neither. Of an inline image with the fault inside its scan Ghostscript loses the content
+    after `EI`, and stops there under `-dPDFSTOPONERROR`; the engine draws that content in
+    both cases (`i_mid_*`: 36 pixels).
   - An unfiltered inline image whose data are not its W·H bytes before `EI`: drawn from the
     W·H bytes after `ID`, as in Ghostscript, with three differences (measures `i_*`, `n_*`,
     `b_*`). Bytes between them and `EI` are data of
@@ -1423,7 +1441,11 @@ what the engine did; what Ghostscript does is listed on this page.
   would leave the folder and a symbolic link whose target lies outside it ("outside the
   folder of the input") give no data, with `pdf.external_file`, where ISO 32000-2,
   7.11.2.2 reads them. Through the Rust API no external file is read until
-  `Document::set_external_files` names the folder of the input. The three gs file-access
+  `Document::set_external_files` names the folder of the input. When `pdfwrite` joins
+  several inputs, a name that a stream of a later input gives is read for no stream of the
+  output, those of the first input included, if that input has another folder or other
+  file-access keys than the first ("named by a stream of another document"): one input
+  does not read a file next to another. The three gs file-access
   keys widen reading as in Ghostscript (decision of 2026-12-12, measured): `--permit-file-read` and `--permit-file-all` also read at
   the paths they name, a folder given with a trailing solidus for the files directly
   inside it, not those of its subfolders, and act on the inputs after them; `-dNOSAFER`
@@ -1699,6 +1721,25 @@ what the engine did; what Ghostscript does is listed on this page.
   Ghostscript reads it: Ghostscript ends the whole run ("Unrecoverable error"), exit code 1
   also without `-dPDFSTOPONERROR`; the engine refuses only that space, nested too deeply
   through resource names, so `cs` is skipped, a stop under the switch (measured): a bad value fails only the object that holds it ([Principles](#principles)).
+- `pdfwrite` with several inputs keeps what each file has besides its pages (what
+  Ghostscript does here is measured):
+  - bookmarks of every file follow one another at the top level, as in Ghostscript; an item
+    of a later file with a `/Count` that is not a number is kept, closed, where Ghostscript
+    drops it and the items after it;
+  - each page keeps its label; Ghostscript keeps the labels of one file only, and after a
+    file without labels the ranges of the next are not moved;
+  - destination names are kept, but for one the output has already; Ghostscript writes
+    every link as an explicit destination and no names;
+  - form fields stay fields, a taken name gets `_2`; Ghostscript paints them into the pages
+    and writes no `/AcroForm`;
+  - different attachments under an equal key are both kept, one under a new key, with the
+    catalog `/AF` that leads to them; Ghostscript keeps the file of the last input, writes
+    no `/AF` and leaves embedded go-to actions as they are;
+  - the opening action and the page mode are those of the first file; Ghostscript takes
+    those of the last.
+- `pdfwrite` with a page selection keeps the label of each page and removes destinations on
+  the pages left out; Ghostscript does not renumber the labels and keeps such destinations
+  as references to objects that are not in the file (measured).
 - Spot colours and Indexed colour under `pdfwrite` with `-sColorConversionStrategy=Gray`
   or `=RGB`, also under `-dPDFA`: as in Ghostscript (measured), a spot ink stays an ink
   and only its alternate space goes to the Device space of the strategy. The engine samples
@@ -1727,6 +1768,22 @@ what the engine did; what Ghostscript does is listed on this page.
   - the converted colour of an NChannel comes from its tint transform, where the engine's
     raster devices paint it by its components: if the tint transform and `/Colorants` of a
     file disagree, the output follows the tint transform.
+- `pdfwrite -dPDFSETTINGS` ([the sets](output.md#-dpdfsettings)): on test files the size,
+  filter, JPEG quality and sampling of photographs under `/screen`, `/ebook`, `/printer`
+  and `/prepress`, and the colour operators under `/screen` and `/ebook`, are those of
+  Ghostscript (measured). Where the engine does otherwise, each measured:
+  - pages are not turned under `/ebook`, colours are not tagged with ICC profiles under
+    `/printer`, and overprint, black generation and undercolour removal stay under
+    `/screen` and `/ebook`; Ghostscript does all of these. A `switch.ignored` warning
+    names the part;
+  - `/printer` keeps transfer functions (`/TR`); Ghostscript removes them, and the engine
+    has no separate warning for it;
+  - a file that cannot be lowered to 1.5 for its `/UserUnit` keeps its version and the
+    key; Ghostscript writes 1.5 without `/UserUnit`;
+  - `/screen` and `/ebook` convert a form that the resources name and no content calls
+    too, so a file can be refused for it; Ghostscript leaves such a form out;
+  - under `/printer` and `/prepress` a font whose dictionary is written directly in the
+    resources, and ZapfDingbats, are not embedded; Ghostscript embeds them.
 
 ## CPU requirements
 

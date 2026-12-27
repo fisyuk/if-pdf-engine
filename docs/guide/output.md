@@ -518,12 +518,88 @@ Every other 8-bit image goes as above.
   ```
 - With a number in the output name, each page is its own PDF; `-` writes to standard
   output.
-- The help lists the rest: what happens to references to pages that are left out, to
-  outlines when inputs are joined, and to dates, `/ID` and `/Rotate`.
+- Several inputs are joined in their order, with the bookmarks, page labels, named
+  destinations, form fields and attachments of every input:
+  - the bookmarks of a later input follow at the top level, open or closed as in their
+    file; an item whose page is not taken keeps its title and has no destination;
+  - each page keeps the label it shows in its own file; pages of a file without labels
+    count 1, 2, 3; if no input has labels, the output has none;
+  - a link of a later input leads to a page of its own file; a destination name that the
+    output has already is not carried (`pdfwrite.join_names`);
+  - form fields come with the widgets of the pages taken; a field name that is taken gets
+    `_2`, `_3` and so on (`pdfwrite.join_fields`), and a name that an action or a signature lock
+    gives without the file having such a field counts as taken from then on; `/XFA`, which describes the form of one
+    file, is not carried from a later input, and that of the first input goes where both
+    have fields (`pdfwrite.join_form`);
+  - attachments come whatever pages are taken; the same file under the same key stays one
+    entry, another file under a taken key gets a new key (`pdfwrite.join_files`);
+  - a stream with data in an external file is copied as it is; its file is not read for a
+    later input of another folder or with other file-access keys than the first
+    (`pdf.external_file`);
+  - document scripts, metadata, the opening action, the page mode, the viewer preferences
+    and the structure tree are those of the first input only.
+- When pages of one input are left out, each page that stays keeps its label, and names,
+  destinations and GoTo actions that lead to a page left out are removed; an outline item
+  keeps its title.
+- Form fields are not carried for pages that a page list takes after going back to an
+  earlier page of the first input (`-sPageList=3,even:4-`, `transfer.widget_dropped`).
+- A PDF/X or PDF/A claim of the first input that the joined file breaks is removed
+  (`conform.dropped`).
+- The help lists the rest: what happens to dates, `/ID` and `/Rotate`.
 
 ```sh
 # copy the pages of input.pdf into a new file
 ifpdf -q -sDEVICE=pdfwrite -o copy.pdf input.pdf
+```
+
+#### `-dPDFSETTINGS`
+
+`-dPDFSETTINGS=/screen`, `/ebook`, `/printer` and `/prepress` apply what the set changes
+against `/default`. `/default` is accepted and changes nothing.
+
+| Set | Colour | PDF version | Colour and gray images | 1-bit images | Fonts |
+|---|---|---|---|---|---|
+| `/screen` | to RGB | 1.5 | 72 ppi, average; JPEG QFactor 0.76, 4:2:0 | 300 ppi | as without a set |
+| `/ebook` | to RGB | 1.5 | 150 ppi, average; JPEG QFactor 0.76, 4:2:0 | 300 ppi | as without a set |
+| `/printer` | as written | as written | 300 ppi, average; JPEG QFactor 0.4, 4:4:4 | 1200 ppi | embedded |
+| `/prepress` | as written | as written | 300 ppi, bicubic; JPEG QFactor 0.15, 4:4:4 | 1200 ppi | embedded |
+
+- The ppi values are the target resolutions; the downsampling threshold is 1.5 in every
+  set.
+- Lossless photographs are written as JPEG, also where they are not downsampled, and JPEG
+  images with a mask or a colour key are encoded again. To keep photographs lossless, give
+  `-dAutoFilterColorImages=false -dColorImageFilter=/FlateEncode` and the same pair for
+  `Gray`.
+- An explicit switch wins over the set, in any order. Of two sets the last one acts.
+- The colour conversion of `/screen` and `/ebook` is that of
+  `-sColorConversionStrategy=RGB`: it refuses what that switch refuses, and
+  `-difPDFKeepUnconverted=true` applies to it.
+- With `-dPDFA` or `-dPDFX` the version follows that switch, not the set.
+- Where the file cannot be lowered to 1.5 (`/UserUnit`, for example), `/screen` and
+  `/ebook` keep its version and warn. An explicit `-dCompatibilityLevel=1.5`, and
+  `-difPDFStrict`, stop the run with `version.lower` instead.
+- `/printer` and `/prepress` embed the standard 14 fonts too; a symbolic one
+  (ZapfDingbats) stays unembedded, with a warning. `-dEmbedSubstituteFonts=false` turns
+  embedding off.
+
+The file can come out larger than the input, above all under `/screen` and `/ebook` with
+spot inks: the conversion to RGB writes the tint functions of the inks as tables of
+samples, which can take megabytes. Private application data (`/PieceInfo`) is kept.
+
+A part of a set that the engine does not do is named in a `switch.ignored` warning, once a
+run; with `-difPDFStrict` it is an error.
+
+| What is left out | Set | Warned | No warning with |
+|---|---|---|---|
+| Pages are not turned to the direction of their text | `/ebook` | on every run | `-dAutoRotatePages=/None` |
+| Colours are not tagged with ICC profiles | `/printer` | on every run | `-sColorConversionStrategy=LeaveColorUnchanged` |
+| Overprint stays on | `/screen`, `/ebook` | when a selected page, its forms, patterns, soft masks or annotations have it | `-dPreserveOverprintSettings=true` |
+| Black generation and undercolour removal stay | `/screen`, `/ebook` | when a selected page, its forms, patterns, soft masks or annotations have them | `-dUCRandBGInfo=/Preserve` |
+| The PDF version is kept | `/screen`, `/ebook` | when the file cannot be lowered to 1.5 | |
+
+```sh
+# a smaller copy for the screen: RGB, images at 72 ppi
+ifpdf -q -sDEVICE=pdfwrite -dPDFSETTINGS=/screen -o small.pdf input.pdf
 ```
 
 ## Text output

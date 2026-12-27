@@ -18,17 +18,18 @@
 //!
 //! Without keys — a copy of the selected pages (C-3). The unreachable is not written — path (A):
 //! if the output has fewer pages than the input, the output is a merge, or null `/Kids` items were
-//! dropped, the write is with `strip_unreachable`, links to deleted pages are `null` (`links`).
-//! For the second and following inputs of a merge the named destinations of the links are made
-//! explicit before the transfer (`dests`); their outline is not transferred (`Warning:
-//! pdfwrite.outline_dropped`).
+//! dropped, the write is with `strip_unreachable`, links to deleted pages go (`links`). What the
+//! second and following inputs of a merge have besides pages is joined by `join`.
+//!
 
 mod dests;
 pub mod guard;
+mod join;
 pub mod keys;
 mod links;
 mod member;
 pub mod plan;
+pub mod preset;
 mod stop;
 
 use std::collections::BTreeSet;
@@ -230,7 +231,8 @@ fn document(
         .as_ref()
         .filter(|(a, _)| a.stamp != Types::None)
         .map(|(_, raw)| *raw);
-    let (mut doc, strip, watch) = build(pieces, stamping, colors.is_some(), report, starts)?;
+    let keys = (stamping, annotations.is_some());
+    let (mut doc, strip, watch) = build(pieces, keys, colors.is_some(), report, starts)?;
     let label = pieces[0].label;
     let saved = save(
         plan,
@@ -441,8 +443,9 @@ fn pdfx(
 }
 
 /// `-dCompatibilityLevel` without `-dPDFX`: below the document — the lowering of
-/// `ifpdf_version` (flattening to the profile of [`plan::version_flatten`]); `2.0` — the
-/// header only (`raise_to_2`).
+/// `ifpdf_version` (flattening to the profile of [`plan::version_flatten`]); `2.0` — the header
+/// only (`raise_to_2`). A refusal to lower to the level of a `-dPDFSETTINGS` set keeps the
+/// version with a note; every refusal comes before an edit.
 fn change_version(
     doc: &mut Document,
     plan: &Plan,
@@ -450,7 +453,8 @@ fn change_version(
     label: &str,
     lines: &mut Vec<String>,
 ) -> Result<(), CliError> {
-    let wanted = match change(&plan.switches, doc.version().max(doc.header()))? {
+    let present = doc.version().max(doc.header());
+    let wanted = match change(&plan.switches, present)? {
         Change::Raise => {
             return ifpdf_version::raise_to_2(doc).map_err(|e| version_error(label, e));
         }
@@ -463,8 +467,22 @@ fn change_version(
         version: wanted,
         flatten,
     };
-    let lowered = ifpdf_version::lower(doc, &order, &ifpdf_version::Limits::for_ppi(ppi))
-        .map_err(|e| version_error(label, e))?;
+    let limits = ifpdf_version::Limits::for_ppi(ppi);
+    let lowered = match ifpdf_version::lower(doc, &order, &limits) {
+        Ok(lowered) => lowered,
+        Err(e) => {
+            let refusal = version_error(label, e);
+            let Some(set) = preset::level(&plan.switches).filter(|_| !plan.strict) else {
+                return Err(refusal);
+            };
+            let text = format!(
+                "PDF {}.{} is kept: {}",
+                present.major, present.minor, refusal.text
+            );
+            lines.push(preset::note(set, &text, false)?);
+            return Ok(());
+        }
+    };
     for warning in &lowered.warnings {
         lines.push(format!(
             "Warning: {}: {label}: {}",
@@ -542,174 +560,322 @@ const ANNOT_KEYS: [&str; 4] = ["PreserveAnnots", "ShowAnnots", "Printed", "ShowA
 
 /// Assembly (step 3): the first part — its document without the other pages, the following —
 /// transfer of pages to its end. The result is the document, whether cleaning of the unreachable is
-/// needed (path (A)) and the claims guard of the first part; the following parts are not guarded:
-/// their catalog and XMP do not go to the output. `stamping` is the `raw` of the annotation key if
-/// the operation stamps (R8); `converting` is colour conversion: the claims of the first part are
-/// dropped before edits instead of the guard (`guard::converted`). `starts`: guard starts by input
-/// ([`Starts`]).
+/// needed (path (A)) and the claims guard of the first part. The following parts are not guarded:
+/// of their catalogs only what [`join`] carries goes to the output, never the XMP or the output
+/// intents; a claim of the first part that it breaks goes at the write. `stamping` is the `raw` of
+/// the annotation key if the operation stamps (R8), `annotating`: there is such a key; `converting`
+/// is colour conversion: the claims of the first part are dropped before edits instead of the guard
+/// (`guard::converted`). `starts`: guard starts by input ([`Starts`]).
 fn build(
     pieces: &[Piece<'_>],
-    stamping: Option<&str>,
+    (stamping, annotating): (Option<&str>, bool),
     converting: bool,
     report: &mut Report,
     starts: &mut Starts,
 ) -> Result<(Document, bool, Watch), CliError> {
-    let mut target: Option<Document> = None;
-    let mut watch = None;
-    let mut strip = pieces.len() > 1;
-    // The warnings of an input come once, whatever its number of pieces: the input number and
-    // the kind of the line.
-    let mut warned: BTreeSet<(usize, &str)> = BTreeSet::new();
-    // The transfer lines of an input by its number and text: a later piece repeats them.
-    let mut given: BTreeSet<(usize, String)> = BTreeSet::new();
-    for piece in pieces {
-        let at = |e| model(piece.label, e);
-        let repair = repair_set(piece.keys.stop, piece.keys.repair);
-        let mut doc =
-            Document::open_with(piece.bytes.clone(), &Limits::default(), repair).map_err(at)?;
-        doc.set_external_files(piece.external_files.clone());
-        if target.is_none() {
-            // Before edits (the members, the split, `base`, `remove_pages`): otherwise
-            // `conform.guard`.
-            watch = Some(if converting {
-                guard::converted(&mut doc, piece.label)?
+    let mut state = Assembly {
+        annotating,
+        strip: pieces.len() > 1,
+        ..Assembly::default()
+    };
+    let first = pieces[0].index;
+    // The pieces of a later input are one call of the transfer with the whole list of its
+    // pages.
+    let joined: Vec<Piece<'_>> = pieces
+        .chunk_by(|a, b| a.index == b.index)
+        .filter(|run| run[0].index != first)
+        .map(|run| Piece {
+            pages: run.iter().flat_map(|p| p.pages.iter().copied()).collect(),
+            ..run[0]
+        })
+        .collect();
+    let own = pieces.iter().take_while(|piece| piece.index == first);
+    for piece in own.chain(&joined) {
+        let added = open(piece).and_then(|mut doc| {
+            let added = add(
+                &mut state,
+                &mut doc,
+                piece,
+                first,
+                (stamping, converting),
+                report,
+                starts,
+            );
+            if state.target.is_none() && added.is_ok() {
+                state.target = Some(doc);
             } else {
-                guard::start(&mut doc, &guard::SETS, piece.label, piece.index, starts)?
-            });
-        }
-        // The skipped `/Kids` items leave before any edit (the members, the split, `base`,
-        // `remove_pages`), so the output holds none and gs reads in it the pages written; the
-        // warnings come once per input.
-        let dropped = doc.drop_null_kids().map_err(at)?;
-        // The objects the dropped items referred to are no longer reachable: written as on path
-        // (A), so a dropped item's own object that does not read (`os_kid`) is not copied.
-        strip |= !dropped.warnings.is_empty();
-        if warned.insert((piece.index, "null_kids")) {
-            warn(report, piece.label, &dropped.warnings);
-        }
-        // A single-reference member under a page key as the integer gs reads (D4); a page object
-        // repeated with differing values, one page object per occurrence, by the run of the
-        // input's whole selection (D3).
-        member::integers(&mut doc, piece.label, report)?;
-        let run: Vec<usize> = piece.run.iter().map(|&p| p as usize).collect();
-        doc.set_run(&run);
-        doc.split_repeated_pages().map_err(at)?;
-        // A `/MediaBox` or `/CropBox` of other than four items on a page it writes stops the
-        // run (ISO 32000-2 §7.9.5); pages outside the selection are not read (D1).
-        //
-        for &n in &piece.pages {
-            if let Some(Err(e)) = doc.check_box_arrays(n as usize) {
-                return Err(CliError::new(
-                    e.kind.code(),
-                    format!("{}: page {n}: {}", piece.label, e.message),
-                ));
-            }
-        }
-        base(&mut doc, piece)?;
-        let numbers: Vec<usize> = piece.pages.iter().map(|&p| p as usize).collect();
-        match target.as_mut() {
-            None => {
-                let keep: BTreeSet<usize> = numbers.iter().copied().collect();
-                let gone: Vec<usize> = (1..=doc.page_count())
-                    .filter(|p| !keep.contains(p))
-                    .collect();
-                if !gone.is_empty() {
-                    strip = true;
-                    let ids = page_ids(&doc, &gone).map_err(at)?;
-                    let removed = doc.remove_pages(&gone).map_err(at)?;
-                    // References to removed pages are removed below: their warning
-                    // replaces its own.
-                    warn(
-                        report,
-                        piece.label,
-                        removed
-                            .warnings
-                            .iter()
-                            .filter(|w| w.code != "edit.page_referenced"),
-                    );
-                    let count = links::drop_refs(&mut doc, &ids).map_err(at)?;
-                    if count > 0 {
-                        report.warnings.push(format!(
-                            "Warning: pdfwrite.page_ref: {}: references to removed pages set to \
-                             null (outlines, destinations, links): {count}",
-                            piece.label
-                        ));
-                    }
-                }
-                target = Some(doc);
-            }
-            Some(target) => {
-                // Name trees of the output come from the first input: the named destinations of
-                // this input are made explicit before the transfer.
-                let named = dests::expand(&mut doc, &piece.pages).map_err(at)?;
-                if named.missing > 0 && warned.insert((piece.index, "named_missing")) {
-                    report.warnings.push(format!(
-                        "Warning: pdfwrite.named_dest: {}: named destinations not found in \
-                         the input removed from links: {}",
-                        piece.label, named.missing
-                    ));
-                }
-                // `Transfer::pages` does not transfer the outline. A later piece of the first
-                // input brings none: the outline kept is its own.
-                if piece.index != pieces[0].index
-                    && dests::has_outline(&doc).map_err(at)?
-                    && warned.insert((piece.index, "outline"))
-                {
-                    report.warnings.push(format!(
-                        "Warning: pdfwrite.outline_dropped: {}: the outline of this input is \
-                         not carried over; the output keeps the first input's outline",
-                        piece.label
-                    ));
-                }
-                let place = target.page_count() + 1;
-                let moved = Transfer::new(&doc).pages(target, &numbers, place);
                 report.repairs.push((piece.index, doc.repair_warnings()));
-                let moved = moved.map_err(at)?;
-                // R8: gs stamps the widget appearances of this input, the transfer loses them —
-                // without a refusal an appearance would vanish silently. The counter does not tell
-                // invisible ones apart: a refusal on them is superfluous, accepted.
-                if let Some(raw) = stamping
-                    && moved.report.widgets_dropped > 0
-                {
-                    return Err(CliError::new(
-                        "switch.unsupported",
-                        format!(
-                            "{raw}: {}: widgets of this input are not carried into a merged output",
-                            piece.label
-                        ),
+            }
+            added
+        });
+        if let Err(error) = added {
+            // The repairs of the output document too: on success `document` reports them after
+            // the write.
+            if let Some(target) = &state.target {
+                report.repairs.push((first, target.repair_warnings()));
+            }
+            return Err(error);
+        }
+    }
+    let labels = std::mem::take(&mut state.labels);
+    if state.relabel && state.own_labels.as_ref().is_some_and(|own| own.broken) {
+        report.warnings.push(broken_labels(pieces[0].label));
+    }
+    let join = state.join.take();
+    if let Some(target) = &mut state.target
+        && let Err(e) = join
+            .map_or(Ok(false), |join| join.finish(target))
+            .map(|xfa| {
+                if xfa {
+                    report.warnings.push(format!(
+                        "Warning: pdfwrite.join_form: {}: {}",
+                        pieces[0].label,
+                        join::XFA
                     ));
                 }
-                // `transfer.named_dest` counts the names left after the expansion above (outside
-                // `/Dest`, `/A`, `/AA` of annotations and `/AA` of a page): in the output they lead
-                // along the name trees of the first input.
-                let from = report.warnings.len();
+            })
+            .and_then(|()| match state.relabel {
+                true => target.batch(|batch| labels.write(batch)),
+                false => Ok(()),
+            })
+    {
+        report.repairs.push((first, target.repair_warnings()));
+        return Err(model(pieces[0].label, e));
+    }
+    match (state.target, state.watch) {
+        (Some(doc), Some(watch)) => Ok((doc, state.strip, watch)),
+        _ => Err(CliError::new("pages.none", "no pages selected")),
+    }
+}
+
+/// The output document while [`build`] puts it together.
+#[derive(Default)]
+struct Assembly {
+    target: Option<Document>,
+    /// An annotation key: the operation after [`build`] removes `/AcroForm`.
+    annotating: bool,
+    watch: Option<Watch>,
+    /// The write cleans the unreachable (path (A)).
+    strip: bool,
+    /// The warnings of an input come once, whatever its number of pieces: the input number and
+    /// the kind of the line.
+    warned: BTreeSet<(usize, &'static str)>,
+    /// The transfer lines of an input by its number and text: a later piece repeats them.
+    given: BTreeSet<(usize, String)>,
+    /// What the later inputs bring besides pages; begun by the first of them.
+    join: Option<join::Join>,
+    /// The labels of the output pages, written with [`Assembly::relabel`].
+    labels: join::labels::Output,
+    /// The labels of the first input, read before its pages leave.
+    own_labels: Option<join::labels::Labels>,
+    /// A page left the first input or another input is joined: the labels are written anew.
+    ///
+    relabel: bool,
+    /// The destination names that the selection of the first input removed.
+    gone: links::Used,
+}
+
+/// The line of a label tree that does not read whole.
+fn broken_labels(label: &str) -> String {
+    format!(
+        "Warning: pdfwrite.tree: {label}: parts of the tree /PageLabels repeat or do not read; a \
+         tree with a part that does not read counts as none"
+    )
+}
+
+/// The document of a piece, opened with the repair set of its input.
+fn open(piece: &Piece<'_>) -> Result<Document, CliError> {
+    let repair = repair_set(piece.keys.stop, piece.keys.repair);
+    let mut doc = Document::open_with(piece.bytes.clone(), &Limits::default(), repair)
+        .map_err(|e| model(piece.label, e))?;
+    doc.set_external_files(piece.external_files.clone());
+    Ok(doc)
+}
+
+/// One piece of [`build`]: with no output document yet, `doc` is edited to be it (the caller puts
+/// it into `state`), else its pages go to the end of the output document. `first` is the input
+/// number of the output document.
+fn add(
+    state: &mut Assembly,
+    doc: &mut Document,
+    piece: &Piece<'_>,
+    first: usize,
+    (stamping, converting): (Option<&str>, bool),
+    report: &mut Report,
+    starts: &mut Starts,
+) -> Result<(), CliError> {
+    let at = |e| model(piece.label, e);
+    if state.target.is_none() {
+        // Before edits (the members, the split, `base`, `remove_pages`): otherwise
+        // `conform.guard`.
+        state.watch = Some(if converting {
+            guard::converted(doc, piece.label)?
+        } else {
+            guard::start(doc, &guard::SETS, piece.label, piece.index, starts)?
+        });
+    }
+    // The skipped `/Kids` items leave before any edit (the members, the split, `base`,
+    // `remove_pages`), so the output holds none and gs reads in it the pages written; the
+    // warnings come once per input.
+    let dropped = doc.drop_null_kids().map_err(at)?;
+    // The objects the dropped items referred to are no longer reachable: written as on path
+    // (A), so a dropped item's own object that does not read (`os_kid`) is not copied.
+    state.strip |= !dropped.warnings.is_empty();
+    if state.warned.insert((piece.index, "null_kids")) {
+        warn(report, piece.label, &dropped.warnings);
+    }
+    // A single-reference member under a page key as the integer gs reads (D4); a page object
+    // repeated with differing values, one page object per occurrence, by the run of the
+    // input's whole selection (D3).
+    member::integers(doc, piece.label, report)?;
+    let run: Vec<usize> = piece.run.iter().map(|&p| p as usize).collect();
+    doc.set_run(&run);
+    doc.split_repeated_pages().map_err(at)?;
+    // A `/MediaBox` or `/CropBox` of other than four items on a page it writes stops the
+    // run (ISO 32000-2 §7.9.5); pages outside the selection are not read (D1).
+    //
+    for &n in &piece.pages {
+        if let Some(Err(e)) = doc.check_box_arrays(n as usize) {
+            return Err(CliError::new(
+                e.kind.code(),
+                format!("{}: page {n}: {}", piece.label, e.message),
+            ));
+        }
+    }
+    // A page once: a joined input may name it more than once.
+    let once: BTreeSet<u32> = piece.pages.iter().copied().collect();
+    base(
+        doc,
+        &Piece {
+            pages: once.into_iter().collect(),
+            ..*piece
+        },
+    )?;
+    let numbers: Vec<usize> = piece.pages.iter().map(|&p| p as usize).collect();
+    if piece.index == first {
+        let own = state
+            .own_labels
+            .get_or_insert_with(|| join::labels::Labels::read(doc));
+        state.labels.add(own, &numbers);
+    } else {
+        let labels = join::labels::Labels::read(doc);
+        if labels.broken {
+            report.warnings.push(broken_labels(piece.label));
+        }
+        state.labels.add(&labels, &numbers);
+        state.relabel = true;
+        if let (Some(target), Some(own)) = (&mut state.target, &state.own_labels) {
+            own.drop_unread(target).map_err(at)?;
+        }
+    }
+    match state.target.as_mut() {
+        None => {
+            let keep: BTreeSet<usize> = numbers.iter().copied().collect();
+            let gone: Vec<usize> = (1..=doc.page_count())
+                .filter(|p| !keep.contains(p))
+                .collect();
+            if !gone.is_empty() {
+                state.strip = true;
+                state.relabel = true;
+                if let Some(own) = &state.own_labels {
+                    own.drop_unread(doc).map_err(at)?;
+                }
+                let ids = page_ids(doc, &gone).map_err(at)?;
+                let removed = doc.remove_pages(&gone).map_err(at)?;
+                // References to removed pages are removed below: their warning replaces its own; the
+                // labels are written anew, nothing shifts.
                 warn(
                     report,
                     piece.label,
-                    moved
+                    removed
                         .warnings
                         .iter()
-                        .filter(|w| w.code != "transfer.named_dest"),
+                        .filter(|w| !matches!(w.code, "edit.page_referenced" | "edit.page_labels"))
+                        .filter(|w| !(state.annotating && w.code == "edit.page_widgets")),
                 );
-                for line in report.warnings.split_off(from) {
-                    if given.insert((piece.index, line.clone())) {
-                        report.warnings.push(line);
-                    }
-                }
-                if moved.report.named_dests > 0 && warned.insert((piece.index, "named_left")) {
+                let dropped = links::drop_refs(doc, &ids).map_err(at)?;
+                let count = dropped.count;
+                state.gone = dropped.gone;
+                if count > 0 {
                     report.warnings.push(format!(
-                        "Warning: pdfwrite.named_dest: {}: named destinations left as is; they \
-                         resolve by the first input's names: {}",
-                        piece.label, moved.report.named_dests
+                        "Warning: pdfwrite.page_ref: {}: references to removed pages \
+                         removed (outlines, destinations, links): {count}",
+                        piece.label
                     ));
                 }
             }
         }
+        Some(target) if piece.index != first => {
+            let gone = std::mem::take(&mut state.gone);
+            let join = state.join.get_or_insert_with(|| join::Join::new(gone));
+            let added = join.add(target, doc, &numbers).map_err(at)?;
+            for (code, text) in &added.lines {
+                // As the two lines of the first input: the operation removes `/AcroForm` (D8).
+                if state.annotating && *code == "pdfwrite.join_fields" {
+                    continue;
+                }
+                report
+                    .warnings
+                    .push(format!("Warning: {code}: {}: {text}", piece.label));
+            }
+            warn(report, piece.label, &added.warnings);
+        }
+        Some(target) => {
+            // Name trees of the output come from the first input: the named destinations of
+            // this input are made explicit before the transfer.
+            let named = dests::expand(doc, &piece.pages).map_err(at)?;
+            if named.missing > 0 && state.warned.insert((piece.index, "named_missing")) {
+                report.warnings.push(format!(
+                    "Warning: pdfwrite.named_dest: {}: named destinations not found in \
+                     the input removed from links: {}",
+                    piece.label, named.missing
+                ));
+            }
+            let place = target.page_count() + 1;
+            let moved = Transfer::new(doc).pages(target, &numbers, place);
+            let moved = moved.map_err(at)?;
+            // R8: gs stamps the widget appearances of this input, the transfer loses them —
+            // without a refusal an appearance would vanish silently. The counter does not tell
+            // invisible ones apart: a refusal on them is superfluous, accepted.
+            if let Some(raw) = stamping
+                && moved.report.widgets_dropped > 0
+            {
+                return Err(CliError::new(
+                    "switch.unsupported",
+                    format!(
+                        "{raw}: {}: widgets of this input are not carried into a merged output",
+                        piece.label
+                    ),
+                ));
+            }
+            // `transfer.named_dest` counts the names left after the expansion above (outside
+            // `/Dest`, `/A`, `/AA` of annotations and `/AA` of a page): in the output they lead
+            // along the name trees of the first input.
+            let from = report.warnings.len();
+            warn(
+                report,
+                piece.label,
+                moved
+                    .warnings
+                    .iter()
+                    .filter(|w| w.code != "transfer.named_dest")
+                    .filter(|w| !(state.annotating && w.code == "transfer.widget_dropped")),
+            );
+            for line in report.warnings.split_off(from) {
+                if state.given.insert((piece.index, line.clone())) {
+                    report.warnings.push(line);
+                }
+            }
+            if moved.report.named_dests > 0 && state.warned.insert((piece.index, "named_left")) {
+                report.warnings.push(format!(
+                    "Warning: pdfwrite.named_dest: {}: named destinations left as is; they \
+                     resolve by the first input's names: {}",
+                    piece.label, moved.report.named_dests
+                ));
+            }
+        }
     }
-    match (target, watch) {
-        (Some(doc), Some(watch)) => Ok((doc, strip, watch)),
-        _ => Err(CliError::new("pages.none", "no pages selected")),
-    }
+    Ok(())
 }
 
 /// Object numbers of the pages `numbers` that no other page holds (a direct page dictionary has no

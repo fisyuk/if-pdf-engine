@@ -8,6 +8,7 @@ use super::output::{self, Output};
 use super::parse::{Form, Input, Item, Switch, Value};
 use super::ps;
 use super::switches::{Class, Cond, INPUT_KEYS, Kind, classify};
+use crate::pdfwrite::preset;
 use crate::{CliError, PREFIX};
 
 /// The input keys at the moment of the input (R2): they act on the inputs after them.
@@ -212,6 +213,13 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
     for item in items {
         let switch = match item {
             Item::Input(input) => {
+                // `-dPDFSETTINGS`: what the set stands for is weaker than every explicit switch,
+                // and a definition file does not see it (`plan.before`).
+                if plan.inputs.is_empty() && kind == Kind::Pdfwrite {
+                    let notes = preset::notes(&plan.switches, plan.strict)?;
+                    plan.warnings.extend(notes);
+                    plan.switches.splice(0..0, preset::weaker(&plan.switches));
+                }
                 plan.inputs.push(Source {
                     input: input.clone(),
                     keys: keys.clone(),
@@ -242,7 +250,9 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
         // `switch.ignored` warning once per name, with `-d<PREFIX>Strict` an error; it does not
         // reach the write parameters. Input keys, `--repair` and own keys as before.
         if !plan.inputs.is_empty() && !anywhere && !own {
-            if acts || decision.class != Class::NoAction {
+            let colour = kind == Kind::Pdfwrite
+                && crate::pdfwrite::plan::late_colour(&plan.switches, switch);
+            if acts || decision.class != Class::NoAction || colour {
                 if plan.strict {
                     return Err(CliError::new(
                         "switch.ignored",

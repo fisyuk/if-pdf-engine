@@ -103,6 +103,25 @@ fn copy_without_switches() {
     let r = pdfwrite(&d, &["-o", "{d}/b.pdf", "{d}/in.pdf"]);
     assert_eq!(r.code, 0, "{}", r.err);
     assert_eq!(a, read(&d, "b.pdf"));
+    // With every page kept nothing of a navigation is touched, its dead links and labels
+    // without index 0 included.
+    let nav = raw_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R /Names << /Dests 6 0 R >> \
+         /PageLabels << /Nums [1 << /S /r >>] >> >>"
+            .into(),
+        "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << >> /Annots [7 0 R] >>"
+            .into(),
+        "<< /First 5 0 R /Last 5 0 R /Count 1 >>".into(),
+        "<< /Title (t) /Parent 4 0 R /A << /S /GoTo >> >>".into(),
+        "<< /Names [(a) [null /Fit] (b) [3 0 R /Fit]] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] /Dest (a) >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << >> >>".into(),
+    ]);
+    write(&d, "nav.pdf", &nav);
+    let r = pdfwrite(&d, &["-o", "{d}/n.pdf", "{d}/nav.pdf"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(untouched(&nav, &read(&d, "n.pdf"), &[]), raws(&nav).len());
     // Progress lines without `-q` — as gs (R8).
     let o = call(&bin(), &["-sDEVICE=pdfwrite", "-o", "c.pdf", "in.pdf"], &d);
     assert_eq!(
@@ -116,13 +135,19 @@ fn copy_without_switches() {
 
 /// Path (A) R8: page selection and merge — the objects of removed pages are not in the output
 /// (`%page-N` marks in the uncompressed content; the positive control is the mark of a remaining
-/// page), references to removed pages are `null` by the transfer rule, references to the remaining
-/// ones are in place. Rollbacks: `strip_unreachable: false` and without replacing references —
+/// page), destinations on removed pages go by the transfer rule, references to the remaining ones are
+/// in place. Rollbacks: `strip_unreachable: false` and without replacing references —
 /// marks 1 and 3 are in the output, the test is red.
 #[test]
 fn unreachable_not_written() {
     let d = dir("pw-path-a");
-    let nav = nav_pdf("");
+    // Page 2 shows `A-7`.
+    let mut nav = nav_objs("");
+    nav[0] = nav[0].replace(
+        "/Dests 14 0 R",
+        "/Dests 14 0 R /PageLabels << /Nums [0 << /S /r >> 1 << /S /D /P (A-) /St 7 >>] >>",
+    );
+    let nav = raw_pdf(&nav);
     write(&d, "nav.pdf", &nav);
     write(&d, "a.pdf", &nav_pdf("a-"));
     write(&d, "b.pdf", &nav_pdf("b-"));
@@ -144,7 +169,7 @@ fn unreachable_not_written() {
         "removed pages in the output"
     );
     assert!(
-        r.err.contains("Warning: pdfwrite.page_ref: ") && r.err.contains(": 8\n"),
+        r.err.contains("Warning: pdfwrite.page_ref: ") && r.err.contains(": 10\n"),
         "{}",
         r.err
     );
@@ -157,22 +182,49 @@ fn unreachable_not_written() {
     assert!(!text(10).contains("/Dest"), "{}", text(10));
     assert!(text(11).contains("/D [4 0 R /Fit]"), "{}", text(11));
     assert!(!text(12).contains("/Dest"), "{}", text(12));
-    // The name tree and `/Dests`: an array element is `null`, `/D` is removed.
-    assert!(text(13).contains("[null /Fit]"), "{}", text(13));
-    assert!(text(13).contains("[4 0 R /Fit]"), "{}", text(13));
+    // The names of pages 1 and 3 are in neither place, `(n2)` is found.
+    let doc = open(&o);
+    let names = doc
+        .catalog()
+        .get(b"Names")
+        .and_then(|v| v.as_dict().cloned());
+    let tree = names.and_then(|v| v.get(b"Dests").and_then(|v| v.as_dict().cloned()));
+    let tree = format!("{:?}", tree.expect("the name tree"));
+    let key = |n: &str| format!("{:?}", ifpdf_model::Object::Str(n.as_bytes().to_vec()));
+    assert!(tree.contains(&key("n2")), "{tree}");
     assert!(
-        text(14).contains("/d1 [null /Fit]") && !text(14).contains("/D "),
-        "{}",
-        text(14)
+        !tree.contains(&key("n1")) && !tree.contains(&key("n3")),
+        "{tree}"
     );
-    // References of page 2: to removed ones — without a destination, to the remaining one — in
-    // place.
-    assert!(!text(15).contains("/Dest"), "{}", text(15));
-    assert!(!text(16).contains("/D "), "{}", text(16));
+    assert!(doc.catalog().get(b"Dests").is_none(), "{:?}", doc.catalog());
+    let labels = doc
+        .catalog()
+        .get(b"PageLabels")
+        .and_then(|v| v.as_dict().cloned());
+    let labels = format!("{:?}", labels.expect("labels"));
+    let own = open(&nav)
+        .catalog()
+        .get(b"PageLabels")
+        .and_then(|v| v.as_dict().cloned());
+    let Some(ifpdf_model::Object::Array(own)) = own.as_ref().and_then(|v| v.get(b"Nums")) else {
+        panic!("labels of the input");
+    };
+    for (_, value) in own[3].as_dict().expect("a range").iter() {
+        assert!(labels.contains(&format!("{value:?}")), "{labels}");
+    }
+    assert!(!labels.contains(&format!("{:?}", own[1])), "{labels}");
+    assert!(!r.err.contains("edit.page_labels"), "{}", r.err);
+    // References of page 2: to removed ones, explicit or by a name, without a destination or an
+    // action, to the remaining one in place.
+    for n in [15, 17, 18] {
+        assert!(!text(n).contains("/Dest"), "{}", text(n));
+    }
+    assert!(!text(16).contains("/A "), "{}", text(16));
     assert!(text(19).contains("/Dest [4 0 R /Fit]"), "{}", text(19));
     // Other objects — byte for byte with the old numbers.
-    let same = untouched(&nav, &o, &[10, 12, 13, 14, 15, 16]);
-    assert!(same >= 6, "{same}");
+    let same = untouched(&nav, &o, &[1, 10, 12, 15, 16, 17, 18]);
+    // Pages 4 and 7, the outline 9, its item 11 and the link 19.
+    assert_eq!(same, 5);
     // A merge of two inputs with a page selection — the same.
     let r = pdfwrite(
         &d,
@@ -273,15 +325,13 @@ fn aa_goes_to(
 
 /// A merge: the named destinations of the links of the second input — `/Dest`, `/A`, `/AA` of a
 /// link and `/AA` of a page — made explicit onto its own pages (in `nav.pdf` the names coincide, as
-/// in LaTeX documents); the links of the first input — by names through its tree; the outline of
-/// the second input is not transferred — `Warning: pdfwrite.outline_dropped`; `transfer.named_dest`
-/// is not printed. No name in the input — the destination is removed, `Warning:
-/// pdfwrite.named_dest` with a count; a name outside `/Dest`, `/A`, `/AA` (a private link key)
-/// stays — `Warning: pdfwrite.named_dest` with the number of the left ones. Rollbacks: without
-/// expansion — a link of the second input leads through the name of the first, the test is red;
-/// without `/AA` in the expansion — the `/AA` of the page and of links lead through the names of
-/// the first input, red; without the warning about the left ones — red; without the outline warning
-/// — red.
+/// in LaTeX documents); the links of the first input — by names through its tree; the equal names
+/// of the second input are not added — `Warning: pdfwrite.join_names` with a count;
+/// `transfer.named_dest` is not printed. No name in the input — the destination is removed,
+/// `Warning: pdfwrite.named_dest` with a count; a GoTo under a private link key is expanded too.
+/// Rollbacks: without expansion — a link of the second input leads through the name of the first,
+/// the test is red; without `/AA` in the expansion — the `/AA` of the page and of links lead
+/// through the names of the first input, red.
 #[test]
 fn merge_named_destinations() {
     let d = dir("pw-named");
@@ -303,13 +353,9 @@ fn merge_named_destinations() {
     let r = pdfwrite(&d, &["-o", "{d}/m.pdf", "{d}/a.pdf", "{d}/b.pdf"]);
     assert_eq!(r.code, 0, "{}", r.err);
     assert!(
-        r.err.contains("Warning: pdfwrite.outline_dropped: ") && r.err.contains("b.pdf"),
-        "{}",
-        r.err
-    );
-    assert_eq!(
-        r.err.matches("pdfwrite.outline_dropped").count(),
-        1,
+        r.err.contains("Warning: pdfwrite.join_names: ")
+            && r.err.contains("b.pdf")
+            && r.err.contains("without them): 5\n"),
         "{}",
         r.err
     );
@@ -369,24 +415,25 @@ fn merge_named_destinations() {
     assert!(
         r.err.contains("Warning: pdfwrite.named_dest: ")
             && r.err.contains("named.pdf")
-            && r.err.contains("removed from links: 1\n"),
+            && r.err.contains("removed from links: 1\n")
+            && r.err.matches("pdfwrite.named_dest").count() == 1,
         "{}",
         r.err
     );
-    assert!(
-        r.err.contains(
-            "named destinations left as is; they resolve by the first input's names: 1\n"
-        ),
-        "{}",
-        r.err
-    );
-    assert!(!r.err.contains("outline_dropped"), "{}", r.err);
     let n = open(&read(&d, "n.pdf"));
     let second = n.page(2).expect("page").expect("readable").id();
     let l = links(&n, 2);
     assert!(l[&0].get(b"Dest").is_none(), "{:?}", l[&0]);
     assert_eq!(goes_to(&n, &l[&10]), second, "{:?}", l[&10]);
     assert_eq!(goes_to(&n, &l[&20]), second, "{:?}", l[&20]);
+    // Under a private key too.
+    let Some(ifpdf_model::Object::Dict(private)) = l[&30].get(b"Xa") else {
+        panic!("{:?}", l[&30]);
+    };
+    let Some(ifpdf_model::Object::Array(dest)) = private.get(b"D") else {
+        panic!("{private:?}");
+    };
+    assert_eq!(dest[0].as_ref_id(), second);
 }
 
 /// Page selection, a permutation by repeating an input, `%d`, stdout: the number and order of pages

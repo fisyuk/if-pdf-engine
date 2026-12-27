@@ -1,7 +1,11 @@
 //! Codecs against gs 10.08.0 rows (the `tests/fixtures` fixtures): CCITT (`ccitt.tsv`, M6, §9
-//! K12–K21), JBIG2 generic region (`jbig2.tsv`, M5) and K22–K26 (`jbig2k.tsv`), and data
-//! without a codec (M1, M2, M9).
+//! K12–K21; `ccitt_align.tsv`), JBIG2 generic region (`jbig2.tsv`, M5) and K22–K26 (`jbig2k.tsv`),
+//! and data without a codec (M1, M2, M9).
+//!
 mod common;
+
+use std::alloc::{GlobalAlloc, Layout as AllocLayout, System};
+use std::cell::Cell;
 
 use common::*;
 use ifpdf_image::{Codec, Error, Limits};
@@ -31,7 +35,7 @@ fn painted(rows: &[Vec<u8>], width: usize, height: usize, inverted: bool) -> Vec
 #[test]
 fn ccitt_matches_ghostscript_rows() {
     let mut failed = Vec::new();
-    for fields in tsv("ccitt.tsv") {
+    for fields in [tsv("ccitt.tsv"), tsv("ccitt_align.tsv")].concat() {
         let [name, parms, extra, w, h, rows] = &fields[..] else {
             panic!("row of ccitt.tsv: {fields:?}");
         };
@@ -40,15 +44,7 @@ fn ccitt_matches_ghostscript_rows() {
         let dict = format!(
             "/Width {w} /Height {h} /ImageMask true /Filter /CCITTFaxDecode /DecodeParms <<{parms}>> {extra}"
         );
-        let got = match xobject(dict.as_bytes(), &data) {
-            Ok(got) => got,
-            // gs aligns the input after a row and at an EOL; hayro-ccitt does not: R7+ (M6).
-            Err(Error::NotReady(text)) if name == "M6.align_k_pos" => {
-                assert!(text.contains("EncodedByteAlign"), "{text}");
-                continue;
-            }
-            Err(error) => panic!("{name}: {error}"),
-        };
+        let got = xobject(dict.as_bytes(), &data).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(got.layout.codec, Codec::Ccitt);
         if name == "M6.damaged3" {
             // Repairing a corrupted row at /DamagedRowsBeforeError — R7+ (M6).
@@ -65,6 +61,162 @@ fn ccitt_matches_ghostscript_rows() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Group 3 data with EOL patterns under `/EncodedByteAlign true` without `/EndOfLine`, all 8 rows
+/// right. Where each EOL ends on a byte, legal by ISO 32000-2, 7.4.6, Table 11, gs loses rows and
+/// the image has the note by the standard: with an end-of-block code (`rtc`, 10 rows asked), with
+/// bytes behind the last row, and with wide rows that the order of gs misreads without a code
+/// error. Where gs draws the same rows (`both`), or only its order gives them (`only1w`, one EOL
+/// before row 0), there is no note.
+#[test]
+fn ccitt_eols_under_byte_align() {
+    let read = |name: &str| std::fs::read(fixtures().join(format!("{name}.ccitt"))).unwrap();
+    // The pattern of `K12`, and 8 rows of 2,550 pixels black from `from` to `from + 64`.
+    let narrow: Vec<String> = (0..8u32)
+        .map(|y| {
+            let run = 8 + y % 3;
+            format!("{:08x}", (u32::MAX << (32 - run)) >> y)
+        })
+        .collect();
+    let wide = |from: usize| {
+        let mut row = vec![0u8; 2550usize.div_ceil(8)];
+        for x in from..from + 64 {
+            row[x / 8] |= 0x80 >> (x % 8);
+        }
+        vec![row.iter().map(|b| format!("{b:02x}")).collect::<String>(); 8]
+    };
+    // Behind the last row an EOL that ends inside a byte, and a bit after it, as if a row followed.
+    let tail = [read("k0_end"), vec![0x00, 0x00, 0x20, 0x80]].concat();
+    for (name, data, height, rows, by_standard) in [
+        ("k0_rtc", read("k0_rtc"), 10, narrow.clone(), true),
+        ("k2_rtc", read("k2_rtc"), 10, narrow.clone(), true),
+        ("k0_end and a tail", tail, 8, narrow.clone(), true),
+        ("k0_wide", read("k0_wide"), 8, wide(77), true),
+        ("k0_both", read("k0_both"), 8, narrow, false),
+        ("k0_only1w", read("k0_only1w"), 8, wide(2415), false),
+    ] {
+        let k = if name.starts_with("k2") { 2 } else { 0 };
+        let width = rows[0].len() / 8 * 32;
+        let width = if width > 32 { 2550 } else { width };
+        let dict = format!(
+            "/Width {width} /Height {height} /ImageMask true /Filter /CCITTFaxDecode \
+             /DecodeParms <</K {k} /Columns {width} /EncodedByteAlign true>>"
+        );
+        let got = xobject(dict.as_bytes(), &data).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(painted(&got.rows, width, 8, false) == rows, "{name}: rows");
+        let notes = &got.notes;
+        assert!(
+            notes.repairs.is_empty() && notes.not_ready.is_empty() && notes.warnings.is_empty(),
+            "{name}: {notes:?}"
+        );
+        if by_standard {
+            let [note] = &notes.standard[..] else {
+                panic!("{name}: {notes:?}");
+            };
+            assert!(note.contains("7.4.6"), "{name}: {note}");
+        } else {
+            assert!(
+                notes.standard.is_empty() && notes.drawn.is_empty(),
+                "{name}: {notes:?}"
+            );
+        }
+    }
+}
+
+/// Counts what the thread under [`peak_of`] holds, as in `bombs.rs`: the other tests run beside it.
+struct Counting;
+
+thread_local! {
+    /// Held now and at most, bytes; `None` outside of [`peak_of`].
+    static HELD: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+}
+
+fn count(change: impl FnOnce(usize) -> usize) {
+    let _ = HELD.try_with(|held| {
+        if let Some((now, peak)) = held.get() {
+            let now = change(now);
+            held.set(Some((now, peak.max(now))));
+        }
+    });
+}
+
+// SAFETY: all calls are passed to `System` unchanged; the counter is the thread's own and does not
+// allocate (`const` thread_local).
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: AllocLayout) -> *mut u8 {
+        // SAFETY: the `GlobalAlloc::alloc` contract is passed to `System` as is.
+        let pointer = unsafe { System.alloc(layout) };
+        if !pointer.is_null() {
+            count(|now| now + layout.size());
+        }
+        pointer
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: AllocLayout) {
+        // SAFETY: the block was allocated by this same allocator with the same `layout`.
+        unsafe { System.dealloc(pointer, layout) };
+        count(|now| now.saturating_sub(layout.size()));
+    }
+}
+
+#[global_allocator]
+static ALLOC: Counting = Counting;
+
+/// The most this thread holds during `f` over what it held before, bytes.
+fn peak_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    HELD.with(|held| held.set(Some((0, 0))));
+    let value = f();
+    let held = HELD.with(|held| held.replace(None));
+    (value, held.unwrap().1)
+}
+
+/// Legal data whose last row alone lacks its EOL are read three times, as given up to the code
+/// error, in the order of gs to count its rows and once more to keep them. Two whole outputs are
+/// never held at once, as no limit counts the second, and the pixels of each reading are charged.
+///
+#[test]
+fn ccitt_readings_hold_one_output() {
+    const COLUMNS: usize = 25_600;
+    const ROWS: usize = 4096;
+    // An EOL that ends on a byte and a white row: ten make-up codes of 2,560 and the code of 0
+    // (ITU-T T.4, Tables 3b and 2), 128 bits.
+    let mut row = vec![0x00, 0x01];
+    row.extend_from_slice(&[0x01, 0xF0, 0x1F].repeat(5));
+    row.push(0b0011_0101);
+    let mut data = row.repeat(ROWS);
+    data.drain((ROWS - 1) * row.len()..(ROWS - 1) * row.len() + 2);
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /Width {COLUMNS} /Height {ROWS} /ImageMask true \
+         /Filter /CCITTFaxDecode /DecodeParms <</K 0 /Columns {COLUMNS} /EncodedByteAlign true>>"
+    );
+    let doc = open(&pdf(
+        b"q 10 0 0 10 0 0 cm /Im1 Do Q",
+        b"<</XObject <</Im1 11 0 R>>>>",
+        &[(11, stream(dict.as_bytes(), &data))],
+    ));
+    let image = images(&doc).remove(0);
+    let start = 1usize << 40;
+    let mut work = Work::new(start);
+    let mut white = 0;
+    let (result, peak) = peak_of(|| {
+        ifpdf_image::open(&doc, &image, None, &Limits::default(), &mut work)?.rows(
+            &mut work,
+            |_, row| {
+                white += usize::from(row.iter().all(|byte| *byte == 0xFF));
+                ifpdf_content::Flow::Continue
+            },
+        )
+    });
+    result.unwrap();
+    assert_eq!(white, ROWS);
+    let output = COLUMNS / 8 * ROWS;
+    assert!(
+        (output..output * 3 / 2).contains(&peak),
+        "held {peak} bytes, output {output}"
+    );
+    let spent = start - work.left();
+    assert!(spent >= 3 * COLUMNS * ROWS, "charged {spent}");
 }
 
 /// CCITT kinds by M6 and §7: a code error — G, the rows before it; extra width — class 2.
@@ -945,6 +1097,54 @@ fn dct_truncation_is_drawn_as_decoded() {
     }
 }
 
+/// A baseline JPEG with a marker the decoder stops at (`FF 0A`) inside its scan is drawn as
+/// decoded: the rows of the same data with EOI there, the `not_ready` entry and the drawn note
+/// that stands for it. A progressive one with it in the third scan is an error: gs does not draw
+/// it.
+#[test]
+fn dct_fault_after_the_rows_is_drawn_as_decoded() {
+    let pixels: Vec<u8> = (0..16 * 16).map(|i| (i * 37 % 251) as u8).collect();
+    let baseline = ifpdf_jpeg::encode(
+        &ifpdf_jpeg::Image {
+            width: 16,
+            height: 16,
+            pixels: ifpdf_jpeg::Pixels::Gray,
+            data: &pixels,
+        },
+        &ifpdf_jpeg::EncodeOptions::default(),
+    )
+    .unwrap();
+    let dict =
+        b"/Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode";
+    let with = |jpeg: &[u8], at: usize, marker: &[u8]| {
+        assert_ne!(jpeg[at - 1], 0xFF, "inside a marker or a stuffed byte");
+        [&jpeg[..at], marker, &jpeg[at..]].concat()
+    };
+    let scan = segments(&baseline).last().unwrap().2;
+    let at = (scan + baseline.len()) / 2;
+    let got = xobject(dict, &with(&baseline, at, b"\xff\x0a")).unwrap();
+    let twin = xobject(dict, &with(&baseline, at, b"\xff\xd9")).unwrap();
+    assert_eq!(got.rows, twin.rows);
+    assert!(twin.notes.not_ready.is_empty(), "{:?}", twin.notes);
+    let ([entry], [drawn]) = (&got.notes.not_ready[..], &got.notes.drawn[..]) else {
+        panic!("{:?}", got.notes);
+    };
+    assert_eq!(drawn.was.as_ref(), Some(entry));
+
+    let progressive = std::fs::read(fixtures().join("dct_scans600.jpg")).unwrap();
+    let sos = |at: &usize| progressive[*at..].starts_with(b"\xff\xda");
+    let third = (0..progressive.len()).filter(sos).nth(2).unwrap();
+    let length = usize::from(u16::from_be_bytes([
+        progressive[third + 2],
+        progressive[third + 3],
+    ]));
+    let broken = with(&progressive, third + 2 + length, b"\xff\x0a");
+    match xobject(dict, &broken) {
+        Err(Error::Repair(text)) => assert!(text.contains("did not decompress"), "{text}"),
+        other => panic!("{:?}", other.map(|g| g.notes)),
+    }
+}
+
 /// An 8×8 JPEG with constant `pixel` samples (CMYK) at quality 100 (a quantisation table of ones: a
 /// constant block decodes exactly, as in §9 K1–K7); `ycc` is YCCK (Adobe transform 2), otherwise
 /// CMYK (Adobe transform 0).
@@ -1149,29 +1349,155 @@ fn dct_scans_over_facade_limit_are_max_scans() {
     }
 }
 
-/// `image_work` charged for `rows` of a page with the content `content`, and the bytes of the
-/// returned rows.
-fn work_spent(content: &[u8], resources: &[u8], objects: &[(u32, Vec<u8>)]) -> (usize, usize) {
+/// `image_work` charged for the image of a page with the content `content`, on an error too, and its
+/// rows.
+fn work_of(
+    content: &[u8],
+    resources: &[u8],
+    objects: &[(u32, Vec<u8>)],
+) -> (usize, Result<Vec<u8>, Error>) {
     let doc = open(&pdf(content, resources, objects));
     let image = images(&doc).remove(0);
     let start = 1usize << 40;
     let mut work = ifpdf_model::filter::Work::new(start);
-    let mut opened = ifpdf_image::open(
-        &doc,
-        &image,
-        image.inline_data(),
-        &Limits::default(),
-        &mut work,
+    let limits = Limits::default();
+    let mut rows = Vec::new();
+    let result = ifpdf_image::open(&doc, &image, image.inline_data(), &limits, &mut work)
+        .and_then(|mut opened| {
+            opened.rows(&mut work, |_, row| {
+                rows.extend_from_slice(row);
+                ifpdf_content::Flow::Continue
+            })
+        })
+        .map(|_| rows);
+    (start - work.left(), result)
+}
+
+/// [`work_of`] of an image that decodes: the charge and the bytes of the returned rows.
+fn work_spent(content: &[u8], resources: &[u8], objects: &[(u32, Vec<u8>)]) -> (usize, usize) {
+    let (spent, rows) = work_of(content, resources, objects);
+    (spent, rows.unwrap().len())
+}
+
+/// The chain before an image codec charges the output of every filter, at each place that reads one
+/// (DCT and CCITT, JPX, JBIG2, `/JBIG2Globals`): data plain and behind Flate charge the same,
+/// behind ASCIIHex and Flate more by the Flate data. A chain that fails charges what it did, and
+/// one that gives nothing half of what it read.
+#[test]
+fn codec_input_charges_every_filter() {
+    let hex = |data: &[u8]| {
+        let mut out: Vec<u8> = data
+            .iter()
+            .flat_map(|b| format!("{b:02x}").into_bytes())
+            .collect();
+        out.push(b'>');
+        out
+    };
+    let run = |dict: String, data: &[u8], extra: &[(u32, Vec<u8>)]| {
+        let dict = format!("/Type /XObject /Subtype /Image {dict}");
+        let mut objects = vec![(11, stream(dict.as_bytes(), data))];
+        objects.extend_from_slice(extra);
+        work_of(
+            b"q 10 0 0 10 0 0 cm /Im1 Do Q",
+            b"<</XObject <</Im1 11 0 R>>>>",
+            &objects,
+        )
+    };
+    let read = |name: &str| std::fs::read(fixtures().join(name)).unwrap();
+    let pixels: Vec<u8> = (0..16 * 8).map(|i| (i * 37 % 251) as u8).collect();
+    let jpeg = ifpdf_jpeg::encode(
+        &ifpdf_jpeg::Image {
+            width: 16,
+            height: 8,
+            pixels: ifpdf_jpeg::Pixels::Gray,
+            data: &pixels,
+        },
+        &ifpdf_jpeg::EncodeOptions::default(),
     )
     .unwrap();
-    let mut rows = 0;
-    opened
-        .rows(&mut work, |_, row| {
-            rows += row.len();
-            ifpdf_content::Flow::Continue
-        })
-        .unwrap();
-    (start - work.left(), rows)
+    let gray = "/Width 16 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let bilevel = "/Width 32 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1";
+    let globals = read("K26.globals");
+    let of_globals = "<</JBIG2Globals 6 0 R>>";
+    for (route, keys, codec, data, parms) in [
+        ("DCT", gray, "/DCTDecode", jpeg, "null"),
+        (
+            "JPX",
+            "/Width 8 /Height 1 /ColorSpace /DeviceCMYK",
+            "/JPXDecode",
+            read("prec5_cmyk.jp2"),
+            "null",
+        ),
+        (
+            "JBIG2",
+            bilevel,
+            "/JBIG2Decode",
+            read("K26.jb2"),
+            of_globals,
+        ),
+        (
+            "globals",
+            bilevel,
+            "/JBIG2Decode",
+            globals.clone(),
+            of_globals,
+        ),
+    ] {
+        let flate = zlib(&data);
+        let encoded = [
+            ("", "", data.clone()),
+            ("/FlateDecode", "null", flate.clone()),
+            ("/ASCIIHexDecode /FlateDecode", "null null", hex(&flate)),
+        ];
+        let [plain, one, two] = encoded.map(|(filters, nulls, data)| {
+            let (spent, rows) = if route == "globals" {
+                let globals = stream(format!("/Filter [{filters}]").as_bytes(), &data);
+                run(
+                    format!("{keys} /Filter {codec} /DecodeParms {parms}"),
+                    &read("K26.jb2"),
+                    &[(6, globals)],
+                )
+            } else {
+                run(
+                    format!("{keys} /Filter [{filters} {codec}] /DecodeParms [{nulls} {parms}]"),
+                    &data,
+                    &[(6, stream(b"", &globals))],
+                )
+            };
+            (spent, rows.unwrap_or_else(|e| panic!("{route}: {e}")))
+        });
+        assert!(plain.0 >= data.len(), "{route}");
+        assert_eq!(one, plain, "{route}: one filter");
+        assert_eq!(two.0, plain.0 + flate.len(), "{route}: two filters");
+        assert_eq!(two.1, plain.1, "{route}: two filters");
+    }
+    // The first Flate gives 1,000 spaces, which are no zlib data: the chain fails.
+    let spaces = vec![b' '; 1000];
+    let (spent, rows) = run(
+        format!("{gray} /Filter [/FlateDecode /FlateDecode /DCTDecode]"),
+        &zlib(&spaces),
+        &[],
+    );
+    assert!(rows.is_err());
+    assert_eq!(spent, 1000, "a failed chain");
+    // 1,001 bytes that give nothing.
+    let blank = [&spaces[..], b">"].concat();
+    let (spent, rows) = run(
+        format!("{gray} /Filter [/ASCIIHexDecode /DCTDecode]"),
+        &blank,
+        &[],
+    );
+    assert!(rows.is_err());
+    assert_eq!(spent, 500, "input that gives nothing");
+    let content = [
+        b"q 10 0 0 10 0 0 cm BI /W 16 /H 8 /CS /G /BPC 8 /F [/AHx /DCT] ID ".as_slice(),
+        &blank,
+        b"\nEI Q",
+    ]
+    .concat();
+    let (spent, rows) = work_of(&content, b"<<>>", &[]);
+    assert!(rows.is_err());
+    assert_eq!(spent, 500, "inline input that gives nothing");
 }
 
 /// `image_work` charges the codec input (the output of the filters before it, including what was

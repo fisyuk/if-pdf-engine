@@ -19,6 +19,7 @@ use super::pdfmark;
 use super::plan::{InputKeys, Plan, Source};
 use super::switches::{Cond, Kind};
 use crate::CliError;
+use crate::pdfwrite::preset;
 
 /// An open input.
 pub struct Opened {
@@ -764,6 +765,36 @@ fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
                     format!("{}: {}: {reason}", check.switch.raw, o.label),
                 ));
             }
+        }
+    }
+    if plan.device.family == Family::Pdfwrite {
+        preset_notes(plan, opened, report)?;
+    }
+    Ok(())
+}
+
+/// Notes N3 and N4 of `-dPDFSETTINGS`, each once a run with the first input and page that has
+/// the setting. Nothing unreadable fails the run here.
+fn preset_notes(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), CliError> {
+    let Some((set, mut asks)) = preset::settings(&plan.switches) else {
+        return Ok(());
+    };
+    for o in opened {
+        let Some(doc) = &o.doc else { continue };
+        let settings: Vec<cond::Setting> = asks.iter().map(|(setting, _)| *setting).collect();
+        let found = cond::settings(doc, &o.pages, &settings)?;
+        let mut pages = found.into_iter();
+        let mut lines = Vec::new();
+        asks.retain(|(_, text)| {
+            let page = pages.next().flatten();
+            lines.extend(page.map(|page| format!("{}: page {page}: {text}", o.label)));
+            page.is_none()
+        });
+        for line in lines {
+            report.warnings.push(preset::note(set, &line, plan.strict)?);
+        }
+        if asks.is_empty() {
+            break;
         }
     }
     Ok(())

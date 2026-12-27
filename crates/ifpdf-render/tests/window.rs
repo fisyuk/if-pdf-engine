@@ -6692,14 +6692,21 @@ const ROUGH_PAGES: [&str; 5] = [
 /// and omissions, or its error (`Spent::memory` of a page hit differs from its put's where the
 /// compositor's end sets the peak).
 fn seen(doc: &ifpdf_model::Document, options: &Options) -> String {
+    seen_measured(doc, options).0
+}
+
+/// [`seen`], and the path work of the render ([`ifpdf_render::Spent::work`]), an error's too.
+fn seen_measured(doc: &ifpdf_model::Document, options: &Options) -> (String, u64) {
     let page = doc.page(1).expect("page 1").expect("page");
-    match ifpdf_render::render(doc, &page, options) {
+    let (result, spent, _) = ifpdf_render::render_measured(doc, &page, options);
+    let text = match result {
         Ok(r) => format!(
             "{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
             r.plates, r.warnings, r.repairs, r.skipped, r.omitted
         ),
         Err(error) => error.to_string(),
-    }
+    };
+    (text, spent.work)
 }
 
 /// A rough render puts no page record and no prepared page, so every exact render after it on the
@@ -6755,12 +6762,17 @@ fn exact_after_rough() {
 /// one store in opposite orders, while one of them also cancels exact renders halfway, each of a
 /// window the store has no page record of: every exact render that finishes, the one after a
 /// cancelled render included, equals the fresh one, notes, omissions and warnings included.
+///
+/// A render on the empty store and those of the first round are cancelled by a flag set before them,
+/// so each stops at the first poll it reaches, inside the page, on a machine of any speed: that they
+/// stop there is checked. Those of the later rounds are cancelled by a clock, at another place each
+/// time, and may end before it.
 #[test]
 fn rough_and_exact_interleave() {
     // The flag is polled once per 1024 operators or replayed calls: a tail of them, then a bar
-    // across both windows that a page cut short does not have.
-    let tail = "0 0 1 1 re f ".repeat(TAIL);
-    let mut stopped = 0;
+    // across both windows that a page cut short does not have. The fills of the tail lie in every
+    // window of the test: a replay passes those that miss its window in one call.
+    let tail = "78 60 1 1 re f ".repeat(TAIL);
     for name in ROUGH_PAGES {
         let mut pdf = family(name);
         let content = std::mem::take(&mut pdf.content);
@@ -6774,54 +6786,80 @@ fn rough_and_exact_interleave() {
         .concat();
         let doc = Arc::new(open(&pdf.bytes()));
         let kept = KeptDocument::new(doc.clone(), u64::MAX);
-        let fresh = |window| seen(&doc, &rough_options(window, false, None));
+        let fresh = |window| seen_measured(&doc, &rough_options(window, false, None));
         let start = Instant::now();
-        let tile = fresh(ROUGH_TILE);
+        let (tile, _) = fresh(ROUGH_TILE);
         let whole = start.elapsed();
-        let strip = fresh(ROUGH_STRIP);
+        let (strip, _) = fresh(ROUGH_STRIP);
+        // The render of `window` under a set flag, with its work.
+        let stopped = |window| {
+            let options = rough_options(window, false, Some(&kept));
+            options.cancel.cancel();
+            (window, seen_measured(&doc, &options))
+        };
+        // Nothing is recorded yet: the walk of the page is stopped, those of the rounds may be
+        // replays.
+        let y = ROUGH_TILE.y + 4;
+        let walk = stopped(Window { y, ..ROUGH_TILE });
         let turn = std::sync::Barrier::new(2);
-        // The exact results of three rounds, `None` for a cancelled one; none is judged before both
-        // threads end.
+        // The exact results of three rounds and, apart, those under a set flag; none is judged before
+        // both threads end. A panic goes on after the last turn: the other thread waits for each.
         let rounds = |order: [Window; 2], cancels: bool| {
-            let mut got = Vec::new();
-            for round in 0..3 {
-                for window in order {
-                    turn.wait();
-                    seen(&doc, &rough_options(window, true, Some(&kept)));
-                    let exact = rough_options(window, false, Some(&kept));
-                    if cancels {
-                        let y = window.y + 1 + round;
-                        let mut panned = exact.clone();
-                        panned.window = Some(Window { y, ..window });
-                        let cut = cancelled(&doc, &panned, whole / (2 << (2 * round)));
-                        got.push((panned.window, cut));
-                        got.push((panned.window, Some(seen(&doc, &panned))));
+            let (mut got, mut cut) = (Vec::new(), Vec::new());
+            let mut step = |round: i32, window: Window| {
+                seen(&doc, &rough_options(window, true, Some(&kept)));
+                let exact = rough_options(window, false, Some(&kept));
+                if cancels {
+                    let y = window.y + 1 + round;
+                    let to = Window { y, ..window };
+                    let mut panned = exact.clone();
+                    panned.window = Some(to);
+                    if round == 0 {
+                        cut.push(stopped(to));
+                    } else {
+                        let ended = cancelled(&doc, &panned, whole / (2 << (2 * round)));
+                        got.extend(ended.map(|ended| (to, ended)));
                     }
-                    got.push((exact.window, Some(seen(&doc, &exact))));
+                    got.push((to, seen(&doc, &panned)));
+                }
+                got.push((window, seen(&doc, &exact)));
+            };
+            let mut panicked = None;
+            for (round, window) in (0..3).flat_map(|round| order.map(|window| (round, window))) {
+                turn.wait();
+                if panicked.is_none() {
+                    let step = std::panic::AssertUnwindSafe(|| step(round, window));
+                    panicked = std::panic::catch_unwind(step).err();
                 }
             }
-            got
+            if let Some(panic) = panicked {
+                std::panic::resume_unwind(panic);
+            }
+            (got, cut)
         };
-        let (a, b) = std::thread::scope(|scope| {
+        let ((a, cut), (b, _)) = std::thread::scope(|scope| {
             let other = scope.spawn(|| rounds([ROUGH_STRIP, ROUGH_TILE], false));
             let a = rounds([ROUGH_TILE, ROUGH_STRIP], true);
             (a, other.join().expect("the second thread"))
         });
+        // A set flag gives the error wherever the render ends, so the work tells where it stopped.
+        for (window, (got, work)) in std::iter::once(walk).chain(cut) {
+            let (_, whole) = fresh(window);
+            assert!(got.starts_with("render.cancelled"), "{name} {window:?}");
+            assert!(
+                work < whole / 2,
+                "{name} {window:?}: a cancelled render went on: work {work} of {whole}"
+            );
+        }
         for (window, got) in a.into_iter().chain(b) {
-            let window = window.expect("a window");
-            let Some(got) = got else {
-                stopped += 1;
-                continue;
-            };
             let want = match window {
                 ROUGH_TILE => tile.clone(),
                 ROUGH_STRIP => strip.clone(),
-                panned => fresh(panned),
+                panned => fresh(panned).0,
             };
             assert!(got == want, "{name} {window:?}: an exact render differs");
         }
     }
-    assert!(stopped > 0, "no render was cancelled");
 }
 
 /// The fills of the page tail of [`rough_and_exact_interleave`].

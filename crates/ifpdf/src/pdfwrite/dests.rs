@@ -1,17 +1,19 @@
-//! Named destinations of the second and following inputs of a concatenation: the `/Dest` of an
-//! annotation and the `/D` of a GoTo action (`/A`, the additional actions `/AA` of an annotation
-//! and a page — §12.6.3) with a name or a string are expanded to an explicit destination by the
-//! catalog's `/Dests` and the tree `/Names /Dests` of their own input (ISO 32000-2 §12.3.2.4,
-//! §7.9.6) before `Transfer::pages`: the name trees of the output come from the first input, and a
-//! name of the second would point to its pages. gs expands the same way (`/Dest (n3)` → `/Dest
-//! [page 3 /Fit]`). The explicit destination is then carried by `Transfer` (a page outside the
-//! selection — `null`). No such name — the key is removed (`null` equals absence, §7.3.7), like a
-//! reference to a removed page (`links`).
+//! Named destinations of the later rising runs of the first input (the later inputs are settled by
+//! `join`): the `/Dest` of an annotation and the `/D` of a GoTo action (`/A`, the additional
+//! actions `/AA` of an annotation and a page — §12.6.3) with a name or a string are expanded to an
+//! explicit destination by the catalog's `/Dests` and the tree `/Names /Dests` of their own input
+//! (ISO 32000-2 §12.3.2.4, §7.9.6) before `Transfer::pages`: the name trees of the output come from
+//! the first input, and a name of the second would point to its pages. gs expands the same way
+//! (`/Dest (n3)` → `/Dest [page 3 /Fit]`). The explicit destination is then carried by `Transfer`
+//! (a page outside the selection — `null`). No such name — the key is removed (`null` equals
+//! absence, §7.3.7), like a reference to a removed page (`links`).
 //!
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use ifpdf_model::{Dict, Document, Error, Name, ObjId, Object, Put};
+
+use super::join::names::Names;
 
 /// An indirect object in the walk queue.
 #[derive(Debug, Clone, Copy)]
@@ -29,114 +31,10 @@ pub struct Expanded {
     pub missing: usize,
 }
 
-/// A value by reference (a chain of references up to 32 steps); `null`, a stream, a missing
-/// object — `None`.
-fn deref(doc: &Document, object: Option<&Object>) -> Result<Option<Object>, Error> {
-    let Some(mut current) = object.cloned() else {
-        return Ok(None);
-    };
-    for _ in 0..32 {
-        match current {
-            Object::Ref(id) => match doc.value(id)?.and_then(|v| v.object().cloned()) {
-                Some(next) => current = next,
-                None => return Ok(None),
-            },
-            Object::Null => return Ok(None),
-            other => return Ok(Some(other)),
-        }
-    }
-    Ok(None)
-}
+/// The walk of the first input's later runs: the names of the document and the rules below.
+struct Links(Names);
 
-/// The input has an outline: the catalog `/Outlines` with `/First`.
-pub fn has_outline(doc: &Document) -> Result<bool, Error> {
-    Ok(match deref(doc, doc.catalog().get(b"Outlines"))? {
-        Some(Object::Dict(d)) => !matches!(d.get(b"First"), None | Some(Object::Null)),
-        _ => false,
-    })
-}
-
-/// Destinations of the input by name.
-struct Names {
-    /// The catalog `/Dests`: name → destination.
-    dests: Dict,
-    /// `/Names /Dests`: string → destination; built on the first request.
-    tree: Option<BTreeMap<Vec<u8>, Object>>,
-}
-
-impl Names {
-    fn new(doc: &Document) -> Result<Names, Error> {
-        let dests = match deref(doc, doc.catalog().get(b"Dests"))? {
-            Some(Object::Dict(d)) => d,
-            _ => Dict::default(),
-        };
-        Ok(Names { dests, tree: None })
-    }
-
-    /// The `/Names /Dests` tree (§7.9.6): leaves `/Names [key value …]`, nodes `/Kids`;
-    /// walk with an explicit stack, each node once; with a repeated key — the first in order.
-    fn tree(&mut self, doc: &Document) -> Result<&BTreeMap<Vec<u8>, Object>, Error> {
-        if self.tree.is_none() {
-            let mut map = BTreeMap::new();
-            let root = match deref(doc, doc.catalog().get(b"Names"))? {
-                Some(Object::Dict(names)) => names.get(b"Dests").cloned(),
-                _ => None,
-            };
-            let mut stack: Vec<Object> = root.into_iter().collect();
-            let mut seen: BTreeSet<ObjId> = BTreeSet::new();
-            while let Some(node) = stack.pop() {
-                if let Object::Ref(id) = node
-                    && !seen.insert(id)
-                {
-                    continue;
-                }
-                let Some(Object::Dict(node)) = deref(doc, Some(&node))? else {
-                    continue;
-                };
-                if let Some(Object::Array(pairs)) = deref(doc, node.get(b"Names"))? {
-                    for pair in pairs.chunks(2) {
-                        if let [Object::Str(key), value] = pair {
-                            map.entry(key.clone()).or_insert_with(|| value.clone());
-                        }
-                    }
-                }
-                if let Some(Object::Array(kids)) = deref(doc, node.get(b"Kids"))? {
-                    stack.extend(kids.into_iter().rev());
-                }
-            }
-            self.tree = Some(map);
-        }
-        Ok(self.tree.get_or_insert_with(BTreeMap::new))
-    }
-
-    /// An explicit destination by name (the catalog `/Dests`) or string (`/Names /Dests`); as
-    /// in readers, on a miss — in the second place. The value is an array or a dictionary with `/D`
-    /// (§12.3.2.4); otherwise `None`.
-    fn target(&mut self, doc: &Document, key: &Object) -> Result<Option<Object>, Error> {
-        let (bytes, name) = match key {
-            Object::Name(n) => (n.as_bytes().to_vec(), true),
-            Object::Str(s) => (s.clone(), false),
-            _ => return Ok(None),
-        };
-        let in_dests = self.dests.get(&bytes).cloned();
-        let value = if name && in_dests.is_some() {
-            in_dests
-        } else {
-            match self.tree(doc)?.get(&bytes).cloned() {
-                Some(v) => Some(v),
-                None => in_dests,
-            }
-        };
-        Ok(match deref(doc, value.as_ref())? {
-            Some(Object::Array(a)) => Some(Object::Array(a)),
-            Some(Object::Dict(d)) => match deref(doc, d.get(b"D"))? {
-                Some(Object::Array(a)) => Some(Object::Array(a)),
-                _ => None,
-            },
-            _ => None,
-        })
-    }
-
+impl Links {
     /// The destination `key` of the dictionary `dict` — made explicit if it is a named one.
     fn resolve(
         &mut self,
@@ -149,7 +47,7 @@ impl Names {
         let Some(named @ (Object::Name(_) | Object::Str(_))) = dict.get(key) else {
             return Ok(());
         };
-        let target = self.target(doc, named)?;
+        let target = self.0.head(doc, named)?.map(Object::Array);
         let d = out.get_or_insert_with(|| dict.clone());
         match target {
             Some(explicit) => {
@@ -295,7 +193,7 @@ fn dict_at(doc: &Document, id: ObjId) -> Result<Option<Dict>, Error> {
 /// annotations and the `/AA` of a direct page dictionary in `/Kids` (outside ISO 32000-2 §7.7.3.2)
 /// are not edited.
 pub fn expand(doc: &mut Document, pages: &[u32]) -> Result<Expanded, Error> {
-    let mut names = Names::new(doc)?;
+    let mut names = Links(Names::new(doc)?);
     let mut done = Expanded::default();
     let mut edits: Vec<(ObjId, Object)> = Vec::new();
     let mut seen: BTreeSet<ObjId> = BTreeSet::new();

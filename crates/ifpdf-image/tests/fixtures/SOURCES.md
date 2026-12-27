@@ -7,7 +7,8 @@ outside programs that only wrote or measured the files.
 | Files | How they were made |
 |---|---|
 | `K12.ccitt`–`K21.ccitt`, `M6.*.ccitt` | CCITT streams of synthetic bilevel patterns: an uncompressed TIFF written by the project's scripts, compressed by `tiffcp` (libtiff); `M6.damaged*` from a stream with broken rows written by the scripts |
-| `ccitt.tsv` | rows of Ghostscript 10.08.0 output (`tiffsep`, 72 dpi) for the CCITT streams |
+| `k0_*.ccitt`, `k2_*.ccitt` | Group 3 streams of the pattern of `K12` (`k0_wide`, `k0_only1w`: 8 equal rows of 2,550 pixels) with EOL patterns placed as the name says, written by the project's scripts |
+| `ccitt.tsv`, `ccitt_align.tsv` | rows of Ghostscript 10.08.0 output (`tiffsep`, 72 dpi) for the CCITT streams |
 | `K22.jb2`–`K26.jb2`, `K26.globals` | JBIG2 segments (page information, immediate generic region with MMR) written by the project's scripts; the MMR data by `tiffcp -c g4` |
 | `jbig2k.tsv` | rows of Ghostscript 10.08.0 output for `K22`–`K26` |
 | `generic_*.jb2` | the test streams of hayro-jbig2 at https://github.com/LaurenzV/hayro/tree/3f3825c3e50bb41ed6ec6c3f4b6007978bd13def/hayro-jbig2/tests/streams, without the file header and the segments of types 49–51 (the embedded organization of a PDF stream) |

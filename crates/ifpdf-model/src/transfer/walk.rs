@@ -100,6 +100,11 @@ pub struct Session<'t, 's> {
     /// A form without its own `/Resources` met in the walk is a refusal ([`refuse_bare_form`]):
     /// [`Session::set_refuse_bare_forms`].
     pub(crate) refuse_bare_forms: bool,
+    /// A stream with data in an external file is copied as it is: [`Session::set_external_as_is`].
+    external_as_is: bool,
+    /// The strings of the file specifications of such streams, and their objects read.
+    externals: BTreeSet<Vec<u8>>,
+    externals_read: BTreeSet<ObjId>,
 }
 
 /// The value of [`Session::extra`]: in source terms or built at write.
@@ -175,6 +180,9 @@ impl<'t, 's> Session<'t, 's> {
             dead: BTreeSet::new(),
             copies: CallCopies::default(),
             refuse_bare_forms: false,
+            external_as_is: false,
+            externals: BTreeSet::new(),
+            externals_read: BTreeSet::new(),
         })
     }
 
@@ -214,6 +222,48 @@ impl<'t, 's> Session<'t, 's> {
     /// (`refuse_bare_form`); off by default.
     pub fn set_refuse_bare_forms(&mut self, on: bool) {
         self.refuse_bare_forms = on;
+    }
+
+    /// A walk in which a stream with data in an external file (§7.3.8.2) is copied as it is, never
+    /// the data of its file: for a caller whose output names the file as the input does. Off by
+    /// default: the copy is refused. The target reads no file under a name these streams give
+    /// unless its setting of external files is that of the source (`File::foreign_externals` of
+    /// `ifpdf-cos`).
+    pub fn set_external_as_is(&mut self, on: bool) {
+        self.external_as_is = on;
+    }
+
+    /// Every string that the file specification `/F` of a copied stream may give (§7.11.3), whatever
+    /// of it the copy keeps; an object is read once, for many streams may share it.
+    fn external_names(&mut self, dict: &Dict) -> Result<(), Error> {
+        let Some(spec) = dict.get(b"F") else {
+            return Ok(());
+        };
+        let mut stack = vec![spec.clone()];
+        while let Some(value) = stack.pop() {
+            match value {
+                Object::Ref(id) if self.externals_read.insert(id) => {
+                    if let Some(parsed) = self.tr.source().get(id)?
+                        && let Body::Object(object) = &parsed.body
+                    {
+                        stack.push(object.clone());
+                    }
+                }
+                Object::Str(name) => {
+                    self.externals.insert(name);
+                }
+                Object::Dict(spec) => {
+                    stack.extend(
+                        [&b"F"[..], b"UF"]
+                            .iter()
+                            .filter_map(|key| spec.get(key))
+                            .cloned(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// An object of the R4 set: `Some(whether (id, k) will have a copy)`; otherwise `None`.
@@ -381,7 +431,10 @@ impl<'t, 's> Session<'t, 's> {
                     self.refs(object, 1, &mut refs);
                 }
                 Body::Stream(stream) => {
-                    refuse_external(&stream.dict, id, "stream")?;
+                    match self.external_as_is {
+                        true => self.external_names(&stream.dict)?,
+                        false => refuse_external(&stream.dict, id, "stream")?,
+                    }
                     if self.refuse_bare_forms {
                         refuse_bare_form(&stream.dict, id)?;
                     }
@@ -437,6 +490,7 @@ impl<'t, 's> Session<'t, 's> {
             ));
         }
         batch.require_version(known(self.tr.source.version()));
+        batch.foreign_externals(self.tr.source, std::mem::take(&mut self.externals));
         let mut rewriter = Rewriter {
             map: &self.tr.map,
             new: &self.new,

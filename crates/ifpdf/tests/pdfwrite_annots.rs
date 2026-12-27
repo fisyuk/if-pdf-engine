@@ -470,18 +470,26 @@ fn widgets_of_second_input() {
             "{d}/w2.pdf",
         ],
     );
-    assert_eq!(r.code, 1, "{}", r.err);
-    // The input label is the argument line as is (`{d}/w2.pdf`), not a path with the OS separator.
-    let w2 = format!("{}/w2.pdf", d.display());
-    assert_eq!(
-        r.err,
-        format!(
-            "Error: switch.unsupported: -dPreserveAnnots=true: {}: widgets of this input are not \
-             carried into a merged output\n",
-            w2
-        )
+    assert_eq!(r.code, 0, "{}", r.err);
+    // The operation removes `/AcroForm`: no line about widgets left without a form.
+    let silent =
+        |err: &str| !err.contains("edit.page_widgets") && !err.contains("transfer.widget_dropped");
+    assert!(silent(&r.err), "{}", r.err);
+    // The fields are renamed for the join, and the output has none.
+    let renamed = "pdfwrite.join_fields";
+    assert!(!r.err.contains(renamed), "{}", r.err);
+    let o = read(&d, "o.pdf");
+    let f = fate(&o);
+    assert!(f.annots.is_empty() && !f.acroform, "{f:?}");
+    // Each file is stamped as it is alone.
+    let alone = pdfwrite(
+        &d,
+        &["-dPreserveAnnots=true", "-o", "{d}/one.pdf", "{d}/w2.pdf"],
     );
-    assert!(!d.join("o.pdf").exists(), "file written");
+    assert_eq!(alone.code, 0, "{}", alone.err);
+    let one = fate(&read(&d, "one.pdf")).stamped.len();
+    assert!(one > 0);
+    assert_eq!(f.stamped.len(), 2 * one, "{f:?}");
     // `-dShowAnnots=false`: gs removes them too — no refusal.
     let r = pdfwrite(
         &d,
@@ -499,17 +507,21 @@ fn widgets_of_second_input() {
         f.annots.is_empty() && f.stamped.is_empty() && !f.acroform,
         "{f:?}"
     );
-    // Without keys — a copy: the transfer warning, the widget `w1` in place.
+    // Without keys — a copy with the widgets of both files.
     let r = pdfwrite(&d, &["-o", "{d}/c.pdf", "{d}/w1.pdf", "{d}/w2.pdf"]);
     assert_eq!(r.code, 0, "{}", r.err);
-    assert!(
-        r.err.contains("Warning: transfer.widget_dropped"),
-        "{}",
-        r.err
-    );
-    let f = fate(&read(&d, "c.pdf"));
+    assert!(silent(&r.err) && r.err.contains(renamed), "{}", r.err);
+    let c = read(&d, "c.pdf");
+    let f = fate(&c);
     assert!(f.kept.contains(&5), "{f:?}");
     assert!(f.acroform);
+    let count = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .matches("/Subtype /Widget")
+            .count()
+    };
+    let inputs = count(&read(&d, "w1.pdf")) + count(&read(&d, "w2.pdf"));
+    assert_eq!(count(&c), inputs);
 }
 
 /// Whether a form XObject of the file has `text` in its content.

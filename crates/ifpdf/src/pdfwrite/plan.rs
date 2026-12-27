@@ -25,6 +25,7 @@ use ifpdf_transform::{
 use super::keys::{
     self, COLOUR_MANAGEMENT, COLOUR_UNSUPPORTED, PROFILES, State, UNSUPPORTED_WITH_CONVERSION,
 };
+use super::preset;
 
 #[path = "images.rs"]
 pub mod images;
@@ -233,8 +234,7 @@ fn is_last_of(switches: &[Switch], switch: &Switch, names: &[&str]) -> bool {
 /// P — `run` (`transform.destination`); with a gray and RGB target the step writes in that model.
 ///
 pub(crate) fn black(switches: &[Switch], converting: bool) -> Result<Option<BlackPaint>, CliError> {
-    let on = |name: &str| last(switches, name).is_some_and(|s| s.value == Value::Bool(true));
-    let (text, vector) = (on("BlackText"), on("BlackVector"));
+    let (text, vector) = black_paint(switches);
     if !text && !vector {
         return Ok(None);
     }
@@ -374,21 +374,14 @@ fn inks(
 /// [`profiles`] and [`black`].
 ///
 pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
-    let (model, strategy) =
-        match last(switches, "ColorConversionStrategy").and_then(|s| s.value.text()) {
-            Some("CMYK") => (Model::Cmyk, "CMYK"),
-            Some("Gray") => (Model::Gray, "Gray"),
-            Some("RGB") => (Model::Rgb, "RGB"),
-            _ => return Ok(None),
-        };
+    let Some((model, strategy)) = conversion(switches) else {
+        return Ok(None);
+    };
     for switch in switches {
         if let Some(reason) = refused_with_conversion(switches, switch) {
             return Err(CliError::new(
                 "switch.unsupported",
-                format!(
-                    "{}: with -sColorConversionStrategy={strategy}: {reason}",
-                    switch.raw
-                ),
+                format!("{}: with {}: {reason}", switch.raw, strategy.raw),
             ));
         }
     }
@@ -426,15 +419,9 @@ pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
     let value = |name: &str| last(switches, name).map(|s| &s.value);
     let mut target = ColorTarget::new(destination, sources);
     target.model = model;
-    target.override_embedded = value("OverrideICC") == Some(&Value::Bool(true));
-    target.intent = match value("RenderIntent").and_then(Value::int) {
-        Some(0) => Some(Intent::Perceptual),
-        Some(1) => Some(Intent::RelativeColorimetric),
-        Some(2) => Some(Intent::Saturation),
-        Some(3) => Some(Intent::AbsoluteColorimetric),
-        _ => None,
-    };
-    target.bpc = value("BlackPtComp").and_then(Value::int) != Some(0);
+    target.override_embedded = override_embedded(value("OverrideICC"));
+    target.intent = intent(value("RenderIntent"));
+    target.bpc = black_point(value("BlackPtComp"));
     // `-dKPreserve`: at `=CMYK` the last value 1 or 2 is the lcms mode of every converted
     // kind (gs `pdfwrite` keeps K in fills, images, shadings and spot alternates alike); 0,
     // `=Gray` and `=RGB`: no action. The modes act at the perceptual, relative colorimetric
@@ -442,19 +429,9 @@ pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
     // key, as gs's.
     //
     if model == Model::Cmyk {
-        target.keep_black.cmyk = match value("KPreserve").and_then(Value::int) {
-            Some(1) => KeepCmyk::LcmsKOnly,
-            Some(2) => KeepCmyk::LcmsKPlane,
-            _ => KeepCmyk::Off,
-        };
+        target.keep_black.cmyk = keep_black(value("KPreserve"));
     }
-    target.blend = Some(
-        if value("BlendConversionStrategy").and_then(Value::text) == Some("None") {
-            Blend::Keep
-        } else {
-            Blend::Replace
-        },
-    );
+    target.blend = Some(blend(value("BlendConversionStrategy")));
     // R7: with gray and RGB the field has no action.
     target.overprint = Overprint::Gs;
     target.output_intent = Some(OutputIntentRule::Drop);
@@ -462,6 +439,83 @@ pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
     // R10: the claims, those of an unknown part too, are dropped before edits (`guard::converted`).
     target.claims_guarded = true;
     Ok(Some(target))
+}
+
+/// The conversion of the last `-sColorConversionStrategy`, own or of a `-dPDFSETTINGS` set, and
+/// the switch that asks for it.
+fn conversion(switches: &[Switch]) -> Option<(Model, &Switch)> {
+    let strategy = last(switches, "ColorConversionStrategy")?;
+    let model = match strategy.value.text()? {
+        "CMYK" => Model::Cmyk,
+        "Gray" => Model::Gray,
+        "RGB" => Model::Rgb,
+        _ => return None,
+    };
+    Some((model, strategy))
+}
+
+// What the value of a key means to `colors`; `None` is no key.
+
+fn override_embedded(value: Option<&Value>) -> bool {
+    value == Some(&Value::Bool(true))
+}
+
+fn intent(value: Option<&Value>) -> Option<Intent> {
+    match value.and_then(Value::int)? {
+        0 => Some(Intent::Perceptual),
+        1 => Some(Intent::RelativeColorimetric),
+        2 => Some(Intent::Saturation),
+        3 => Some(Intent::AbsoluteColorimetric),
+        _ => None,
+    }
+}
+
+fn black_point(value: Option<&Value>) -> bool {
+    value.and_then(Value::int) != Some(0)
+}
+
+fn keep_black(value: Option<&Value>) -> KeepCmyk {
+    match value.and_then(Value::int) {
+        Some(1) => KeepCmyk::LcmsKOnly,
+        Some(2) => KeepCmyk::LcmsKPlane,
+        _ => KeepCmyk::Off,
+    }
+}
+
+fn blend(value: Option<&Value>) -> Blend {
+    if value.and_then(Value::text) == Some("None") {
+        Blend::Keep
+    } else {
+        Blend::Replace
+    }
+}
+
+/// A colour key after the first input that would have acted or been refused before it: `before`
+/// are the switches that act, `late` the key. A repeated or inert value is silent.
+///
+pub fn late_colour(before: &[Switch], late: &Switch) -> bool {
+    let name = late.name.as_str();
+    let converts = conversion(before).is_some_and(|(model, _)| {
+        let early = last(before, name).map(|s| &s.value);
+        let value = Some(&late.value);
+        refused_with_conversion(std::slice::from_ref(late), late).is_some()
+            || match name {
+                "OverrideICC" => override_embedded(early) != override_embedded(value),
+                "RenderIntent" => intent(early) != intent(value),
+                "BlackPtComp" => black_point(early) != black_point(value),
+                "BlendConversionStrategy" => blend(early) != blend(value),
+                "KPreserve" if model == Model::Cmyk => keep_black(early) != keep_black(value),
+                _ => false,
+            }
+    });
+    let (text, vector) = black_paint(before);
+    converts || ((text || vector) && refused_with_black(late))
+}
+
+/// `-dBlackText` and `-dBlackVector`: the last value of each is `true`.
+fn black_paint(switches: &[Switch]) -> (bool, bool) {
+    let on = |name: &str| last(switches, name).is_some_and(|s| s.value == Value::Bool(true));
+    (on("BlackText"), on("BlackVector"))
 }
 
 /// The cause of refusal of the key `switch` under conversion; `None` — the key is not a refusal.
@@ -514,22 +568,26 @@ fn static_code(c: &str) -> &'static str {
 /// It is turned on by `-dEmbedAllFonts` (any value) and `-dEmbedSubstituteFonts=true`; the last
 /// `-dEmbedSubstituteFonts=false` cancels both in any order (R1, measurement §5). The gs mode
 /// (R2): 14 standard fonts — `never`, a non-embeddable one stays non-embedded with a line.
+/// `-dPDFSETTINGS=/printer` and `/prepress` turn it on too and empty `never`.
 pub fn embed(doc: &mut Document, plan: &Plan, label: &str) -> Result<Vec<String>, CliError> {
     let last = |name: &str| plan.switches.iter().rev().find(|s| s.name == name);
     let substitute = last("EmbedSubstituteFonts");
     let all = last("EmbedAllFonts");
+    let set = preset::of(&plan.switches);
     let on = match substitute.map(|s| &s.value) {
         Some(Value::Bool(false)) => false,
         Some(_) => true,
-        None => all.is_some(),
+        None => all.is_some() || set.embed,
     };
     if !on {
         return Ok(Vec::new());
     }
-    let order = Embed::new(
-        embed::STANDARD_14.iter().map(|n| n.to_vec()).collect(),
-        Unavailable::Keep,
-    );
+    let never = if set.embed {
+        Vec::new()
+    } else {
+        embed::STANDARD_14.iter().map(|n| n.to_vec()).collect()
+    };
+    let order = Embed::new(never, Unavailable::Keep);
     let prepared = embed::prepare(doc, &order, &embed::Limits::default())
         .map_err(|e| CliError::new(e.code, format!("{label}: {}", e.text)))?;
     let report = prepared.report();

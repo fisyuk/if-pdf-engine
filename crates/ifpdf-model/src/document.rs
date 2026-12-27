@@ -510,13 +510,13 @@ impl Document {
         dict: &Dict,
         budget: usize,
     ) -> Option<Result<std::path::PathBuf, String>> {
-        self.store.file()?.external_file(dict, budget)
+        self.store.external_file(dict, budget)
     }
 
     /// The data of the external file of a stream dictionary read within `budget`, as
     /// [`ifpdf_cos::File::external_bytes`].
     pub fn external_bytes(&self, dict: &Dict, budget: usize) -> Option<Result<Vec<u8>, String>> {
-        self.store.file()?.external_bytes(dict, budget)
+        self.store.external_bytes(dict, budget)
     }
 
     /// The version from the file header.

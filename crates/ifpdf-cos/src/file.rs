@@ -385,6 +385,9 @@ pub struct File {
     /// Where external stream files are read from: [`ExternalFiles::Off`], the default,
     /// reads none.
     external_files: ExternalFiles,
+    /// External files that streams copied from other documents name ([`File::foreign_externals`]):
+    /// the setting of each document and the names.
+    foreign: Vec<(ExternalFiles, BTreeSet<Vec<u8>>)>,
     /// The count of [`File::get`] parses for work tests.
     #[cfg(any(test, feature = "testing"))]
     parses: Parses,
@@ -1269,6 +1272,31 @@ impl File {
         self.external_files = external_files;
     }
 
+    /// Streams copied into this document from another one, whose setting is `from`, name the
+    /// external files `names` (the strings of their file specifications). A specification holds
+    /// only a name, not the document it came from, so under another setting than `from` none of
+    /// these names is read here, for a stream of this document too: one document must not read a
+    /// file next to another.
+    pub fn foreign_externals(
+        &mut self,
+        from: &ExternalFiles,
+        names: impl IntoIterator<Item = Vec<u8>>,
+    ) {
+        let mut names = names.into_iter().map(|name| text_bytes(&name)).peekable();
+        if names.peek().is_none() {
+            return;
+        }
+        match self.foreign.iter_mut().find(|(known, _)| known == from) {
+            Some((_, known)) => known.extend(names),
+            None => self.foreign.push((from.clone(), names.collect())),
+        }
+    }
+
+    /// The setting of [`File::set_external_files`].
+    pub fn external_files(&self) -> &ExternalFiles {
+        &self.external_files
+    }
+
     /// Whether no external file is read: the setting is [`ExternalFiles::Off`].
     #[doc(hidden)]
     pub fn external_files_off(&self) -> bool {
@@ -1279,6 +1307,7 @@ impl File {
     pub(crate) fn externals(&self) -> Externals<'_> {
         Externals {
             setting: &self.external_files,
+            foreign: &self.foreign,
             file_bytes: self.limits.file_bytes,
         }
     }
@@ -1286,10 +1315,11 @@ impl File {
     /// The external file of the stream dictionary `dict` (ISO 32000-2, 7.3.8.2), without reading
     /// its data: `None` for a stream with no file specification in `/F`, else the path built in the
     /// folder of the input, or the text `<path>: <reason>` where no data come from it. The reasons:
-    /// "a URL is not read", "external files are off" ([`ExternalFiles::Off`]), "absolute path" (a
-    /// specification that starts with a solidus, under [`ExternalFiles::InFolder`]; on Windows
-    /// under every setting, and there also a drive, a UNC or a root in a component), "relative path
-    /// with no folder of the input" (a relative specification under [`ExternalFiles::Permitted`] or
+    /// "a URL is not read", "external files are off" ([`ExternalFiles::Off`]), "named by a stream
+    /// of another document" ([`File::foreign_externals`]), "absolute path" (a specification that
+    /// starts with a solidus, under [`ExternalFiles::InFolder`]; on Windows under every setting,
+    /// and there also a drive, a UNC or a root in a component), "relative path with no folder of
+    /// the input" (a relative specification under [`ExternalFiles::Permitted`] or
     /// [`ExternalFiles::Anywhere`] with no folder), "outside the folder of the input" (under
     /// [`ExternalFiles::InFolder`]: a `..` with no component before it to cancel, or a file whose
     /// real path, symbolic links resolved, lies outside the real path of the folder), "not a local
@@ -1308,8 +1338,18 @@ impl File {
     ///
     ///
     pub fn external_file(&self, dict: &Dict, budget: usize) -> Option<Result<PathBuf, String>> {
+        self.external_file_with(dict, budget, &|id| self.get(id))
+    }
+
+    /// [`File::external_file`] with the references of `/F` resolved through `get`.
+    pub(crate) fn external_file_with(
+        &self,
+        dict: &Dict,
+        budget: usize,
+        get: &Getter<'_>,
+    ) -> Option<Result<PathBuf, String>> {
         let externals = self.externals();
-        let spec = file_spec(dict, &|id| self.get(id))?;
+        let spec = file_spec(dict, get)?;
         Some(spec.and_then(|spec| {
             let path = externals.path(&spec)?;
             externals.open(&path, budget)?;
@@ -1320,8 +1360,18 @@ impl File {
     /// The data of the external file of `dict`, read within `budget`, with the checks of
     /// [`File::external_file`]. The caller charges their length to that budget.
     pub fn external_bytes(&self, dict: &Dict, budget: usize) -> Option<Result<Vec<u8>, String>> {
+        self.external_bytes_with(dict, budget, &|id| self.get(id))
+    }
+
+    /// [`File::external_bytes`] with the references of `/F` resolved through `get`.
+    pub(crate) fn external_bytes_with(
+        &self,
+        dict: &Dict,
+        budget: usize,
+        get: &Getter<'_>,
+    ) -> Option<Result<Vec<u8>, String>> {
         let externals = self.externals();
-        let spec = file_spec(dict, &|id| self.get(id))?;
+        let spec = file_spec(dict, get)?;
         Some(spec.and_then(|spec| externals.read(&externals.path(&spec)?, budget)))
     }
 
@@ -1516,6 +1566,8 @@ pub enum ExternalFiles {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Externals<'a> {
     pub(crate) setting: &'a ExternalFiles,
+    /// [`File::foreign_externals`].
+    pub(crate) foreign: &'a [(ExternalFiles, BTreeSet<Vec<u8>>)],
     pub(crate) file_bytes: usize,
 }
 
@@ -1549,6 +1601,12 @@ impl Externals<'_> {
             }
         };
         let shown = String::from_utf8_lossy(bytes).into_owned();
+        let foreign = |(from, names): &(ExternalFiles, BTreeSet<Vec<u8>>)| {
+            from != self.setting && names.contains(bytes)
+        };
+        if !matches!(self.setting, ExternalFiles::Off) && self.foreign.iter().any(foreign) {
+            return Err(format!("{shown}: named by a stream of another document"));
+        }
         let (folder, walked) = match self.setting {
             ExternalFiles::Off => return Err(format!("{shown}: external files are off")),
             ExternalFiles::InFolder(folder) => (Some(folder.as_path()), false),
@@ -2770,6 +2828,7 @@ impl<'l> Opener<'l> {
             input: self.input.clone(),
             cache: Mutex::new(Cache::default()),
             external_files: ExternalFiles::Off,
+            foreign: Vec::new(),
             #[cfg(any(test, feature = "testing"))]
             parses: Parses::default(),
         })

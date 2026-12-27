@@ -103,6 +103,8 @@ impl Members {
         let mut seen = 0usize;
         let mut widgets = Vec::new();
         let mut records = BTreeSet::new();
+        // Each number is read once, whatever the count of references to it.
+        let mut read = BTreeSet::new();
         for number in 1..=source.page_count() {
             let Some(entry) = source.tree.pages.get(number - 1) else {
                 continue;
@@ -119,13 +121,15 @@ impl Members {
             for id in refs_of(source, page.dict().get(b"Annots")) {
                 seen += 1;
                 limit(seen, bound)?;
+                if !read.insert(id) {
+                    continue;
+                }
                 let Some(dict) = dict_of(source, id) else {
                     continue;
                 };
                 if is_widget(&dict) {
-                    if members.form.insert(id) {
-                        widgets.push(id);
-                    }
+                    members.form.insert(id);
+                    widgets.push(id);
                 } else {
                     members.annots.insert(id);
                 }

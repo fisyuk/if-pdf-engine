@@ -224,6 +224,8 @@ Every raster device of the command line draws pages with this renderer
     cannot write back, damaged data, an inline image whose new data would hold `EI`) stops the run with
     `transform.image_kept`, naming the images; with `-difPDFKeepUnconverted=true` the
     images are left as written, with a warning of the same code;
+  - the `pdfwrite` sets `-dPDFSETTINGS=/screen`, `/ebook`, `/printer`, `/prepress` and
+    `/default` ([what each set does](output.md#-dpdfsettings));
   - transparency flattening (`ifpdf-flatten`, Rust API): finding transparency,
     neutralising leftover transparency keys, a raster of a flattened page with its spot
     inks; parts that are not available yet stop with `flatten.not_ready`. On the command
@@ -298,9 +300,12 @@ character code (ISO 32000-2, 9.10.2); positions follow `-r` and the page box swi
 
 ## Moving between documents
 
-- A page as a page: annotations stay annotations and form fields go into `/AcroForm`.
-  On the command line `pdfwrite` joins several inputs this way; what does not come
-  along is reported with `transfer` warnings.
+- A page as a page: annotations stay annotations; `Transfer::pages` (`ifpdf-model`) leaves
+  form fields and bookmarks behind.
+- On the command line `pdfwrite` joins several inputs and keeps the bookmarks, page labels,
+  named destinations, form fields and attachments of every input
+  ([PDF output](output.md#pdfwrite)); what is renamed or does not come along is reported
+  with `pdfwrite` and `transfer` warnings.
 - Optional content and output intents come along, with one map of copied objects per
   target document.
 

@@ -266,7 +266,8 @@ pub const ROWS: &[Row] = &[
     Row {
         n: "13",
         device: "pdfwrite",
-        codes: &["switch.unsupported"],
+        // The set converts to RGB: what the conversion cannot do yet is its refusal.
+        codes: &["transform.not_ready"],
         args: &[
             "-sDEVICE=pdfwrite",
             "-dCompatibilityLevel=1.4",

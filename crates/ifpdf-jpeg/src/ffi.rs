@@ -30,6 +30,7 @@ pub(crate) struct Report {
     warnings_stored: i32,
     warnings: [[c_char; MSG]; WARNINGS],
     warning_codes: [u64; 4],
+    finish_fault: i32,
 }
 
 fn c_text(chars: &[c_char]) -> String {
@@ -51,6 +52,7 @@ impl Report {
             warnings_stored: 0,
             warnings: [[0; MSG]; WARNINGS],
             warning_codes: [0; 4],
+            finish_fault: 0,
         })
     }
 
@@ -60,6 +62,11 @@ impl Report {
 
     pub(crate) fn message(&self) -> String {
         c_text(&self.message)
+    }
+
+    /// The text of a fault after the last row, met by `jpeg_finish_decompress`.
+    pub(crate) fn finish_fault(&self) -> Option<String> {
+        (self.finish_fault != 0).then(|| self.message())
     }
 
     pub(crate) fn warning_count(&self) -> u64 {

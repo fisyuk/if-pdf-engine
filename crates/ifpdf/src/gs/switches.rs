@@ -1797,6 +1797,17 @@ const KEEP_UNCONVERTED_HINT: &str = "objects that colour conversion or downsampl
 /// Own keys: `-d<PREFIX>Draft`, `-d<PREFIX>Strict`, `-d<PREFIX>Proof`,
 /// `-d<PREFIX>KeepUnconverted` (the name is after [`PREFIX`]; the first matching row decides).
 pub const OWN_ROWS: &[Row] = &[
+    // Only the raster devices skip what is not ready.
+    on(
+        all(
+            &["Draft"],
+            When::Bool(true),
+            Ignored,
+            false,
+            "not applied on this device",
+        ),
+        &["pdfwrite", "nullpage", "txtwrite"],
+    ),
     all(
         &["Draft"],
         When::Bool(true),

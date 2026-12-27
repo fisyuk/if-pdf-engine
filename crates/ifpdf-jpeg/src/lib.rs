@@ -374,6 +374,11 @@ pub struct Decoded {
     /// a truncation is told apart by the code [`warning_code_eof`], not by the text.
     ///
     pub warning_codes: Vec<i32>,
+    /// The libjpeg text of a fault met after the last row: a broken or unexpected marker inside the
+    /// scan (from it on the rows are filled, as for data that end early) or between the last block
+    /// and EOI. The rows are all there. Only a baseline scan that holds every component gives it;
+    /// in a file read whole before the first row such a fault is an error.
+    pub fault: Option<String>,
 }
 
 /// Code of the libjpeg warning 'Premature end of JPEG file' (`JWRN_JPEG_EOF`).
@@ -521,6 +526,7 @@ fn decode_in(
             warnings: decoder.report().warnings(),
             warning_count: decoder.report().warning_count(),
             warning_codes: decoder.report().warning_codes(),
+            fault: decoder.report().finish_fault(),
         },
         peak,
     ))
@@ -530,7 +536,7 @@ fn decode_in(
 const BAND_FLOOR: u64 = 4 << 20;
 
 /// [`decode`] on up to `threads` threads: the same `Ok` and `Err` as [`decode`] for every input,
-/// limits, colour and thread count, byte for byte (samples, size, colour, warnings, codes).
+/// limits, colour and thread count, byte for byte (samples, size, colour, warnings, codes, fault).
 ///
 /// A baseline JPEG with restart markers decodes in bands of whole MCU rows, each on its own
 /// thread, when all of the following hold on the bytes before any decode; otherwise, and with
@@ -919,6 +925,7 @@ fn banded(
             warnings: Vec::new(),
             warning_count: 0,
             warning_codes: Vec::new(),
+            fault: None,
         },
         plan.len(),
         peak,
