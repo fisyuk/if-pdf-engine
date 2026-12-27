@@ -58,7 +58,7 @@ struct PngFile<'p> {
 
 impl PngFile<'_> {
     fn fail(&mut self, error: EncodeError) -> ifpdf_render::Error {
-        let out = ifpdf_render::Error::Options(error.0.clone());
+        let out = ifpdf_render::Error::Options(error.text.clone());
         self.error = Some(error);
         out
     }
@@ -230,7 +230,7 @@ pub fn page_file(image: &Image, format: Format, o: &FileParams) -> Result<Vec<u8
         Format::Png => image.png(o.ppi, profile),
         Format::Jpeg => image.jpeg(o.ppi, o.quality, profile),
         Format::Tiff => image.tiff_at(o.resolution, o.compression, Some(&o.icc), o.cap),
-        Format::Pbm => Err(EncodeError("PBM: 1-bit devices only".into())),
+        Format::Pbm => Err(EncodeError::new("PBM: 1-bit devices only")),
     }
 }
 
@@ -258,7 +258,7 @@ fn onebit_bytes(
         Format::Pbm => one.pbm(),
         Format::Png => one.png(o.resolution, Some(file_profile(Samples::Gray, o)), o.cap),
         Format::Tiff => one.tiff(o.resolution, compression, Some(&o.icc), o.cap),
-        Format::Jpeg => Err(EncodeError("JPEG: no 1-bit file".into())),
+        Format::Jpeg => Err(EncodeError::new("JPEG: no 1-bit file")),
     }
 }
 
@@ -499,12 +499,26 @@ fn scaled(image: Image, n: u32, label: &str, number: u32) -> Result<Image, CliEr
             ),
         ));
     }
-    image.downscale(n).map_err(|e| {
-        CliError::new(
+    image
+        .downscale(n)
+        .map_err(|e| encode_error(label, number, e))
+}
+
+/// The command-line error of a page file that was not written: over its ceiling, `separate.limit`,
+/// as on the CMYK devices; else `internal.encode`.
+fn encode_error(label: &str, number: u32, error: EncodeError) -> CliError {
+    match error.cap {
+        Some(cap) => CliError::new(
+            "separate.limit",
+            format!(
+                "{label}: page {number}: the page file exceeds the limit of {cap} bytes; lower the resolution"
+            ),
+        ),
+        None => CliError::new(
             "internal.encode",
-            format!("{label}: page {number}: {}", e.0),
-        )
-    })
+            format!("{label}: page {number}: {}", error.text),
+        ),
+    }
 }
 
 /// Page by page: a preview call per page.
@@ -655,12 +669,7 @@ fn pages(
                 let bytes = page
                     .halftone(screen)
                     .and_then(|one| onebit_bytes(&one, format, &file, compression1))
-                    .map_err(|e| {
-                        CliError::new(
-                            "internal.encode",
-                            format!("{}: page {number}: {}", o.label, e.0),
-                        )
-                    })?;
+                    .map_err(|e| encode_error(&o.label, number, e))?;
                 for w in page.warnings.iter().filter(|w| !repair_code(w.code)) {
                     report.warnings.push(format!(
                         "Warning: {}: {}: page {number}: {}",
@@ -683,12 +692,7 @@ fn pages(
                 } else {
                     ifpdf_preview::proof_rows_max_k(doc, &page, &options, k, samples, &mut png)
                 };
-                let encode = |e: EncodeError| {
-                    CliError::new(
-                        "internal.encode",
-                        format!("{}: page {number}: {}", o.label, e.0),
-                    )
-                };
+                let encode = |e: EncodeError| encode_error(&o.label, number, e);
                 if let Some(error) = png.error.take() {
                     return Err(encode(error));
                 }
@@ -729,12 +733,7 @@ fn pages(
                     page_file(&image, format, &file)
                 }
             }
-            .map_err(|e| {
-                CliError::new(
-                    "internal.encode",
-                    format!("{}: page {number}: {}", o.label, e.0),
-                )
-            })?;
+            .map_err(|e| encode_error(&o.label, number, e))?;
             for w in warnings.iter().filter(|w| !repair_code(w.code)) {
                 report.warnings.push(format!(
                     "Warning: {}: {}: page {number}: {}",
@@ -841,6 +840,38 @@ mod tests {
             600 * 800 / 8,
             "a 1-bit sample"
         );
+    }
+
+    /// A page file over its ceiling reaches the command line as `separate.limit` with
+    /// the ceiling, any other failure as `internal.encode`.
+    #[test]
+    fn page_file_over_its_ceiling_is_separate_limit() {
+        let image = Image {
+            width: 16,
+            height: 16,
+            samples: Samples::Rgb,
+            data: vec![0; 16 * 16 * 3],
+        };
+        let params = FileParams {
+            ppi: 72,
+            resolution: [72.0; 2],
+            quality: 75,
+            compression: TiffCompression::None,
+            icc: Vec::new(),
+            icc_name: None,
+            cap: 100,
+        };
+        let error = |format| {
+            let error = page_file(&image, format, &params).expect_err("no file");
+            encode_error("in.pdf", 3, error)
+        };
+        let limit = error(Format::Tiff);
+        assert_eq!(limit.code, "separate.limit", "{}", limit.text);
+        assert_eq!(
+            limit.text,
+            "in.pdf: page 3: the page file exceeds the limit of 100 bytes; lower the resolution"
+        );
+        assert_eq!(error(Format::Pbm).code, "internal.encode");
     }
 
     /// A one-page file of the media box `media`, without content.

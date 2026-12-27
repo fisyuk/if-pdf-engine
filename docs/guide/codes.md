@@ -701,10 +701,10 @@ Raised when pages are separated into plate files (`ifpdf-separate`), as the sepa
 | Code | Raised when | What to do |
 |---|---|---|
 | `separate.error` | Error: separation failed for a reason without a code of its own; the message gives the reason. |  |
-| `separate.limit` | Error: separation needs more than a limit of the operation allows: plate samples, interpreter work, or output bytes. | Split the work into parts by pages. |
+| `separate.limit` | Error: separation needs more than a limit of the operation allows: plate samples, interpreter work, or output bytes; also a page file over its size ceiling on the RGB, gray and 1-bit devices. | Lower the resolution, or separate fewer pages at a time. |
 | `separate.messages` | Warning: the separation keeps a limited number of warnings; this one counts those not shown. | None needed. |
 | `separate.page` | Error: a requested page does not exist, the document has no pages, or the page selection is invalid. | Check the page selection. |
-| `separate.size` | Error: the raster of a page is empty, or a plate would be larger than allowed; also a page whose raster is empty (under one pixel) on `png16m` and the other proof devices, before the render. | Exclude the page, or lower the resolution. |
+| `separate.size` | Error: the raster of a page is empty, or a plate would be larger than allowed; also a page whose raster is empty (a side that rounds to 0 pixels) on `png16m` and the other proof devices, before the render. | Exclude the page, or lower the resolution. |
 | `separate.ticket` | Error: the separation options are invalid. | Correct the options. |
 
 ## `switch` — Command-line switches

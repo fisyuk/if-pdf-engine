@@ -1189,24 +1189,22 @@ fn jpeg_worst_size_is_checked_before_render() {
     );
 }
 
-/// A page 14,400 × 14,400 pt at 300 ppi (60, 000² px, a TIFF larger than 2³² − 1 bytes by the worst
-/// estimate — not `separate.size`; how such a file starts — `ifpdf-plates/tests/rules.rs`
-/// `huge_tiff_is_bigtiff_and_cap_stops_it_without_allocation`, how it ends —
-/// `ifpdf-plates/src/tiff/tests.rs`) at `memory` 4 GiB is drawn by passes (R3), and the interpreter
-/// work before the render is estimated per pass of the plan (item 2): a limit that holds the census
-/// and two passes per page, but not per pass, — a `separate.limit` refusal by the estimate, without
-/// a raster. The full render is the test `tiff_over_four_gib_renders_in_passes` (`#[ignore]`,
-/// measurement A7).
-///
-#[test]
-fn large_page_work_is_estimated_per_pass() {
-    let pdf = pdf(&[page("0 0 14400 14400", &"q Q ".repeat(10))]);
+/// The operators of one interpretation of page 1 of `pdf` and the passes that interpret it, as
+/// `separate` with its default options estimates them on `resources`: `separate` plans the page for
+/// its memory less the page reserve of the writer, the LZW plates of the process and census spot
+/// inks and the LZW TIFF composite. `tune` changes the render options.
+fn planned(
+    pdf: &[u8],
+    ppi: u32,
+    resources: &ifpdf_host::Resources,
+    tune: impl Fn(&mut Options),
+) -> (u64, u64) {
     let doc =
-        ifpdf_model::Document::open(pdf.clone().into(), &ifpdf_model::Limits::default()).unwrap();
+        ifpdf_model::Document::open(pdf.to_vec().into(), &ifpdf_model::Limits::default()).unwrap();
     let page = doc.page(1).unwrap().unwrap();
-    let options = Options::new(300);
+    let mut options = Options::new(ppi);
+    tune(&mut options);
     let geometry = ifpdf_render::geometry(&page, &options).unwrap().value;
-    assert_eq!((geometry.width, geometry.height), (60_000, 60_000));
     let outcome = ifpdf_content::Interpreter::new(
         &doc,
         ifpdf_content::Options {
@@ -1218,29 +1216,43 @@ fn large_page_work_is_estimated_per_pass() {
     .value
     .inks(&page)
     .unwrap();
-    let ops = outcome.spent.operators;
-    assert!(ops > 0);
-    // `separate` plans the page for its memory less the page reserve of the writer: the
-    // four LZW plates and the LZW TIFF composite of the default options.
     let lzw = ifpdf_plates::FileFormat::Tiff(TiffCompression::Lzw);
-    let files = [
-        (lzw, 60_000),
-        (lzw, 60_000),
-        (lzw, 60_000),
-        (lzw, 60_000),
-        (lzw, 240_000),
-    ];
-    let resources = ifpdf_host::Resources::default();
-    let reserve = ifpdf_plates::PageWriter::<std::io::Cursor<Vec<u8>>>::reserve(
-        &files,
-        60_000,
-        resources.threads,
-    );
-    let mut options = options;
-    options.limits.memory = resources.memory - reserve;
-    let passes = u64::from(ifpdf_render::passes(&doc, &page, &options, &outcome).unwrap());
+    let width = u64::from(geometry.width);
+    let mut files = vec![(lzw, width); 4 + outcome.inks.spots.len()];
+    files.push((lzw, 4 * width));
+    options.limits.memory = resources.memory
+        - ifpdf_plates::PageWriter::<std::io::Cursor<Vec<u8>>>::reserve(
+            &files,
+            geometry.height,
+            resources.threads,
+        );
+    let passes = ifpdf_render::passes(&doc, &page, &options, &outcome).unwrap();
+    assert!(outcome.spent.operators > 0);
+    (outcome.spent.operators, u64::from(passes))
+}
+
+/// A page 14,400 × 14,400 pt at 300 ppi (60, 000² px, a TIFF larger than 2³² − 1 bytes by the worst
+/// estimate — not `separate.size`; how such a file starts — `ifpdf-plates/tests/rules.rs`
+/// `huge_tiff_is_bigtiff_and_cap_stops_it_without_allocation`, how it ends —
+/// `ifpdf-plates/src/tiff/tests.rs`) at `memory` 2 GiB, below the phase A ceilings, where no plan
+/// serves the passes, is drawn by passes that each interpret the page (R3), and the interpreter
+/// work before the render is estimated per pass of the plan (item 2): a limit that holds the census
+/// and two passes per page, but not per pass, — a `separate.limit` refusal by the estimate, without
+/// a raster. The full render is the test `tiff_over_four_gib_renders_in_passes` (`#[ignore]`,
+/// measurement A7).
+///
+#[test]
+fn large_page_work_is_estimated_per_pass() {
+    let pdf = pdf(&[page("0 0 14400 14400", &"q Q ".repeat(10))]);
+    let resources = ifpdf_host::Resources {
+        memory: 2 << 30,
+        ..ifpdf_host::Resources::default()
+    };
+    let (ops, passes) = planned(&pdf, 300, &resources, |options| {
+        options.pass_bytes = u64::MAX
+    });
     assert!(passes > 1, "{passes}");
-    let at = |operators: u64| {
+    for operators in [3 * ops, (1 + 2 * passes) * ops - 1] {
         let engine = engine_with(ifpdf_separate::Limits {
             work: ifpdf_separate::Work {
                 operators,
@@ -1248,19 +1260,13 @@ fn large_page_work_is_estimated_per_pass() {
             },
             ..Default::default()
         });
-        peak_of(|| {
-            run(
-                &engine,
-                sep::Options {
-                    ppi: 300,
-                    ..Default::default()
-                },
-                &pdf,
-            )
-        })
-    };
-    for operators in [3 * ops, (1 + 2 * passes) * ops - 1] {
-        let (refused, peak) = at(operators);
+        let options = sep::Options {
+            ppi: 300,
+            ..Default::default()
+        };
+        let sink = Memory::default();
+        let (refused, peak) =
+            peak_of(|| run_with(&engine, &options, &pdf, &sink, resources.clone()));
         assert_eq!(error_code(&refused).as_deref(), Some("separate.limit"));
         let text = error_text(&refused);
         assert!(
@@ -1271,6 +1277,232 @@ fn large_page_work_is_estimated_per_pass() {
         );
         assert!(peak < 1 << 20, "peak {peak}");
     }
+}
+
+/// A sheet of 1030 × 790 mm at 2540 ppi with 60 spot inks, 5.53·10¹¹ plate samples with the
+/// composite, passes the default sample limit, and the estimate counts one interpretation of it
+/// though today's plan needs passes at this memory: refused only by a work limit one operator
+/// below the census and two passes, without a raster.
+#[test]
+fn production_sheet_is_not_refused() {
+    let mut spaces = String::from("/ColorSpace << ");
+    let mut content = String::new();
+    for i in 0..60 {
+        spaces.push_str(&format!(
+            "/CS{i} [/Separation /Spot{i} /DeviceCMYK << /FunctionType 2 /Domain [0 1] \
+             /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] "
+        ));
+        content.push_str(&format!("/CS{i} cs 1 scn {} 0 30 2000 re f ", i * 40));
+    }
+    spaces.push_str(">>");
+    let pdf = pdf(&[PageSpec {
+        media: "0 0 2919.685 2239.370",
+        resources: &spaces,
+        content: &content,
+    }]);
+    let resources = ifpdf_host::Resources::default();
+    let doc =
+        ifpdf_model::Document::open(pdf.clone().into(), &ifpdf_model::Limits::default()).unwrap();
+    let sheet = doc.page(1).unwrap().unwrap();
+    let geometry = ifpdf_render::geometry(&sheet, &Options::new(2540)).unwrap();
+    let size = (geometry.value.width, geometry.value.height);
+    assert_eq!(size, (103_000, 79_000));
+    let (ops, today) = planned(&pdf, 2540, &resources, |_| ());
+    assert!(today > 1, "today's plan: {today} passes");
+    let engine = engine_with(ifpdf_separate::Limits {
+        work: ifpdf_separate::Work {
+            operators: 3 * ops - 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let options = sep::Options {
+        ppi: 2540,
+        ..Default::default()
+    };
+    let sink = Memory::default();
+    let (refused, peak) = peak_of(|| run_with(&engine, &options, &pdf, &sink, resources));
+    let text = error_text(&refused);
+    assert_eq!(
+        error_code(&refused).as_deref(),
+        Some("separate.limit"),
+        "{text}"
+    );
+    assert!(
+        text.starts_with("after the census, by the render estimate (two passes per page): ")
+            && text.contains(&format!("operators {} ", 3 * ops)),
+        "{text}"
+    );
+    assert!(peak < 1 << 20, "peak {peak}");
+}
+
+/// The page of [`served_passes_write_same_files`] and [`stopped_record_is_not_charged`]: a CMYK
+/// fill, a spot ink, a clipped axial shading, two inline images, `/Multiply` in the resources (the
+/// compositor), then `tail`.
+fn passes_page(tail: &str) -> Vec<u8> {
+    let gray: String = (0..144).map(|i| format!("{:02X}", i * 7 % 256)).collect();
+    let image =
+        |cm: &str| format!("q {cm} cm BI /W 12 /H 12 /CS /G /BPC 8 /F /AHx ID {gray}> EI Q ");
+    let content = format!(
+        "0.5 0 0 0.2 k 0 0 400 899 re f /CS0 cs 0.7 scn 40 60 200 500 re f \
+         q 20 20 m 390 300 l 100 880 l h W n /Sh sh Q {}{}{tail}",
+        image("150 0 0 300 200 100"),
+        image("90 40 -40 90 120 600"),
+    );
+    pdf(&[PageSpec {
+        media: "0 0 400 899",
+        resources: "/ColorSpace << /CS0 [/Separation /Spot /DeviceCMYK << /FunctionType 2 \
+                    /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >> \
+                    /ExtGState << /G << /BM /Multiply >> >> \
+                    /Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceCMYK \
+                    /Coords [0 0 400 899] /Extend [true true] /Function << /FunctionType 2 \
+                    /Domain [0 1] /C0 [1 0 0 0] /C1 [0 0.3 1 0] /N 1 >> >> >>",
+        content: &content,
+    }])
+}
+
+/// The phase A ceilings of [`passes_page`]'s tests: at the default ones no plan serves passes at a
+/// memory where so small a page needs them.
+fn low_ceilings(options: &mut Options) {
+    options.limits.clip_cache = 64 << 10;
+    options.limits.image_cache = 64 << 10;
+    options.limits.codec_memory = 64 << 10;
+    options.fonts.cache = 64 << 10;
+    options.fonts.memory = 64 << 10;
+    options.limits.image_bytes = 1 << 20;
+    options.color.cache = 1 << 20;
+}
+
+/// `separate` of `pdf` at `ppi` with `tiffsep` settings, 4 threads and `memory`: the outcome and
+/// the files.
+fn on_memory(
+    engine: &sep::Separate,
+    ppi: u32,
+    memory: u64,
+    pdf: &[u8],
+) -> (Run, Vec<(String, Vec<u8>)>) {
+    let options = sep::Options {
+        ppi,
+        format: sep::Format::Tiff,
+        compression: sep::Compression::Lzw,
+        plates: true,
+        composite: true,
+        ..Default::default()
+    };
+    let sink = Memory::default();
+    let resources = ifpdf_host::Resources {
+        threads: 4,
+        memory,
+        ..ifpdf_host::Resources::default()
+    };
+    let done = run_with(engine, &options, pdf, &sink, resources);
+    let files = sink.files().into_iter().map(|o| (o.name, o.bytes));
+    (done, files.collect())
+}
+
+/// The page operator limit of [`served_passes_write_same_files`]: `render_tune` is a function
+/// pointer.
+static SERVED_OPERATORS: AtomicU64 = AtomicU64::new(0);
+
+fn served_tune(options: &mut Options) {
+    low_ceilings(options);
+    options.content.operators = SERVED_OPERATORS.load(Ordering::Relaxed);
+}
+
+/// A page that needs passes is interpreted once, and its served passes give the files of one pass.
+/// The page's operator limit holds two interpretations and today's plan needs three or more, so
+/// `Ok` shows the page was served, not started again; the call's limit, the census and two passes,
+/// shows the estimate counts one. The ` q Q` paint nothing and keep the walk bound of the served
+/// passes above the record.
+#[test]
+fn served_passes_write_same_files() {
+    let pdf = passes_page(&" q Q".repeat(2000));
+    let memory = 40 << 20;
+    let resources = ifpdf_host::Resources {
+        threads: 4,
+        memory,
+        ..ifpdf_host::Resources::default()
+    };
+    let (ops, today) = planned(&pdf, 288, &resources, low_ceilings);
+    assert!(today >= 3, "today's plan: {today} passes");
+    SERVED_OPERATORS.store(2 * ops, Ordering::Relaxed);
+    let engine = sep::Separate {
+        render_tune: Some(served_tune),
+        ..engine_with(ifpdf_separate::Limits {
+            work: ifpdf_separate::Work {
+                operators: 3 * ops,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    };
+    let (one, whole) = on_memory(&engine, 288, 4 << 30, &pdf);
+    assert_eq!(one.outcome.status, Status::Ok, "{}", error_text(&one));
+    let (served, files) = on_memory(&engine, 288, memory, &pdf);
+    assert_eq!(served.outcome, one.outcome, "{}", error_text(&served));
+    assert_eq!(files.len(), 6, "five plates and the composite");
+    assert!(files == whole, "files differ from the one-pass run's");
+}
+
+/// The page operator limit of [`stopped_record_is_not_charged`] and whether its passes are today's
+/// (`pass_bytes` 0).
+static RESTART_OPERATORS: AtomicU64 = AtomicU64::new(0);
+static RESTART_TODAY: AtomicU8 = AtomicU8::new(0);
+
+fn restart_tune(options: &mut Options) {
+    low_ceilings(options);
+    options.content.operators = RESTART_OPERATORS.load(Ordering::Relaxed);
+    if RESTART_TODAY.load(Ordering::Relaxed) == 1 {
+        options.pass_bytes = 0;
+    }
+}
+
+/// A page whose record passes its bound starts again by today's plan and is drawn at the operator
+/// limit that just holds today's passes: the stopped attempt is not charged. One operator less
+/// refuses both, which shows that the page did start again: a served page needs one
+/// interpretation.
+#[test]
+fn stopped_record_is_not_charged() {
+    let mut fills = String::from("0.2 0.5 0 0.1 k ");
+    for i in 0..2000 {
+        fills.push_str(&format!("{} {} 3 3 re f ", i % 390, (i * 7) % 890));
+    }
+    let pdf = passes_page(&fills);
+    let memory = 40 << 20;
+    let resources = ifpdf_host::Resources {
+        threads: 4,
+        memory,
+        ..ifpdf_host::Resources::default()
+    };
+    let (ops, passes) = planned(&pdf, 144, &resources, low_ceilings);
+    assert!(passes > 1, "{passes}");
+    let engine = sep::Separate {
+        render_tune: Some(restart_tune),
+        ..engine()
+    };
+    let mut runs = Vec::new();
+    for today in [1, 0] {
+        RESTART_TODAY.store(today, Ordering::Relaxed);
+        RESTART_OPERATORS.store(passes * ops, Ordering::Relaxed);
+        let (done, files) = on_memory(&engine, 144, memory, &pdf);
+        assert_eq!(
+            done.outcome.status,
+            Status::Ok,
+            "today {today}: {}",
+            error_text(&done)
+        );
+        runs.push(files);
+        RESTART_OPERATORS.store(passes * ops - 1, Ordering::Relaxed);
+        let (refused, _) = on_memory(&engine, 144, memory, &pdf);
+        let text = error_text(&refused);
+        assert_eq!(
+            error_code(&refused).as_deref(),
+            Some("render.limit"),
+            "today {today}: {text}"
+        );
+        assert!(text.contains("operators"), "today {today}: {text}");
+    }
+    assert!(runs[0] == runs[1], "files differ from today's plan's");
 }
 
 /// It writes to disk and takes minutes: outside the ordinary run.

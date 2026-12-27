@@ -182,7 +182,9 @@ pub struct Limits {
     /// folder's volume − 10 %); 1 TiB.
     pub disk_bytes: u64,
     /// Σ W·H·(4 + n + 4 if the composite is written)·(1 for 8 bits, 2 for 16) over the requested
-    /// pages; n is the named spot inks of the page by the census: 2³⁵.
+    /// pages; n is the named spot inks of the page by the census: 2⁴⁰, as
+    /// `ifpdf_render::Limits::plate_samples` allows one page. It bounds the raster work a small
+    /// hostile file can ask for, not memory or disk; checked before the census (n = 0) and after.
     pub samples: u64,
     /// The interpreter work per call, the sum over pages: 4 page limits `ifpdf_content::Limits` for
     /// each quantity.
@@ -194,7 +196,7 @@ impl Default for Limits {
         Limits {
             output_bytes: 2 << 30,
             disk_bytes: 1 << 40,
-            samples: 1 << 35,
+            samples: 1 << 40,
             work: Work::default(),
         }
     }
@@ -533,6 +535,10 @@ impl Job<'_> {
         // plates and `tiff64nc` do not. Its 8-bit samples are the nearest level of the 16-bit
         // colour, as gs `tiff32nc`; the plates keep cv >> 8.
         options.contone_samples = !s.plates && s.bits == Bits::Eight;
+        // A page that needs memory passes is interpreted once and its later passes are served
+        // from the record; a record over its bound costs no work limit.
+        options.pass_bytes = u64::MAX;
+        options.free_restart = true;
         if let Some(tune) = self.render_tune {
             tune(&mut options);
         }
@@ -619,7 +625,7 @@ impl Job<'_> {
         Error::new(
             "separate.limit",
             format!(
-                "{when}: plate samples {need} exceed the operation limit {}; split the work into parts with the pages field",
+                "{when}: plate samples {need} exceed the limit {}; lower the resolution or separate fewer pages at a time",
                 self.limits.samples
             ),
         )

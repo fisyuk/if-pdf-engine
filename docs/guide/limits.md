@@ -14,12 +14,18 @@ holds it itself, for example by running the command under a timeout.
 The command line uses the defaults below, with two exceptions. The memory limit of page
 rendering is ¾ of physical memory, or of the cgroup memory limit on Linux when it is
 lower, unless `--memory=<size>` sets it (see [cli-help.txt](cli-help.txt)). Above 600 ppi, the render limits on the area and the
-length of what is drawn grow with the resolution. On RGB and gray devices a page that needs
-several passes by the memory limit serves the later passes from the first pass's record when it fits; the
-pass budget `-dBufferSpace=N` or `-dBandBufferSpace=N` (which wins when both are given) splits a
-larger page into passes of N bytes, at least 256 MiB, and a page whose output bitmap is at most
-`-dMaxBitmap=N` bytes renders in one pass. The pixels do not depend on them, except that a page
-near a work limit may be drawn at a smaller k.
+length of what is drawn grow with the resolution. On RGB, gray, CMYK and separation devices a
+page that needs several passes by the memory limit is interpreted once: the later passes are
+served from the first pass's record. In two cases every pass interprets the page again, so its
+work counts once per pass and a heavy page can hit a work limit such as `decoded` in the middle
+of the raster: when the memory limit is too low for a record beside the passes (for a large
+sheet, `--memory` under about 3.0 to 3.5 GiB, the default of a machine with 4 GiB included), and
+when the record does not fit. A larger `--memory` helps in both.
+
+On RGB and gray devices only, the pass budget `-dBufferSpace=N` or `-dBandBufferSpace=N` (which
+wins when both are given) splits a larger page into passes of N bytes, at least 256 MiB, and a
+page whose output bitmap is at most `-dMaxBitmap=N` bytes renders in one pass. The pixels do not
+depend on them, except that a page near a work limit may be drawn at a smaller k.
 
 ```sh
 ifpdf -q --memory=512MiB -sDEVICE=tiffsep -r150 -o plates%d.tif input.pdf
@@ -377,7 +383,7 @@ Separation into plates (`tiffsep` and the other separation devices). A hit gives
 |---|---|---|
 | `output_bytes` | 2147483648 (2^31) | bytes of outputs written to memory, per call |
 | `disk_bytes` | 1099511627776 (2^40) | bytes of outputs written to disk, per call; free space caps it too |
-| `samples` | 34359738368 (2^35) | plate samples of the requested pages, per call |
+| `samples` | 1099511627776 (2^40) | plate samples of the requested pages, per call; the command line separates one page per call |
 | `work.operators` | 1073741824 (2^30) | operators run, summed over the pages, per call |
 | `work.bytes` | 68719476736 (2^36) | bytes through the lexer, summed over the pages, per call |
 | `work.decoded` | 1073741824 (2^30) | decoded stream bytes, summed over the pages, per call |

@@ -80,7 +80,7 @@ pub fn api_bpc(input: &[u8], file: &FileOptions, resources: Resources) -> Result
         transparent: file.transparent,
     };
     let proof = preview(&doc, &at, &options).map_err(|e| e.code().to_owned())?;
-    proof.png(file.ppi).map_err(|e| e.0)
+    proof.png(file.ppi).map_err(|e| e.text)
 }
 
 /// The result of an engine call: a PNG or an error code (the last stderr line), and stderr.

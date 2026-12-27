@@ -1549,6 +1549,9 @@ what the engine did; what Ghostscript does is listed on this page.
 - `-dDownScaleFactor` above 8, a resolution below the factor and a page side shorter
   than the factor in pixels stop the run before anything is written; Ghostscript writes
   a garbage page, a TIFF resolution of 0 or a broken file there, with exit code 0.
+- A page whose raster is empty (a side that rounds to 0 pixels at the resolution of the
+  run) stops the run with `separate.size`, and the run leaves no output files; Ghostscript
+  leaves the page out and exits with 0.
 - `-dDownScaleFactor` above 1 on `jpegcmyk` is refused with `switch.unsupported`:
   Ghostscript reduces the page there otherwise than on `tiffscaled32`, and that way is
   not measured yet.

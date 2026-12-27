@@ -167,7 +167,7 @@ fn output_limit_one_mib_fifty_a4_pages() {
     check_peak("1 MiB, 50 × A4", peak, &bound, 1 << 20);
 }
 
-/// A PDF of about 1 KB: one empty A4 repeated in `/Kids` 10,000 times, 300 ppi; the same with a
+/// A PDF of about 1 KB: one empty A4 repeated in `/Kids` 10,000 times, 600 ppi; the same with a
 /// common Flate stream of 256 MiB — `separate.limit` (`samples`) without running the interpreter:
 /// the peak is much less than the decompressed stream.
 #[test]
@@ -183,7 +183,7 @@ fn kids_repeats_are_samples_limit_before_census() {
         let (run, peak, seconds) = measured(
             Limits::default(),
             sep::Options {
-                ppi: 300,
+                ppi: 600,
                 ..Default::default()
             },
             pdf,

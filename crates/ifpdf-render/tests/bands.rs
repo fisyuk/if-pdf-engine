@@ -1866,7 +1866,10 @@ fn budget_passes_are_served_group() {
 
 /// T3 (c): a record past its limit late (the dense path and 2000 small fills; three passes of
 /// 100 rows leave α·160,000 bytes for the record) starts again by the memory plan: the sink is
-/// called as with B = 0, and the attempt's operators are charged (D3).
+/// called as with B = 0, and the attempt's operators are charged (D3), with `free_restart` left
+/// out. A record past its limit inside a run of marks, whose parts differ in size from row to
+/// row, starts again the same way: the run left open in the stopped sink is compared with no
+/// later part.
 #[test]
 fn budget_overflow_restarts() {
     let pdf = Pdf::new("0 0 200 300", &heavy_content(2000));
@@ -1882,6 +1885,27 @@ fn budget_overflow_restarts() {
         charged > plain,
         "the attempt is not charged: {charged} ≤ {plain}"
     );
+    budget.free_restart = true;
+    assert_eq!(sink_rows(&doc, &budget), without, "free_restart: sink rows");
+    assert_eq!(operators(&doc, &budget), plain, "a free attempt is charged");
+
+    let mut content = String::from("/G gs ");
+    for i in 0..40 {
+        content.push_str(&format!(
+            "q {} 0 m 200 {} l {} 300 l h W n /Sh sh Q ",
+            i % 90,
+            i % 40,
+            60 + i % 90
+        ));
+    }
+    let mut pdf = Pdf::new("0 0 200 300", &content);
+    pdf.resources = "/ExtGState << /G << /BM /Multiply >> >> /Shading << /Sh << /ShadingType 2 \
+                     /ColorSpace /DeviceCMYK /Coords [0 0 200 300] /Extend [true true] /Function \
+                     << /FunctionType 2 /Domain [0 1] /C0 [1 0 0 0] /C1 [0 1 0 0] /N 1 >> >> >>"
+        .into();
+    let doc = open(&pdf.bytes());
+    let (with, without) = budget_same(&doc, &options, 100_000, false);
+    assert_eq!(with, without, "a run left open: sink rows");
 }
 
 /// T3 (e): a cancel set by the sink after the first pass of a budget render: `render.cancelled`

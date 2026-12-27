@@ -12,11 +12,37 @@ const SRGB_GAMMA: u32 = 45_455;
 
 /// A failure to write the preview file.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EncodeError(pub String);
+#[non_exhaustive]
+pub struct EncodeError {
+    pub text: String,
+    /// The ceiling in bytes the file exceeded (`ifpdf_plates::Error::Cap`); `None`: another failure.
+    pub cap: Option<u64>,
+}
+
+impl EncodeError {
+    /// An error without a ceiling.
+    pub fn new(text: impl Into<String>) -> Self {
+        EncodeError {
+            text: text.into(),
+            cap: None,
+        }
+    }
+
+    /// An `ifpdf_plates` writer error with the format name.
+    pub(crate) fn plates(format: &str, error: &ifpdf_plates::Error) -> Self {
+        EncodeError {
+            text: format!("{format}: {error}"),
+            cap: match error {
+                ifpdf_plates::Error::Cap { cap } => Some(*cap),
+                _ => None,
+            },
+        }
+    }
+}
 
 impl fmt::Display for EncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
@@ -141,7 +167,7 @@ impl fmt::Debug for PngRows<'_> {
 }
 
 fn codec(error: png::EncodingError) -> EncodeError {
-    EncodeError(format!("PNG: {error}"))
+    EncodeError::new(format!("PNG: {error}"))
 }
 
 impl<'p> PngRows<'p> {
@@ -162,7 +188,7 @@ impl<'p> PngRows<'p> {
         self.stream = None;
         self.out = Shared::default();
         if width == 0 || height == 0 {
-            return Err(EncodeError(format!("PNG: size {width} × {height}")));
+            return Err(EncodeError::new(format!("PNG: size {width} × {height}")));
         }
         let mut encoder = png::Encoder::new(self.out.clone(), width, height);
         encoder.set_color(match samples {
@@ -190,7 +216,7 @@ impl<'p> PngRows<'p> {
             }
             Some(FileProfile::Icc { name, bytes }) => Some(
                 ifpdf_plates::png_iccp(name, bytes)
-                    .map_err(|e| EncodeError(format!("PNG: {e}")))?,
+                    .map_err(|e| EncodeError::new(format!("PNG: {e}")))?,
             ),
         };
         let mut writer = encoder.write_header().map_err(codec)?;
@@ -210,15 +236,15 @@ impl<'p> PngRows<'p> {
     /// The next row, top to bottom: width × channels bytes.
     pub fn push(&mut self, row: &[u8]) -> Result<(), EncodeError> {
         let Some(stream) = self.stream.as_mut() else {
-            return Err(EncodeError("PNG: a row before the header".into()));
+            return Err(EncodeError::new("PNG: a row before the header"));
         };
-        std::io::Write::write_all(stream, row).map_err(|e| EncodeError(format!("PNG: {e}")))
+        std::io::Write::write_all(stream, row).map_err(|e| EncodeError::new(format!("PNG: {e}")))
     }
 
     /// The file once the last row is in: the rest of the image data and `IEND`.
     pub fn finish(&mut self) -> Result<Vec<u8>, EncodeError> {
         let Some(stream) = self.stream.take() else {
-            return Err(EncodeError("PNG: no file started".into()));
+            return Err(EncodeError::new("PNG: no file started"));
         };
         stream.finish().map_err(codec)?;
         let out = std::mem::take(&mut self.out);
@@ -238,12 +264,12 @@ impl ImageRows for PngRows<'_> {
         samples: Samples,
     ) -> Result<(), ifpdf_render::Error> {
         self.start(width, height, samples)
-            .map_err(|e| ifpdf_render::Error::Options(e.0))
+            .map_err(|e| ifpdf_render::Error::Options(e.text))
     }
 
     fn row(&mut self, row: &[u8]) -> Result<(), ifpdf_render::Error> {
         self.push(row)
-            .map_err(|e| ifpdf_render::Error::Options(e.0))
+            .map_err(|e| ifpdf_render::Error::Options(e.text))
     }
 }
 
@@ -267,7 +293,7 @@ pub(crate) fn jpeg_rgb(
         &jpeg_options(ppi, quality),
         icc,
     )
-    .map_err(|e| EncodeError(format!("JPEG: {}", e.message)))
+    .map_err(|e| EncodeError::new(format!("JPEG: {}", e.message)))
 }
 
 impl Preview {
@@ -301,8 +327,8 @@ impl Preview {
     /// `ppi` (above 65 535 there is no density). With alpha it is a refusal: JPEG has none.
     pub fn jpeg(&self, ppi: u32, quality: u8) -> Result<Vec<u8>, EncodeError> {
         if self.alpha.is_some() {
-            return Err(EncodeError(
-                "JPEG without alpha: a transparent background is PNG only".into(),
+            return Err(EncodeError::new(
+                "JPEG without alpha: a transparent background is PNG only",
             ));
         }
         jpeg_rgb(self.width, self.height, &self.rgb, ppi, quality, None)

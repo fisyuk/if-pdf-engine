@@ -1381,6 +1381,11 @@ impl Sink {
         self.part(i64::from(y), 0);
     }
 
+    /// The sink records nothing more: a cancel, or a capture past its limit ([`Sink::overflow`]).
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+
     /// The open run.
     pub(crate) fn open_mut(&mut self) -> Option<&mut Cmd> {
         self.open.as_deref_mut()

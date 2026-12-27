@@ -872,13 +872,20 @@ pub struct Options {
     /// phase A once and the bands of every pass, as one pass spends it. A record past its bound,
     /// or one whose replay by the later passes would walk more than `content.operators` commands
     /// and runs, stops the first pass; the render then starts again by the memory plan, and the
-    /// stopped attempt's work is charged: the limit checks and the returned work include it. So
-    /// a page within one attempt of a work limit may be refused where 0 draws it (the command
-    /// line's preview then falls back to a smaller k, as at any work refusal). The rows,
-    /// warnings and other refusals do not depend on this value; `Rendered::spent.memory` does,
+    /// stopped attempt's work is charged, unless [`Options::free_restart`]: the limit checks and
+    /// the returned work include it. So a page within one attempt of a work limit may be refused
+    /// where 0 draws it (the command line's preview then falls back to a smaller k, as at any
+    /// work refusal). The rows, warnings and other refusals do not depend on this value;
+    /// `Rendered::spent.memory` does,
     /// as it depends on the passes. Its served passes neither read nor fill [`Options::kept`]; a
     /// render started again by the memory plan uses it as with 0.
     pub pass_bytes: u64,
+    /// The stopped attempt of a render started again ([`Options::pass_bytes`]) is not charged:
+    /// its work is left out of the sums the work limits see and of the returned work, so no page
+    /// that `pass_bytes` 0 draws is refused. The attempt is at most one interpretation of the
+    /// page, itself under the limits of a pass. `false` (the default) charges it.
+    ///
+    pub free_restart: bool,
     /// Band chunks: with it, [`render_rows`] and [`render_rows_measured`] hand a pass painted
     /// in bands to `sink` band by band, in row order; the rows, their order and the result are
     /// as without it. Without it (the default) a pass is one call. [`render`] and
@@ -1585,6 +1592,7 @@ impl Default for Options {
             band_rows: 0,
             pass_rows: 0,
             pass_bytes: 0,
+            free_restart: false,
             stream_bands: false,
             content: ifpdf_content::Limits::default(),
             profiles: Profiles::default(),
@@ -2731,9 +2739,13 @@ fn budget_applies(options: &Options, pass: &Pass) -> bool {
         && !pass.memory_plan
         && pass.budget.is_none()
         && pass.rows.is_none()
-        && options.pass_bytes > 0
-        && options.pass_rows == 0
-        && options.window.is_none()
+        && served_options(options)
+}
+
+/// The options let a plan serve passes from one phase A ([`Options::pass_bytes`]): the condition
+/// of the render ([`budget_applies`]) and of its estimate ([`passes`]).
+fn served_options(options: &Options) -> bool {
+    options.pass_bytes > 0 && options.pass_rows == 0 && options.window.is_none()
 }
 
 /// The phase A reserve of the main rule: the ceilings of the phase A parts the live checks do not
@@ -3057,15 +3069,17 @@ fn rows_masked_measured(
         let result = run(doc, page, options, &mut spent, &mut content, &mut pass);
         let chunks = std::mem::take(&mut pass.chunks);
         let read = std::mem::take(&mut pass.cache.replayed);
-        // The first pass of a served plan stopped by its capture: the attempt is charged, and
-        // the render starts again by the memory plan from its totals, which every later check
-        // sees. Its work stands for the restarted pass's in the check before it: the attempt
-        // is phase A cut short, at most a whole one. No row of it went to the sink.
-        //
+        // The first pass of a served plan stopped by its capture: the attempt is charged, unless
+        // `free_restart`, and the render starts again by the memory plan from its totals, which
+        // every later check sees. Its work stands for the restarted pass's in the check before
+        // it: the attempt is phase A cut short, at most a whole one. No row of it went to the
+        // sink.
         if pass.budget.as_ref().is_some_and(Budget::over) {
-            replayed = replayed.saturating_add(read);
-            total = pass_sum(&total, &spent);
-            total_content = content_sum(&total_content, &content);
+            if !options.free_restart {
+                replayed = replayed.saturating_add(read);
+                total = pass_sum(&total, &spent);
+                total_content = content_sum(&total_content, &content);
+            }
             each = Some((spent, content));
             plan = None;
             y0 = 0;
@@ -3190,8 +3204,8 @@ fn rows_masked_measured(
         let end = plan.map_or(y0, |(_, end, _)| end);
         if y0 >= end || held.is_empty() {
             // A render started again (D3): the check before its first pass took the attempt for
-            // that pass, so its last pass is checked on the sum, the attempt's work included:
-            // one set of work limits bounds the whole render.
+            // that pass, so its last pass is checked on the sum, a charged attempt's work
+            // included: one set of work limits bounds the whole render.
             if pass.memory_plan
                 && let Some((what, need, limit)) = pass_work_over(options, &total, &total_content)
             {
@@ -3311,11 +3325,13 @@ fn page_group_channels(page: &Page<'_>) -> Option<usize> {
     )
 }
 
-/// The passes of the streaming render of a page by the memory plan, for the estimate of the work
-/// before rendering ([`render_rows`]: phase A in each pass). The page census is the caller's
-/// (`Interpreter::inks` with the same limits and the device matrix); the number excludes the R /
-/// 2 retries after a memory refusal. The plan is the render's; a plan refusal is the same as the
-/// render's.
+/// How many passes of the streaming render interpret the page, for the estimate of the work before
+/// rendering ([`render_rows`]): 1 when a plan of [`Options::pass_bytes`] serves the later passes
+/// from the first one's record, else every pass of the memory plan (phase A in each). The page
+/// census is the caller's (`Interpreter::inks` with the same limits and the device matrix); the
+/// number excludes the R / 2 retries after a memory refusal and a render started again because its
+/// record passed its bound, which then interprets the page in every pass. The plan is the render's;
+/// a plan refusal is the same as the render's.
 ///
 ///
 ///
@@ -3377,7 +3393,13 @@ pub fn passes(
             &color_options(options),
         )?;
     let composing = found || blend || page_cs || device_planes(options).is_some();
-    let rows = plan_rows(options, &geometry, count, composing.then_some(channels))?;
+    let compose = composing.then_some(channels);
+    if served_options(options)
+        && plan_of(options, &geometry, count, compose)?.kind != PlanKind::Today
+    {
+        return Ok(1);
+    }
+    let rows = plan_rows(options, &geometry, count, compose)?;
     Ok(height.div_ceil(rows.max(1)).max(1))
 }
 

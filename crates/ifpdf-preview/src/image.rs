@@ -69,12 +69,12 @@ pub struct Image {
 
 /// An `ifpdf_plates` writer error with the format name.
 fn plates(format: &'static str) -> impl Fn(ifpdf_plates::Error) -> EncodeError {
-    move |e| EncodeError(format!("{format}: {e}"))
+    move |e| EncodeError::plates(format, &e)
 }
 
 /// Built-in sRGB given for grey pixels.
 pub(crate) fn srgb_on_gray(format: &str) -> EncodeError {
-    EncodeError(format!(
+    EncodeError::new(format!(
         "{format}: grey pixels with the built-in sRGB profile"
     ))
 }
@@ -92,8 +92,8 @@ fn no_density(jpeg: &mut [u8]) -> Result<(), EncodeError> {
             density.copy_from_slice(&[0, 0, 1, 0, 1]);
             Ok(())
         }
-        _ => Err(EncodeError(
-            "JPEG: no JFIF APP0 right after SOI to clear the density in".into(),
+        _ => Err(EncodeError::new(
+            "JPEG: no JFIF APP0 right after SOI to clear the density in",
         )),
     }
 }
@@ -102,7 +102,7 @@ impl Image {
     /// The size is not zero, and the sample length is `width × height × channels`.
     fn check(&self, format: &str) -> Result<(), EncodeError> {
         if self.width == 0 || self.height == 0 {
-            return Err(EncodeError(format!(
+            return Err(EncodeError::new(format!(
                 "{format}: size {} × {}",
                 self.width, self.height
             )));
@@ -111,7 +111,7 @@ impl Image {
             .saturating_mul(u64::from(self.height))
             .saturating_mul(self.samples.channels() as u64);
         if self.data.len() as u64 != need {
-            return Err(EncodeError(format!(
+            return Err(EncodeError::new(format!(
                 "{format}: samples {}, need {need}",
                 self.data.len()
             )));
@@ -172,8 +172,8 @@ impl Image {
                 Ok(bytes)
             }
             Samples::Rgb => jpeg_rgb(self.width, self.height, &self.data, ppi, quality, icc),
-            Samples::Rgba => Err(EncodeError(
-                "JPEG without alpha: a transparent background is PNG only".into(),
+            Samples::Rgba => Err(EncodeError::new(
+                "JPEG without alpha: a transparent background is PNG only",
             )),
         }
     }
@@ -193,7 +193,7 @@ impl Image {
         let width = ifpdf_plates::downscale_side(self.width, n);
         let height = ifpdf_plates::downscale_side(self.height, n);
         if width == 0 || height == 0 {
-            return Err(EncodeError(format!(
+            return Err(EncodeError::new(format!(
                 "downscale {n}: image {} × {} gives {width} × {height}",
                 self.width, self.height
             )));
@@ -252,8 +252,8 @@ impl Image {
             Samples::Gray => ifpdf_plates::TiffSamples::Gray,
             Samples::Rgb => ifpdf_plates::TiffSamples::Rgb,
             Samples::Rgba => {
-                return Err(EncodeError(
-                    "TIFF without alpha: a transparent background is PNG only".into(),
+                return Err(EncodeError::new(
+                    "TIFF without alpha: a transparent background is PNG only",
                 ));
             }
         };

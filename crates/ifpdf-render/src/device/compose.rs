@@ -2194,8 +2194,10 @@ impl Recorder {
             self.sink.open(crate::list::Cmd::Blend(run));
         }
         let bytes = ink_bytes(&src.ink);
-        // D5: what `push_kept` derives for this part is what the base counted for its mark.
+        // D5: what `push_kept` derives for this part is what the base counted for its mark. A
+        // cancelled sink (a record past its bound) takes no new run and keeps the last one open.
         if cfg!(debug_assertions)
+            && !self.sink.is_cancelled()
             && let Some(crate::list::Cmd::Blend(cmd)) = self.sink.open_mut()
         {
             debug_assert_eq!(cmd.last_bytes(), bytes, "a run part's data bytes");

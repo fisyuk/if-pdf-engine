@@ -320,7 +320,7 @@ struct PngFile<'p> {
 
 impl PngFile<'_> {
     fn fail(&mut self, error: EncodeError) -> ifpdf_render::Error {
-        let out = ifpdf_render::Error::Options(error.0.clone());
+        let out = ifpdf_render::Error::Options(error.text.clone());
         self.error = Some(error);
         out
     }
@@ -373,7 +373,7 @@ fn draw(
         Samples::Rgb
     };
     let max_k = if options.antialias { 4 } else { 1 };
-    let encode = |e: EncodeError| Error::new("preview.encode", e.0);
+    let encode = |e: EncodeError| Error::new("preview.encode", e.text);
     // `Preview::png` and `Preview::jpeg` of the same pixels: the PNG by rows, never held
     // whole.
     let (result, size, file) = match s.format {
@@ -396,8 +396,8 @@ fn draw(
                 .map_err(|e| render_error(s.page, &e))?;
             let image = &result.image;
             let file = if options.transparent {
-                Err(EncodeError(
-                    "JPEG without alpha: a transparent background is PNG only".into(),
+                Err(EncodeError::new(
+                    "JPEG without alpha: a transparent background is PNG only",
                 ))
             } else {
                 jpeg_rgb(
