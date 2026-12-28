@@ -561,13 +561,18 @@ fn use_box() {
                 "/CropBox [5 5 195 195] /TrimBox [20 20 20 180]",
             ),
         ),
+        // The corners the other way round (ISO 32000-2 7.9.5): as `-50 10 90 90`.
+        (
+            "inverted.pdf",
+            boxes_pdf("0 0 100 100", "/CropBox [90 10 -50 90]"),
+        ),
     ];
     for (name, bytes) in &files {
         write(&d, name, bytes);
     }
     // Input, key, render box, MediaBox of the output, boxes left in the output.
     type Case<'a> = (&'a str, &'a str, BoxKind, [f64; 4], &'a [BoxKind]);
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         (
             "boxes.pdf",
             "-dUseTrimBox",
@@ -617,10 +622,21 @@ fn use_box() {
             [0.0, 0.0, 200.0, 200.0],
             &[BoxKind::Crop],
         ),
+        (
+            "inverted.pdf",
+            "-dUseCropBox",
+            BoxKind::Crop,
+            [0.0, 10.0, 90.0, 90.0],
+            &[],
+        ),
     ];
     for (name, switch, kind, media, kept) in cases {
         let r = pdfwrite(&d, &[switch, "-o", "{d}/o.pdf", &format!("{{d}}/{name}")]);
         assert_eq!(r.code, 0, "{name} {switch}: {}", r.err);
+        // gs takes only the inverted box otherwise: one note.
+        let notes = usize::from(name == "inverted.pdf");
+        let told = r.err.matches("pdf.by_standard").count();
+        assert_eq!(told, notes, "{name} {switch}: {}", r.err);
         let o = read(&d, "o.pdf");
         let doc = open(&o);
         let page = doc.page(1).expect("page").expect("readable");

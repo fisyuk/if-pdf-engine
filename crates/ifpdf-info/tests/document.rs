@@ -584,6 +584,19 @@ fn ids_and_hash() {
     let digest = Sha256::digest(&bytes);
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(found.sha256, hex);
+    // Bytes before `%PDF-`: both are of the file as given, not of its tail.
+    let given = [b"0123456789", bytes.as_slice()].concat();
+    let model = Document::open_with(
+        Bytes::from(given.clone()),
+        &ifpdf_model::Limits::default(),
+        ifpdf_model::Repair::gs(),
+    )
+    .expect("opened from %PDF-");
+    let found = info(&model, &Limits::default()).expect("info").data.file;
+    assert_eq!(found.bytes, given.len() as u64);
+    let digest = Sha256::digest(&given);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(found.sha256, hex);
     assert_eq!(
         data(&doc.stream_bytes()).file.id,
         Some(["0a0b".to_string(), "0c0d".to_string()])

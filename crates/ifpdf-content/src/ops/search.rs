@@ -357,8 +357,8 @@ impl Run<'_, '_> {
             return Ok(());
         }
         if context == self.page_context {
-            let raw = self.page.dict().get(b"Resources").cloned();
-            if let Some(end) = self.memo.above_size(raw.as_ref()) {
+            let raw = self.page.dict().get(b"Resources");
+            if let Some(end) = self.memo.above_size(raw) {
                 self.above = Some(end);
                 return Ok(());
             }

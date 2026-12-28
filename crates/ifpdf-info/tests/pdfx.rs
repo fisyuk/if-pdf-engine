@@ -270,6 +270,82 @@ fn refused_intents_read_as_absent() {
     assert_eq!(error.kind, ErrorKind::Malformed, "{error}");
 }
 
+/// The pages' own output intents. The catalog has 15 profiles. Page 1 has its own intent; page 2
+/// none, though its `/Pages` node has the key; an item of page 3 is not a dictionary; page 4
+/// names two more profiles, one past the 16 of a call; pages 5 and 6 share one indirect array
+/// with a null item, which the default reading refuses and the gs reading skips.
+#[test]
+fn own_output_intents_of_pages() {
+    let refs = |numbers: std::ops::Range<u32>| -> String {
+        numbers.map(|number| format!("{number} 0 R ")).collect()
+    };
+    let page = |own: &str| {
+        let extra = format!(" /MediaBox [0 0 200 200]{own}");
+        Page::new(b"", "<<>>").extra(&extra)
+    };
+    let own = |name: &str| {
+        format!("<</Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier ({name})>>")
+    };
+    let mut doc = Doc::new(vec![
+        page(&format!(" /OutputIntents [{}]", own("Own"))),
+        page(""),
+        page(" /OutputIntents [7]"),
+        page(" /OutputIntents [215 0 R 216 0 R]"),
+        page(" /OutputIntents 400 0 R"),
+        page(" /OutputIntents 400 0 R"),
+    ])
+    .catalog(&format!(" /OutputIntents [{}]", refs(200..215)))
+    .pages_extra(&format!(" /OutputIntents [{}]", own("Node")))
+    .obj(400, format!("[null {}]", own("Shared")).as_bytes());
+    for index in 0..17 {
+        doc = doc
+            .obj(200 + index, &intent(300 + index, ""))
+            .obj(300 + index, &flate(&v4_profile()));
+    }
+    let bytes = doc.bytes();
+    let gs = ifpdf_model::Document::open_gs_reading(
+        ifpdf_model::Bytes::from(bytes.clone()),
+        &ifpdf_model::Limits::default(),
+        ifpdf_model::Repair::off(),
+    )
+    .expect("the file opens");
+    let found = [(vec![[1, 1]], "Own"), (vec![[4, 4]], "Custom")];
+    let shared = [&found[..], &[(vec![[5, 6]], "Shared")]].concat();
+    for (model, expected, code) in [
+        (open(&bytes), found.to_vec(), "pdf.malformed"),
+        (gs, shared, "pdf.gs_repair"),
+    ] {
+        let report = ifpdf_info::info(&model, &ifpdf_info::Limits::default()).expect("info");
+        let data = &report.data;
+        assert!(data.unread.is_empty(), "{:?}", data.pages);
+        assert_eq!(data.output_intents.len(), 15);
+        let entries: Vec<_> = data
+            .page_output_intents
+            .iter()
+            .map(|entry| {
+                let first = entry.output_intents[0].condition_identifier.as_deref();
+                (entry.pages.clone(), first.unwrap_or_default())
+            })
+            .collect();
+        assert_eq!(entries, expected, "{code}");
+        let profiles: Vec<bool> = data.page_output_intents[1]
+            .output_intents
+            .iter()
+            .map(|intent| intent.profile.is_some())
+            .collect();
+        assert_eq!(profiles, [true, false], "16 profiles in the call");
+        let noted: Vec<_> = report
+            .notes
+            .iter()
+            .filter(|note| note.text.contains("/OutputIntents"))
+            .map(|note| (note.page, note.code.as_ref()))
+            .collect();
+        assert_eq!(noted, [(Some(3), code), (Some(5), code)]);
+        let limits = codes(&report).iter().filter(|c| *c == "info.limit").count();
+        assert_eq!(limits, 1, "{:?}", report.notes);
+    }
+}
+
 #[test]
 fn absent_profile_and_profile_ref() {
     let report = report(&intents_doc(

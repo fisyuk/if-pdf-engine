@@ -10,11 +10,11 @@ use sha2::{Digest, Sha256};
 
 use crate::data::{
     AnnotationCount, BoxName, Boxes, ColorSpaceData, Context, DeclaredBoxes, DefSource, FontData,
-    ImageData, InkData, InkDefData, InkKind, PageData, PageError, Pages, ProfileData,
-    ProfileUseData, Role, ShownFeatures,
+    ImageData, InkData, InkDefData, InkKind, IntentData, PageData, PageError, PageIntents, Pages,
+    ProfileData, ProfileUseData, Role, ShownFeatures,
 };
 use crate::notes::Notes;
-use crate::read::{Reader, VALUE};
+use crate::read::{Found, Raw, Reader, VALUE};
 use crate::sink::{Census, Facts, FontKey, ImageFields};
 use crate::{Equivalent, Limits, Work, text};
 
@@ -63,6 +63,13 @@ impl Default for FurtherBounds {
         }
     }
 }
+
+/// The bytes of the records of the pages' own output intents per call, a record read again for
+/// another page included: one intent with a long string may be named by every page.
+pub const PAGE_INTENT_BYTES: usize = 64 << 20;
+/// A set the model refuses leaves no record, but may have copied strings up to its own limits: it
+/// is charged this part of the bytes, so as many refusals end the reading.
+const REFUSED_PART: usize = 16;
 
 /// The records between two polls of the cancel flag.
 const FURTHER_POLL: usize = 1024;
@@ -176,6 +183,8 @@ pub struct Lists {
     pub profiles: Vec<ProfileUseData>,
     pub fonts: Vec<FontData>,
     pub images: Vec<ImageData>,
+    /// The pages' own output intents, with `page_intents`.
+    pub page_output_intents: Vec<PageIntents>,
     /// The pages' `/PieceInfo` trees, with `trees`.
     pub piece_info: Option<Vec<crate::data::PieceInfoData>>,
     /// The halftones in effect, with screening.
@@ -200,6 +209,8 @@ pub struct Ask<'a> {
     pub profiles: bool,
     /// The output intents whose `/MixingHints` are read (`inks_with`: none).
     pub intents: &'a [ifpdf_model::OutputIntent],
+    /// The pages' own output intents are read (`inks_with`: none).
+    pub page_intents: Option<PageIntentsAsk<'a>>,
     /// The pages' `/PieceInfo` trees are built.
     pub trees: bool,
     /// The screening level.
@@ -213,6 +224,14 @@ pub struct Ask<'a> {
     pub features_shown: Option<&'a Interpreter<'a>>,
     /// The bounds of the further ink definitions.
     pub further: FurtherBounds,
+}
+
+/// What the pages' own output intents need of the call.
+pub struct PageIntentsAsk<'a> {
+    /// The profiles the document's intents read: the pages go on with them.
+    pub profiles: &'a crate::doc::Profiles,
+    /// The bytes of all records: [`PAGE_INTENT_BYTES`].
+    pub bytes: usize,
 }
 
 /// What the forms need of the call.
@@ -260,6 +279,7 @@ pub struct Carry<'a> {
     screen: Option<crate::screen::Screen>,
     intent: Option<crate::sink::Intent>,
     pieces: Option<Pieces>,
+    own_intents: Option<OwnIntents>,
     layered: Option<crate::layered::Layered>,
     forms: Option<crate::forms::Forms<'a>>,
     shown: Option<Shown>,
@@ -300,6 +320,161 @@ fn features(outcome: &Outcome) -> Vec<String> {
 struct Pieces {
     list: Vec<crate::data::PieceInfoData>,
     by: BTreeMap<[u8; 32], usize>,
+}
+
+/// The pages' own output intents, equal sets grouped by the digest of their records.
+struct OwnIntents {
+    list: Vec<PageIntents>,
+    by: BTreeMap<[u8; 32], usize>,
+    /// The arrays read, by object: the entry each gave, `None` for no intent. A later page with
+    /// the array joins it, and what the reading noted stays with the first page.
+    arrays: BTreeMap<ObjId, Option<usize>>,
+    profiles: crate::doc::Profiles,
+    /// The bytes left for records, and what a refused set takes of them.
+    left: usize,
+    refused: usize,
+    /// The first and the last page whose set the bytes did not hold.
+    out: Option<[u32; 2]>,
+    /// The first page with an intent whose profile is past the count of the call.
+    over: Option<u32>,
+    cancel: Cancel,
+}
+
+/// The digest of a set: SHA-256 of its `Debug` text, written as it is made.
+fn set_digest(set: &[IntentData]) -> [u8; 32] {
+    struct Sink(Sha256);
+    impl std::fmt::Write for Sink {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.update(text);
+            Ok(())
+        }
+    }
+    let mut sink = Sink(Sha256::new());
+    // The sink takes every write.
+    let _ = std::fmt::Write::write_fmt(&mut sink, format_args!("{set:?}"));
+    sink.0.finalize().into()
+}
+
+impl OwnIntents {
+    fn new(ask: &PageIntentsAsk<'_>, cancel: &Cancel) -> OwnIntents {
+        OwnIntents {
+            list: Vec::new(),
+            by: BTreeMap::new(),
+            arrays: BTreeMap::new(),
+            profiles: ask.profiles.clone(),
+            left: ask.bytes,
+            refused: ask.bytes.div_ceil(REFUSED_PART),
+            out: None,
+            over: None,
+            cancel: cancel.clone(),
+        }
+    }
+
+    /// The page's own `/OutputIntents` (not inheritable, ISO 32000-2 Table 31).
+    fn page(&mut self, doc: &Document, page: &Page<'_>, number: u32, notes: &mut Vec<Raw>) {
+        let array = match page.dict().get(b"OutputIntents") {
+            None | Some(Object::Null) => return,
+            // The object a chain of references ends in, so a page cannot name one array anew. What
+            // cannot be followed is the model's to say.
+            Some(Object::Ref(id)) => match Reader::new(doc).found(&Object::Ref(*id), "") {
+                Some(Found::Value(value)) => value.id().or(Some(*id)),
+                _ => Some(*id),
+            },
+            Some(_) => None,
+        };
+        if self.left == 0 {
+            self.out = Some([self.out.map_or(number, |[first, _]| first), number]);
+            return;
+        }
+        if let Some(entry) = array.and_then(|id| self.arrays.get(&id)) {
+            if let Some(entry) = entry.and_then(|at| self.list.get_mut(at)) {
+                push(&mut entry.pages, number);
+            }
+            return;
+        }
+        let entry = self.read(doc, page, number, notes);
+        if let Some(id) = array {
+            self.arrays.insert(id, entry);
+        }
+    }
+
+    /// The entry of the page's set, read here.
+    fn read(
+        &mut self,
+        doc: &Document,
+        page: &Page<'_>,
+        number: u32,
+        notes: &mut Vec<Raw>,
+    ) -> Option<usize> {
+        let set = match doc.page_output_intents(page) {
+            Ok(set) => set,
+            Err(error) => {
+                self.left = self.left.saturating_sub(self.refused);
+                notes.push((
+                    error.kind.code(),
+                    format!(
+                        "/OutputIntents of the page is refused ({}): read as absent, no output intents of its own",
+                        error.message
+                    ),
+                ));
+                return None;
+            }
+        };
+        notes.extend(set.warnings.iter().map(|w| (w.code, w.text.clone())));
+        let mut reader = Reader::new(doc);
+        let read = crate::doc::intents(
+            &mut reader,
+            &set.value,
+            &mut self.profiles,
+            Some(&mut self.left),
+            &self.cancel,
+        );
+        notes.append(&mut reader.notes);
+        if read.cut {
+            self.out = Some([number, number]);
+            return None;
+        }
+        if read.list.is_empty() {
+            return None;
+        }
+        if read.over > 0 {
+            self.over.get_or_insert(number);
+        }
+        let list = &mut self.list;
+        let at = *self.by.entry(set_digest(&read.list)).or_insert_with(|| {
+            list.push(PageIntents {
+                pages: Pages::new(),
+                output_intents: read.list,
+            });
+            list.len() - 1
+        });
+        if let Some(entry) = self.list.get_mut(at) {
+            push(&mut entry.pages, number);
+        }
+        Some(at)
+    }
+
+    /// The notes of the limits met.
+    fn notes(&self) -> Vec<String> {
+        let out = self.out.map(|[first, last]| {
+            let pages = if first == last {
+                format!("page {first}")
+            } else {
+                format!("pages {first}–{last}")
+            };
+            format!(
+                "output intents of pages: the limit of their records in the call ({} MB) is reached; those of {pages} are not listed",
+                PAGE_INTENT_BYTES >> 20
+            )
+        });
+        let over = self.over.map(|first| {
+            format!(
+                "output intents of pages: more than {} profiles in the call with the document's; a further one is `profile: null`, first on page {first}",
+                crate::doc::PROFILES
+            )
+        });
+        out.into_iter().chain(over).collect()
+    }
 }
 
 /// The profile objects of drawing read in a call: a failed read is `None`.
@@ -528,6 +703,7 @@ impl Book {
             profiles,
             fonts,
             images,
+            page_output_intents: Vec::new(),
             piece_info: None,
             screening: None,
             layer_inks: None,
@@ -1374,6 +1550,10 @@ fn read<'a>(
             }
         }
     }
+    // The page's own output intents: read here for the same reason.
+    if let Some(own) = carry.own_intents.as_mut() {
+        own.page(doc, &page, page_number, notes);
+    }
     data.rotate = Some(page.rotate());
     data.user_unit = Some(page.user_unit());
     let (boxes, declared, declared_boxes) = match boxes(&page, notes) {
@@ -1400,8 +1580,10 @@ fn read<'a>(
     data.boxes = Some(boxes);
     data.declared = Some(declared);
     data.declared_boxes = Some(declared_boxes);
-    let annotations = match page.annotations() {
-        Ok(read) => {
+    // The page run's own read: an entry without a usable `/Subtype` stays in the list, marked, and
+    // does not fail the page in the default reading.
+    let annotations = match page.annotations_omitted() {
+        Ok((read, _)) => {
             notes.extend(read.warnings.iter().map(|w| (w.code, w.text.clone())));
             read.value
         }
@@ -1412,6 +1594,12 @@ fn read<'a>(
     };
     let mut counts: BTreeMap<String, AnnotationCount> = BTreeMap::new();
     for annotation in &annotations {
+        // No annotation of any subtype: noted, printed or not, where the run notes a printed
+        // one. The empty name `/` is a legal subtype (ISO 32000-2 §7.3.5).
+        if let Some(note) = annotation.subtype_note() {
+            notes.push((note.code, note.text.to_string()));
+            continue;
+        }
         let entry = counts
             .entry(text::name(annotation.subtype.as_bytes()))
             .or_insert(AnnotationCount {
@@ -1638,6 +1826,10 @@ pub fn collect<'a>(
         screen: (ask.screening != crate::Screening::Off)
             .then(|| crate::screen::Screen::new(ask.screening == crate::Screening::Boxes)),
         pieces: ask.trees.then(Pieces::default),
+        own_intents: ask
+            .page_intents
+            .as_ref()
+            .map(|ask| OwnIntents::new(ask, cancel)),
         layered: ask
             .layer_inks
             .as_ref()
@@ -1828,6 +2020,12 @@ pub fn collect<'a>(
     }
     let mut lists = book.finish(unread);
     mixing.apply(&mut lists.inks);
+    if let Some(own) = carry.own_intents {
+        for text in own.notes() {
+            notes.add(None, LIMIT, &text);
+        }
+        lists.page_output_intents = own.list;
+    }
     lists.piece_info = carry.pieces.map(|pieces| pieces.list);
     lists.screening = carry.screen.map(|screen| screen.finish());
     lists.layer_inks = carry.layered.map(|layered| layered.finish());
@@ -1943,6 +2141,7 @@ pub(crate) mod tests {
             screen: None,
             intent: None,
             pieces: None,
+            own_intents: None,
             layered: None,
             forms: None,
             shown: None,
@@ -2162,6 +2361,7 @@ pub(crate) mod tests {
                     sample: None,
                     profiles: false,
                     intents: &[],
+                    page_intents: None,
                     trees: false,
                     screening: crate::Screening::Off,
                     layer_inks: None,
@@ -2203,6 +2403,86 @@ pub(crate) mod tests {
                 "{bounds:?}"
             );
         }
+    }
+
+    /// The bytes of the pages' own output intents. Every record is charged, a set met before too:
+    /// a long string named by three pages fits twice. A refused set is charged as well: 16 of
+    /// them end the reading.
+    #[test]
+    fn own_intents_are_bounded() {
+        const INFO: usize = 20_000;
+        let read = |intents: &[&str], bytes: usize| {
+            let kids: Vec<String> = (0..intents.len())
+                .map(|index| format!("{} 0 R", 10 + index))
+                .collect();
+            let tree = format!(
+                "<</Type /Pages /Kids [{}] /Count {}>>",
+                kids.join(" "),
+                kids.len()
+            );
+            let intent = format!(
+                "<</Type /OutputIntent /S /GTS_PDFX /Info ({})>>",
+                "a".repeat(INFO)
+            );
+            let mut objects = vec![(2, tree.into_bytes()), (4, intent.into_bytes())];
+            for (number, array) in (10..).zip(intents) {
+                let page = format!(
+                    "<</Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /OutputIntents {array}>>"
+                );
+                objects.push((number, page.into_bytes()));
+            }
+            let doc = file(&objects);
+            let interpreter = Interpreter::new(&doc, ifpdf_content::Options::default())
+                .expect("interpreter")
+                .value;
+            let mut notes = Notes::default();
+            let lists = collect(
+                &doc,
+                &interpreter,
+                &Limits::default(),
+                &mut notes,
+                &Ask {
+                    hook: None,
+                    sample: None,
+                    profiles: false,
+                    intents: &[],
+                    page_intents: Some(PageIntentsAsk {
+                        profiles: &crate::doc::Profiles::new(),
+                        bytes,
+                    }),
+                    trees: false,
+                    screening: crate::Screening::Off,
+                    layer_inks: None,
+                    forms: None,
+                    features_shown: None,
+                    further: FurtherBounds::default(),
+                },
+                &Cancel::new(),
+                crate::tree::Budget::default(),
+            );
+            let pages: Vec<Pages> = lists
+                .page_output_intents
+                .into_iter()
+                .map(|entry| entry.pages)
+                .collect();
+            let limits: Vec<String> = notes
+                .finish()
+                .into_iter()
+                .filter(|note| note.code == LIMIT)
+                .map(|note| note.text)
+                .collect();
+            (pages, limits)
+        };
+        let (pages, limits) = read(&["[4 0 R]"; 3], 2 * INFO + INFO / 2);
+        assert_eq!(pages, [[[1, 2]]]);
+        assert_eq!(limits.len(), 1, "{limits:?}");
+        assert!(limits[0].contains("those of page 3 are"), "{limits:?}");
+        let mut arrays = ["[7]"; 17];
+        arrays[16] = "[4 0 R]";
+        let (pages, limits) = read(&arrays, PAGE_INTENT_BYTES);
+        assert_eq!(pages, Vec::<Pages>::new());
+        assert_eq!(limits.len(), 1, "{limits:?}");
+        assert!(limits[0].contains("those of page 17 are"), "{limits:?}");
     }
 
     thread_local! {
@@ -2260,6 +2540,7 @@ pub(crate) mod tests {
                     sample: None,
                     profiles: true,
                     intents: &[],
+                    page_intents: None,
                     trees: false,
                     screening: crate::Screening::Off,
                     layer_inks: None,

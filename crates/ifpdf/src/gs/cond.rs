@@ -91,11 +91,17 @@ fn on(ranges: &[[u32; 2]], pages: &[u32]) -> Option<u32> {
 
 /// The file information of one input for the font and spot conditions: one full `ifpdf-info`
 /// pass. `exec::checks` computes it once per input and passes it to [`fonts`], [`spots`] and
-/// [`cid_type0`].
+/// [`cid_type0`]. Annotations are read as written: the font of an appearance the engine draws
+/// itself is no font of the input, and `pdfwrite` draws nothing of a kept annotation.
 pub fn facts(doc: &Document) -> Result<ifpdf_info::Data, CliError> {
-    ifpdf_info::info(doc, &ifpdf_info::Limits::default())
+    let mut request = ifpdf_info::Request::default();
+    request.annotations_as_written = true;
+    ifpdf_info::info_request(doc, &request, &ifpdf_host::Cancel::new())
         .map(|r| r.data)
-        .map_err(model)
+        .map_err(|e| match e {
+            ifpdf_info::Error::Pdf(e) => model(e),
+            e => CliError::new(e.code(), e.to_string()),
+        })
 }
 
 /// Substitution fonts: the first non-embedded font of the selected pages (R5).

@@ -1015,49 +1015,54 @@ impl<'d> Memo<'d> {
                 .contexts
                 .get(context)
                 .filter(|found| !found.empty)
-                .and_then(|found| found.resources.dict().get(category_key(category)).cloned());
-            return Ok(self.null_of(raw.as_ref())?.map(Dangle::Category));
+                .and_then(|found| found.resources.dict().get(category_key(category)))
+                .map(shape);
+            return Ok(self.null_by(raw)?.map(Dangle::Category));
         }
         let Some(reference) = sub else {
             return Ok(None);
         };
         let raw = match reference {
             // Past a reference chain.
-            Some(id) => self.end_value(id)?.and_then(|sub| {
-                sub.dict()
-                    .and_then(|dict| dict.get(name.as_bytes()).cloned())
-            }),
+            Some(id) => self
+                .end_value(id)?
+                .and_then(|sub| Some(shape(sub.dict()?.get(name.as_bytes())?))),
             None => self
                 .contexts
                 .get(context)
                 .filter(|found| !found.empty)
                 .and_then(
                     |found| match found.resources.dict().get(category_key(category)) {
-                        Some(Object::Dict(dict)) => dict.get(name.as_bytes()).cloned(),
+                        Some(Object::Dict(dict)) => dict.get(name.as_bytes()).map(shape),
                         _ => None,
                     },
                 ),
         };
-        Ok(self.null_of(raw.as_ref())?.map(Dangle::Item))
+        Ok(self.null_by(raw)?.map(Dangle::Item))
     }
 
     /// How a raw entry that defines nothing reads: `None` for an absent one.
     pub(crate) fn null_of(&mut self, raw: Option<&Object>) -> Result<Option<Null>, Error> {
+        self.null_by(raw.map(shape))
+    }
+
+    /// [`Memo::null_of`] by the [`shape`] of the entry, where the entry itself is borrowed from
+    /// this memo.
+    fn null_by(&mut self, raw: Option<Result<ObjId, Null>>) -> Result<Option<Null>, Error> {
         Ok(match raw {
             None => None,
-            Some(Object::Null) => Some(Null::Direct),
+            Some(Err(own)) => Some(own),
             // Past a reference chain. Under the gs reading a member that is a single reference
             // or a loop reads as a value that defines nothing (D5 (c)), as `<< >>`.
-            Some(Object::Ref(id)) => Some(match self.end_value(*id) {
+            Some(Ok(id)) => Some(match self.end_value(id) {
                 Ok(None) => self
-                    .above_size(raw)
+                    .above_size(Some(&Object::Ref(id)))
                     .map_or(Null::Undefined, Null::AboveSize),
                 Ok(Some(value)) if matches!(value.object(), Some(Object::Null)) => Null::Direct,
                 Ok(Some(_)) => Null::Other,
-                Err(error) if self.doc.gs_reading() && self.unusable(*id, &error)? => Null::Other,
+                Err(error) if self.doc.gs_reading() && self.unusable(id, &error)? => Null::Other,
                 Err(error) => return Err(error),
             }),
-            Some(_) => Some(Null::Other),
         })
     }
 
@@ -1119,12 +1124,9 @@ impl<'d> Memo<'d> {
 
     /// The reading of the own `/Resources` entry of the stream object `id`.
     pub(crate) fn resources_null(&mut self, id: ObjId) -> Result<Option<Null>, Error> {
-        let raw = self.doc.value(id)?.and_then(|value| {
-            value
-                .dict()
-                .and_then(|dict| dict.get(b"Resources").cloned())
-        });
-        self.null_of(raw.as_ref())
+        let value = self.doc.value(id)?;
+        let dict = value.as_ref().and_then(Value::dict);
+        self.null_of(dict.and_then(|dict| dict.get(b"Resources")))
     }
 
     /// [`Memo::category`] with the dangling flag of the category entry, read once per context and
@@ -1506,6 +1508,17 @@ impl Reads for Memo<'_> {
 
     fn size_miss(&self, raw: &Object) -> Option<ObjId> {
         self.above_size(Some(raw))
+    }
+}
+
+/// What [`Memo::null_of`] reads of a raw entry without a copy of it: the reference it is, or the
+/// reading of a direct value. A miss asks this at every use, and the entry may be the page's whole
+/// `/Resources`.
+fn shape(raw: &Object) -> Result<ObjId, Null> {
+    match raw {
+        Object::Ref(id) => Ok(*id),
+        Object::Null => Err(Null::Direct),
+        _ => Err(Null::Other),
     }
 }
 

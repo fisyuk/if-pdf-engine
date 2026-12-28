@@ -1,11 +1,13 @@
-//! Screening per painted object: the halftone in effect at each counted painting event
-//! (`paint.state.device.halftone`, ISO 32000-2 §10.6.5), the inks painted under it per page, and
+//! Screening per painted object: the halftone each colour of a counted painting event is painted
+//! with — the one in effect (`paint.state.device.halftone`, ISO 32000-2 §10.6.5), for a shading
+//! pattern that of the pattern ([`Screen::pattern`]) —, the inks painted under it per page, and
 //! with boxes the placement of those objects in the page's default user space.
+//!
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ifpdf_content::{
-    Clip, Color, ColorSpace, Font, FontKind, PROCESS_NAMES, Paint, PaintKind, Segment,
+    Clip, Color, ColorSpace, Font, FontKind, PROCESS_NAMES, Paint, PaintKind, PatternRef, Segment,
 };
 use ifpdf_model::{ObjId, Object, Value};
 
@@ -56,6 +58,15 @@ struct Pending {
     hits: BTreeSet<usize>,
 }
 
+/// The halftone a shading pattern sets for itself.
+#[derive(Clone, Copy)]
+enum Own {
+    /// None: the one at the start of its parent content stream stays.
+    None,
+    /// The entry; without one past [`HALFTONES`].
+    Entry(Option<usize>),
+}
+
 /// The screening of a call; the census sink feeds it page by page.
 pub struct Screen {
     boxes: bool,
@@ -64,6 +75,9 @@ pub struct Screen {
     /// Identity → entry (`None`: past [`HALFTONES`]); the direct values are held.
     idents: BTreeMap<Ident, (Option<usize>, Option<Value>)>,
     digests: BTreeMap<[u8; 32], usize>,
+    /// The shading patterns met: the entry of the pattern's own `/HT` ([`Screen::halftone`]), or
+    /// [`Own::None`]; the direct patterns are held.
+    patterns: BTreeMap<Ident, (Own, Option<Value>)>,
     limited: bool,
     page: u32,
     crop: [f64; 4],
@@ -86,10 +100,20 @@ pub(crate) struct Opm {
 /// The spaces a counted paint paints (D5), shared by the screening and the layer inks, with
 /// whether a colour is a tiling pattern, whose cells' paints give its inks.
 pub(crate) struct Painted<'p> {
-    /// Each space with the `Arc` that holds it, if any, and the process components it leaves
-    /// unmarked.
-    pub spaces: Vec<(&'p ColorSpace, Option<&'p Arc<ColorSpace>>, u8)>,
+    pub spaces: Vec<PaintedSpace<'p>>,
     pub tiling: bool,
+}
+
+/// A space a paint paints.
+#[derive(Clone, Copy)]
+pub(crate) struct PaintedSpace<'p> {
+    pub space: &'p ColorSpace,
+    /// The `Arc` that holds the space, if any.
+    pub hold: Option<&'p Arc<ColorSpace>>,
+    /// The process components it leaves unmarked.
+    pub unmarked: u8,
+    /// The shading pattern the colour is: its halftone is not the one of the paint.
+    pub pattern: Option<&'p PatternRef<'p>>,
 }
 
 /// The spaces of `paint` (D5): a path by its fill and stroke, a show by its `Tr` (a Type 3 font's
@@ -101,7 +125,13 @@ pub(crate) struct Painted<'p> {
 pub(crate) fn painted<'p>(paint: &'p Paint<'_>, opm: Opm) -> Option<Painted<'p>> {
     let state = paint.state;
     let mut colors: Vec<(&Color<'_>, u8)> = Vec::new();
-    let mut spaces: Vec<(&ColorSpace, Option<&Arc<ColorSpace>>, u8)> = Vec::new();
+    let mut spaces: Vec<PaintedSpace<'p>> = Vec::new();
+    let plain = |space: &'p ColorSpace, hold, unmarked| PaintedSpace {
+        space,
+        hold,
+        unmarked,
+        pattern: None,
+    };
     match &paint.kind {
         PaintKind::Path { fill, stroke, .. } => {
             if fill.is_some() {
@@ -127,10 +157,10 @@ pub(crate) fn painted<'p>(paint: &'p Paint<'_>, opm: Opm) -> Option<Painted<'p>>
             if image.masks.stencil {
                 colors.push((&state.fill, opm.fill));
             } else if let Some(space) = &image.space {
-                spaces.push((space, Some(space), 0));
+                spaces.push(plain(space, Some(space), 0));
             }
         }
-        PaintKind::Shading { space, .. } => spaces.push((space, None, 0)),
+        PaintKind::Shading { space, .. } => spaces.push(plain(space, None, 0)),
     }
     if colors.is_empty() && spaces.is_empty() && !matches!(paint.kind, PaintKind::Image(_)) {
         return None;
@@ -139,10 +169,13 @@ pub(crate) fn painted<'p>(paint: &'p Paint<'_>, opm: Opm) -> Option<Painted<'p>>
     for (color, unmarked) in colors {
         match &color.pattern {
             Some(pattern) => match &pattern.shading {
-                Some((space, _)) => spaces.push((space, Some(space), 0)),
+                Some((space, _)) => spaces.push(PaintedSpace {
+                    pattern: Some(pattern),
+                    ..plain(space, Some(space), 0)
+                }),
                 None => tiling = true,
             },
-            None => spaces.push((&color.space, Some(&color.space), unmarked)),
+            None => spaces.push(plain(&color.space, Some(&color.space), unmarked)),
         }
     }
     Some(Painted { spaces, tiling })
@@ -257,6 +290,7 @@ impl Screen {
             entries: Vec::new(),
             idents: BTreeMap::new(),
             digests: BTreeMap::new(),
+            patterns: BTreeMap::new(),
             limited: false,
             page: 0,
             crop: [0.0; 4],
@@ -350,16 +384,27 @@ impl Screen {
         if self.cells == 0 {
             self.flush();
         }
-        let index = self.halftone(reader, state.device.halftone.as_ref());
-        if let Some(index) = index {
-            for (space, hold, unmarked) in spaces.iter().copied() {
-                self.inks(index, space, hold, unmarked);
+        let current = state.device.halftone.as_ref();
+        // The halftones the paint meets: it counts once under each.
+        let mut hits = BTreeSet::new();
+        for painted in &spaces {
+            let index = match painted.pattern {
+                Some(pattern) => self.pattern(reader, pattern),
+                None => self.halftone(reader, current),
+            };
+            if let Some(index) = index {
+                self.inks(index, painted.space, painted.hold, painted.unmarked);
+                hits.insert(index);
             }
+        }
+        // An image whose space is not known. The cells of a tiling pattern count for themselves.
+        if spaces.is_empty() && !tiling {
+            hits.extend(self.halftone(reader, current));
         }
         if self.cells > 0 {
             // A cell's events give inks; the operator's count and box go to their halftones.
-            if let (Some(index), Some(pending)) = (index, self.pending.as_mut()) {
-                pending.hits.insert(index);
+            if let Some(pending) = self.pending.as_mut() {
+                pending.hits.append(&mut hits);
             }
             return;
         }
@@ -369,17 +414,11 @@ impl Screen {
             None
         };
         if tiling {
-            let mut hits = BTreeSet::new();
-            // The operator's own colours that are not a tiling pattern count under its halftone.
-            if let Some(index) = index
-                && !spaces.is_empty()
-            {
-                hits.insert(index);
-            }
+            // The operator's own colours that are not a tiling pattern are in `hits` already.
             self.pending = Some(Pending { bbox, hits });
             return;
         }
-        if let Some(index) = index {
+        for index in hits {
             let acc = self.accs.entry(index).or_default();
             acc.count = acc.count.saturating_add(1);
             if let Some(bbox) = bbox {
@@ -408,6 +447,35 @@ impl Screen {
             self.seen.insert((index, address), hold.clone());
         }
         names(space, leaf, unmarked, &mut acc.inks);
+    }
+
+    /// The entry of the halftone a shading pattern is painted with: `/HT` of its `/ExtGState`,
+    /// which is in effect while it is painted, else the one at the start of its parent content
+    /// stream, never the one at the paint (ISO 32000-2 §8.7.4.1, Table 75; gs does the same,
+    /// `measure pattern_ht`). The pattern is read once per call.
+    fn pattern(&mut self, reader: &mut Reader<'_>, pattern: &PatternRef<'_>) -> Option<usize> {
+        let ident = match (pattern.id, pattern.pattern.object()) {
+            (Some(id), _) => Ident::Object(id),
+            (None, object) => {
+                Ident::Direct(object.map_or(0, |object| std::ptr::from_ref(object) as usize))
+            }
+        };
+        let own = match self.patterns.get(&ident) {
+            Some((own, _)) => *own,
+            None => {
+                let own = match own_halftone(reader, &pattern.pattern, pattern.id) {
+                    Some(value) => Own::Entry(self.halftone(reader, Some(&value))),
+                    None => Own::None,
+                };
+                let held = pattern.id.is_none().then(|| pattern.pattern.clone());
+                self.patterns.insert(ident, (own, held));
+                own
+            }
+        };
+        match own {
+            Own::Entry(index) => index,
+            Own::None => self.halftone(reader, pattern.start.device.halftone.as_ref()),
+        }
     }
 
     /// The entry of the halftone in effect; `None` past [`HALFTONES`].
@@ -687,6 +755,67 @@ impl Screen {
         }
         out
     }
+}
+
+/// `/HT` of the `/ExtGState` of a shading pattern, `None` without one. One the operator `gs` would
+/// leave unset (`device_check` of `ifpdf-content`) is none too, with a note.
+fn own_halftone(reader: &mut Reader<'_>, pattern: &Value, id: Option<ObjId>) -> Option<Value> {
+    let what = match id {
+        Some(id) => format!("pattern {} {} /ExtGState", id.num, id.r#gen),
+        None => "pattern /ExtGState".to_string(),
+    };
+    let state = reader.get(pattern, b"ExtGState", &what)?;
+    let what = format!("{what} /HT");
+    let halftone = reader.get(&state, b"HT", &what)?;
+    // What a halftone in use has to note of its own values, its record notes.
+    let mut silent = Reader::new(reader.doc);
+    let why = match halftone.object() {
+        Some(Object::Null) => return None,
+        Some(Object::Name(name)) if name.as_bytes() == b"Default" => return Some(halftone),
+        Some(Object::Name(_)) => "a name other than /Default",
+        _ if halftone.dict().is_none() => "not a dictionary or stream",
+        _ if silent
+            .get(&halftone, b"HalftoneType", "")
+            .is_none_or(|found| matches!(found.object(), Some(Object::Null))) =>
+        {
+            "no /HalftoneType"
+        }
+        _ if transfer_dictionary(&mut silent, &halftone) => "/TransferFunction is not a stream",
+        _ => return Some(halftone),
+    };
+    reader.note(
+        VALUE,
+        format!(
+            "{what}: {why}; the halftone at the start of the pattern's parent content stream is taken"
+        ),
+    );
+    None
+}
+
+/// `/TransferFunction` of a halftone, or of one of its component dictionaries, is a dictionary.
+fn transfer_dictionary(reader: &mut Reader<'_>, halftone: &Value) -> bool {
+    fn plain(reader: &mut Reader<'_>, holder: &Value) -> bool {
+        reader
+            .get(holder, b"TransferFunction", "")
+            .is_some_and(|found| found.stream().is_none() && found.dict().is_some())
+    }
+    if plain(reader, halftone) {
+        return true;
+    }
+    let keys: Vec<Vec<u8>> = halftone
+        .dict()
+        .map(|dict| {
+            dict.iter()
+                .map(|(key, _)| key.as_bytes().to_vec())
+                .collect()
+        })
+        .unwrap_or_default();
+    keys.iter()
+        .filter(|key| key.as_slice() != b"TransferFunction")
+        .any(|key| {
+            let part = reader.get(halftone, key, "");
+            part.is_some_and(|part| part.dict().is_some() && plain(reader, &part))
+        })
 }
 
 fn add_box(acc: &mut Acc, bbox: [f64; 4]) {

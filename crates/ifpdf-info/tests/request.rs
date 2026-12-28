@@ -495,6 +495,106 @@ const CLIP: [f64; 4] = [400.0, 400.0, 50.0, 50.0];
 const TILES: [[f64; 4]; 2] = [[500.0, 500.0, 20.0, 20.0], [500.0, 600.0, 20.0, 20.0]];
 const PLACES: [[f64; 2]; 2] = [[100.0, 100.0], [200.0, 200.0]];
 
+/// The rect of the `B` of T3's page 4.
+const BOTH: [f64; 4] = [300.0, 300.0, 40.0, 40.0];
+
+/// A shading pattern in the Separation `ink`, with the entry `/HT` of its `/ExtGState`.
+fn shaded(ink: &str, ht: &str) -> String {
+    let state = if ht.is_empty() {
+        String::new()
+    } else {
+        format!(" /ExtGState <</HT {ht}>>")
+    };
+    format!(
+        "<</Type /Pattern /PatternType 2{state} /Shading <</ShadingType 2 /ColorSpace {} /Coords [0 0 1 0] /Function <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>>>>>",
+        sep(ink)
+    )
+}
+
+/// T3's page 4: the halftone of a shading pattern. A is H2, B is H3; every row paints in an ink of
+/// its own, so the inks under a halftone name the rows.
+fn shaded_page(mut doc: Doc) -> Doc {
+    let broken = "<</Type /Halftone /HalftoneType 5 /Default <</HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction /SimpleDot /TransferFunction <</FunctionType 2 /Domain [0 1] /N 1>>>>>>";
+    let patterns = [
+        (160, shaded("Own", "122 0 R")),
+        (161, shaded("Start", "")),
+        (162, shaded("InForm", "")),
+        (163, shaded("Fill", "122 0 R")),
+        (164, shaded("Typeless", "<</Frequency 60>>")),
+        (165, shaded("Transfer", broken)),
+        (166, shaded("Twice", "")),
+    ];
+    for (number, pattern) in &patterns {
+        doc = doc.obj(*number, pattern.as_bytes());
+    }
+    let square = b"0 0 5 5 re f";
+    doc.obj(
+        170,
+        &form(
+            b"/Pattern cs /P scn 0 0 5 5 re f",
+            "<</Pattern <</P 162 0 R>>>>",
+            "",
+        ),
+    )
+    .obj(171, &form(square, "<<>>", ""))
+    .obj(
+        172,
+        &form(
+            b"/Pattern cs /P scn /C gs /F Do",
+            "<</Pattern <</P 166 0 R>> /ExtGState <</C <</HT 120 0 R>>>> /XObject <</F 171 0 R>>>>",
+            "",
+        ),
+    )
+    .obj(173, &form(b"0 0 5 5 re S", "<<>>", ""))
+    // A tiling cell that sets no colour paints in the one at the start of the form that sets it.
+    .obj(
+        167,
+        &stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources <<>>",
+            square,
+        ),
+    )
+    .obj(
+        174,
+        &form(
+            b"/Pattern cs /P scn /F Do",
+            "<</Pattern <</P 167 0 R>> /XObject <</F 171 0 R>>>>",
+            "",
+        ),
+    )
+}
+
+/// Page 4 of [`t3_file`]: its content and resources.
+fn shaded_content() -> (String, String) {
+    let rect = format!("{} {} {} {}", BOTH[0], BOTH[1], BOTH[2], BOTH[3]);
+    let content = [
+        "q /A gs /Pattern cs /Own scn 0 0 10 10 re f Q".to_string(),
+        "q /A gs /Pattern cs /Start scn 0 0 10 10 re f Q".to_string(),
+        "q /A gs /InForm Do Q".to_string(),
+        format!("q /A gs 4 w 0 j 10 M /Pattern cs /Fill scn /Line CS 1 SCN {rect} re B Q"),
+        "q /A gs /Pattern cs /Typeless scn 0 0 10 10 re f /Transfer scn 0 0 10 10 re f Q"
+            .to_string(),
+        "q /A gs 0 0 10 10 re W n /Sh sh Q".to_string(),
+        "q /A gs /Twice Do Q q /B gs /Twice Do Q".to_string(),
+        "q /Pattern CS /Stroke1 SCN /Rim Do /Stroke2 SCN /Rim Do Q".to_string(),
+        "q /Pattern cs /Cell1 scn /Tiled Do /Cell2 scn /Tiled Do Q".to_string(),
+        "/Pattern cs /Direct1 scn /Square Do /Direct2 scn /Square Do".to_string(),
+    ]
+    .join("\n");
+    let resources = format!(
+        "<</ExtGState <</A <</HT 121 0 R>> /B <</HT 122 0 R>>>> /ColorSpace <</Line {}>> /XObject <</InForm 170 0 R /Square 171 0 R /Twice 172 0 R /Rim 173 0 R /Tiled 174 0 R>> /Shading <</Sh <</ShadingType 2 /ColorSpace {} /Coords [0 0 1 0] /Function <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>>>>> /Pattern <</Own 160 0 R /Start 161 0 R /Fill 163 0 R /Typeless 164 0 R /Transfer 165 0 R /Direct1 {} /Direct2 {} /Stroke1 {} /Stroke2 {} /Cell1 {} /Cell2 {}>>>>",
+        sep("Line"),
+        sep("Operator"),
+        shaded("Direct1", "121 0 R"),
+        shaded("Direct2", "122 0 R"),
+        shaded("Stroke1", "121 0 R"),
+        shaded("Stroke2", "122 0 R"),
+        shaded("Cell1", "121 0 R"),
+        shaded("Cell2", "122 0 R"),
+    );
+    (content, resources)
+}
+
 fn t3_file() -> Vec<u8> {
     let resources = format!(
         "<</ExtGState <</GS0 <</HT /Default>> /GS1 <</HT 120 0 R>> /GS2 <</HT 121 0 R>> /GS3 <</HT 122 0 R>> /GS4 <</HT 123 0 R>> /GS5 <</HT 150 0 R>>>> /ColorSpace <</N {} /S1 {}>> /XObject <</F 140 0 R /G 141 0 R /Im 142 0 R>> /Font <</F1 143 0 R>> /Shading <</Sh 145 0 R>> /Pattern <</P 146 0 R>>>>",
@@ -537,11 +637,14 @@ fn t3_file() -> Vec<u8> {
         m = MITER,
     );
     let media = " /MediaBox [0 0 800 800]";
-    Doc::new(vec![
+    let (page4, resources4) = shaded_content();
+    let doc = Doc::new(vec![
         Page::new(page1.as_bytes(), &resources).extra(media),
         Page::new(page2.as_bytes(), &resources).extra(media),
         Page::new(page3.as_bytes(), &resources).extra(media),
-    ])
+        Page::new(page4.as_bytes(), &resources4).extra(media),
+    ]);
+    shaded_page(doc)
     .obj(120, &halftone(45, "Foo"))
     .obj(121, &halftone(15, "Baz"))
     .obj(122, &halftone(45, "Bar"))
@@ -730,6 +833,67 @@ fn screening_per_object() {
     assert_eq!(tiles.boxes.len(), 2, "{tiles:?}");
     for (found, tile) in tiles.boxes.iter().zip(TILES) {
         same_box(found, rect(tile));
+    }
+
+    // Page 4: a shading pattern under its own halftone, else that at the start of its parent
+    // content stream (ISO 32000-2 Table 75), `sh` and plain colours under the one in effect. A
+    // form painted again under another start, and a pattern without an object number, run again:
+    // in the fill, in the stroke, and at the start of a tiling pattern.
+    let names =
+        |screen| -> Vec<String> { inks(screen, 4).into_iter().map(|(name, _)| name).collect() };
+    assert_eq!(
+        names(h2),
+        [
+            "Cell1", "Direct1", "InForm", "Line", "Operator", "Stroke1", "Twice"
+        ]
+    );
+    assert_eq!(
+        names(h3),
+        ["Cell2", "Direct2", "Fill", "Own", "Stroke2", "Twice"]
+    );
+    assert_eq!(names(default), ["Start", "Transfer", "Typeless"]);
+    // `B` with a fill under one halftone and a stroke under the other counts once under each.
+    let grow = 4.0 / 2.0 * 10.0;
+    for screen in [h2, h3] {
+        let placed = page_of(screen, 4).placed.as_ref().expect("boxes");
+        let found: Vec<_> = placed.boxes.iter().filter(|b| b[0] > 200.0).collect();
+        assert_eq!(found.len(), 1, "{placed:?}");
+        let rect = rect(BOTH);
+        same_box(
+            found[0],
+            [
+                rect[0] - grow,
+                rect[1] - grow,
+                rect[2] + grow,
+                rect[3] + grow,
+            ],
+        );
+        assert_eq!(placed.count as usize, placed.boxes.len());
+    }
+    let mut request = Request::default();
+    request.screening = Screening::Pages;
+    let refused: Vec<String> = run(&bytes, &request)
+        .notes
+        .into_iter()
+        .filter(|note| note.page == Some(4))
+        .map(|note| format!("{} {}", note.code, note.text))
+        .collect();
+    let [typeless, transfer] = refused.as_slice() else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        typeless.starts_with("info.value page 4: pattern 164 0 /ExtGState /HT: "),
+        "{refused:?}"
+    );
+    assert!(
+        transfer.starts_with("info.value page 4: pattern 165 0 /ExtGState /HT: "),
+        "{refused:?}"
+    );
+    // The plain report too tells the direct patterns apart.
+    let plain = report(&bytes);
+    for name in ["Direct1", "Direct2", "Stroke1", "Stroke2", "Cell1", "Cell2"] {
+        let found = ink(&plain.data, InkKind::Spot, name).expect("ink");
+        assert_eq!(found.painted.as_deref(), Some(&[[4, 4]][..]), "{name}");
     }
 
     // The levels: `Pages` lists the same halftones and inks without boxes; `Off` none; the rest

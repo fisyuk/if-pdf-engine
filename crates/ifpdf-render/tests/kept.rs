@@ -2114,10 +2114,11 @@ fn census_state_reaches_the_page_run() {
     }
 }
 
-/// The census of a page is kept across resolutions. (a) One record serves another level and a
-/// rough window at a third one. (b) An OCG whose `/Intent` refers to a missing object: the note
-/// of its first read is the census's, which a render drops. (c) A valid `/FixedPrint`, placed
-/// through the device matrix, and (d) the stop variant keep no record.
+/// The census of a page is kept across resolutions. (a) One record serves another level, a rough
+/// window at a third one and equal axes of `resolution`, but not unequal ones. (b) An OCG whose
+/// `/Intent` refers to a missing object: the note of its first read is the census's, which a
+/// render drops. (c) A valid `/FixedPrint`, placed through the device matrix, and (d) the stop
+/// variant keep no record.
 #[test]
 fn census_record_across_levels() {
     let levels = |doc: &Arc<Document>| {
@@ -2141,6 +2142,17 @@ fn census_record_across_levels() {
     });
     same(&doc, &kept, &rough).expect("renders");
     assert_eq!(kept.stats().census_hits, 2, "(a) {:?}", kept.stats());
+    for (axes, hits) in [([72.0, 72.0], 3), ([144.0, 144.0], 4), ([72.0, 144.0], 4)] {
+        let mut options = Options::new(72);
+        options.resolution = Some(axes);
+        same(&doc, &kept, &options).expect("renders");
+        assert_eq!(
+            kept.stats().census_hits,
+            hits,
+            "(a) {axes:?}: {:?}",
+            kept.stats()
+        );
+    }
 
     let mut pdf = Pdf::new("0 0 72 72", "/OC /M BDC 0 1 0 0 k 5 5 20 20 re f EMC");
     pdf.resources = "/Properties << /M 5 0 R >>".into();

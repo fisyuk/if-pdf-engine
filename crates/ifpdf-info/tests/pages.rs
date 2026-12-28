@@ -412,3 +412,106 @@ fn widget_without_field_counted_not_printed() {
     ]);
     assert_eq!(found, expected);
 }
+
+/// An entry of `/Annots` without `/Subtype`, printed with `/AP` or neither, is noted once and
+/// not counted, and the page reads, in the default reading too; the empty name `/` (ISO 32000-2
+/// §7.3.5) is a subtype like any other.
+#[test]
+fn annotation_without_subtype_noted_not_counted() {
+    let doc =
+        Doc::new(vec![Page::new(b"", "<<>>").extra(
+            " /MediaBox [0 0 200 200] /Annots [100 0 R 102 0 R 103 0 R]",
+        )])
+        .obj(
+            100,
+            b"<</Type /Annot /Rect [20 20 80 80] /F 4 /AP << /N 101 0 R >>>>",
+        )
+        .obj(101, &form(b"1 1 0 0 k 0 0 60 60 re f", "", ""))
+        .obj(102, b"<</Type /Annot /Rect [20 20 80 80]>>")
+        .obj(
+            103,
+            b"<</Type /Annot /Subtype / /Rect [120 20 180 80] /F 4 /AP << /N 101 0 R >>>>",
+        );
+    let (bytes, limits) = (doc.bytes(), ifpdf_model::Limits::default());
+    let gs = ifpdf_model::Document::open_gs_reading(
+        ifpdf_model::Bytes::from(bytes.clone()),
+        &limits,
+        ifpdf_model::Repair::off(),
+    )
+    .expect("the file opens");
+    for (model, with_stream) in [(open(&bytes), "pdf.content"), (gs, "pdf.gs_reading")] {
+        let report = ifpdf_info::info(&model, &Limits::default()).expect("info");
+        let page = &report.data.pages[0];
+        assert_eq!(page.error, None, "{with_stream}");
+        let counts = page.annotations.as_ref().expect("annotations");
+        let counts: Vec<_> = counts
+            .iter()
+            .map(|(name, count)| (name.as_str(), count.count, count.printed))
+            .collect();
+        assert_eq!(counts, [("", 1, 1)], "{with_stream}");
+        let notes: Vec<_> = report
+            .notes
+            .iter()
+            .filter(|note| note.text.contains("/Subtype"))
+            .map(|note| (note.page, note.code.as_ref()))
+            .collect();
+        assert_eq!(
+            notes,
+            [(Some(1), with_stream), (Some(1), "pdf.gs_repair")],
+            "{:?}",
+            report.notes
+        );
+    }
+}
+
+/// What the engine draws of an annotation without `/AP` is in the report, unless it is asked as
+/// written; the ink list of a conversion never has it. A part it does not draw keeps
+/// `annotation_synth`.
+#[test]
+fn drawn_annotation_without_appearance_is_reported() {
+    let page = |annotation: &[u8]| {
+        // 101: the field of the widget, its value of another type than a string.
+        Doc::new(vec![
+            Page::new(b"0.5 g 0 0 10 10 re f", "<<>>")
+                .extra(" /MediaBox [0 0 200 200] /Annots [100 0 R]"),
+        ])
+        .obj(100, annotation)
+        .obj(101, b"<</T (f) /Kids [100 0 R] /V [(Abc)]>>")
+        .bytes()
+    };
+    let link = page(b"<</Type /Annot /Subtype /Link /Rect [20 20 80 80] /F 4 /C [1 0 0]>>");
+    let read = |bytes: &[u8], as_written: bool| {
+        let mut request = ifpdf_info::Request::default();
+        request.annotations_as_written = as_written;
+        let cancel = ifpdf_host::Cancel::new();
+        let report = ifpdf_info::info_request(&open(bytes), &request, &cancel).expect("info");
+        let features = report.data.pages[0].features.clone().expect("features");
+        let synth = features.iter().any(|name| name == "annotation_synth");
+        let said = codes(&report)
+            .iter()
+            .any(|code| code == "render.unmodelled");
+        (report.data, synth, said)
+    };
+    let names = |inks: &[ifpdf_info::InkData]| -> Vec<String> {
+        inks.iter().map(|ink| ink.name.clone()).collect()
+    };
+    let (drawn, synth, said) = read(&link, false);
+    assert_eq!(names(&drawn.inks), ["Black", "Cyan", "Magenta", "Yellow"]);
+    assert_eq!(
+        spaces(&drawn),
+        ["DeviceGray 1 [page]", "DeviceRGB 3 [annotation]"]
+    );
+    assert_eq!((synth, said), (false, false));
+    let (written, synth, said) = read(&link, true);
+    assert_eq!(names(&written.inks), ["Black"]);
+    assert_eq!((synth, said), (true, true));
+    let list = ifpdf_info::inks_with(&open(&link), &Limits::default(), None).expect("inks");
+    assert_eq!(names(&list.inks), ["Black"]);
+    // A value that is no string is not drawn, the background beside it is.
+    let widget = page(
+        b"<</Type /Annot /Subtype /Widget /FT /Tx /Parent 101 0 R /DA (/Helv 12 Tf 0 g) /MK <</BG [0 1 0]>> /Rect [20 20 80 80] /F 4>>",
+    );
+    let (found, synth, said) = read(&widget, false);
+    assert_eq!(names(&found.inks), ["Black", "Cyan", "Magenta", "Yellow"]);
+    assert_eq!((synth, said), (true, true));
+}

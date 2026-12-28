@@ -217,15 +217,37 @@ Each ink of the `info` report carries its mixing hints (`InkData::mixing`): the
 (`ifpdf_inks::sample`, the 256 samples of each `/DotGain` function; without it they are
 `null`). `trees` adds `Data::trees`: the raw catalog, its decoded XMP packet, the output
 intent dictionaries and each page's `/PieceInfo`, as stored, for the host to interpret.
-`screening` adds `Data::screening`: the halftones in effect at the painting operators, with the
-inks painted under each per page. `Screening::Pages` costs about what the plain report costs:
+`screening` adds `Data::screening`: the halftones the painting operators paint with, and the
+inks painted under each per page. That is the halftone in effect, but for a shading pattern its
+own `/ExtGState /HT`, else the one at the start of the pattern's parent content stream
+(ISO 32000-2, 8.7.4.1, Table 75). `Screening::Pages` costs about what the plain report costs:
 ask it first. `Screening::Boxes` also gives the box of each painted object, and skips no
 repeated form, glyph or pattern cell, so a page's work grows up to a render's: a page over the
 page limits is an entry with `error`, and the work counts toward the call ceiling, so later pages
 may land in `unread`. With the default `Request` the report is the one `info_cancellable` gives.
 
+`Data::pages` is grouped: pages with equal information share one entry, which names them in
+`numbers` as `[first, last]` ranges. The record of a page is the entry whose `numbers` holds its
+number, never the entry at the page's index.
+
+`Data::page_output_intents` lists the pages that have output intents of their own (ISO 32000-2,
+14.11.5), equal sets grouped with their `pages`. For a page in an entry that set stands in place of
+the document's; for a page in no entry `Data::output_intents` applies, unless the page is in
+`Data::unread` or an `info.limit` note names it. An array the engine refuses is read as absent, so
+its pages are in no entry: one note tells it, at the first page that names the array, and later pages
+with the same array have none. The render does not use a page's own set yet, nor do `painted` and the
+mixing hints of the report.
+
+The report reads the pages as the render draws them: an annotation without an appearance that the
+engine draws itself is in the inks, spaces, fonts and halftones of its page, and the feature
+`annotation_synth` means that something of an annotation is missing in the picture too.
+`Request::annotations_as_written` reads only the appearances written in the file. `inks_with`,
+the list the ink conversion works from, always does: it may lack an ink of such an annotation.
+
 A host that already holds the SHA-256 of the file passes it as `Request::file_sha256`: the report
 carries it in `FileData::sha256` as given, unchecked, and the file is not hashed a second time.
+The digest the report computes, and `FileData::bytes`, are of the file as given: bytes before
+`%PDF-` count.
 
 ### Process inks in the ink list
 
@@ -423,9 +445,13 @@ Clips and regions built whole take memory in proportion to the rows of the objec
 Anti-aliasing: the preview with k > 1 renders at k times the resolution and averages
 k × k blocks. A window is given on the output grid, and the preview renders the
 matching window of the k-times raster with the shift the whole page has, so tiles of the
-same k butt as the whole preview does. The fallback from k = 4 to 2 and 1 under the
-memory limit is made per call, so a tile can come back with another k than its
-neighbour (`Preview::k`, `DevicePage::k`). A viewer that needs one k for all its tiles
+same k butt as the whole preview does. The fallback from k = 4 to 2 and 1 comes only
+after a refusal by a limit that grows with the resolution: the size and the samples of
+the raster, the edges, records and work of the fills, the strokes, the steps of the
+colour functions. Memory is not among them: a refusal by `limits.memory` stays an error
+at any k, so k does not depend on the machine. The fallback is made per call, so a tile
+can come back with another k than its neighbour (`Preview::k`, `DevicePage::k`). A viewer
+that needs one k for all its tiles
 passes the k of its first tile as `max_k` of the others. A caller that renders at k
 times the resolution and averages by itself sets `Options::output_pixel` to k (at most 16):
 a line of width 0, or one thinner than a pixel under `/SA true`, is then one pixel of the
@@ -1347,9 +1373,15 @@ the previews of `ifpdf-preview` and the render of `ifpdf-render` (its `Options::
 poll the flag, and the call returns the error `render.cancelled` within a fraction of a
 second. A call returns that code whenever the flag is set when it returns, even if its
 work was done. A deadline is the caller's own timer setting the flag: the engine reads no
-clock. The file information `ifpdf_info::info_cancellable` polls the same flag between
-pages, inside each page's census and between profile reads, and returns `info.cancelled`.
+clock. The file information `ifpdf_info::info_cancellable` polls the same flag before each MiB
+of the file it hashes, between pages, inside each page's census and between profile reads, and
+returns `info.cancelled`.
 `ifpdf_text::page_text` polls it while the page runs and returns `text.cancelled`.
+`ifpdf_render::Composes::page_cancellable` polls a flag of its own argument while the
+content of the page runs and returns `render.cancelled`; it does not poll it while it
+decodes one content stream or looks for transparency in the page's resources. Nothing is
+kept between its calls: pages that share one content run it once each. To bound the sum over
+a file, pass one flag for all pages and set it from your own timer.
 
 Once the flag is seen, nothing more is committed to the sink: the files of the page in
 progress are dropped, and the pages committed before stay in the sink, as after any other

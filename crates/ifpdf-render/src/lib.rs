@@ -93,6 +93,8 @@ pub use census::{Entry, entries, list as missing_list, words as task_words};
 pub use composes::Composes;
 pub use device::{Gauge, GaugeFonts};
 pub use geometry::{Geometry, GsMedia, Media, geometry};
+#[doc(hidden)]
+pub use geometry::{page_box, page_box_note};
 /// The type of the field [`Options::color_gs`] and of the count [`Spent::color_gs_differs`].
 /// Tests and stands of crates that do not have `ifpdf-color` among their dependencies
 /// (`ifpdf-preview` through the common test module) call them from here.
@@ -766,7 +768,10 @@ pub struct Options {
     /// Anything else is not allowed with `page_space` (`render.options`).
     ///
     pub media: Media,
-    /// The page box, as `-dUse<Box>Box` of gs; MediaBox by default.
+    /// The page box, as `-dUse<Box>Box` of gs; MediaBox by default. The corners of the box are any
+    /// two diagonally opposite ones (ISO 32000-2 7.9.5), so an inverted box is the box with its
+    /// corners in order, within the MediaBox. gs takes them in the order of the file: where that
+    /// makes another box, [`geometry`] and the render warn with `pdf.by_standard`.
     pub page_box: BoxKind,
     /// The 'page space' geometry (the flattening raster): the box is MediaBox (`page_box` has no
     /// effect), without the `/Rotate` rotation, without the CropBox clip; the raster origin is the

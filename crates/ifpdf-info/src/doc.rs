@@ -21,11 +21,15 @@ use crate::{icc, text, xmp};
 /// Decompressed bytes of one output intent profile — at most this (R4, R10).
 pub(crate) const PROFILE_BUDGET: usize = 64 << 20;
 
-/// Distinct output intent profiles per call — at most this (R4).
-const PROFILES: usize = 16;
+/// Distinct output intent profiles per call, the pages' own included — at most this (R4).
+pub(crate) const PROFILES: usize = 16;
+
+/// The output intent profiles read in a call, by object: a failed read is `None`.
+pub type Profiles = BTreeMap<ObjId, Option<ProfileData>>;
 
 /// R9: a document with edits or without a source file — refusal `pdf.unsupported`, before reading
-/// the info: otherwise the `sha256` and `/ID` of the source would mix with the edited one.
+/// the info: otherwise the `sha256` and `/ID` of the source would mix with the edited one. The
+/// answer is the file as given, the bytes before `%PDF-` included.
 pub fn unedited(doc: &Document) -> Result<&ifpdf_model::Bytes, Error> {
     let store = doc.store();
     let Some(file) = store.file() else {
@@ -43,7 +47,7 @@ pub fn unedited(doc: &Document) -> Result<&ifpdf_model::Bytes, Error> {
             "information about an edited document is not supported yet",
         ));
     }
-    Ok(file.bytes())
+    Ok(file.input())
 }
 
 fn version(version: Version) -> String {
@@ -59,14 +63,34 @@ fn version_name(bytes: &[u8]) -> bool {
     digits(parts.next()) && digits(parts.next()) && parts.next().is_none()
 }
 
-/// `sha256`: the digest the host holds (`Request::file_sha256`); `None` hashes `bytes`.
+/// The bytes hashed between two polls of the cancel flag.
+const HASH_BLOCK: usize = 1 << 20;
+
+/// SHA-256 of `bytes`; `cancel` is polled before each block, a set flag gives `None`.
+fn hash(bytes: &[u8], cancel: &Cancel) -> Option<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    for block in bytes.chunks(HASH_BLOCK) {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        hasher.update(block);
+    }
+    Some(hasher.finalize().into())
+}
+
+/// `sha256`: the digest the host holds (`Request::file_sha256`); `None` hashes `bytes`, and a
+/// `cancel` set meanwhile gives no data.
 pub fn file(
     reader: &mut Reader<'_>,
     doc: &Document,
     bytes: &[u8],
     sha256: Option<[u8; 32]>,
-) -> FileData {
-    let digest = sha256.unwrap_or_else(|| Sha256::digest(bytes).into());
+    cancel: &Cancel,
+) -> Option<FileData> {
+    let digest = match sha256 {
+        Some(digest) => digest,
+        None => hash(bytes, cancel)?,
+    };
     let catalog_version = doc
         .catalog()
         .get(b"Version")
@@ -77,7 +101,7 @@ pub fn file(
             }
             _ => None,
         });
-    FileData {
+    Some(FileData {
         bytes: bytes.len() as u64,
         sha256: text::hex(&digest),
         header: version(doc.header()),
@@ -85,7 +109,7 @@ pub fn file(
         catalog_version,
         id: id(reader, doc),
         repairs: Vec::new(),
-    }
+    })
 }
 
 /// `/ID` of the trailer: an array of two strings, hex in lower case.
@@ -200,20 +224,79 @@ pub fn xmp(reader: &mut Reader<'_>, doc: &Document) -> (bool, MetadataData, Opti
     (true, metadata, Some(bytes))
 }
 
+/// The output intents of the catalog ([`intents`]), with one note `info.limit` of those whose
+/// profile is past [`PROFILES`].
+pub fn catalog_intents(
+    reader: &mut Reader<'_>,
+    set: &[OutputIntent],
+    profiles: &mut Profiles,
+    cancel: &Cancel,
+) -> Vec<IntentData> {
+    let read = intents(reader, set, profiles, None, cancel);
+    let over = read.over;
+    if over > 0 {
+        reader.note(
+            crate::pages::LIMIT,
+            format!(
+                "output intents: more than {PROFILES} profiles, {over} intents have `profile: null`"
+            ),
+        );
+    }
+    read.list
+}
+
+/// A read set of output intents.
+pub struct Intents {
+    pub list: Vec<IntentData>,
+    /// How many have `profile: null` because their profile is past [`PROFILES`].
+    pub over: usize,
+    /// The bytes left did not hold the set: `list` is a part of it.
+    pub cut: bool,
+}
+
+/// What a record takes: its size and the bytes of its strings.
+fn weight(data: &IntentData) -> usize {
+    let texts = [
+        &data.subtype,
+        &data.condition_identifier,
+        &data.condition,
+        &data.registry_name,
+        &data.info,
+    ];
+    let own: usize = texts.into_iter().flatten().map(String::len).sum();
+    let profile = data.profile.as_ref().map_or(0, |profile| {
+        let texts = [
+            &profile.version,
+            &profile.class,
+            &profile.space,
+            &profile.pcs,
+            &profile.id,
+            &profile.description,
+        ];
+        let texts: usize = texts.into_iter().flatten().map(String::len).sum();
+        profile.sha256.len() + texts
+    });
+    std::mem::size_of::<IntentData>() + own + profile
+}
+
 /// Output intents in array order (R4): the former fields, `/RegistryName`, `/Info`,
 /// `/DestOutputProfileRef`, the profile. The profile of one object is parsed once per call (the
 /// result — in `profiles`, the bytes — only while parsing); distinct ones — at most [`PROFILES`],
-/// beyond that — `null` and one note `info.limit` after the loop. `cancel` is polled before each
-/// intent, so before each profile read: a set flag stops the loop, and the caller turns the call
-/// into `info.cancelled`.
+/// beyond that — `null`, counted in [`Intents::over`]. With `left`, the bytes left for records in
+/// the call, every record is charged there when it is built ([`weight`]), and one that does not
+/// fit ends the loop with nothing left. `cancel` is polled before each intent, so before each
+/// profile read: a set flag stops the loop, and the caller turns the call into `info.cancelled`.
+///
 pub fn intents(
     reader: &mut Reader<'_>,
     intents: &[OutputIntent],
+    profiles: &mut Profiles,
+    mut left: Option<&mut usize>,
     cancel: &Cancel,
-) -> Vec<IntentData> {
-    let mut profiles: BTreeMap<ObjId, Option<ProfileData>> = BTreeMap::new();
+) -> Intents {
     let mut over = 0usize;
-    let mut out = Vec::with_capacity(intents.len());
+    let mut cut = false;
+    let mut out = Vec::new();
     for (index, intent) in intents.iter().enumerate() {
         if cancel.is_cancelled() {
             break;
@@ -262,7 +345,7 @@ pub fn intents(
             },
             None => None,
         };
-        out.push(IntentData {
+        let data = IntentData {
             subtype: intent
                 .subtype
                 .as_ref()
@@ -278,17 +361,24 @@ pub fn intents(
                 .key(b"DestOutputProfileRef")
                 .is_some_and(|value| !matches!(value.object(), Some(Object::Null))),
             profile,
-        });
+        };
+        if let Some(left) = left.as_deref_mut() {
+            match left.checked_sub(weight(&data)) {
+                Some(rest) => *left = rest,
+                None => {
+                    *left = 0;
+                    cut = true;
+                    break;
+                }
+            }
+        }
+        out.push(data);
     }
-    if over > 0 {
-        reader.note(
-            crate::pages::LIMIT,
-            format!(
-                "output intents: more than {PROFILES} profiles, {over} intents have `profile: null`"
-            ),
-        );
+    Intents {
+        list: out,
+        over,
+        cut,
     }
-    out
 }
 
 /// Profile: decompression with the budget [`PROFILE_BUDGET`], SHA-256 as a stream, the ICC header.
@@ -593,6 +683,29 @@ mod tests {
         .expect("file")
     }
 
+    /// The hash by blocks is the digest of the whole at the edges of a block, and a set flag stops
+    /// it inside the file information.
+    #[test]
+    fn hash_by_blocks_polls_the_flag() {
+        let cancel = Cancel::new();
+        let bytes: Vec<u8> = (0..=HASH_BLOCK).map(|at| (at % 251) as u8).collect();
+        for len in [0, HASH_BLOCK, HASH_BLOCK + 1] {
+            let whole: [u8; 32] = Sha256::digest(&bytes[..len]).into();
+            assert_eq!(hash(&bytes[..len], &cancel), Some(whole), "{len} bytes");
+        }
+        let doc = file(&[
+            b"<</Type /Catalog /Pages 2 0 R>>",
+            b"<</Type /Pages /Kids [3 0 R] /Count 1>>",
+            b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 10 10]>>",
+        ]);
+        let read = |cancel: &Cancel| {
+            super::file(&mut Reader::new(&doc), &doc, &bytes, None, cancel).is_some()
+        };
+        assert!(read(&cancel));
+        cancel.cancel();
+        assert!(!read(&cancel));
+    }
+
     /// A set flag stops the loop of the output intents before the read of their profile, which an
     /// unset flag reads.
     #[test]
@@ -606,14 +719,14 @@ mod tests {
         let set = doc.output_intents().expect("output intents");
         let cancel = Cancel::new();
         let mut reader = Reader::new(&doc);
-        let read = intents(&mut reader, &set.value, &cancel);
+        let read = catalog_intents(&mut reader, &set.value, &mut Profiles::new(), &cancel);
         assert!(
             read.iter().any(|intent| intent.profile.is_some()),
             "{read:?}"
         );
         cancel.cancel();
         let mut reader = Reader::new(&doc);
-        let read = intents(&mut reader, &set.value, &cancel);
+        let read = catalog_intents(&mut reader, &set.value, &mut Profiles::new(), &cancel);
         assert!(
             read.iter().all(|intent| intent.profile.is_none()),
             "{read:?}"

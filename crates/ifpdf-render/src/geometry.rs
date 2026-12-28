@@ -270,6 +270,42 @@ fn normalized(c: [f64; 4]) -> Box2 {
     }
 }
 
+/// The page box by a chosen box (Crop, Trim, Bleed, Art) with the `corners` of the file, within the
+/// normalized MediaBox `media`: along each axis lo = max(the lower corner, the bottom of `media`),
+/// hi = min(the upper corner, the top of `media`), the box from the smaller to the larger. The
+/// corners are any two diagonally opposite ones (ISO 32000-2 7.9.5), so they are put in order
+/// first; gs takes them in the order of the file, and the second value is the box it gets, where
+/// that is another one. The caller takes a box of zero area as none.
+///
+#[doc(hidden)]
+pub fn page_box(corners: [f64; 4], media: [f64; 4]) -> ([f64; 4], Option<[f64; 4]>) {
+    let within = |c: [f64; 4]| {
+        let (lx, hx) = (c[0].max(media[0]), c[2].min(media[2]));
+        let (ly, hy) = (c[1].max(media[1]), c[3].min(media[3]));
+        [lx.min(hx), ly.min(hy), lx.max(hx), ly.max(hy)]
+    };
+    let ordered = normalized(corners);
+    let own = within([ordered.x0, ordered.y0, ordered.x1, ordered.y1]);
+    let gs = within(corners);
+    (own, (gs != own).then_some(gs))
+}
+
+/// The text of the `pdf.by_standard` note on the box `kind` where [`page_box`] gives a box of gs
+/// beside its own.
+#[doc(hidden)]
+pub fn page_box_note(kind: BoxKind) -> String {
+    let key = match kind {
+        BoxKind::Media => "MediaBox",
+        BoxKind::Crop => "CropBox",
+        BoxKind::Bleed => "BleedBox",
+        BoxKind::Trim => "TrimBox",
+        BoxKind::Art => "ArtBox",
+    };
+    format!(
+        "by the standard (ISO 32000-2 7.9.5: a rectangle is given by any two diagonally opposite corners): the corners of /{key} are put in order; taken in the order of the file they give a page of another size"
+    )
+}
+
 pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>, Error> {
     crate::check_geometry(options)?;
     let mut warnings: Vec<Warning> = page
@@ -291,9 +327,8 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
     let unit = media.user_unit;
     let scaled = |c: [f64; 4]| c.map(|v| v * unit);
     let m = normalized(scaled(media.corners));
-    // Page size by boxes': no needed box or it has zero area — MediaBox; otherwise along each axis
-    // lo = max(the first, the bottom of MediaBox), hi = min(the second, the top of MediaBox), the
-    // box — from the smaller to the larger.
+    // Page size by boxes': no needed box or it has zero area — MediaBox; otherwise [`page_box`].
+    // The gs mode takes the corners as gs does.
     let mut chosen = None;
     // The page space: only MediaBox, without rotation and CropBox.
     let page_space = options.page_space;
@@ -303,14 +338,17 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         if let Some(b) = read.value {
             let [x1, y1, x2, y2] = scaled(b.corners);
             if x1 != x2 && y1 != y2 {
-                let (lx, hx) = (x1.max(m.x0), x2.min(m.x1));
-                let (ly, hy) = (y1.max(m.y0), y2.min(m.y1));
-                chosen = Some(Box2 {
-                    x0: lx.min(hx),
-                    y0: ly.min(hy),
-                    x1: lx.max(hx),
-                    y1: ly.max(hy),
-                });
+                let (own, gs) = page_box([x1, y1, x2, y2], [m.x0, m.y0, m.x1, m.y1]);
+                if gs.is_some() && !options.gs_mode {
+                    warnings.push(crate::warning(
+                        ifpdf_content::BY_STANDARD,
+                        page_box_note(options.page_box),
+                    ));
+                }
+                chosen = Some(normalized(match gs {
+                    Some(gs) if options.gs_mode => gs,
+                    _ => own,
+                }));
             }
         }
     }
@@ -641,5 +679,129 @@ mod tests {
         );
         let clip = default_clip(&m, 100.0, f64::from(100.6f32), 100, 101, false);
         assert_eq!(clip.y0, 0);
+    }
+
+    /// The size, the `device` matrix and the notes `pdf.by_standard` of a one-page file at 72 ppi.
+    fn boxed(
+        media: &str,
+        entry: &str,
+        page_box: BoxKind,
+        gs_mode: bool,
+    ) -> ([u32; 2], [f64; 6], Vec<String>) {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for object in [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [{media}] {entry} >>"),
+        ] {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{object}\nendobj\n", offsets.len()).bytes());
+        }
+        let xref = out.len();
+        out.extend(b"xref\n0 4\n0000000000 65535 f\r\n");
+        for offset in offsets {
+            out.extend(format!("{offset:010} 00000 n\r\n").bytes());
+        }
+        out.extend(format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF").bytes());
+        let limits = ifpdf_model::Limits::default();
+        let bytes = ifpdf_model::Bytes::from(out);
+        let doc = ifpdf_model::Document::open(bytes, &limits).unwrap();
+        let mut options = Options::new(72);
+        options.page_box = page_box;
+        options.gs_mode = gs_mode;
+        let read = geometry(&doc.page(1).unwrap().unwrap(), &options).unwrap();
+        let notes = read.warnings.into_iter();
+        let notes = notes.filter(|w| w.code == ifpdf_content::BY_STANDARD);
+        let found = read.value;
+        (
+            [found.width, found.height],
+            found.device,
+            notes.map(|w| w.text).collect(),
+        )
+    }
+
+    /// The note is there exactly where the two differ. Sizes and origins of the gs mode: by that
+    /// formula, which the raster of gs confirms.
+    ///
+    ///
+    #[test]
+    fn inverted_boxes_take_their_corners_in_order() {
+        let (crop, trim) = (BoxKind::Crop, BoxKind::Trim);
+        let wide = "0 0 200 100";
+        // MediaBox, key, kind, the box inverted and in order, the size and the lower left corner
+        // of the box gs takes.
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            BoxKind,
+            &'a str,
+            &'a str,
+            [u32; 2],
+            [f64; 2],
+        );
+        let rows: [Row; 5] = [
+            (
+                wide,
+                "CropBox",
+                crop,
+                "250 10 50 90",
+                "50 10 250 90",
+                [200, 80],
+                [50.0, 10.0],
+            ),
+            (
+                wide,
+                "CropBox",
+                crop,
+                "250 -50 50 150",
+                "50 -50 250 150",
+                [200, 100],
+                [50.0, 0.0],
+            ),
+            (
+                wide,
+                "CropBox",
+                crop,
+                "150 10 50 90",
+                "50 10 150 90",
+                [100, 80],
+                [50.0, 10.0],
+            ),
+            (
+                wide,
+                "TrimBox",
+                trim,
+                "250 10 50 90",
+                "50 10 250 90",
+                [200, 80],
+                [50.0, 10.0],
+            ),
+            (
+                "0 0 100 100",
+                "CropBox",
+                crop,
+                "90 10 -50 90",
+                "-50 10 90 90",
+                [140, 80],
+                [-50.0, 10.0],
+            ),
+        ];
+        for (media, key, kind, inverted, ordered, size, [x, y]) in rows {
+            let entry = |corners: &str| format!("/{key} [{corners}]");
+            let own = boxed(media, &entry(inverted), kind, false);
+            let twin = boxed(media, &entry(ordered), kind, false);
+            assert_eq!((own.0, own.1), (twin.0, twin.1), "{inverted}");
+            assert_eq!(twin.2, [""; 0], "{ordered}: a note");
+
+            let gs = boxed(media, &entry(inverted), kind, true);
+            let place = [1.0, 0.0, 0.0, -1.0, -x, f64::from(size[1]) + y];
+            assert_eq!((gs.0, gs.1), (size, place), "{inverted}: the gs mode");
+            assert_eq!(gs.2, [""; 0], "{inverted}: a note in the gs mode");
+
+            let differ = (own.0, own.1) != (gs.0, gs.1);
+            assert_eq!(own.2.len(), usize::from(differ), "{inverted}: {:?}", own.2);
+            assert!(own.2.iter().all(|note| note.contains(key)), "{:?}", own.2);
+        }
     }
 }

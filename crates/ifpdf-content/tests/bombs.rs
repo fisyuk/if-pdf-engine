@@ -1,6 +1,8 @@
 //! A6: limits and bombs (decisions 10–12). The tests are `#[ignore]`: `cargo test --release -p
 //! ifpdf-content --test bombs -- --ignored`. The check is by `spent` and `Limit`; the peak RSS is
-//! measured on the test binary under `/usr/bin/time -l`.
+//! measured on the test binary under `/usr/bin/time -l`. A few tests carry no attribute and run
+//! in every `cargo test`.
+//!
 //!
 //!
 //! The check of the memory estimate against what was really allocated: the counting allocator of
@@ -1926,4 +1928,59 @@ fn xobject_entries_along_one_chain_are_walked_once() {
         .recv_timeout(std::time::Duration::from_secs(5))
         .expect("the run within 5 s");
     assert_eq!(outcome.expect("the run"), 0);
+}
+
+/// Three pages whose work grew with the square of their size, each against a twin that takes the
+/// cheap way through the same operators. 5,000 `Do` of missing names beside 5,000 XObjects in
+/// resources direct in the page, against the same resources as an object of their own (D1); 5,000
+/// `gs` of a `/BM` array of 5,000 unknown names, against one name (D2); 5,000 `sh` of a missing
+/// name under 5,000 clips, against one clip (D3). Measured in the test profile: ratios 9, 39 and
+/// 192 before, 1.0, 1.0 and 1.7 after.
+#[test]
+fn misses_blend_arrays_and_clip_chains_cost_no_square() {
+    // Its allocations would count in the peak of a measured test run beside it.
+    let _serial = serial();
+    const N: usize = 5_000;
+    let join = |count: usize, item: &dyn Fn(usize) -> String| {
+        (0..count).map(item).collect::<Vec<_>>().join(" ")
+    };
+    let missing = join(N, &|index| format!("/M{index} Do"));
+    let forms = format!(
+        "<</XObject <<{}>>>>",
+        join(N, &|index| format!("/F{index} 6 0 R"))
+    );
+    let empty = form(b"0 0 1 1 re f", None, b"");
+    let direct = Page::new(missing.as_bytes(), forms.as_bytes()).obj(6, &empty);
+    let own = Page::new(missing.as_bytes(), b"5 0 R")
+        .obj(5, forms.as_bytes())
+        .obj(6, &empty);
+    let blend = |names: usize| {
+        let array = join(names, &|index| format!("/N{index}"));
+        Page::new(
+            join(N, &|_| "/G gs".into()).as_bytes(),
+            format!("<</ExtGState <</G <</BM [{array} /Multiply]>>>>>>").as_bytes(),
+        )
+    };
+    let clips = |count: usize| {
+        let chain = join(count, &|index| format!("{} 0 200 200 re W n", index % 50));
+        let uses = join(N, &|_| "/Z sh".into());
+        Page::new(format!("{chain} {uses}").as_bytes(), b"<<>>")
+    };
+    for (what, twin, page) in [
+        ("misses", own, direct),
+        ("blend array", blend(1), blend(N)),
+        ("clip chain", clips(1), clips(N)),
+    ] {
+        eprintln!("{what}:");
+        let docs = [twin, page].map(|page| document(page.bytes(), Limits::default()));
+        cpu_time::assert_ratio_below([1, N], 3.0, |index| {
+            let interpreter = Interpreter::new(&docs[index], Options::default())
+                .expect("interpreter")
+                .value;
+            let page = docs[index].page(1).expect("page 1").expect("page");
+            let (time, outcome) = cpu_time::per_run(|| (), |()| interpreter.inks(&page));
+            outcome.expect("the run");
+            time
+        });
+    }
 }

@@ -352,7 +352,7 @@ impl Paint<'_> {
         code: &'static str,
         text: String,
     ) -> Omitted {
-        use crate::run::{UNIT, apply, box_of, clip_box, corners, path_points, widened};
+        use crate::run::{UNIT, apply, box_of, corners, path_points, widened};
         let ctm = &self.state.ctm.exact;
         let (kind, bounds, object) = match &self.kind {
             PaintKind::Path {
@@ -380,7 +380,7 @@ impl Paint<'_> {
             }
             PaintKind::Shading { shading, .. } => (
                 Painted::Shading,
-                clip_box(&self.state.clip, media),
+                self.state.clip_bounds.within(media),
                 shading.id(),
             ),
         };
@@ -604,7 +604,7 @@ pub struct Outer {
 pub struct Caller {
     /// `ca`, `CA`, `AIS`.
     pub alpha: Alpha,
-    /// `/BM` as in the file.
+    /// `/BM`: a name as in the file, an array reduced as in [`crate::GState::blend`].
     pub blend: Arc<Object>,
     pub soft_mask: Option<Arc<SoftMask>>,
     pub overprint: Overprint,

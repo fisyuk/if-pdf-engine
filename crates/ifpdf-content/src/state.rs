@@ -7,6 +7,7 @@ use ifpdf_model::{Name, Object, Resources, Value};
 use crate::color::{Color, ColorSpace};
 use crate::font::{Font, Glyph};
 use crate::matrix::Matrix;
+use crate::run::ClipBounds;
 
 /// The fill and clip rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -334,8 +335,10 @@ pub struct GState<'d> {
     pub smoothness: Option<f64>,
     pub stroke_adjust: Option<bool>,
     pub overprint: Overprint,
-    /// `/BM` as in the file: a name or an array; `/Normal` by default. One `Arc` per ExtGState:
-    /// `q`, `gs`, `Do` and a Type 3 glyph do not copy the array.
+    /// `/BM`: a name as in the file, or an array; `/Normal` by default. Of the array of the file
+    /// the state keeps the first item (null where that is no name) and, after it, the names of the
+    /// known blend modes, each once, in the order of the file. One `Arc` per ExtGState: `q`, `gs`,
+    /// `Do` and a Type 3 glyph do not copy the array.
     pub blend: Arc<Object>,
     pub alpha: Alpha,
     pub soft_mask: Option<Arc<SoftMask>>,
@@ -362,6 +365,8 @@ pub struct GState<'d> {
     pub text: TextState,
     /// The segments of the clip chain: the account against the segment limit.
     pub(crate) clip_segments: usize,
+    /// The box of the clip chain, for the bounds of the records.
+    pub(crate) clip_bounds: ClipBounds,
     /// The nodes of the clip chain: the memory estimate (`Spent::memory`).
     pub(crate) clip_nodes: usize,
     /// For a saved copy in the `q` stack: the dash numbers and the estimate of the bytes it holds
@@ -398,6 +403,7 @@ pub struct GStateOwned {
     pub device: Arc<DeviceParams>,
     pub text: TextState,
     clip_segments: usize,
+    clip_bounds: ClipBounds,
     clip_nodes: usize,
     saved_dash: usize,
     saved_bytes: usize,
@@ -428,6 +434,7 @@ impl GState<'_> {
             device: Arc::clone(&self.device),
             text: self.text.clone(),
             clip_segments: self.clip_segments,
+            clip_bounds: self.clip_bounds,
             clip_nodes: self.clip_nodes,
             saved_dash: self.saved_dash,
             saved_bytes: self.saved_bytes,
@@ -464,6 +471,7 @@ impl GStateOwned {
             device: Arc::clone(&self.device),
             text: self.text.clone(),
             clip_segments: self.clip_segments,
+            clip_bounds: self.clip_bounds,
             clip_nodes: self.clip_nodes,
             saved_dash: self.saved_dash,
             saved_bytes: self.saved_bytes,
@@ -498,6 +506,7 @@ impl<'d> GState<'d> {
             device: Arc::new(DeviceParams::default()),
             text: TextState::default(),
             clip_segments: 0,
+            clip_bounds: ClipBounds::Page,
             clip_nodes: 0,
             saved_dash: 0,
             saved_bytes: 0,
@@ -537,5 +546,121 @@ impl<'d> GState<'d> {
             bytes += crate::repairs::bytes(marks);
         }
         (dash, bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ifpdf_model::{Omitted, Rect};
+
+    use super::Clip;
+    use crate::run::folds::file;
+    use crate::run::{apply, box_of, path_points};
+    use crate::{Flow, Interpreter, Options, Paint, PaintKind, Sink};
+
+    const MEDIA: Rect = Rect {
+        left: 0.0,
+        bottom: 0.0,
+        right: 200.0,
+        top: 200.0,
+    };
+
+    /// At each `sh`: the nodes of the clip chain from the last to the first (`P` a path, `T` a
+    /// text), the box of the state and the box of the walk over the chain.
+    struct Seen(Vec<(String, Option<Rect>, Option<Rect>)>);
+
+    impl Sink for Seen {
+        fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+            if matches!(paint.kind, PaintKind::Shading { .. }) {
+                let (nodes, walked) = walk(&paint.state.clip);
+                self.0
+                    .push((nodes, paint.state.clip_bounds.within(MEDIA), walked));
+            }
+            Flow::Continue
+        }
+
+        fn omitted(&mut self, _: Omitted) {}
+    }
+
+    /// The oracle: the box of the chain `clip` within the page, from its nodes.
+    fn walk(clip: &Clip) -> (String, Option<Rect>) {
+        let (mut nodes, mut out, mut node) = (String::new(), Some(MEDIA), clip);
+        loop {
+            node = match node {
+                Clip::Page => return (nodes, out),
+                Clip::Text { parent, .. } => {
+                    nodes.push('T');
+                    parent
+                }
+                Clip::Path {
+                    parent, path, ctm, ..
+                } => {
+                    nodes.push('P');
+                    let own = box_of(path_points(path).map(|(x, y)| apply(&ctm.exact, x, y)));
+                    out = out.zip(own).and_then(|(a, b)| {
+                        let met = Rect {
+                            left: a.left.max(b.left),
+                            bottom: a.bottom.max(b.bottom),
+                            right: a.right.min(b.right),
+                            top: a.top.min(b.top),
+                        };
+                        (met.left <= met.right && met.bottom <= met.top).then_some(met)
+                    });
+                    parent
+                }
+            };
+        }
+    }
+
+    /// The box the state carries is the box of its clip chain: under a rotated matrix, before and
+    /// after `Q`, after a text clip, in a form with a `/BBox`, in a tiling cell (its start state
+    /// is that of the form, whose clip it leaves), under two clips that do not meet.
+    ///
+    #[test]
+    fn clip_bounds_are_those_of_the_chain() {
+        let stream = |dict: &str, data: &str| {
+            format!(
+                "<< {dict} /Length {} >>\nstream\n{data}\nendstream",
+                data.len()
+            )
+        };
+        let content = "/S sh \
+            q 0.8 0.6 -0.6 0.8 60 0 cm 0 0 100 60 re W n /S sh \
+            q 10 10 30 90 re W n /S sh Q /S sh Q /S sh \
+            q 3 0 0 3 0 0 cm /F Do Q /S sh \
+            q BT /T 20 Tf 7 Tr 10 10 Td (A) Tj ET 30 30 100 100 re W n /S sh Q \
+            q 0 0 10 10 re W n 50 50 10 10 re W n /S sh Q /S sh";
+        let doc = file(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources 5 0 R >>".to_owned(),
+            stream("", content),
+            "<< /Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> /XObject << /F 6 0 R >> /Pattern << /P 7 0 R >> /Font << /T 8 0 R >> >>".to_owned(),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [20 20 50 60] /Resources 5 0 R",
+                "/S sh 0 0 40 40 re W n /S sh /Pattern cs /P scn 0 0 100 100 re f",
+            ),
+            stream(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources 5 0 R",
+                "/S sh 1 1 80 80 re W n /S sh",
+            ),
+            "<< /Type /Font /Subtype /TrueType /BaseFont /X /FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor 9 0 R >>".to_owned(),
+            "<< /Type /FontDescriptor /FontName /X /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>".to_owned(),
+        ]);
+        let interpreter = Interpreter::new(&doc, Options::default()).unwrap().value;
+        let page = doc.page(1).unwrap().unwrap();
+        let mut seen = Seen(Vec::new());
+        interpreter.run(&page, &mut seen).unwrap();
+        let nodes: Vec<&str> = seen.0.iter().map(|(nodes, ..)| nodes.as_str()).collect();
+        assert_eq!(
+            nodes,
+            [
+                "", "P", "PP", "P", "", "P", "PP", "P", "PP", "", "PT", "PP", ""
+            ]
+        );
+        for (index, (nodes, kept, walked)) in seen.0.iter().enumerate() {
+            assert_eq!(kept, walked, "sh {index}, chain {nodes:?}");
+        }
+        assert_eq!(seen.0[11].1, None, "two clips that do not meet");
     }
 }

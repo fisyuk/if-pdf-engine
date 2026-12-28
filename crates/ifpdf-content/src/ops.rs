@@ -677,6 +677,26 @@ pub(crate) fn blend_effective(blend: &Object) -> &[u8] {
     }
 }
 
+/// A `/BM` array as the state holds it: its first item, null where that is no name, then the names
+/// [`blend_known`] knows, each once, in the order of the file. Every reader takes either the first
+/// item or the first name of a set within the known ones, so the answers are those of the whole
+/// array, and a use does not cost the length of the array.
+fn blend_reduced(items: &[Object]) -> Object {
+    let mut kept: Vec<Object> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            Object::Name(name) if index == 0 || blend_known(name.as_bytes()) => {
+                if !kept.contains(item) {
+                    kept.push(item.clone());
+                }
+            }
+            _ if index == 0 => kept.push(Object::Null),
+            _ => {}
+        }
+    }
+    Object::Array(kept)
+}
+
 impl ExtG {
     /// A parse stop at the key of place `rank`: it and the keys further in gs order do not apply.
     fn cut(&mut self, rank: u8) {
@@ -1739,9 +1759,9 @@ impl<'i, 'd> Run<'i, 'd> {
             return Ok(match miss {
                 // `pat_res_n`, `pat_res_m` stop; `pat_res_a`, `pat_cat_a`, `undef_pattern` not.
                 Miss::Plain => {
-                    let raw = self.page.dict().get(b"Resources").cloned();
+                    let raw = self.page.dict().get(b"Resources");
                     matches!(
-                        self.memo.null_of(raw.as_ref())?,
+                        self.memo.null_of(raw)?,
                         Some(Null::Direct | Null::Undefined)
                     )
                 }
@@ -1840,24 +1860,24 @@ impl<'i, 'd> Run<'i, 'd> {
         let sub = self
             .memo
             .resources(context)
-            .and_then(|resources| resources.dict().get(key).cloned());
+            .and_then(|resources| resources.dict().get(key));
+        // Only references are read further, and only they are copied.
         let entry = match sub {
-            Some(Object::Dict(dict)) => dict.get(name.as_bytes()).cloned(),
-            Some(Object::Ref(id)) => {
+            Some(Object::Dict(dict)) => dict.get(name.as_bytes()).and_then(Object::as_ref_id),
+            Some(&Object::Ref(id)) => {
                 let what = format!("/{}", String::from_utf8_lossy(key));
                 if category == Category::XObject
                     && let Some(text) = self.memo.unusable_text(id, error, &what)
                 {
                     return Ok(Some(Gone::Category(text)));
                 }
-                self.memo.end_value(id)?.and_then(|sub| {
-                    sub.dict()
-                        .and_then(|dict| dict.get(name.as_bytes()).cloned())
-                })
+                self.memo
+                    .end_value(id)?
+                    .and_then(|sub| sub.dict()?.get(name.as_bytes())?.as_ref_id())
             }
             _ => None,
         };
-        let Some(Object::Ref(id)) = entry else {
+        let Some(id) = entry else {
             return Ok(None);
         };
         let what = format!(
@@ -3275,9 +3295,9 @@ impl<'i, 'd> Run<'i, 'd> {
         if !self.it.gs_stop || !self.page_level() {
             return Ok(false);
         }
-        let raw = self.page.dict().get(b"Resources").cloned();
+        let raw = self.page.dict().get(b"Resources");
         Ok(matches!(
-            self.memo.null_of(raw.as_ref())?,
+            self.memo.null_of(raw)?,
             Some(Null::Direct | Null::Undefined)
         ))
     }
@@ -4508,10 +4528,11 @@ impl<'i, 'd> Run<'i, 'd> {
         })
     }
 
-    /// The `/BM` array `blend` with the names its `items` refer to in their place (ISO 32000-2
-    /// §7.3.10): the state holds no references. An item that is no name, or cannot be read, is null:
-    /// none of them is a mode. With it the object named and the end of the chain the mode comes by,
-    /// where it does: gs follows one reference there and no more (measure `s245_keys`, `bi_*`).
+    /// The `/BM` array `blend`, reduced ([`blend_reduced`]), with the names its `items` refer to in
+    /// their place (ISO 32000-2 §7.3.10): the state holds no references. An item that is no name,
+    /// or cannot be read, is null: none of them is a mode. With it the object named and the end of
+    /// the chain the mode comes by, where it does: gs follows one reference there and no more
+    /// (measure `s245_keys`, `bi_*`).
     fn blend_names(
         &mut self,
         blend: &Value,
@@ -4540,7 +4561,7 @@ impl<'i, 'd> Run<'i, 'd> {
             },
             None => None,
         };
-        Ok((Object::Array(names), chain))
+        Ok((blend_reduced(&names), chain))
     }
 
     /// The note of a shading pattern whose `/ExtGState`, or a key in it, is null or refers to an
@@ -4947,14 +4968,14 @@ impl<'i, 'd> Run<'i, 'd> {
                         None => break 'key Some(bad("SA")),
                     },
                     // R3 item 5: the name is among the known ones, otherwise gs stops the parse
-                    // with an error; an array is as in the file, the choice is the drawer's.
-                    //
+                    // with an error; an array is reduced once, here ([`blend_reduced`]), the
+                    // choice is the drawer's.
                     b"BM" => match object {
                         Some(Object::Name(name)) if blend_known(name.as_bytes()) => {
                             ext.blend = Some(Arc::new(Object::Name(name.clone())))
                         }
-                        Some(blend @ Object::Array(items)) => {
-                            let mut blend = blend.clone();
+                        Some(Object::Array(items)) => {
+                            let blend;
                             if items.iter().any(|item| item.as_ref_id().is_some()) {
                                 let chain;
                                 (blend, chain) = self.blend_names(&found, items)?;
@@ -4966,6 +4987,8 @@ impl<'i, 'd> Run<'i, 'd> {
                                     );
                                     ext.issues.push((rank, Issue::Chain(text)));
                                 }
+                            } else {
+                                blend = blend_reduced(items);
                             }
                             ext.blend = Some(Arc::new(blend));
                         }
@@ -5854,13 +5877,15 @@ impl<'i, 'd> Run<'i, 'd> {
     /// A clip by the BBox of the region in its space.
     pub(crate) fn bbox_clip(&self, state: &mut GState<'d>, bbox: &Rect, ctm: Matrix) {
         let parent = state.clip.clone();
-        state.clip = Arc::new(Clip::Path {
+        let clip = Clip::Path {
             parent,
             path: Arc::new(Run::rect_path(bbox)),
             ctm,
             rule: FillRule::NonZero,
             flatness: state.flatness,
-        });
+        };
+        state.clip_bounds = state.clip_bounds.narrowed(&clip);
+        state.clip = Arc::new(clip);
         state.clip_segments += 1;
         state.clip_nodes += 1;
     }
@@ -8116,6 +8141,7 @@ fn cell_start<'d>(parent: &GState<'d>, ctm: Matrix) -> GState<'d> {
     state.ctm = ctm;
     state.base = ctm;
     state.clip = initial.clip;
+    state.clip_bounds = initial.clip_bounds;
     state.clip_segments = initial.clip_segments;
     state.clip_nodes = initial.clip_nodes;
     state.blend = initial.blend;
@@ -10869,4 +10895,54 @@ fn usable_media(media: Option<crate::TargetMedia>, device: [f64; 6]) -> Option<c
             && invertible(media.device)
             && invertible(device)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ifpdf_model::{Name, Object, Omitted};
+
+    use crate::run::folds::file;
+    use crate::{Flow, Interpreter, Options, Paint, Sink};
+
+    /// The `/BM` of the state at each paint.
+    struct Blends(Vec<Object>);
+
+    impl Sink for Blends {
+        fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+            self.0.push((*paint.state.blend).clone());
+            Flow::Continue
+        }
+
+        fn omitted(&mut self, _: Omitted) {}
+    }
+
+    /// The state holds the first item of a `/BM` array, null where it is no name, then the
+    /// known names, each once, in the order of the file.
+    #[test]
+    fn blend_array_keeps_its_first_item_and_the_known_names() {
+        let content = "/A gs 0 0 9 9 re f /B gs 0 0 9 9 re f";
+        let doc = file(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R /Resources << /ExtGState << /A << /BM [/Foo /CompatibleOverprint /Multiply /Foo /Multiply /Screen] >> /B << /BM [5 /Foo /Multiply] >> >> >> >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        ]);
+        let interpreter = Interpreter::new(&doc, Options::default()).unwrap().value;
+        let page = doc.page(1).unwrap().unwrap();
+        let mut blends = Blends(Vec::new());
+        interpreter.run(&page, &mut blends).unwrap();
+        let name = |name: &str| Object::Name(Name::new(name.as_bytes()));
+        assert_eq!(
+            blends.0,
+            [
+                Object::Array(vec![
+                    name("Foo"),
+                    name("CompatibleOverprint"),
+                    name("Multiply"),
+                    name("Screen"),
+                ]),
+                Object::Array(vec![Object::Null, name("Multiply")]),
+            ]
+        );
+    }
 }

@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 /// The data schema number: it grows with any change to the schema (R13).
-pub const SCHEMA: u32 = 18;
+pub const SCHEMA: u32 = 19;
 
 /// A page group: pairs `[first, last]` in ascending order, numbers from 1.
 pub type Pages = Vec<[u32; 2]>;
@@ -41,8 +41,22 @@ pub struct Data {
     /// a check of conformance to a standard.
     pub metadata: MetadataData,
     /// The elements of the catalog `/OutputIntents`, in order. An `/OutputIntents` the core refuses
-    /// is read as absent: empty, with a note carrying the refusal code.
+    /// is read as absent: empty, with a note carrying the refusal code. A page may have its own:
+    /// `page_output_intents`.
     pub output_intents: Vec<IntentData>,
+    /// The pages' own `/OutputIntents` (ISO 32000-2 §7.7.3.3, Table 31, and §14.11.5), equal sets
+    /// grouped, by first page. The key is not inherited, and nothing of `output_intents` is mixed
+    /// in: for a page in an entry its set stands in place of the document's. A page in no entry
+    /// has none of its own, and `output_intents` applies to it, unless the page is in `unread` or
+    /// an `info.limit` note names it among the pages whose own output intents are not listed: of
+    /// those the report does not know. An array the core refuses is read as absent, with a note at
+    /// the first page that names the array: later pages with the same array are in no entry and
+    /// have no note. The profiles are read once for the document and the pages.
+    ///
+    /// The other lists do not use it: `painted` of `inks` under overprint mode 1 compares with the
+    /// first intent of the document, as the render does, and `trees` and the mixing hints read
+    /// those of the catalog.
+    pub page_output_intents: Vec<PageIntents>,
     /// The layers (`/OCProperties /OCGs`) in order; no `/OCProperties` means empty. A
     /// `/OCProperties` the core refuses is read as absent: empty, and the lists count all optional
     /// content visible; a note carries the refusal code.
@@ -87,9 +101,13 @@ pub struct Data {
     /// The raw trees of the catalog, its XMP packet, the output intents and the page `/PieceInfo`
     /// (`ifpdf_info::info_request` with `trees`); `null` otherwise.
     pub trees: Option<TreesData>,
-    /// The halftones in effect at the painting operators, with the inks painted under each per
-    /// page (`ifpdf_info::info_request` with `screening`); `null` otherwise. The default halftone
-    /// first, then by first use (page, then event order).
+    /// The halftones the painting operators paint with, and the inks painted under each per page
+    /// (`ifpdf_info::info_request` with `screening`); `null` otherwise. The default halftone
+    /// first, then by first use (page, then event order). It is the one in effect, but for a
+    /// colour that is a shading pattern: `/HT` of the pattern's `/ExtGState`, else the one at the
+    /// start of the pattern's parent content stream (ISO 32000-2 §8.7.4.1, Table 75). An operator
+    /// that fills under one and strokes under another counts once under each. This is the reading
+    /// of the standard: the engine's own 1-bit output ignores every `/HT`.
     pub screening: Option<Vec<ScreenData>>,
     /// The inks painted under each set of layers, by page (`Request::layer_inks`); `null` when
     /// not asked.
@@ -245,9 +263,9 @@ pub struct MetadataData {
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileData {
-    /// The length of the source bytes.
+    /// The length of the file as given: any bytes before `%PDF-` count.
     pub bytes: u64,
-    /// SHA-256 of the source bytes, lower-case hex; the value of
+    /// SHA-256 of the file as given, the same bytes, lower-case hex; the value of
     /// `Request::file_sha256`, unchecked, when the host gives one.
     pub sha256: String,
     /// The header version, `"1.7"`.
@@ -262,6 +280,16 @@ pub struct FileData {
     /// `/Contents` reads), in ascending order; `[]` means the input was not repaired.
     /// There is no count and no set of kinds.
     pub repairs: Vec<String>,
+}
+
+/// The pages that have one set of output intents of their own.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PageIntents {
+    /// The page numbers.
+    pub pages: Pages,
+    /// The elements of the page's `/OutputIntents`, in order; never empty.
+    pub output_intents: Vec<IntentData>,
 }
 
 /// Output intent.
@@ -507,14 +535,19 @@ pub struct PageData {
     /// The given boxes as in the file: corners in ascending order, not clamped to MediaBox, without
     /// `/UserUnit` and rotation. MediaBox is `boxes.media`.
     pub declared_boxes: Option<DeclaredBoxes>,
-    /// Annotations by subtype.
+    /// Annotations by subtype. An entry of `/Annots` whose required `/Subtype` is absent or not a
+    /// name (ISO 32000-2 Table 166) is not counted: a note says so.
     pub annotations: Option<BTreeMap<String, AnnotationCount>>,
     /// There is transparent drawing: a form group, a soft mask, an image mask, alpha, a blend mode,
     /// an annotation opacity. The page group itself does not count.
     pub transparency: Option<bool>,
     /// An ExtGState with overprint (`/OP`, `/op`) was executed.
     pub overprint: Option<bool>,
-    /// The interpreter census features, in order.
+    /// The interpreter census features, in order. `annotation_synth`: something of a printed
+    /// annotation without `/AP` is not drawn, by a render neither; what the engine draws of such
+    /// an annotation is in the inks, spaces, fonts and halftones of the page instead. With
+    /// `Request::annotations_as_written`: the page has such an annotation, and nothing of it is
+    /// listed.
     pub features: Option<Vec<String>>,
     pub error: Option<PageError>,
 }
@@ -650,7 +683,10 @@ pub struct TreesData {
     /// `PieceInfo` excepted) are not followed through references.
     pub catalog: crate::tree::Tree,
     /// The decoded XMP packet of the catalog `/Metadata` (hex); `null` without it or when it is not
-    /// decoded.
+    /// decoded. A property the report does not give is read with `ifpdf_xmp::parse` and
+    /// `Packet::get`: `part` and `conformance` of the namespace
+    /// `http://www.aiim.org/pdfa/ns/id/` are the PDF/A claim. It is what the file declares, not a
+    /// check of it.
     #[schemars(with = "Option<String>")]
     #[serde(serialize_with = "hex_option")]
     pub xmp: Option<Vec<u8>>,
@@ -678,7 +714,7 @@ pub struct PieceInfoData {
     pub tree: crate::tree::Tree,
 }
 
-/// One halftone in effect at painting operators (ISO 32000-2 §10.6.5).
+/// One halftone painting operators paint with (ISO 32000-2 §10.6.5).
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScreenData {

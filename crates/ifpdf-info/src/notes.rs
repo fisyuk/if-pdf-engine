@@ -1,7 +1,7 @@
 //! Report notes: warnings of the model and of the census as they are, and own ones (`info.value`,
-//! `info.limit`); for a page — 'page N: …'; without repeats (code and text), at most [`MAX`], then
-//! one `info.messages` — as `Notes` of `separate`. The note of the call limit (one per call) stays
-//! beyond [`MAX`] too.
+//! `info.limit`); for a page — 'page N: …'; without repeats (code and text), a repair the
+//! document's notes tell included, at most [`MAX`], then one `info.messages` — as `Notes` of
+//! `separate`. The note of the call limit (one per call) stays beyond [`MAX`] too.
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -23,6 +23,10 @@ impl Notes {
     pub fn add(&mut self, page: Option<u32>, code: &'static str, text: &str) {
         if code.starts_with("pdf.repair_") {
             self.repairs.insert(code);
+            // The text names no object, so a page's equal note tells nothing new.
+            if page.is_some() && self.seen.contains(&(None, code, text.to_string())) {
+                return;
+            }
         }
         let text = match page {
             Some(number) => format!("page {number}: {text}"),

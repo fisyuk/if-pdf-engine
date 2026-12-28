@@ -833,3 +833,27 @@ fn own_appearances_are_written_as_drawn() {
         assert_eq!(r.code, code, "{input} stop {stop}: {}", r.err);
     }
 }
+
+/// The font of the appearance the engine would draw for an annotation without `/AP` is no font of
+/// the input for the font conditions: `pdfwrite` keeps the annotation, draws nothing of it, and
+/// does not refuse `-sFONTPATH`.
+#[test]
+fn font_of_an_own_appearance_is_no_condition() {
+    let d = dir("pw-annots-fontpath");
+    let annot = "<< /Type /Annot /Subtype /FreeText /Contents (Hy) /DA (/Helv 12 Tf 0 g) \
+                 /Rect [40 40 160 160] /F 4 >>";
+    let bytes = raw_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots [4 0 R] >>"
+            .to_string(),
+        annot.to_string(),
+    ]);
+    write(&d, "in.pdf", &bytes);
+    let r = pdfwrite(
+        &d,
+        &["-sFONTPATH=/nonexistent", "-o", "{d}/o.pdf", "{d}/in.pdf"],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(fate(&read(&d, "o.pdf")).annots.len(), 1);
+}

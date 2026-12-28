@@ -282,6 +282,36 @@ fn used_shading_pattern_state_is_transparent() {
     );
 }
 
+/// Two shading patterns written in the page's resources without objects; the form that paints with
+/// the inherited colour runs under each, not once for both.
+#[test]
+fn second_direct_pattern_of_a_repeated_form_is_transparent() {
+    let pattern = |state: &str| {
+        format!(
+            "<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceCMYK \
+             /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
+             /C1 [0 0 0 1] /N 1 >> >>{state} >>"
+        )
+    };
+    let objects = single(
+        "",
+        &format!(
+            "/Resources << /Pattern << /P {} /Q {} >> /XObject << /F 5 0 R >> >>",
+            pattern(""),
+            pattern(" /ExtGState << /ca 0.5 >>")
+        ),
+        "/Pattern cs /P scn /F Do /Q scn /F Do",
+        vec![stream_object(
+            b"10 10 50 50 re f",
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >>",
+        )],
+    );
+    assert_eq!(
+        detected(&objects).content,
+        vec![Reason::PatternState { pattern: None }]
+    );
+}
+
 #[test]
 fn unused_shading_pattern_state_is_neutralized() {
     let objects = single(

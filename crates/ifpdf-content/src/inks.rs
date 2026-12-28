@@ -686,7 +686,7 @@ impl Run<'_, '_> {
     /// A poll of the cancel flag at each entry of the look-through: it reads every space of the
     /// page between two operators, so the poll of [`Run::count_operator`] does not reach it.
     fn scan_poll(&self, value: &Value) -> Result<(), Error> {
-        match self.it.cancel.is_cancelled() {
+        match self.cancel.is_cancelled() {
             true => Err(crate::memo::limit(CANCELLED, value.id())),
             false => Ok(()),
         }

@@ -462,12 +462,15 @@ impl std::fmt::Debug for PageWork<'_> {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CensusDetail {
     /// The keys of [`Interpreter::census`] as they are: a region repeated with an equal key is
-    /// skipped.
+    /// skipped. A pattern the region inherits as a colour is in the key by its object, one written
+    /// in the resources without an object by its own identity.
     #[default]
     Base,
     /// The key also holds the identity of the halftone in effect at the region's entry (the
     /// object of an indirect `/HT`, the address of a direct one, or the default halftone for no
-    /// `/HT` and `/Default`): a region repeated under another halftone runs again.
+    /// `/HT` and `/Default`), and that at the start of the parent content stream of each pattern
+    /// the region inherits as a colour, which a shading pattern without its own `/HT` is painted
+    /// with (ISO 32000-2 Table 75): a region repeated under another one of them runs again.
     Halftone,
     /// No repeat is skipped: every form, glyph and pattern cell runs at each use, so each painting
     /// event reaches the sink with its own placement. The page's work grows up to the render's.
@@ -501,7 +504,8 @@ pub struct Interpreter<'d> {
     pub(crate) force: Force,
     /// The target media of the print ([`Interpreter::set_target_media`]).
     pub(crate) target_media: Option<TargetMedia>,
-    /// The cancel flag polled by the runs ([`Interpreter::set_cancel`]).
+    /// The cancel flag polled by the runs ([`Interpreter::set_cancel`]), but for one that brings
+    /// its own ([`Interpreter::inks_cancellable`]).
     pub(crate) cancel: ifpdf_host::Cancel,
     /// The tint check of the target ([`Interpreter::set_tint_check`]); `None`: never asked.
     pub(crate) tint_check: Option<TintCheck>,
@@ -845,6 +849,22 @@ impl<'d> Interpreter<'d> {
         run::Run::new(self, page, &mut sink, run::Repeats::Inks)
             .with_pick(index, list.clone(), kept)
             .with_work(work)
+            .execute()
+            .0
+    }
+
+    /// As [`Interpreter::inks`], the run polling `cancel` where the others poll the flag of
+    /// [`Interpreter::set_cancel`]: a caller that shares the interpreter stops this run
+    /// alone. The error of a cancelled run is the one `set_cancel` names.
+    #[doc(hidden)]
+    pub fn inks_cancellable(
+        &self,
+        page: &Page<'d>,
+        cancel: &ifpdf_host::Cancel,
+    ) -> Result<Outcome, Error> {
+        let mut sink = NoSink;
+        run::Run::new(self, page, &mut sink, run::Repeats::Inks)
+            .with_cancel(cancel)
             .execute()
             .0
     }

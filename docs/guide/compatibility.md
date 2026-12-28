@@ -570,6 +570,15 @@ what the engine did; what Ghostscript does is listed on this page.
   `-dDEVICEHEIGHT` without `-dFIXEDMEDIA`, `-g` or `-dPDFFitPage`: Ghostscript resizes
   the page to that size and moves the content to its centre; the engine keeps the page
   box as the medium (ISO 32000-2, table 31, `MediaBox`) and warns.
+- `-dUseCropBox`, `-dUseTrimBox`, `-dUseBleedBox` and `-dUseArtBox` on a box whose corners
+  stand the other way round, on the raster devices and `pdfwrite`: the engine puts them in
+  order, since a rectangle is given by any two diagonally opposite corners (ISO 32000-2,
+  7.9.5), and then takes the part of the box within the MediaBox. Ghostscript takes the
+  corners in the order of the file, so the page has another size where such a box reaches
+  beyond the MediaBox along an axis whose corners are inverted: `/CropBox [90 10 -50 90]` on a
+  page of 100 × 100 pt is 90 × 80 pt in the engine and 140 × 80 pt in Ghostscript, on the
+  raster and in `pdfwrite` alike (measured with `-dUseCropBox`). There the engine
+  warns, `pdfwrite` once per input.
 - `-dPDFX`, a page without a TrimBox and an ArtBox: the engine sets the TrimBox, and
   under `=3` and `=4` the BleedBox, to the visible area, the CropBox within the MediaBox
   (ISO 32000-2, 14.11.2); Ghostscript sets them to the MediaBox, and where the CropBox is

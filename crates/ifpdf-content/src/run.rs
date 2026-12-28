@@ -464,7 +464,7 @@ impl ScopeKey {
     fn held(&self) -> usize {
         let census = self.census.as_ref().map_or(0, |census| {
             std::mem::size_of::<CensusKey>()
-                + census.starts.len() * std::mem::size_of::<(Signature, Signature)>()
+                + census.starts.len() * std::mem::size_of::<CensusStart>()
         });
         let starts = self
             .starts
@@ -495,15 +495,75 @@ pub(crate) struct CensusKey {
     pub(crate) annotation: bool,
     /// The calling frame is inside a Type 3 glyph shown in `Tr 3`/`Tr 7`.
     pub(crate) glyph_hidden: bool,
-    /// The space signatures of the fill and stroke of the colour pattern starts, in the order of
-    /// [`starts`].
-    pub(crate) starts: Vec<(Signature, Signature)>,
+    /// The fill and stroke patterns without an object number: [`ScopeKey`] has only `(id,
+    /// context)` of a pattern, one for all direct patterns of a resource dictionary.
+    pub(crate) direct: [Option<DirectPattern>; 2],
+    /// The same facts of the colour pattern starts, in the order of [`starts`].
+    ///
+    pub(crate) starts: Vec<CensusStart>,
     /// The halftone in effect at the region's entry, under [`crate::CensusDetail::Halftone`] and
     /// [`crate::CensusDetail::Placement`]; `None` under `Base`.
     pub(crate) halftone: Option<HalftoneKey>,
     /// The layer context at the region's entry, an index of the run's layer sets, under
     /// [`crate::Interpreter::set_census_layers`]; 0 without it.
     pub(crate) layers: u32,
+}
+
+/// The census key fields of the start of a colour pattern.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct CensusStart {
+    fill: Signature,
+    stroke: Signature,
+    direct: [Option<DirectPattern>; 2],
+    /// As [`CensusKey::halftone`], of the start: a shading pattern without its own `/HT` takes it
+    /// (ISO 32000-2 Table 75).
+    halftone: Option<HalftoneKey>,
+}
+
+/// A pattern without an object number, compared by the address of its object; the value is held so
+/// the address is not reused.
+#[derive(Clone, Debug)]
+pub(crate) struct DirectPattern(Value);
+
+impl DirectPattern {
+    /// Those of the fill and the stroke of `state`.
+    fn of(state: &GState<'_>) -> [Option<DirectPattern>; 2] {
+        [&state.fill, &state.stroke].map(|color| {
+            let pattern = color.pattern.as_ref()?;
+            (pattern.id.is_none()).then(|| DirectPattern(pattern.pattern.clone()))
+        })
+    }
+
+    fn address(&self) -> usize {
+        address(&self.0)
+    }
+}
+
+impl PartialEq for DirectPattern {
+    fn eq(&self, other: &DirectPattern) -> bool {
+        self.address() == other.address()
+    }
+}
+
+impl Eq for DirectPattern {}
+
+impl PartialOrd for DirectPattern {
+    fn partial_cmp(&self, other: &DirectPattern) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DirectPattern {
+    fn cmp(&self, other: &DirectPattern) -> std::cmp::Ordering {
+        self.address().cmp(&other.address())
+    }
+}
+
+/// The address of the object of a value.
+fn address(value: &Value) -> usize {
+    value
+        .object()
+        .map_or(0, |object| std::ptr::from_ref(object) as usize)
 }
 
 /// The identity of the halftone in effect: not the `Arc` of the device parameters, of
@@ -536,14 +596,7 @@ impl HalftoneKey {
         match self {
             HalftoneKey::Default => (0, 0, 0, 0),
             HalftoneKey::Object(id) => (1, id.num, id.r#gen, 0),
-            HalftoneKey::Direct(value) => (
-                2,
-                0,
-                0,
-                value
-                    .object()
-                    .map_or(0, |object| std::ptr::from_ref(object) as usize),
-            ),
+            HalftoneKey::Direct(value) => (2, 0, 0, address(value)),
         }
     }
 }
@@ -841,6 +894,8 @@ pub(crate) const CANCELLED: &str = "the run is cancelled";
 
 pub(crate) struct Run<'i, 'd> {
     pub(crate) it: &'i Interpreter<'d>,
+    /// The cancel flag this run polls: the interpreter's, or that of [`Run::with_cancel`].
+    pub(crate) cancel: &'i ifpdf_host::Cancel,
     pub(crate) page: &'i Page<'d>,
     pub(crate) sink: &'i mut dyn Sink,
     /// The executions of cells by the sink's tiles on a page (the limit `tiles`).
@@ -1137,6 +1192,7 @@ impl<'i, 'd> Run<'i, 'd> {
         let takes_repairs = sink.takes_repairs();
         Run {
             it,
+            cancel: &it.cancel,
             page,
             sink,
             tiles: 0,
@@ -1299,6 +1355,12 @@ impl<'i, 'd> Run<'i, 'd> {
     /// Whether the run is the appearance of a kept annotation ([`Run::kept_form`]).
     pub(crate) fn kept(&self) -> bool {
         self.pick.is_some() && self.kept_form
+    }
+
+    /// The run polls `cancel`, not the interpreter's flag.
+    pub(crate) fn with_cancel(mut self, cancel: &'i ifpdf_host::Cancel) -> Self {
+        self.cancel = cancel;
+        self
     }
 
     /// The ICCBased check of the census ([`Run::icc`]).
@@ -2126,6 +2188,10 @@ impl<'i, 'd> Run<'i, 'd> {
     /// The root is the annotation if an annotation frame lies above the page frame: it is always
     /// second from the bottom (`Cont::Annotations`).
     pub(crate) fn census_key(&self, state: &GState<'d>) -> Option<Box<CensusKey>> {
+        let halftone = |state: &GState<'d>| {
+            (self.it.census_detail != crate::CensusDetail::Base)
+                .then(|| HalftoneKey::of(state.device.halftone.as_ref()))
+        };
         self.census.then(|| {
             Box::new(CensusKey {
                 fill: Signature::of(&state.fill.space),
@@ -2135,17 +2201,17 @@ impl<'i, 'd> Run<'i, 'd> {
                     .get(1)
                     .is_some_and(|frame| frame.level == Level::Annotation),
                 glyph_hidden: self.frame().is_some_and(|frame| frame.glyph_hidden),
+                direct: DirectPattern::of(state),
                 starts: starts(state)
                     .into_iter()
-                    .map(|start| {
-                        (
-                            Signature::of(&start.fill.space),
-                            Signature::of(&start.stroke.space),
-                        )
+                    .map(|start| CensusStart {
+                        fill: Signature::of(&start.fill.space),
+                        stroke: Signature::of(&start.stroke.space),
+                        direct: DirectPattern::of(start),
+                        halftone: halftone(start),
                     })
                     .collect(),
-                halftone: (self.it.census_detail != crate::CensusDetail::Base)
-                    .then(|| HalftoneKey::of(state.device.halftone.as_ref())),
+                halftone: halftone(state),
                 layers: self.context,
             })
         })
@@ -2581,11 +2647,11 @@ impl<'i, 'd> Run<'i, 'd> {
                     self.path_box(&frame.path.path, omit.kind)
                 }
                 Painted::Image | Painted::InlineImage => self.unit_box(),
-                Painted::Shading => self.clip_box(&frame.state.clip),
+                Painted::Shading => frame.state.clip_bounds.within(self.page.media_box()),
                 _ => None,
             },
             Bounds::Shading(bbox) => {
-                let clip = self.clip_box(&frame.state.clip)?;
+                let clip = frame.state.clip_bounds.within(self.page.media_box())?;
                 match bbox {
                     Some(bbox) => {
                         let own = box_of(corners(bbox).iter().map(|&(x, y)| apply(ctm, x, y)))?;
@@ -2613,12 +2679,6 @@ impl<'i, 'd> Run<'i, 'd> {
             Painted::Stroke | Painted::FillStroke => widened(inner, frame.state.line.width, ctm),
             _ => Some(inner),
         }
-    }
-
-    /// The box of the clip chain `clip`: each clip path through its own
-    /// exact matrix, intersected, within the page's media box; a text clip adds no bound.
-    fn clip_box(&self, clip: &Clip) -> Option<Rect> {
-        clip_box(clip, self.page.media_box())
     }
 
     /// Class G drawn (a measured gs repair kind is drawn as gs): a gs
@@ -3959,8 +4019,8 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// One counted operator: the count against the page operator limit (`message`, the place by
     /// `place`), and at every [`CANCEL_POLL`]th count a poll of the cancel flag
-    /// ([`Interpreter::set_cancel`]): once it is set, an error of kind `Limit`, which every
-    /// recovery passes through. The only place that grows `spent.operators`.
+    /// ([`Run::cancel`]): once it is set, an error of kind `Limit`, which every recovery passes
+    /// through. The only place that grows `spent.operators`.
     pub(crate) fn count_operator(
         &mut self,
         message: &'static str,
@@ -3971,7 +4031,7 @@ impl<'i, 'd> Run<'i, 'd> {
         if spent > self.it.options.limits.operators {
             return Err(limit(message, place(self)));
         }
-        if spent.is_multiple_of(CANCEL_POLL) && self.it.cancel.is_cancelled() {
+        if spent.is_multiple_of(CANCEL_POLL) && self.cancel.is_cancelled() {
             return Err(limit(CANCELLED, place(self)));
         }
         Ok(())
@@ -4495,6 +4555,7 @@ impl<'i, 'd> Run<'i, 'd> {
         let mut nodes = 0;
         let mut place = None;
         if let Some(frame) = self.frames.last_mut() {
+            frame.state.clip_bounds = frame.state.clip_bounds.narrowed(&clip);
             frame.state.clip = Arc::new(clip);
             frame.state.clip_segments += segments;
             frame.state.clip_nodes += 1;
@@ -4770,13 +4831,15 @@ pub(crate) fn corners(rect: &Rect) -> [(f64, f64); 4] {
 /// The points of `path`, control points included.
 pub(crate) fn path_points(path: &Path) -> impl Iterator<Item = (f64, f64)> + '_ {
     path.segments.iter().flat_map(|segment| {
-        let points: Vec<(f64, f64)> = match *segment {
-            Segment::Move(x, y) | Segment::Line(x, y) => vec![(x, y)],
-            Segment::Curve(x1, y1, x2, y2, x3, y3) => vec![(x1, y1), (x2, y2), (x3, y3)],
-            Segment::Rect(x, y, w, h) => vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
-            Segment::Close => Vec::new(),
+        // An array and a count: no allocation per segment.
+        let none = (0.0, 0.0);
+        let (points, count) = match *segment {
+            Segment::Move(x, y) | Segment::Line(x, y) => ([(x, y), none, none, none], 1),
+            Segment::Curve(x1, y1, x2, y2, x3, y3) => ([(x1, y1), (x2, y2), (x3, y3), none], 3),
+            Segment::Rect(x, y, w, h) => ([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], 4),
+            Segment::Close => ([none; 4], 0),
         };
-        points
+        points.into_iter().take(count)
     })
 }
 
@@ -4814,22 +4877,39 @@ pub(crate) fn widened(inner: Rect, width: f64, m: &[f64; 6]) -> Option<Rect> {
     ])
 }
 
-/// The box of the clip chain `clip` within `media`: each clip path
-/// through its own exact matrix, intersected; a text clip adds no bound.
-pub(crate) fn clip_box(clip: &Clip, media: Rect) -> Option<Rect> {
-    let mut out = media;
-    let mut node = clip;
-    loop {
-        match node {
-            Clip::Page => return Some(out),
-            Clip::Path {
-                parent, path, ctm, ..
-            } => {
-                let own = box_of(path_points(path).map(|(x, y)| apply(&ctm.exact, x, y)))?;
-                out = meet(out, own)?;
-                node = parent;
-            }
-            Clip::Text { parent, .. } => node = parent,
+/// The box of a clip chain, kept in the state beside the chain: each clip path through its
+/// own exact matrix, intersected; a text clip adds no bound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ClipBounds {
+    /// No clip path: the whole page.
+    Page,
+    Within(Rect),
+    /// A clip path without a box, or boxes that do not meet.
+    Empty,
+}
+
+impl ClipBounds {
+    /// The box of the chain whose new last node is `node`, `self` that of its parent.
+    pub(crate) fn narrowed(self, node: &Clip) -> ClipBounds {
+        let (path, ctm) = match (self, node) {
+            (ClipBounds::Empty, _) | (_, Clip::Text { .. }) => return self,
+            (_, Clip::Page) => return ClipBounds::Page,
+            (_, Clip::Path { path, ctm, .. }) => (path, ctm),
+        };
+        let own = box_of(path_points(path).map(|(x, y)| apply(&ctm.exact, x, y)));
+        let met = match self {
+            ClipBounds::Within(rect) => own.and_then(|own| meet(rect, own)),
+            _ => own,
+        };
+        met.map_or(ClipBounds::Empty, ClipBounds::Within)
+    }
+
+    /// The box within `media`, the page's media box.
+    pub(crate) fn within(self, media: Rect) -> Option<Rect> {
+        match self {
+            ClipBounds::Page => Some(media),
+            ClipBounds::Within(rect) => meet(media, rect),
+            ClipBounds::Empty => None,
         }
     }
 }

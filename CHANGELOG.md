@@ -61,6 +61,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `/Configs`, the variants of a job in PDF/X-4) in the new key `alternate_configs`: name,
   order, radio-button groups and, for each layer, its `default` and `print` states, `locked`
   and `unchanged`. Ghostscript does not read `/Configs`; nothing is drawn by them.
+- `ifpdf info` prints `page_output_intents`: the pages that have output intents of their
+  own, equal sets grouped.
 
 #### ifpdf-conform
 
@@ -134,6 +136,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 #### ifpdf-info
 
 - `Data::alternate_configs` and the types `AlternateConfig` and `AlternateLayer`.
+- `Data::page_output_intents`, a list of `PageIntents`: the pages that have output intents of
+  their own, equal sets grouped. For a page in an entry its set stands in place of the
+  document's; a page in no entry has the document's, unless `unread` or an `info.limit` note
+  names it. The records of the pages take at most 64 MiB in a call.
+- `Request::annotations_as_written`: the report reads only the annotation appearances written
+  in the file, as it did before.
 
 #### ifpdf-inks
 
@@ -223,6 +231,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Options::free_restart` (default `false`): with `true`, the first attempt of a render that
   starts again because the record of `Options::pass_bytes` passed its bound is left out of
   the work limits and of the returned work.
+- `Composes::page_cancellable`: `Composes::page` that a flag stops with `render.cancelled`. The
+  sum over the pages of a file is the caller's to bound: one flag for all of them, set by its own
+  timer.
 
 #### ifpdf-separate
 
@@ -375,6 +386,20 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   hold more strings and names than the size limit and the sizes of the inputs allow, or
   where what repeats in one transfer of pages passes 16777216 array items and dictionary
   pairs (`docs/guide/limits.md`).
+- `-dUseCropBox`, `-dUseTrimBox`, `-dUseBleedBox` and `-dUseArtBox` put the corners of an
+  inverted box in order on the raster devices and in `pdfwrite`. Where such a box reaches beyond
+  the MediaBox along an axis whose corners are inverted, the page has another size than in
+  Ghostscript (`/CropBox [90 10 -50 90]` on a page of 100 × 100 pt: 90 × 80 pt, not 140 × 80 pt),
+  with a `pdf.by_standard` warning.
+- `pdfwrite -dCompatibilityLevel=1.3` now sees the transparency of a shading pattern written
+  in the resources without an object of its own, where a form already painted under another
+  such pattern is painted again under this one. Without a CMYK profile the run stops with
+  `version.lower` and exit 1; with one it flattens the page. Before, it wrote `/ca` into the
+  PDF 1.3 file. The PDF/X check now reads such a file as it reads the same file with its
+  patterns as objects.
+- `ifpdf info` lists the inks, colour spaces and fonts of an annotation without an appearance
+  that the engine draws itself.
+- The `schema` number of `ifpdf info` is 19 (was 18).
 
 #### ifpdf-content
 
@@ -400,6 +425,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `edit::resolve` and `edit::resolve_dict` follow a chain of references to the object at its
   end (ISO 32000-2, 7.3.10). A chain that loops gives `Ok(None)`; an end that cannot be read
   is an error.
+- `GState::blend` and `Caller::blend` hold a `/BM` array reduced: its first item (null where that
+  is no name), then the names of the known blend modes, each once, in the order of the file. What
+  the array means to a reader of its first item or of its first known mode is unchanged.
+- The census runs a repeated form, glyph or pattern cell again under another inherited pattern
+  written in the resources without an object of its own. With `CensusDetail::Halftone` or
+  `CensusDetail::Placement` it also does so under an inherited pattern that was set in a
+  content stream begun with another halftone.
 
 #### ifpdf-cos
 
@@ -428,6 +460,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 
 - `detect` reports `Reason::Blend` also for a transparency group painted under a blend mode;
   `stream` is `None` where the annotation has no appearance stream and no object number.
+- The detection of transparency sees the second of two shading patterns written in the
+  resources without objects of their own, where one form is painted with each in turn.
 
 #### ifpdf-font
 
@@ -481,6 +515,17 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - Breaking: `Data` has the new field `alternate_configs`; a struct literal must name it.
   `SCHEMA` is 18.
 - `ifpdf-info` depends on `ifpdf-image`.
+- Breaking: `Data` has the new field `page_output_intents`, which a struct literal has to
+  give. The data schema number is 19 (was 18).
+- The report reads the pages as the render draws them: the inks, colour spaces, fonts and
+  halftones of an annotation without an appearance that the engine draws itself are listed.
+  The feature `annotation_synth` is left for what the engine does not draw. `inks_with` reads
+  only the appearances written in the file.
+- `screening` gives a shading pattern the halftone of its own `/ExtGState`, else the one at the
+  start of the stream the pattern is set in (ISO 32000-2, 8.7.4.1, Table 75). Before, it was
+  the one in effect at the paint. A `/HT` of the pattern that is no halftone is left out with an
+  `info.value` note, and an operator that fills under one halftone and strokes under another
+  counts once under each.
 
 #### ifpdf-inks
 
@@ -588,6 +633,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `EncodeError::new(s)`, and the pattern `EncodeError(s)` becomes
   `EncodeError { text, .. }`. `cap` is the ceiling in bytes that a file exceeded, `None`
   for any other failure. `Display` prints the same text.
+- `FileOptions::page_box`, the CropBox by default: the corners of an inverted box are put in order,
+  as in `ifpdf-render`. So the preview of a page with such a CropBox may have another size than
+  before with no option set; the result then has a `pdf.by_standard` warning.
 
 #### ifpdf-render
 
@@ -620,6 +668,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `passes` now answers how many passes interpret the page: 1 when a plan of
   `Options::pass_bytes` serves the later passes from the first one. With `pass_bytes` 0 the
   number is as before.
+- `Options::page_box`: the corners of an inverted box are put in order (ISO 32000-2 7.9.5).
+  Where such a box reaches beyond the MediaBox along an axis whose corners are inverted, the page
+  has another size than in Ghostscript, and the call warns with `pdf.by_standard`.
+- A kept document (`Options::kept`) serves one census of a page both to `ppi` = n and to
+  `resolution` `[n, n]`.
 
 #### ifpdf-separate
 
@@ -634,6 +687,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   lower the resolution or to separate fewer pages at a time.
 - A page that takes several passes because of the memory limit is interpreted once when the
   record of the page fits; its files are the same.
+- `Options::page_box`: the same for the plates. The default, the MediaBox, gives the plates of
+  before.
 
 #### ifpdf-transform
 
@@ -802,6 +857,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - A widget of the first input whose `/Subtype` stands behind a reference is treated as a
   widget: a page list that leaves its page out warns `edit.page_widgets`, and a page taken
   again after the list goes back no longer carries it (`transfer.widget_dropped`).
+- `ifpdf info` no longer fails a page that has an annotation without `/Subtype`.
+- `ifpdf info` gives `file.bytes` and `file.sha256` of the file as given, bytes before `%PDF-`
+  included.
+- `ifpdf info` notes a repair of the document that a page repeats with the same text once.
 
 #### ifpdf-content
 
@@ -815,6 +874,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   overlay does not take it.
 - `edit::annots` follows chains of references in `/Annots`, `/Popup`, `/Fields`, `/Kids`
   and `/CO` when it removes annotations.
+- The time of a page no longer grows with the square of its size on content built for that: many
+  missing resource names beside a large resource dictionary in the page object, many `gs`
+  operators with a long `/BM` array, many `sh` operators under many clips.
 
 #### ifpdf-cos
 
@@ -828,6 +890,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `/DefaultCMYK` in place of a device space. `images` still gives such an image no space,
   and a profile inside its data is not in `profiles`. Before, the image gave no ink and no
   colour space.
+- `file.bytes` and `file.sha256` are those of the file as given, bytes before `%PDF-` included.
+  Before, the bytes before the header were left out.
+- An annotation without a usable `/Subtype` no longer fails the page, nor is it counted in
+  `annotations` under an empty name; a note names it, printed or not.
+- `painted` of an ink that only a shading pattern without an object of its own paints is no
+  longer `null` where the form that paints it repeats.
+- `info_cancellable` and `info_request` answer a cancel while the file is hashed.
+- A repair of the document that a page repeats with the same text is noted once.
 
 #### ifpdf-inks
 

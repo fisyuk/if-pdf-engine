@@ -24,12 +24,13 @@ instead: the error or warning code it reports. Every code is described in
 - The content interpreter: graphics state, drawing events and the inks a page uses
   (`ifpdf-content`).
 - File facts without rendering: inks with their mixing hints, fonts, images, ICC profiles
-  of drawing, transparency, layers (with the ISO 19593-1 processing step each names) and
+  of drawing, output intents of the document and of single pages, transparency, layers (with
+  the ISO 19593-1 processing step each names) and
   their configuration for a layer panel (order, radio groups, locks), and the alternate layer
   configurations (`/Configs`) with the states of each layer. On the command line
   `ifpdf info input.pdf` prints them as JSON (`ifpdf-info`); a report over a limit stops with
   `info.limit`. On request, the raw catalog, XMP, output-intent and `/PieceInfo` trees, and
-  the halftones in effect per page with the inks and boxes painted under them, and the inks
+  the halftones painted with per page, with the inks and boxes painted under them, and the inks
   painted under each set of layers, by page, the features of pages where optional content hides
   something with all of it shown, and the Form XObjects each page paints with their
   boxes, their placements, the optional content at each and whether it prints, with the raw

@@ -9,7 +9,7 @@ use ifpdf_model::ObjId;
 
 use crate::data::{LayerInk, LayerInks, Pages};
 use crate::pages::push;
-use crate::screen::{Leaf, Opm, Painted, leaf, names, painted, process};
+use crate::screen::{Leaf, Opm, Painted, PaintedSpace, leaf, names, painted, process};
 use crate::text;
 
 /// The most items `Data::layer_inks` holds per call (D7): a set costs 1 + its length, a (set, ink)
@@ -127,7 +127,13 @@ impl Layered {
             set.dedup();
             self.mapped.insert(context, (groups.clone(), set));
         }
-        for (space, hold, unmarked) in spaces {
+        for PaintedSpace {
+            space,
+            hold,
+            unmarked,
+            ..
+        } in spaces
+        {
             let leaf = leaf(space);
             let seen = match (leaf, hold) {
                 (Leaf::Nothing, _) => continue,

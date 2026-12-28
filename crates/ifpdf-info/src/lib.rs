@@ -61,10 +61,10 @@ pub use data::{
     ComponentData, ComponentHalftone, Context, Data, DeclaredBoxes, DefSource, DotGain, FileData,
     FontData, FormData, FormOc, FormParent, FormPlacement, HalftoneData, HintFrom, ImageData,
     InkData, InkDefData, InkKind, InkScreen, IntentData, LayerConfig, LayerData, LayerInk,
-    LayerInks, MetadataData, MixingData, OrderEntry, PageData, PageError, Pages, PieceInfoData,
-    Placed, ProcessingStepData, ProfileData, ProfileUseData, RefusalData, Role, SCHEMA, ScreenData,
-    ScreenPage, ShownFeatures, Solidity, SpaceData, SpotFunction, State, Transfer, TreesData,
-    ValueKind,
+    LayerInks, MetadataData, MixingData, OrderEntry, PageData, PageError, PageIntents, Pages,
+    PieceInfoData, Placed, ProcessingStepData, ProfileData, ProfileUseData, RefusalData, Role,
+    SCHEMA, ScreenData, ScreenPage, ShownFeatures, Solidity, SpaceData, SpotFunction, State,
+    Transfer, TreesData, ValueKind,
 };
 pub use forms::FORM_ITEMS;
 pub use icc::{Header as IccHeader, parse as icc_header};
@@ -97,9 +97,9 @@ pub type Sample =
 
 /// How much screening [`info_request`] gathers (`Data::screening`).
 ///
-/// `Pages` gives per page the halftones in effect and the inks painted under each: a repeated
-/// region (a form, a glyph, a pattern cell) runs again only where the halftone in effect differs
-/// from its earlier run, so the cost is about that of `Off` on typical files. Ask it first.
+/// `Pages` gives per page the halftones painted with and the inks painted under each: a repeated
+/// region (a form, a glyph, a pattern cell) runs again only where the halftone in effect, or that
+/// of a pattern it inherits as a colour, differs from its earlier run, so the cost is about that of `Off` on typical files. Ask it first.
 ///
 /// `Boxes` adds the box of each painted object: no repeat is skipped, so a page's interpretation
 /// work grows up to a render's, within the same page limits and call ceiling. A page over them
@@ -146,9 +146,15 @@ pub struct Request {
     /// time with every optional content shown, for its features alone. One second run serves
     /// this switch, `layer_inks` and `forms_hidden`.
     pub features_shown: bool,
-    /// The SHA-256 of the file's bytes, when the host already holds it: `FileData::sha256`
-    /// carries it as given, unchecked, and the file is not hashed again. `None`: computed.
+    /// The SHA-256 of the file as given, any bytes before `%PDF-` included, when the host already
+    /// holds it: `FileData::sha256` carries it unchecked, and the file is not hashed again.
+    /// `None`: computed.
     pub file_sha256: Option<[u8; 32]>,
+    /// `true`: an annotation without `/AP` is read as the file writes it, with nothing drawn: its
+    /// page has the feature `annotation_synth` and a `render.unmodelled` note, and lists none of
+    /// its inks, spaces, fonts and halftones. `false`, the default: the report reads the
+    /// appearance the engine draws for it, as a render does.
+    pub annotations_as_written: bool,
 }
 
 /// The call limits (R12).
@@ -260,6 +266,9 @@ pub struct Note {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub data: Data,
+    /// The notes, without repeats. A repair (`pdf.repair_*`) of a page whose code and text a note
+    /// of the document has is not told again: the text names no object, so a page with a repair of
+    /// its own of the same number is not named either. `FileData::repairs` has the codes of all.
     pub notes: Vec<Note>,
 }
 
@@ -342,11 +351,11 @@ pub fn info_with(
     })
 }
 
-/// [`info_with`] that stops when `cancel` is set: it polls the flag between pages, inside each
-/// page's census (every 1024th counted operator), before each read of an output-intent profile and
-/// before each read of a profile of drawing. The rule "cancel wins": a flag set when the call
-/// returns gives [`Error::Cancelled`] (`info.cancelled`), whatever the work gave. An unset flag
-/// gives the result of [`info_with`].
+/// [`info_with`] that stops when `cancel` is set: it polls the flag before each MiB of the file it
+/// hashes, between pages, inside each page's census (every 1024th counted operator), before each
+/// read of an output-intent profile and before each read of a profile of drawing. The rule "cancel
+/// wins": a flag set when the call returns gives [`Error::Cancelled`] (`info.cancelled`), whatever
+/// the work gave. An unset flag gives the result of [`info_with`].
 ///
 /// # Examples
 ///
@@ -441,8 +450,11 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             ..Options::default()
         },
     );
-    // The page report agrees with the render: the gs reading of what gs draws.
+    // The page report agrees with the render: the gs reading of what gs draws and the
+    // appearances a viewer makes.
     interpreter.set_gs_reading(true);
+    let appearances = !request.annotations_as_written;
+    interpreter.set_viewer_appearances(appearances);
     interpreter.set_cancel(cancel.clone());
     interpreter.set_census_detail(match request.screening {
         Screening::Off => ifpdf_content::CensusDetail::Base,
@@ -467,6 +479,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             },
         );
         second.set_gs_reading(true);
+        second.set_viewer_appearances(appearances);
         second.set_cancel(cancel.clone());
         second.set_census_detail(ifpdf_content::CensusDetail::Base);
         second.set_census_layers(request.layer_inks);
@@ -500,10 +513,12 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
         }
     };
     let mut reader = read::Reader::new(doc);
-    let mut file = doc::file(&mut reader, doc, bytes, request.file_sha256);
+    let mut file =
+        doc::file(&mut reader, doc, bytes, request.file_sha256, cancel).ok_or(Error::Cancelled)?;
     let (document_info, document_info_kinds) = doc::document_info(&mut reader, doc);
     let (xmp, metadata, packet) = doc::xmp(&mut reader, doc);
-    let output_intents = doc::intents(&mut reader, &intents, cancel);
+    let mut intent_profiles = doc::Profiles::new();
+    let output_intents = doc::catalog_intents(&mut reader, &intents, &mut intent_profiles, cancel);
     // The raw trees before the pages: one budget for the call.
     let mut budget = tree::Budget::default();
     let trees = request.trees.then(|| {
@@ -540,6 +555,10 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             sample: request.sample,
             profiles: true,
             intents: &intents,
+            page_intents: Some(pages::PageIntentsAsk {
+                profiles: &intent_profiles,
+                bytes: pages::PAGE_INTENT_BYTES,
+            }),
             trees: request.trees,
             screening: request.screening,
             layer_inks: everything
@@ -572,6 +591,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             xmp,
             metadata,
             output_intents,
+            page_output_intents: lists.page_output_intents,
             layers,
             layer_config,
             alternate_configs,
@@ -618,6 +638,10 @@ pub struct InkList {
 /// inks. A `/OCProperties` the core refuses is read as absent, as [`info`] reads it: all optional
 /// content visible, and a note in [`InkList::notes`] carries the refusal code.
 ///
+///
+/// An annotation without `/AP` is read as the file writes it, as with
+/// [`Request::annotations_as_written`]: the appearance the engine draws for it has no stream to
+/// convert, so the list may lack an ink of it that [`info`] lists.
 pub fn inks_with(
     doc: &Document,
     limits: &Limits,
@@ -647,6 +671,7 @@ pub fn inks_with(
             sample: None,
             profiles: false,
             intents: &[],
+            page_intents: None,
             trees: false,
             screening: Screening::Off,
             layer_inks: None,
@@ -702,7 +727,9 @@ pub fn output_intents(doc: &Document) -> Result<(Vec<IntentData>, Vec<Note>), if
         notes.add(None, warning.code, &warning.text);
     }
     let mut reader = read::Reader::new(doc);
-    let data = doc::intents(&mut reader, &intents.value, &Cancel::new());
+    let mut profiles = doc::Profiles::new();
+    let cancel = Cancel::new();
+    let data = doc::catalog_intents(&mut reader, &intents.value, &mut profiles, &cancel);
     for (code, text) in reader.notes {
         notes.add(None, code, &text);
     }

@@ -744,13 +744,22 @@ fn add(
     }
     // A page once: a joined input may name it more than once.
     let once: BTreeSet<u32> = piece.pages.iter().copied().collect();
-    base(
+    let boxed = base(
         doc,
         &Piece {
             pages: once.into_iter().collect(),
             ..*piece
         },
     )?;
+    if let Some(text) = boxed
+        && state.warned.insert((piece.index, "page_box"))
+    {
+        report.warnings.push(format!(
+            "Warning: {}: {}: {text}",
+            ifpdf_content::BY_STANDARD,
+            piece.label
+        ));
+    }
     let numbers: Vec<usize> = piece.pages.iter().map(|&p| p as usize).collect();
     if piece.index == first {
         let own = state
@@ -902,9 +911,11 @@ fn page_ids(doc: &Document, numbers: &[usize]) -> Result<BTreeSet<ObjId>, ifpdf_
 }
 
 /// Base keys on the pages of a part (R8): `-dUse<Box>Box` (several — a choice per page,
-/// `crate::gs::boxes`), `-dNoUserUnit`.
-fn base(doc: &mut Document, piece: &Piece<'_>) -> Result<(), CliError> {
+/// `crate::gs::boxes`), `-dNoUserUnit`. The answer: the first page whose box gs takes otherwise, and
+/// the note on it.
+fn base(doc: &mut Document, piece: &Piece<'_>) -> Result<Option<String>, CliError> {
     let at = |e| model(piece.label, e);
+    let mut note = None;
     if !piece.keys.boxes.is_empty() {
         let mut edits = Vec::new();
         for &number in &piece.pages {
@@ -928,15 +939,18 @@ fn base(doc: &mut Document, piece: &Piece<'_>) -> Result<(), CliError> {
                     .map_err(at)?
                     .value
                     .filter(|c| c.0[0] != c.0[2] && c.0[1] != c.0[3])
-                    .map(|c| (name, c)),
+                    .map(|c| (name, kind, c)),
                 None => None,
             };
             match chosen {
-                // A box exists: MediaBox is the box clamped to MediaBox, as the render and gs
-                // (`ifpdf-render/src/geometry.rs`); other boxes are removed.
-                //
-                Some((name, corners)) => {
-                    let rect = clip(corners, media);
+                // A box exists: MediaBox is the box clamped to MediaBox, as on the raster
+                // ([`clip`]); other boxes are removed.
+                Some((name, kind, corners)) => {
+                    let (rect, gs) = clip(corners, media);
+                    if gs && note.is_none() {
+                        let text = ifpdf_render::page_box_note(kind);
+                        note = Some(format!("page {n}: {text}"));
+                    }
                     if rect.left == rect.right || rect.bottom == rect.top {
                         return Err(CliError::new(
                             "switch.unsupported",
@@ -969,22 +983,21 @@ fn base(doc: &mut Document, piece: &Piece<'_>) -> Result<(), CliError> {
         let pages: Vec<usize> = piece.pages.iter().map(|&p| p as usize).collect();
         doc.remove_user_units(&pages).map_err(at)?;
     }
-    Ok(())
+    Ok(note)
 }
 
-/// A box clamped to MediaBox on each axis is the rule of the render and gs: corners in file order,
-/// lo = max(first, MediaBox bottom), hi = min(second, MediaBox top), the box is from smaller to
-/// larger.
-fn clip(corners: Corners, media: Rect) -> Rect {
-    let [x1, y1, x2, y2] = corners.0;
-    let (lx, hx) = (x1.max(media.left), x2.min(media.right));
-    let (ly, hy) = (y1.max(media.bottom), y2.min(media.top));
-    Rect {
-        left: lx.min(hx),
-        bottom: ly.min(hy),
-        right: lx.max(hx),
-        top: ly.max(hy),
-    }
+/// A box clamped to MediaBox by the rule of the render ([`ifpdf_render::page_box`]), and whether gs
+/// takes another one.
+fn clip(corners: Corners, media: Rect) -> (Rect, bool) {
+    let media = [media.left, media.bottom, media.right, media.top];
+    let ([left, bottom, right, top], gs) = ifpdf_render::page_box(corners.0, media);
+    let rect = Rect {
+        left,
+        bottom,
+        right,
+        top,
+    };
+    (rect, gs.is_some())
 }
 
 /// `-dCompatibilityLevel=N` (the `Version` rows): the output version is at least N; a level

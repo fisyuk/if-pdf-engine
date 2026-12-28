@@ -470,6 +470,15 @@ fn geometry() -> Vec<Case> {
     let own = [72, 150, 300];
     let mut cases = Vec::new();
     let mut k = 0;
+    // An inverted box that reaches beyond the MediaBox: gs takes its corners in the order of the
+    // file, the standard in any order (ISO 32000-2 7.9.5), so the case is a relation to the same
+    // page with the corners in order.
+    let ordered = |name: &str| match name {
+        "crop_inv_x_out" => Some("/CropBox [50 10 250 90]"),
+        "crop_inv_partial" => Some("/CropBox [50 -50 250 150]"),
+        "trim_inv_x_out" => Some("/TrimBox [50 10 250 90]"),
+        _ => None,
+    };
     for (name, media, page, pages, boxes) in facts {
         for &b in boxes {
             let mut pdf = Pdf::new(media, &markers());
@@ -478,11 +487,17 @@ fn geometry() -> Vec<Case> {
                 pdf.page.push_str(page);
             }
             pdf.pages = pages.to_string();
+            let expect = ordered(name).map_or(Expect::Match, |entry| {
+                let mut other = Pdf::new(media, &markers());
+                other.page.push(' ');
+                other.page.push_str(entry);
+                Expect::Relation(other.bytes())
+            });
             let mut c = case(
                 format!("Г-{name}-{}", box_name(b)),
                 &pdf,
                 vec![own[k % 3]],
-                Expect::Match,
+                expect,
             );
             c.page_box = b;
             cases.push(c);
