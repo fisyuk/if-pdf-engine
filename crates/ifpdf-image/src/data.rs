@@ -187,10 +187,11 @@ impl Opened<'_> {
         self.ran.working
     }
 
-    /// What a record of the last decode's rows holds for [`Opened::served`]: one decoder's working
-    /// set, whether it decodes in bands and the charge of one decode; the thread count it ran with
-    /// where its charge is that of this count alone (damaged data decoded in bands); whether it
-    /// was charged twice. All zero for a codec other than DCT.
+    /// What a record of the last decode's rows holds for [`Opened::served`]: one decoder's
+    /// working set, whether it decodes in bands and the charge of one decode; the thread count it
+    /// ran with where the charge of a decode on several threads is known for this count alone, 1
+    /// where it is not known; whether such a decode is charged once more than one on one thread.
+    /// All zero for a codec other than DCT.
     #[doc(hidden)]
     pub fn needs(&self) -> ((u64, bool, u64), Option<usize>, bool) {
         let crate::dct::Ran {
@@ -208,21 +209,31 @@ impl Opened<'_> {
         self.threads
     }
 
-    /// W of the decode that a record of `needs` ([`Opened::needs`]) stands for, with `left` of the
-    /// work after the decode's first charge; `None` where that decode may refuse within the room
+    /// W and the second charge of the decode that a record of `needs` and `again`
+    /// ([`Opened::needs`]) stands for, with `left` of the work after the decode's first charge: the
+    /// second one is 0 on one thread. `None` where that decode may refuse within the room
     /// ([`Opened::set_room`]): DCT's W passes it, or it sets the budget of a JPX decode, whose W is
-    /// held with the output (0 here).
+    /// held with the output (0 here, as without a room).
     #[doc(hidden)]
-    pub fn served(&self, (set, bands, charge): (u64, bool, u64), left: u64) -> Option<u64> {
-        let Some(room) = self.room else {
-            return Some(0);
-        };
-        if let CodecState::Jpx(plan) = &self.codec {
-            return plan.bound_by(room, &self.limits).is_none().then_some(0);
+    pub fn served(
+        &self,
+        (set, bands, charge): (u64, bool, u64),
+        again: bool,
+        left: u64,
+    ) -> Option<(u64, u64)> {
+        if let (CodecState::Jpx(plan), Some(room)) = (&self.codec, self.room) {
+            return plan
+                .bound_by(room, &self.limits)
+                .is_none()
+                .then_some((0, 0));
         }
         let needs = crate::dct::Needs { set, bands, charge };
-        let (_, working) = needs.run(self.threads, left);
-        (working <= room.left()).then_some(working)
+        let (threads, working) = needs.run(self.threads, left);
+        let second = if again && threads > 1 { charge } else { 0 };
+        match self.room {
+            Some(room) => (working <= room.left()).then_some((working, second)),
+            None => Some((0, second)),
+        }
     }
 
     /// Whether the document repaired the checksum of the image's own data by now: it warns once per

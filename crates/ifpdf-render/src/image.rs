@@ -214,6 +214,7 @@ pub(crate) struct Kept {
     per: usize,
     count: u32,
     notes: ifpdf_image::Notes,
+    /// The `image_work` charge of the decode on one thread ([`Needs::again`]).
     work: u64,
     /// The profile header's answer of the reading and the work of its read ([`Header`]).
     answer: Option<Header>,
@@ -239,9 +240,11 @@ pub(crate) struct Needs {
     pub(crate) bands: bool,
     /// The charge of one decode, below which the work left takes it to one thread.
     pub(crate) charge: u64,
-    /// The thread count the decode ran with, where its charge holds for this count alone.
+    /// The one count of several threads the charge is known for, 1 for none of them; `None` where
+    /// it is known for every count whose decoders fit `codec_memory`. One thread is charged once
+    /// always.
     pub(crate) bound: Option<u32>,
-    /// It was charged twice.
+    /// A decode on several threads is charged once more.
     pub(crate) again: bool,
 }
 
@@ -348,10 +351,20 @@ impl Kept {
         self.needs
     }
 
-    /// Whether a render whose decode is asked for `threads` is charged as the record's was: any,
-    /// but for damaged data decoded in bands.
-    pub(crate) fn runs_on(&self, threads: usize) -> bool {
-        (self.needs.bound).is_none_or(|bound| usize::try_from(bound) == Ok(threads))
+    /// Whether the record tells the charge of a decode asked for `threads` under `codec_memory`: on
+    /// one thread and of a JPEG without bands always; on several where it is known for that count
+    /// alone, or for every count and the decoders' sets fit `codec_memory`, under which whether a
+    /// band fails depends on the data alone.
+    pub(crate) fn runs_on(&self, threads: usize, codec_memory: u64) -> bool {
+        let Needs {
+            set, bands, bound, ..
+        } = self.needs;
+        threads <= 1
+            || !bands
+            || match bound {
+                Some(bound) => usize::try_from(bound) == Ok(threads),
+                None => set.saturating_mul(threads as u64) <= codec_memory,
+            }
     }
 
     pub(crate) fn notes(&self) -> &ifpdf_image::Notes {
@@ -569,15 +582,23 @@ impl<'a> Reader<'a> {
 
     /// The codec's working memory W of the decode just run into `Spent::memory`: DCT checks it
     /// against the room inside the decode, outside `images.held`. A record served in its place
-    /// leaves the same, and a decode that may run in bands ties phase A's counters to the thread
-    /// count either way.
+    /// leaves the same. W of a decode in bands goes into [`Device::bands`] with its charge, either
+    /// way: what they are at any thread count. A decode asked for several threads that the work
+    /// left took to one has the W of one decoder and no second charge.
+    ///
     fn spent(&self, dev: &mut Device<'_>) {
         let (needs, working) = self
             .answered
             .unwrap_or_else(|| (Needs::of(&self.opened), self.opened.working()));
-        dev.banded |= needs.bands;
-        if working > 0 {
-            dev.spent.memory = dev.spent.memory.max(self.used.saturating_add(working));
+        let alone = self.opened.threads() > 1 && working == needs.set;
+        if needs.bands {
+            let again = needs.again && !alone;
+            (dev.bands).charged(needs.charge, again, needs.bound.is_none());
+        }
+        match working {
+            0 => {}
+            _ if needs.bands && !alone => dev.bands.need(self.used, needs.set),
+            _ => dev.spent.memory = dev.spent.memory.max(self.used.saturating_add(working)),
         }
     }
 
@@ -716,9 +737,10 @@ impl<'a> Reader<'a> {
     }
 
     /// W of the decode that `kept` stands for (0 for a codec without one), after
-    /// [`Reader::room`]; `None` where that decode may refuse, by the work left or by the memory
-    /// limit: the image is then decoded as without the store.
-    fn serves(&self, kept: &Kept, work: &Data) -> Option<u64> {
+    /// [`Reader::room`], and its charge, both at the render's own thread count; `None` where that
+    /// decode may refuse, by the work left or by the memory limit: the image is then decoded as
+    /// without the store.
+    fn serves(&self, kept: &Kept, work: &Data) -> Option<(u64, u64)> {
         let left = (work.left() as u64).checked_sub(kept.work)?;
         let Needs {
             set,
@@ -727,9 +749,9 @@ impl<'a> Reader<'a> {
             again,
             ..
         } = kept.needs;
-        // The work after the first charge: a second one was covered.
-        let left = left.saturating_add(if again { charge } else { 0 });
-        self.opened.served((set, bands, charge), left)
+        // A second charge is covered: a decode falls to one thread where the work left is less.
+        let (working, second) = self.opened.served((set, bands, charge), again, left)?;
+        Some((working, kept.work.saturating_add(second)))
     }
 
     /// The pass record of a stream without a codec: its record (`ready`), or a record to fill
@@ -800,10 +822,10 @@ impl<'a> Reader<'a> {
         // filled as by the decode. A charge over the work left, or a W over the memory left:
         // decoded as without the store, so the refusal is the decode's.
         if let Some(kept) = self.stored.take() {
-            if let Some(working) = self.serves(&kept, work) {
+            if let Some((working, charge)) = self.serves(&kept, work) {
                 self.answered = Some((kept.needs, working));
-                *work = Data::new(work.left().saturating_sub(kept.work as usize));
-                self.replayed = self.replayed.saturating_add(kept.work);
+                *work = Data::new(work.left().saturating_sub(charge as usize));
+                self.replayed = self.replayed.saturating_add(charge);
                 let mut record = self.record.take();
                 let mut whole = true;
                 for y in 0..kept.count {
@@ -878,8 +900,13 @@ impl<'a> Reader<'a> {
                 crate::kept::fit(last);
             }
             record.notes = notes.clone();
-            record.work = before.saturating_sub(work.left()) as u64;
             record.needs = Needs::of(&self.opened);
+            // The first charge alone: a second one is `needs`'.
+            let second = match record.needs.again {
+                true => record.needs.charge,
+                false => 0,
+            };
+            record.work = (before.saturating_sub(work.left()) as u64).saturating_sub(second);
             // A store's record leaves out an answer that may change and one whose read warns.
             //
             record.answer =
@@ -1015,8 +1042,8 @@ impl<'a> Reader<'a> {
     /// none of it run here. False, nothing charged, where the pass runs as without the record: the
     /// charge is over the work left, or a codec that reads the memory limit inside its decode
     /// ([`Opened::set_room`]: DCT, JPX) would decode, the store not holding the image or the
-    /// decode's W not fitting the room. The charge of such an image is that of the store's record:
-    /// the put may have run at another thread count.
+    /// decode's W not fitting the room. The charge of such an image is that of the store's record
+    /// at the render's own thread count ([`Reader::serves`]).
     fn recorded(&mut self, dev: &Device<'_>, work: &mut Data, kept: &KeptReading) -> bool {
         let codec = self.opened.layout().codec;
         let windowed = matches!(codec, ifpdf_image::Codec::Dct | ifpdf_image::Codec::Jpx);
@@ -1027,9 +1054,9 @@ impl<'a> Reader<'a> {
         }
         let charge = match &self.stored {
             _ if !windowed => (kept.work <= work.left() as u64).then_some(kept.work),
-            Some(record) => self.serves(record, work).map(|working| {
+            Some(record) => self.serves(record, work).map(|(working, charge)| {
                 self.answered = Some((record.needs, working));
-                record.work
+                charge
             }),
             None => None,
         };

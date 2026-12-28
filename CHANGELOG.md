@@ -848,11 +848,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `resolution` `[n, n]`.
 - Breaking: `Options::annotations` and the argument of `Composes::new` and of
   `compositor_enabled` are an `AnnotationChoice` (were `bool`).
-- The page record of a page with a JPEG image that decodes in bands (sequential, with restart
-  markers, one scan and no vertical subsampling) serves only renders of the thread count it was
-  put at. So do the stored rows of such an image whose data are damaged.
 - The records of an `ImageRecords` hook have a new format: each is asked for under a new key and
   offered again.
+- With a JPEG image that decodes in bands (sequential, with restart markers, one scan and no
+  vertical subsampling), a page record or the stored rows of the image serve fewer thread counts
+  in some cases, so that `Spent` and the refusals stay those of a fresh render: a damaged image
+  decoded on one thread only, a `Limits::codec_memory` below the thread count times one decoder's
+  working set, and, for a page record, a `Limits::image_work` that leaves less than one more
+  decode. `docs/guide/embedding.md` ("Repeated renders") gives the rules.
 
 #### ifpdf-separate
 
@@ -1236,6 +1239,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   counted more than once, and entries left the store early.
 - A page record that does not serve a window no longer counts as used.
 - A decoded image with fewer rows than its `/Height` holds the memory of its rows only.
+- With a `Limits::codec_memory` below the thread count times one decoder's working set, a render
+  that took the stored rows of an intact JPEG image that decodes in bands could report the
+  `Spent::image_work` of another thread count.
 
 #### ifpdf-text
 

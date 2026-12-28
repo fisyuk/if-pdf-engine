@@ -382,35 +382,124 @@ fn served_decode_memory_as_fresh() {
     assert!(needs[0] > needs[1], "{needs:?}");
 }
 
-/// A page record holds the working memory of its recorder's bands, so it serves that thread count
-/// only.
+/// [`same`], with the page records served and the image records missed by it.
+fn moved(doc: &Arc<Document>, kept: &KeptDocument, options: &Options) -> (Outcome, u64, u64) {
+    let before = kept.stats();
+    let outcome = same(doc, kept, options);
+    let after = kept.stats();
+    let pages = after.page_hits - before.page_hits;
+    (outcome, pages, after.image_misses - before.image_misses)
+}
+
+/// The record of a page whose JPEG decodes in bands serves another thread count with the working
+/// memory of that count: at the default limit, and at the least one that both counts render under.
+/// One byte below the least of the count served it refuses as a fresh render, and the record still
+/// serves its own count.
 #[test]
-fn page_record_of_bands_serves_its_thread_count() {
+fn page_record_of_bands_serves_any_thread_count() {
     let doc = jpeg_page(&fixture("dct_rgb_restart_444.jpg"), "DeviceRGB");
-    for (put, serve) in [(1, 8), (8, 1)] {
+    for (put, serve) in [(1, 8), (8, 1), (8, 2)] {
         let first = threaded(banded(72), put);
         let options = threaded(banded(72), serve);
+        let default = options.limits.memory;
+        let own = least(&doc, &first, |o, v| o.limits.memory = v);
         let memory = least(&doc, &options, |o, v| o.limits.memory = v);
-        for limit in [options.limits.memory, memory - 1] {
+        for limit in [default, own.max(memory)] {
             let kept = KeptDocument::new(doc.clone(), u64::MAX);
-            same(&doc, &kept, &first).expect("renders");
-            same(&doc, &kept, &first).expect("renders");
-            assert_eq!(kept.stats().page_hits, 1, "{:?}", kept.stats());
-            let outcome = same(&doc, &kept, &within(options.clone(), limit));
-            if limit < memory {
-                refused_by_memory(&outcome);
-            } else {
-                outcome.expect("renders");
-            }
+            same(&doc, &kept, &within(first.clone(), limit)).expect("renders");
+            let (outcome, pages, _) = moved(&doc, &kept, &within(options.clone(), limit));
+            outcome.expect("renders");
+            assert_eq!(pages, 1, "{put} {serve} {limit}");
         }
+        let short = memory - 1;
+        let first = within(first, if own <= short { short } else { default });
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        same(&doc, &kept, &first).expect("renders");
+        let (outcome, pages, _) = moved(&doc, &kept, &within(options, short));
+        refused_by_memory(&outcome);
+        assert_eq!(pages, 0, "{put} {serve}");
+        let (outcome, pages, _) = moved(&doc, &kept, &first);
+        outcome.expect("renders");
+        assert_eq!(pages, 1, "{put} {serve}: its own count");
     }
 }
 
-/// A baseline gray 4096 × 2048 JPEG of flat blocks with a restart interval of one MCU row, whose
-/// MCU row 200 lacks its last 16 bytes (as `restart_jpeg` of `ifpdf-image`'s `dct` tests): the
-/// band that holds it warns and the image is decoded a second time, whole.
-fn damaged_restart_jpeg() -> Vec<u8> {
-    let (width, height) = (4096u16, 2048u16);
+/// Two JPEGs decoded in bands, the one with the smaller working set beside more live bytes: the
+/// peak is the first one's at 1 thread and the second one's at 8.
+///
+#[test]
+fn page_record_of_two_bands_keeps_both_peaks() {
+    let image = |width: u16, height: u16| {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {width} /Height {height} \
+                 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode"
+            ),
+            &restart_jpeg(width, height, Damage::None),
+        )
+    };
+    let mut pdf = Pdf::new(
+        "0 0 72 72",
+        "q 72 0 0 36 0 36 cm /A Do Q q 72 0 0 36 0 0 cm /B Do Q",
+    );
+    pdf.resources = "/XObject << /A 5 0 R /B 6 0 R >>".into();
+    pdf.objects = vec![image(4096, 16), image(512, 256)];
+    let doc = open(pdf.bytes());
+    let page = doc.page(1).unwrap().unwrap();
+    let peaks = [(1, 193_532), (8, 615_420)];
+    for (threads, peak) in peaks {
+        let fresh = render(&doc, &page, &threaded(banded(72), threads)).expect("renders");
+        assert_eq!(fresh.spent.memory, peak, "{threads} threads");
+    }
+    for (put, serve) in [(1, 8), (8, 1)] {
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        same(&doc, &kept, &threaded(banded(72), put)).expect("renders");
+        let (outcome, pages, _) = moved(&doc, &kept, &threaded(banded(72), serve));
+        outcome.expect("renders");
+        assert_eq!(pages, 1, "{put} {serve}");
+    }
+}
+
+/// Where the work limit leaves less than one more decode, a render on several threads falls to
+/// one and counts its memory, so the page record serves its own count alone.
+///
+#[test]
+fn page_record_of_bands_under_a_tight_work_limit() {
+    let jpeg = fixture("dct_rgb_restart_444.jpg");
+    let (w, h) = jpeg_size(&jpeg);
+    let doc = jpeg_page(&jpeg, "DeviceRGB");
+    let page = doc.page(1).unwrap().unwrap();
+    let fresh = render(&doc, &page, &threaded(banded(72), 1)).expect("renders");
+    let work = fresh.spent.image_work;
+    for (limit, hits) in [(work + u64::from(w * h * 3), 1), (work, 0)] {
+        let options = |threads| {
+            let mut options = threaded(banded(72), threads);
+            options.limits.image_work = limit;
+            options
+        };
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        same(&doc, &kept, &options(1)).expect("renders");
+        let (outcome, pages, _) = moved(&doc, &kept, &options(8));
+        outcome.expect("renders");
+        assert_eq!(pages, hits, "{limit}");
+    }
+}
+
+/// What is wrong with a [`restart_jpeg`].
+#[derive(Clone, Copy, PartialEq)]
+enum Damage {
+    None,
+    /// One MCU row lacks its last 16 bytes: the band that holds it warns and the image is decoded a
+    /// second time, whole, with a warning.
+    Cut,
+    /// The scan names a Huffman table that is not there: no decode gives a row. Table 2: with
+    /// table 1, as little there, the decode gives rows and a warning.
+    Table,
+}
+
+/// A baseline gray JPEG of flat blocks with a restart interval of one MCU row (as `restart_jpeg` of
+/// `ifpdf-image`'s `dct` tests); [`Damage::Cut`] is in MCU row 200.
+fn restart_jpeg(width: u16, height: u16, damage: Damage) -> Vec<u8> {
     let ([w1, w0], [h1, h0]) = (width.to_be_bytes(), height.to_be_bytes());
     let per_row = width / 8;
     let [r1, r0] = per_row.to_be_bytes();
@@ -423,80 +512,148 @@ fn damaged_restart_jpeg() -> Vec<u8> {
         data.push(0);
     }
     data.extend([0xFF, 0xDD, 0, 4, r1, r0]);
-    data.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0]);
+    let tables = if damage == Damage::Table { 0x22 } else { 0 };
+    data.extend([0xFF, 0xDA, 0, 8, 1, 1, tables, 0, 63, 0]);
     for row in 0..height / 8 {
         if row > 0 {
             data.extend([0xFF, 0xD0 + ((row - 1) % 8) as u8]);
         }
-        let cut = if row == 200 { 16 } else { 0 };
+        let cut = match damage {
+            Damage::Cut if row == 200 => 16,
+            _ => 0,
+        };
         data.extend(vec![0u8; usize::from(per_row) / 4 - cut]);
     }
     data.extend([0xFF, 0xD9]);
     data
 }
 
-/// A damaged JPEG decoded in bands is charged twice, on one thread once, so its record serves the
-/// count it ran with; the new decode takes its place. By the image record (another resolution) and
-/// by the page record (the same one). A record put with the work left short of two decodes ran on
-/// one thread, whatever the render asked for.
+/// The charge of one decode of a 4096 × 2048 [`restart_jpeg`].
+const CHARGE: u64 = 4096 * 2048;
+
+/// A JPEG whose band fails is charged twice on several threads, once on one. A decode on several
+/// knows both charges and its record serves every count; one on one thread does not, so the first
+/// render on several decodes once more, and what it puts serves every count. Where the decoders'
+/// sets do not fit `codec_memory` an intact JPEG falls back too: the image record serves one thread
+/// and its own count, the page record its own count. By the image record (another resolution) and
+/// by the page record (the same one), which a JPEG that gives no row has too. A record put with the
+/// work left short of two decodes ran on one thread, whatever the render asked for.
+///
 #[test]
 fn damaged_bands_are_charged_as_fresh() {
-    let doc = jpeg_page(&damaged_restart_jpeg(), "DeviceGray");
-    let mut charges = Vec::new();
-    for (put, serve) in [(1, 8), (8, 1)] {
-        for by_page in [false, true] {
-            let options = |ppi: u32, threads| threaded(banded(ppi), threads);
-            let ppi = |k: u32| if by_page { 72 } else { 72 + 10 * k };
-            let kept = KeptDocument::new(doc.clone(), u64::MAX);
-            let first = same(&doc, &kept, &options(ppi(0), put)).expect("renders");
-            charges.push(first.spent.image_work);
-            same(&doc, &kept, &options(ppi(1), serve)).expect("renders");
-            let before = kept.stats();
-            same(&doc, &kept, &options(ppi(2), serve)).expect("renders");
-            let after = kept.stats();
-            let hit = match by_page {
-                true => after.page_hits > before.page_hits,
-                false => after.hits > before.hits && after.image_misses == before.image_misses,
-            };
-            assert!(hit, "{put} {serve} {by_page}: {before:?} {after:?}");
+    let doc = |damage| jpeg_page(&restart_jpeg(4096, 2048, damage), "DeviceGray");
+    let (cut, table, whole) = (doc(Damage::Cut), doc(Damage::Table), doc(Damage::None));
+    let codec_memory = Options::new(72).limits.codec_memory;
+    // The thread counts of the renders after the put's, each with whether it hits.
+    let after_one = &[(8, false), (1, true), (2, true), (8, true)][..];
+    let after_several = &[(1, true), (2, true), (8, true)][..];
+    let split = &[(8, false), (8, true), (1, true)][..];
+    for (name, doc, by_page, codec_memory, put, serves) in [
+        ("cut", &cut, false, codec_memory, 8, after_several),
+        ("cut", &cut, false, codec_memory, 1, after_one),
+        ("cut", &cut, true, codec_memory, 8, after_several),
+        ("cut", &cut, true, codec_memory, 1, after_one),
+        ("table", &table, true, codec_memory, 8, after_several),
+        ("table", &table, true, codec_memory, 1, after_one),
+        ("split", &whole, false, 96 << 10, 1, split),
+        ("split", &whole, true, 96 << 10, 1, &split[..2]),
+    ] {
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        for (k, &(threads, hits)) in std::iter::once(&(put, false)).chain(serves).enumerate() {
+            let ppi = if by_page { 72 } else { 72 + 10 * k as u32 };
+            let mut options = threaded(banded(ppi), threads);
+            options.limits.codec_memory = codec_memory;
+            let (outcome, pages, misses) = moved(doc, &kept, &options);
+            outcome.expect("renders");
+            let at = format!("{name} {by_page} {put}, render {k} at {threads}");
+            let expected = (u64::from(hits && by_page), u64::from(!hits));
+            assert_eq!((pages, misses), expected, "{at}");
         }
     }
-    let (once, twice) = (charges[0], charges[2]);
-    assert_eq!(twice - once, 4096 * 2048);
-    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let page = cut.page(1).unwrap().unwrap();
+    let work = |threads| {
+        let fresh = render(&cut, &page, &threaded(banded(72), threads)).expect("renders");
+        fresh.spent.image_work
+    };
+    let (once, twice) = (work(1), work(8));
+    assert_eq!(twice - once, CHARGE);
+    let kept = KeptDocument::new(cut.clone(), u64::MAX);
     let mut short = threaded(banded(72), 8);
     short.limits.image_work = twice - 1;
-    let first = same(&doc, &kept, &short).expect("renders");
+    let first = same(&cut, &kept, &short).expect("renders");
     assert_eq!(first.spent.image_work, once);
-    let second = same(&doc, &kept, &threaded(banded(82), 8)).expect("renders");
+    let second = same(&cut, &kept, &threaded(banded(82), 8)).expect("renders");
     assert_eq!(second.spent.image_work, twice);
 }
 
+/// A page put on one thread from the rows of a damaged JPEG that several threads decoded holds
+/// the charge it did not pay itself.
+#[test]
+fn page_of_stored_damaged_bands_serves_several_threads() {
+    let doc = jpeg_page(&restart_jpeg(4096, 2048, Damage::Cut), "DeviceGray");
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    same(&doc, &kept, &threaded(banded(72), 8)).expect("renders");
+    for (threads, hits) in [(1, 0), (8, 1)] {
+        let (outcome, pages, misses) = moved(&doc, &kept, &threaded(banded(82), threads));
+        outcome.expect("renders");
+        assert_eq!((pages, misses), (hits, 0), "{threads} threads");
+    }
+}
+
+/// The work done by a render that a page record serves, the second value, is the same at every
+/// thread count: the whole charge of that count is the record's.
+#[test]
+fn page_record_of_bands_leaves_no_work() {
+    let doc = jpeg_page(&restart_jpeg(4096, 2048, Damage::Cut), "DeviceGray");
+    let page = doc.page(1).unwrap().unwrap();
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    same(&doc, &kept, &threaded(banded(72), 8)).expect("renders");
+    let work = |threads| {
+        let before = kept.stats().page_hits;
+        let options = with(&threaded(banded(82), threads), &kept);
+        let rows = render_rows_measured(&doc, &page, &options, &mut |_, _| Ok(()));
+        rows.0.expect("renders");
+        (kept.stats().page_hits - before, rows.1.image_work)
+    };
+    assert_eq!(work(1).0, 0, "the put");
+    let (one, several) = (work(1), work(8));
+    assert_eq!((one.0, several.0), (1, 1));
+    assert_eq!(one.1, several.1);
+}
+
+/// The written record of a damaged JPEG keeps whether a decode on several threads is charged
+/// once more, and that a decode on one thread does not tell it.
+#[test]
+fn damaged_bands_through_the_hook() {
+    let doc = jpeg_page(&restart_jpeg(4096, 2048, Damage::Cut), "DeviceGray");
+    // The records a new store of the hook reads and puts in a render on `threads`.
+    let moved = |hook: &Arc<Records>, threads| {
+        let kept = hook.store(&doc, u64::MAX);
+        same(&doc, &kept, &threaded(banded(72), threads)).expect("renders");
+        let stats = kept.stats();
+        (stats.records_read, stats.records_put)
+    };
+    let hook = Arc::new(Records::default());
+    assert_eq!(moved(&hook, 8), (0, 1));
+    assert_eq!(moved(&hook, 1), (1, 0));
+    hook.done();
+    let hook = Arc::new(Records::default());
+    assert_eq!(moved(&hook, 1), (0, 1));
+    assert_eq!(
+        moved(&hook, 8),
+        (0, 1),
+        "the charge on several is not known"
+    );
+    assert_eq!(moved(&hook, 8), (1, 0));
+    hook.done();
+}
+
 /// A window that misses the image, whose reading the prepared page answers: the decode it
-/// stands for refuses at the limit below its working memory.
+/// stands for refuses at the limit below its working memory. The reading of a damaged JPEG is
+/// charged as at the render's own thread count.
 #[test]
 fn answered_reading_memory_as_fresh() {
-    let jpeg = fixture("dct_rgb_restart_444.jpg");
-    let (w, h) = jpeg_size(&jpeg);
-    let mut pdf = Pdf::new("0 0 72 72", "/G gs q 36 0 0 36 0 36 cm /A Do Q");
-    // Under a soft mask a window that misses the image reads it all the same.
-    pdf.resources = "/ExtGState << /G << /SMask << /S /Luminosity /G 6 0 R >> >> >> \
-                     /XObject << /A 5 0 R >>"
-        .into();
-    let mask = stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 72 72] \
-         /Group << /S /Transparency /CS /DeviceGray >>",
-        b"0.5 g 0 0 72 72 re f",
-    );
-    let image = stream(
-        &format!(
-            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB \
-             /BitsPerComponent 8 /Filter /DCTDecode"
-        ),
-        &jpeg,
-    );
-    pdf.objects = vec![image, mask];
-    let doc = open(pdf.bytes());
+    let doc = masked_page(&fixture("dct_rgb_restart_444.jpg"), "DeviceRGB");
     // Both windows miss the image: a prepared page keeps a reading its own window did not draw.
     let below = |threads, y| {
         let mut options = threaded(banded(72), threads);
@@ -523,6 +680,39 @@ fn answered_reading_memory_as_fresh() {
         }
         refused_by_memory(&same(&doc, &kept(), &within(options, memory - 1)));
     }
+    let doc = masked_page(&restart_jpeg(4096, 2048, Damage::Cut), "DeviceGray");
+    let charges = [1, 8].map(|serve| {
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        same(&doc, &kept, &below(8, 44)).expect("renders");
+        let served = same(&doc, &kept, &below(serve, 60)).expect("renders");
+        assert_eq!(kept.stats().images, 1, "{:?}", kept.stats());
+        served.spent.image_work
+    });
+    assert_eq!(charges[1] - charges[0], CHARGE);
+}
+
+/// A JPEG in the top left quarter of a 72 × 72 pt page, under a soft mask.
+fn masked_page(jpeg: &[u8], space: &str) -> Arc<Document> {
+    let (w, h) = jpeg_size(jpeg);
+    let mut pdf = Pdf::new("0 0 72 72", "/G gs q 36 0 0 36 0 36 cm /A Do Q");
+    // Under a soft mask a window that misses the image reads it all the same.
+    pdf.resources = "/ExtGState << /G << /SMask << /S /Luminosity /G 6 0 R >> >> >> \
+                     /XObject << /A 5 0 R >>"
+        .into();
+    let mask = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 72 72] \
+         /Group << /S /Transparency /CS /DeviceGray >>",
+        b"0.5 g 0 0 72 72 re f",
+    );
+    let image = stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /{space} \
+             /BitsPerComponent 8 /Filter /DCTDecode"
+        ),
+        jpeg,
+    );
+    pdf.objects = vec![image, mask];
+    open(pdf.bytes())
 }
 
 /// The page of `images`, one square each from the left, 36 pt wide: 32 × `height` gray Flate images

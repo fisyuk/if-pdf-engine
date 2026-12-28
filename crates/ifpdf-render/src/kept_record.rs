@@ -6,13 +6,14 @@
 //! A record is head ‖ rows ‖ trailer, integers little-endian:
 //! - the head: magic `ifpdfimr`, [`FORMAT`] (u32), the head's length (u32, these fields
 //!   included), the key (32 bytes), `row_bytes` (u64), `height` (u32), the rows held (u32, at most
-//!   `height`), the decode's `image_work` charge (u64), the profile header's answer (u8: 0 none,
+//!   `height`), the `image_work` charge of its decode on one thread (u64), the profile header's answer (u8: 0 none,
 //!   1 false, 2 true; the work of its read, u64, follows 1 and 2), then the notes: warnings,
 //!   repairs, not ready, by the standard, each a u32 count and per text a u32 length and its UTF-8
 //!   bytes; drawn, a u32 count and per note its text, a u8 (1 when the former text follows) and
 //!   that text; last, what a DCT decode's memory and charge depend on: one decoder's working set
-//!   (u64), whether it runs in bands (u8), the charge of one decode (u64), the thread count its
-//!   charge holds for (u32, 0 for any) and whether it was charged twice (u8);
+//!   (u64), whether it runs in bands (u8), the charge of one decode (u64), the count of several
+//!   threads whose charge it tells (u32, 0 for any, 1 for none) and whether a decode on several
+//!   threads is charged once more (u8);
 //! - the rows: `count × row_bytes` bytes, row 0 first;
 //! - the trailer: CRC-32 of head ‖ rows (u32).
 
@@ -29,7 +30,7 @@ use crate::kept_key::{self, Source};
 
 /// The byte layout of a record (D4), in its head and its key; bumped in the commit that changes
 /// the layout.
-pub(crate) const FORMAT: u32 = 2;
+pub(crate) const FORMAT: u32 = 3;
 
 const MAGIC: [u8; 8] = *b"ifpdfimr";
 

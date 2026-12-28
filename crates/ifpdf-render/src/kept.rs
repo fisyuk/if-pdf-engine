@@ -53,11 +53,16 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 ///   [`Options::threads`], [`crate::Limits::memory`], [`crate::Limits::cut_page_bytes`] and
 ///   [`ColorLimits::spots`] aside: every window of one resolution (a zoom level of a viewer) shares
 ///   it at any thread count, memory limit and spot ceiling, and a tile of a kept level replays only
-///   the rasterisation of the page's fill list. A record whose render charged a
-///   tiling pattern's tile sample raster (once per thread), or drew a JPEG image whose restart
-///   markers let it decode in bands on several threads, serves only renders of its own thread
-///   count, so [`crate::Spent`] and the refusals are a fresh render's. A window's records are those of what it processes (it leaves out the objects that
-///   miss it and cuts an image draw to its area), and whatever serves a render gives that
+///   the rasterisation of the page's fill list. [`crate::Spent`] and the refusals are those of a
+///   fresh render at the thread count of the render served. So a record serves only its own count
+///   where they are not known for another: its page has a tiling pattern drawn through a tile sample
+///   raster (charged once per thread), or a JPEG image whose restart markers let it decode in bands
+///   on several threads and one of these: it is damaged and was decoded on one thread; it was
+///   decoded on several, and [`crate::Limits::codec_memory`] is below their number times one
+///   decoder's working set; [`crate::Limits::image_work`] leaves less than one more decode above
+///   the page's work. No other page record serves a count of several at which `codec_memory` is
+///   below that product. A window's records are those of what it processes (it leaves out the
+///   objects that miss it and cuts an image draw to its area), and whatever serves a render gives that
 ///   render's fresh records: a record put by a window render that left an object out or cut a
 ///   draw serves that window only; one that left nothing out and cut nothing serves renders
 ///   without a window and windows that hold its window; one put without a window serves only
@@ -739,8 +744,9 @@ impl KeptDocument {
         source
     }
 
-    /// The image record of `key` when its layout is `layout` and its charge that of a decode asked
-    /// for `threads` ([`Kept::runs_on`]; a hit), else a miss.
+    /// The image record of `key` when its layout is `layout` and it tells the charge of a decode
+    /// asked for `threads` ([`Kept::runs_on`]; a hit), else a miss: the decode's record takes its
+    /// place.
     pub(crate) fn image(
         &self,
         key: &ImageKey,
@@ -748,9 +754,12 @@ impl KeptDocument {
         threads: usize,
     ) -> Option<Arc<Kept>> {
         let mut store = self.lock()?;
+        let codec_memory = key.codec_memory;
         let key = EntryKey::Image(key.clone());
         let found = match store.get(&key) {
-            Some(Value::Image(held, record)) if held == layout && record.runs_on(threads) => {
+            Some(Value::Image(held, record))
+                if held == layout && record.runs_on(threads, codec_memory) =>
+            {
                 Some(record.clone())
             }
             _ => None,
@@ -809,9 +818,10 @@ impl KeptDocument {
 
     /// The page record of `key` (a hit, its place refreshed), else a miss for a render with the
     /// window's held area `held`: the record of no cut when the area its eligible image draws
-    /// sampled lies inside `held`, else the record cut for `held`; either only where it serves the
-    /// render's thread count `threads`. Only the record that serves is refreshed: one looked at
-    /// and left keeps its place.
+    /// sampled lies inside `held`, else the record cut for `held`; either only where it serves
+    /// the render's thread count `threads` ([`PageRecord::serves_threads`]): any, but for a page
+    /// with a tile sample raster, or with a JPEG decoded in bands whose charge there is not
+    /// known. Only the record that serves is refreshed: one looked at and left keeps its place.
     ///
     pub(crate) fn page(
         &self,
@@ -1024,9 +1034,10 @@ impl KeptDocument {
 
     /// Ask the hook for the record of `key` opened as `layout`, after the memory missed, outside
     /// the lock. A valid record is put into the memory store as a decode's (no charge; it evicts
-    /// as any put) and returned; an invalid one is rejected to the hook, and one whose charge is
-    /// not that of `threads` ([`Kept::runs_on`]) is left. `None`: no hook, an image kept by its
-    /// object, a miss, a reject or a record left.
+    /// as any put) and returned; an invalid one is rejected to the hook, and one that does not
+    /// tell the charge of a decode asked for `threads` ([`Kept::runs_on`]) is left: the decode's
+    /// record is offered in its place. `None`: no hook, an image kept by its object, a miss, a
+    /// reject or a record left.
     pub(crate) fn ask(
         &self,
         key: &ImageKey,
@@ -1040,7 +1051,7 @@ impl KeptDocument {
         }
         let buffer = hook.get(&asked)?;
         match kept_record::read(buffer, &asked, key.row_bytes, key.height) {
-            Ok(record) if !record.runs_on(threads) => None,
+            Ok(record) if !record.runs_on(threads, key.codec_memory) => None,
             Ok(record) => {
                 let record = Arc::new(record);
                 let bytes = record.held();
@@ -1238,9 +1249,10 @@ impl Drop for Charge {
 ///
 ///
 /// The thread count is left out: it chooses the bands of a render (whether a record serves it, 'Not
-/// served' above) and who runs them, not the commands a record holds. The reads that change what a
-/// record counts, the tile sample raster charged per thread and the bands of a DCT decode, bound
-/// the renders a record serves instead ([`PageRecord::serves_threads`]).
+/// served' above) and who runs them, not the commands a record holds. Two reads change what a
+/// record counts: the bands of a DCT decode, whose memory and charge the record gives for the count
+/// of the render served, and the tile sample raster, charged per thread, which bounds the renders
+/// it serves ([`PageRecord::serves_threads`]).
 ///
 #[derive(Clone, PartialEq)]
 pub(crate) struct PageKey {

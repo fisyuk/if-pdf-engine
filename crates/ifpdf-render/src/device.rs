@@ -188,12 +188,73 @@ pub(crate) struct ColorSnap {
     bpc_key: u64,
 }
 
+/// What phase A's counters read of the thread count through DCT decodes in bands. A decode's
+/// working memory is its decoders' sets, one per thread, and lives inside the decode alone, so the
+/// peak at any count is known from the live bytes beside it; a decode whose band fails is charged
+/// once more on several threads.
+#[derive(Clone, Default)]
+pub(crate) struct Bands {
+    /// The live bytes before a decode and one decoder's set; a pair that another one reaches in
+    /// both is dropped. Ascending by set, so descending by live bytes.
+    needs: Vec<(u64, u64)>,
+    /// The second charges that a render on several threads pays.
+    second: u64,
+    /// The largest charge of one such decode.
+    charge: u64,
+    /// The charge at another count is not known: only a render of the same count counts so.
+    unknown: bool,
+}
+
+impl Bands {
+    /// The working memory of a decode beside `used` live bytes: `set` per thread.
+    pub(crate) fn need(&mut self, used: u64, set: u64) {
+        if self.needs.iter().any(|&(u, s)| u >= used && s >= set) {
+            return;
+        }
+        self.needs.retain(|&(u, s)| u > used || s > set);
+        let at = self.needs.partition_point(|&(_, s)| s < set);
+        self.needs.insert(at, (used, set));
+    }
+
+    /// The charge of a decode or of the record served in its place: `second`, that a decode on
+    /// several threads is charged once more; `known`, that the charge at every count is known.
+    pub(crate) fn charged(&mut self, charge: u64, second: bool, known: bool) {
+        if second {
+            self.second = self.second.saturating_add(charge);
+        }
+        self.charge = self.charge.max(charge);
+        self.unknown |= !known;
+    }
+
+    /// The peak of the decodes on `threads`, 0 as 1 ([`Options::threads`]).
+    fn memory(&self, threads: usize) -> u64 {
+        let threads = threads.max(1) as u64;
+        (self.needs.iter())
+            .map(|&(used, set)| used.saturating_add(set.saturating_mul(threads)))
+            .fold(0, u64::max)
+    }
+
+    /// The second charges on `threads`.
+    fn second(&self, threads: usize) -> u64 {
+        if threads > 1 { self.second } else { 0 }
+    }
+
+    /// Whether a render on `threads` other than the put's counts by these numbers. Whether a band
+    /// fails depends on the data alone only where the decoders' sets fit `codec_memory`; the last
+    /// pair has the largest one.
+    fn serves(&self, threads: usize, codec_memory: u64) -> bool {
+        let set = self.needs.last().map_or(0, |&(_, set)| set);
+        !self.unknown && (threads <= 1 || set.saturating_mul(threads as u64) <= codec_memory)
+    }
+}
+
 /// Phase A's state of the device that the assembly after phase B reads: a fresh render takes it
 /// out into its page record and puts it back; a served render puts the record's into its own
 /// device.
 #[derive(Clone)]
 pub(crate) struct StateA {
-    /// The device counters of phase A; `memory` is their peak above the planes' memory.
+    /// The device counters of phase A; `memory` is their peak above the planes' memory without
+    /// the decodes in bands, `image_work` is without their second charges ([`StateA::bands`]).
     spent: Spent,
     /// The live memory above the planes' and the compositor's at the end of phase A.
     live: u64,
@@ -207,17 +268,25 @@ pub(crate) struct StateA {
     /// [`StateA::within`].
     limit: u64,
     planes: u64,
-    /// The thread count that phase A's counters depend on, `None` where they hold for any. Two
-    /// things tie them: the tile sample raster, charged once per thread
-    /// ([`Device::sample_memory`]), and a DCT image that can decode in bands, drawn by its
-    /// decode or from a record ([`Device::banded`]).
-    threads: Option<usize>,
+    /// The thread count phase A ran for. Two things tie its counters to a count:
+    /// [`StateA::raster`] and [`StateA::bands`].
+    threads: usize,
+    /// Phase A charged a tile sample raster, once per thread ([`Device::sample_memory`]). Its
+    /// bytes stay live to the end of phase A, so they move every later peak and check: the
+    /// counters hold for [`StateA::threads`] alone.
+    raster: bool,
+    /// The DCT images that can decode in bands, drawn by their decode or from a record: the
+    /// counters are rebuilt for any count they are known at; the live bytes are above the
+    /// planes' memory.
+    bands: Bands,
+    /// The `codec_memory` limit, under which the bands ran ([`Bands::serves`]).
+    codec_memory: u64,
 }
 
 impl StateA {
     /// The allocator's blocks of its tables.
     pub(crate) fn tables(&self) -> u64 {
-        crate::kept::vec_block(&self.equivalents)
+        crate::kept::vec_block(&self.equivalents) + crate::kept::vec_block(&self.bands.needs)
     }
 
     /// Whether a render of the planes' memory `planes` under the memory limit `limit` passes every
@@ -232,17 +301,19 @@ impl StateA {
                 && limit.saturating_sub(planes) >= self.limit.saturating_sub(self.planes))
     }
 
-    /// Phase A's largest memory need above the planes' memory: the device's peak, and the
-    /// compositor's, whose budget is the limit less the planes' memory.
-    pub(crate) fn need(&self) -> u64 {
+    /// Phase A's largest memory need above the planes' memory on `threads`: the device's peak, and
+    /// the compositor's, whose budget is the limit less the planes' memory.
+    pub(crate) fn need(&self, threads: usize) -> u64 {
         let compose = self.compose.as_ref().map_or(0, compose::StateA::peak);
-        self.spent.memory.max(compose)
+        (self.spent.memory)
+            .max(self.bands.memory(threads))
+            .max(compose)
     }
 
     /// Phase A's need with what it holds after phase A: a pass-local record's bytes are in
     /// `live` whole, its last chunk included.
-    pub(crate) fn need_held(&self) -> u64 {
-        self.need().max(self.live)
+    pub(crate) fn need_held(&self, threads: usize) -> u64 {
+        self.need(threads).max(self.live)
     }
 
     /// Phase A's `pixels`: the input of the cheap-page decision.
@@ -250,14 +321,16 @@ impl StateA {
         self.spent.pixels
     }
 
-    /// Phase A's `image_work`.
-    pub(crate) fn image_work(&self) -> u64 {
-        self.spent.image_work
+    /// Phase A's `image_work` on `threads`.
+    pub(crate) fn image_work(&self, threads: usize) -> u64 {
+        (self.spent.image_work).saturating_add(self.bands.second(threads))
     }
 
-    /// The thread count that phase A's counters depend on ([`StateA::threads`]).
-    pub(crate) fn threads(&self) -> Option<usize> {
-        self.threads
+    /// Whether phase A of a render on `threads` counts by these counters: at the count it ran for,
+    /// and at another where neither the sample raster nor the decodes in bands tie them to it.
+    pub(crate) fn serves_threads(&self, threads: usize) -> bool {
+        let threads = threads.max(1);
+        threads == self.threads || !self.raster && self.bands.serves(threads, self.codec_memory)
     }
 }
 
@@ -493,9 +566,9 @@ pub(crate) struct Device<'d> {
     /// The sample raster of the tile acceleration in phase B: the largest page raster × threads
     /// — in the memory estimate.
     pub(crate) sample_memory: u64,
-    /// Phase A drew a DCT image that can decode in bands on the render's threads: its working
-    /// memory, and the charge of damaged data, depend on their count.
-    pub(crate) banded: bool,
+    /// The DCT images of phase A that can decode in bands on the render's threads: their working
+    /// memory is here, not in `spent.memory`.
+    pub(crate) bands: Bands,
     /// Text and stencil with a tiling pattern: the parts of the region instead of painting
     /// ([`Device::tiling_collect_begin`]).
     tiling_parts: Option<Vec<ifpdf_raster::Runs>>,
@@ -1449,7 +1522,7 @@ impl<'d> Device<'d> {
             tiling_standard: Vec::new(),
             tiling_first: std::collections::HashMap::new(),
             sample_memory: 0,
-            banded: false,
+            bands: Bands::default(),
             tiling_parts: None,
             text_stroked: None,
             tiling_spans: Vec::new(),
@@ -1529,6 +1602,7 @@ impl<'d> Device<'d> {
     /// summand) and the fonts.
     pub(crate) fn spent(&self) -> Spent {
         let mut spent = self.spent;
+        spent.memory = (spent.memory).max(self.bands.memory(self.list.threads));
         if let Some(compose) = &self.compose {
             let work = &self.merged(&compose.work);
             spent.pixels = spent.pixels.saturating_add(work.pixels);
@@ -1631,6 +1705,17 @@ impl<'d> Device<'d> {
         self.same = Vec::new();
         let mut spent = std::mem::take(&mut self.spent);
         spent.memory = spent.memory.saturating_sub(self.planes_memory);
+        // The numbers of any thread count. With the work left for one more decode than the page
+        // takes, every decode of every count had room for its second charge: none refused, and
+        // none fell to one thread.
+        let threads = self.list.threads;
+        let mut bands = std::mem::take(&mut self.bands);
+        for (used, _) in &mut bands.needs {
+            *used = used.saturating_sub(self.planes_memory);
+        }
+        spent.image_work = spent.image_work.saturating_sub(bands.second(threads));
+        let most = (spent.image_work.saturating_add(bands.second)).saturating_add(bands.charge);
+        bands.unknown |= most > self.limits.image_work;
         let compose = self.compose.as_mut().map(compose::Compose::take_a);
         let fonts = self
             .text
@@ -1648,17 +1733,27 @@ impl<'d> Device<'d> {
             equivalents: std::mem::take(&mut self.equivalents),
             limit: self.limits.memory,
             planes: self.planes_memory,
-            threads: (self.sample_memory > 0 || self.banded).then_some(self.list.threads),
+            threads,
+            raster: self.sample_memory > 0,
+            bands,
+            codec_memory: self.limits.codec_memory,
         }
     }
 
-    /// Phase A's state of a page record into the device: its counters, its memory above this
-    /// device's planes' memory, the colour counters `early` or after the converter is taken off.
+    /// Phase A's state of a page record into the device: its counters at this device's thread
+    /// count, its memory above this device's planes' memory, the colour counters `early` or after
+    /// the converter is taken off.
     pub(crate) fn put_a(&mut self, a: &StateA, late: bool) {
         self.spent = Spent {
             memory: self.planes_memory.saturating_add(a.spent.memory),
+            image_work: a.image_work(self.list.threads),
             ..a.spent
         };
+        // [`Device::spent`] takes their peak at this device's count.
+        self.bands = a.bands.clone();
+        for (used, _) in &mut self.bands.needs {
+            *used = used.saturating_add(self.planes_memory);
+        }
         self.live = Some(a.live);
         if let (Some(compose), Some(state)) = (self.compose.as_mut(), a.compose.as_ref()) {
             compose.put_a(state);
@@ -5292,6 +5387,15 @@ pub(crate) fn space_feature(space: &ColorSpace) -> Feature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`crate::Options::threads`] 0 renders as one thread, so the decodes in bands need the memory
+    /// of one.
+    #[test]
+    fn bands_at_no_threads_are_one() {
+        let mut bands = Bands::default();
+        bands.need(100, 32);
+        assert_eq!((bands.memory(0), bands.memory(1)), (132, 132));
+    }
 
     /// A file of one 4 × 4 pt page with the content `content` and an Indexed `/IC` (base
     /// DeviceCMYK, 4 entries).

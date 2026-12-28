@@ -3845,8 +3845,8 @@ impl PageRecord {
     /// every piece of its strokes meets it: a fresh render there cuts none of them. A held area
     /// of at least half the page's rows cuts no path ([`device::half`], variant (B)). Its phase
     /// A took its paths to the window's rows exactly where the render's does where the boxes of
-    /// unbuilt clips went into its counters. It serves only a render of `threads` its phase A's
-    /// memory holds ([`PageRecord::serves_threads`]).
+    /// unbuilt clips went into its counters. It serves only a render of `threads` whose counters
+    /// its own give ([`PageRecord::serves_threads`]).
     ///
     ///
     ///
@@ -3871,13 +3871,16 @@ impl PageRecord {
         images && self.paths.inside(&held) && self.unbuilt.is_none_or(|cut| cut == !half)
     }
 
-    /// Whether phase A of a render of [`Options::threads`] `threads` counts as this record's did: a
-    /// record whose counters depend on the thread count, at least one
-    /// ([`device::StateA::threads`]), serves only that count, a record cut for a held area included
-    /// ([`kept::KeptDocument::page`]); every other record serves any count.
-    ///
+    /// Whether the record gives the counters of phase A of a render of [`Options::threads`]
+    /// `threads`: at any count, a record cut for a held area included
+    /// ([`kept::KeptDocument::page`]), but only at the one it was put at where the page has a
+    /// tiling pattern drawn through a sample raster, or a JPEG that decodes in bands and one of
+    /// these: it is damaged and was decoded on one thread; it was decoded on several, and
+    /// `codec_memory` is below their number times one decoder's working set; the `image_work` limit
+    /// leaves less than one more decode above the page's work. No other record serves a count of
+    /// several at which `codec_memory` is below that product.
     pub(crate) fn serves_threads(&self, threads: usize) -> bool {
-        (self.a.threads()).is_none_or(|counted| counted == threads.max(1))
+        self.a.serves_threads(threads)
     }
 }
 
@@ -4424,7 +4427,9 @@ fn run_attempt(
     //
     let budget_served = budget_record.is_some();
     if let (true, Some(record)) = (budget_served, &found) {
-        let need = shape.memory.saturating_add(record.a.need_held());
+        let need = shape
+            .memory
+            .saturating_add(record.a.need_held(options.threads));
         if need > options.limits.memory {
             return Err(Error::Limit {
                 what: "memory",
@@ -4438,7 +4443,8 @@ fn run_attempt(
             && record.cmds.is_some()
             && (budget_served
                 || one_pass
-                    && shape.memory.saturating_add(record.a.need()) <= options.limits.memory
+                    && shape.memory.saturating_add(record.a.need(options.threads))
+                        <= options.limits.memory
                     && record.a.within(shape.memory, options.limits.memory))
     });
     // A prepared page serves a render in one pass that no page record serves.
@@ -4657,7 +4663,8 @@ fn run_attempt(
         }
         device.put_a(&record.a, false);
         if let Some(cache) = device.images.cache.as_deref_mut() {
-            cache.replayed = cache.replayed.saturating_add(record.a.image_work());
+            let work = record.a.image_work(options.threads);
+            cache.replayed = cache.replayed.saturating_add(work);
         }
         *content = record.content;
         *spent = device.spent();

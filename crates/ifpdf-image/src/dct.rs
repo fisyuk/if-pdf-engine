@@ -265,6 +265,21 @@ impl Needs {
         let decoders = if self.bands { threads as u64 } else { 1 };
         (threads, self.set.saturating_mul(decoders))
     }
+
+    /// The thread count that a decode run on `threads` ([`Needs::run`]) is known for alone, `None`
+    /// where its charge is known for every count at which the decoders' sets fit `codec_memory`.
+    /// On several threads that is so where they fit it at `threads`: whether a band fails then
+    /// depends on the data alone, but for a second decode (`again`) of data that decode `clean` as
+    /// a whole (a failed allocation). One thread does not tell whether damaged data would be tried
+    /// in bands.
+    fn bound(&self, threads: usize, codec_memory: u64, clean: bool, again: bool) -> Option<usize> {
+        let known = if threads > 1 {
+            self.set.saturating_mul(threads as u64) <= codec_memory && !(clean && again)
+        } else {
+            clean
+        };
+        (self.bands && !known).then_some(threads)
+    }
 }
 
 /// The last decode ([`decode`]): what a record of its rows needs of it beside them.
@@ -273,10 +288,11 @@ pub(crate) struct Ran {
     pub(crate) needs: Needs,
     /// W checked against the room; 0 without a room.
     pub(crate) working: u64,
-    /// The thread count of a decode in bands of data that warned, met a fault or fell back to a
-    /// second decode: its charge is that of this count alone.
+    /// The one count of several threads its charge is known for, or 1 where it is known for one
+    /// thread only; `None` where it is known for every count ([`Needs::bound`]). The first charge
+    /// is the charge on one thread always.
     pub(crate) bound: Option<usize>,
-    /// It fell back: charged twice.
+    /// It fell back to a second decode: a decode on several threads is charged once more.
     pub(crate) again: bool,
 }
 
@@ -483,10 +499,12 @@ fn decode_jpeg(
     if again {
         *work = Work::new(work.left().saturating_sub(need as usize));
     }
-    let decoded = decoded.map_err(|e| error_of(e, limits, Some(output), coefficients, room))?;
+    // Before the `?`: a page record counts an image that does not decode too.
+    let clean = (decoded.as_ref())
+        .is_ok_and(|decoded| decoded.fault.is_none() && decoded.warning_codes.is_empty());
     ran.again = again;
-    let damaged = again || decoded.fault.is_some() || !decoded.warning_codes.is_empty();
-    ran.bound = (bands && damaged).then_some(threads);
+    ran.bound = (ran.needs).bound(threads, limits.codec_memory, clean, again);
+    let decoded = decoded.map_err(|e| error_of(e, limits, Some(output), coefficients, room))?;
     let eof = ifpdf_jpeg::warning_code_eof();
     if decoded.warning_codes.contains(&eof) {
         // Truncated data are drawn as decoded on every image route (measures `images`, `ends`,

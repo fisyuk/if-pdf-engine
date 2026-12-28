@@ -188,8 +188,12 @@ fn outcome(result: Result<Decoded, Error>) -> Result<Decoded, (crate::ErrorKind,
 }
 
 /// T2: damaged copies of the YCCK and the gray image of T1 (64 × 131, 1 × 1, Ri one MCU row): the
-/// inner function with a floor of 1 byte and 4 threads returns what `decode` returns. Catches
-/// damage that a band decode reads differently from the whole decode.
+/// inner function with a floor of 1 byte returns what `decode` returns. Catches damage that a band
+/// decode reads differently from the whole decode. The second decode runs at every count of several
+/// threads or at none, and never for data that decode clean as a whole: the kept records of
+/// `ifpdf-render` stand on it. That holds only where each decoder's share of the memory limit
+/// covers its working set, `set × threads <= codec_memory`, as here; the test
+/// `damaged_bands_are_charged_as_fresh` of `ifpdf-render` guards that condition.
 #[test]
 fn bands_on_damaged_data() {
     for color in [YCCK, GRAY] {
@@ -244,9 +248,18 @@ fn bands_on_damaged_data() {
 
         for (name, copy) in damaged {
             let whole = outcome(decode(&copy, &limits(), None));
-            let found =
-                outcome(decode_bands(&copy, &limits(), None, 4, 1, &mut || {}).map(|(d, _)| d));
-            assert_eq!(found, whole, "{}: {name}", color.name);
+            let clean = (whole.as_ref())
+                .is_ok_and(|whole| whole.fault.is_none() && whole.warning_codes.is_empty());
+            let second = [2, 4, 17].map(|threads| {
+                let mut second = 0;
+                let found = decode_bands(&copy, &limits(), None, threads, 1, &mut || second += 1);
+                let found = outcome(found.map(|(decoded, _)| decoded));
+                assert_eq!(found, whole, "{}: {name}, {threads} threads", color.name);
+                second
+            });
+            let at = format!("{}: {name}, second decodes {second:?}", color.name);
+            assert!(second == [0; 3] || second == [1; 3], "{at}");
+            assert!(!clean || second == [0; 3], "{at}");
         }
     }
 }

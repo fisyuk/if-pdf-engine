@@ -1347,19 +1347,24 @@ more windows that each fit one pass: each is recorded, and served when it is dra
 - Links are kept per colour configuration, the spot ceiling (`ColorLimits::spots`) aside.
   `Profiles` compares by pointer: reuse one `Profiles` value across the renders of a store; a new
   value builds its links again.
-- A page record serves only a render that takes the fill list in one pass: every window render
-  that is not rough, at any height of the window and any thread count, a window that holds the
-  whole page included (the record of a page with a JPEG image that decodes in bands, sequential
-  with restart markers, one scan and no vertical subsampling, or with a tiling pattern drawn
-  through a sample raster, serves only the thread count it was put at); and a render without a
-  window of a page taller than one band, with `threads` above 1 or `band_rows` set. Its own planes' memory, with the record's largest need of
-  the content's run, must also be within `limits.memory`. The spot ceiling is not part of a
-  record's key: a page put under one ceiling serves a render under any other that its spot planes
-  fit in, and a render whose ceiling they pass is refused as a fresh one is.
-  A page rendered without a window in one band (one thread, a thumbnail no taller than a band)
-  and a render in several passes (`render_rows`) render fresh, with links and images still served,
-  and put no record: a viewer that draws an overview again and again asks for it with a window
-  equal to the page.
+- A page record serves only a render that takes the fill list in one pass: every window render that
+  is not rough, at any height of the window and, but for the cases below, any thread count, a window
+  that holds the whole page included; and a render without a window of a page taller than one band,
+  with `threads` above 1 or `band_rows` set. Its own planes' memory, with the record's largest need
+  of the content's run at the render's thread count, must also be within `limits.memory`. A page
+  record serves only the thread count it was put at where the page has a tiling pattern drawn
+  through a sample raster, or a JPEG image that decodes in bands (sequential, with restart markers,
+  one scan and no vertical subsampling) and one of these: the image is damaged and was decoded on
+  one thread; it was decoded on several, and `limits.codec_memory` is below their number times one
+  decoder's working set; `limits.image_work` leaves less than one more decode above the page's work.
+  Nor does the record of a page with such an image serve another count of several threads whose
+  number times one decoder's working set is above `limits.codec_memory`. The spot ceiling is not
+  part of a record's key: a page put under one ceiling serves a render under any other that its spot
+  planes fit in, and a render whose ceiling they pass is refused as a fresh one is. A page rendered
+  without a window in one band (one thread, a thumbnail no taller than a band) and a render in
+  several passes (`render_rows`) render fresh, with links and images still served, and put no
+  record: a viewer that draws an overview again and again asks for it with a window equal to the
+  page.
 - The store holds at most the limit given to `KeptDocument::new`, in bytes; the least
   recently used entries leave first, and `0` keeps nothing. A clip area that several draws or
   entries share counts once. The store's bytes are outside the
@@ -1370,7 +1375,9 @@ more windows that each fit one pass: each is recorded, and served when it is dra
   `KeptDocument::stats` reports the bytes held, the entries, hits, misses and evictions, the
   misses by kind (`image_misses`, `page_misses`, `link_misses` for colour links, and
   `entry_misses` for `KeptDocument::entry`; `misses` is their sum), the
-  page records held (`pages`) and the renders served from them (`page_hits`), and the image
+  page records held (`pages`) and the renders served from them (`page_hits`), the prepared pages
+  held (`prepared`), their bytes (`prepared_held`, a part of `held`) and the renders served from
+  them (`prepared_hits`), and the image
   draws served from restart points (`resumed`; their lookups count as neither hits nor misses);
   `KeptDocument::clear` drops the entries. An image with its data in an external file (`/F`)
   is not kept: it is decoded on every render, and so is a JBIG2 image whose `/JBIG2Globals` stream
@@ -1378,11 +1385,14 @@ more windows that each fit one pass: each is recorded, and served when it is dra
   page record nor a prepared page, so a changed file is never served; the pages of the document
   that name none keep both, unless another render of the document looks for one at the same time.
   An image whose wrong Flate checksum the document repaired (`pdf.repair_adler32`) is not kept
-  either, so its warning is that of a fresh render. The rows of a damaged JPEG image that decodes
-  in bands serve only renders of the thread count they were decoded with, from memory or from the
-  hook below, so `Spent` is that of a fresh render. A JPEG 2000 image is not kept where its colour
-  key (a `/Mask` array) is compared with its coded values: more than 16 bits per component, or,
-  without `/ColorSpace`, sYCC or a CIELab L\* range other than 0 to 100.
+  either, so its warning is that of a fresh render. The rows of a damaged JPEG image that decodes in
+  bands, decoded on one thread, serve only renders on one thread, from memory or from the hook
+  below, until a render on several threads has decoded them again, so `Spent` is that of a fresh
+  render. Where `limits.codec_memory` is below a number of threads times one decoder's working set,
+  a render on that number takes the rows of an image that decodes in bands, damaged or not, only if
+  they were decoded on that number; such rows serve that number and one thread. A JPEG 2000 image is
+  not kept where its colour key (a `/Mask` array) is compared with its coded values: more than 16
+  bits per component, or, without `/ColorSpace`, sYCC or a CIELab L\* range other than 0 to 100.
 - Decoded images are kept by their content, not by their object. Images in several objects
   with the same encoded data and the same entries that ISO 32000-2 defines for an image
   (colour space, filters and their parameters, masks, `/Decode` and the like) share one
