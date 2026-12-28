@@ -3,7 +3,7 @@
 //! composite, prefix `p`, print annotations, no 'draft'.
 
 use ifpdf_host::check_output_name;
-use ifpdf_model::{BoxKind, ObjId};
+use ifpdf_model::{AnnotationChoice, BoxKind, LayerChoice, ObjId};
 pub use ifpdf_render::Media;
 
 use crate::downscale::DOWNSCALE_MAX;
@@ -84,8 +84,11 @@ pub struct Options {
     pub composite: bool,
     /// The beginning of the file names, 1…64 bytes.
     pub prefix: String,
-    /// Printable annotations are drawn.
-    pub annotations: bool,
+    /// Which annotations are drawn, as `ifpdf_render::Options::annotations`. [`AnnotationChoice::Print`].
+    pub annotations: AnnotationChoice,
+    /// Which layers are on, as `ifpdf_render::Options::layers`, for the census of the inks and the
+    /// render alike. [`LayerChoice::Document`].
+    pub layers: LayerChoice,
     /// 'Draft': what is not ready is skipped with a list instead of a refusal.
     pub draft: bool,
     /// The appearances a viewer makes for a print annotation without `/AP`
@@ -174,7 +177,8 @@ impl Default for Options {
             quality: 90,
             composite: true,
             prefix: "p".to_string(),
-            annotations: true,
+            annotations: AnnotationChoice::Print,
+            layers: LayerChoice::Document,
             draft: false,
             viewer_appearances: true,
             bpc: ifpdf_render::Options::default().bpc,

@@ -28,6 +28,7 @@ mod index;
 mod ink;
 mod inks;
 mod marked;
+mod markup;
 mod merge;
 mod oc;
 mod piece;
@@ -43,7 +44,9 @@ use std::sync::Arc;
 use ifpdf_content::{Feature, Interpreter, Outcome};
 use ifpdf_model::{Document, LayerChoiceError, Page};
 
-pub use ifpdf_model::{LayerChoice, Warning};
+pub use ifpdf_model::{AnnotationChoice, LayerChoice, Warning};
+
+pub use markup::{MarkupArea, markup_on_screen};
 
 use store::Stored;
 
@@ -51,9 +54,9 @@ use store::Stored;
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
-    /// The appearances of annotations as a print shows them, as `ifpdf_render::Options::annotations`.
-    /// `true`.
-    pub annotations: bool,
+    /// Whose appearances are walked, as `ifpdf_render::Options::annotations`.
+    /// [`AnnotationChoice::Print`].
+    pub annotations: AnnotationChoice,
     /// The layers [`Object::visible`] follows. Every optional content is walked, whatever its state.
     pub layers: LayerChoice,
     pub limits: Limits,
@@ -67,7 +70,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
-            annotations: true,
+            annotations: AnnotationChoice::Print,
             layers: LayerChoice::default(),
             limits: Limits::default(),
             cancel: ifpdf_host::Cancel::new(),
@@ -906,12 +909,6 @@ fn prepare(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageGeo
         Err(unknown) => return Err(Error::Options(unknown.to_string())),
     };
     let limits = ifpdf_font::Limits::default();
-    let unready = |error: &dyn fmt::Display| {
-        Error::Pdf(ifpdf_model::Error::new(
-            ifpdf_model::ErrorKind::Unsupported,
-            format!("page fonts: {error}"),
-        ))
-    };
     let library = ifpdf_font::Library::new(&limits.freetype).map_err(|e| unready(&e))?;
     let fonts = ifpdf_font::Fonts::new(doc, &library, &limits).map_err(|e| unready(&e))?;
     // D1: every optional content executes; visibility is the walker's (D3).
@@ -952,6 +949,14 @@ fn prepare(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageGeo
         limits: options.limits,
         marked: walked.marked,
     })
+}
+
+/// The fonts of a page cannot be read at all.
+fn unready(error: &dyn fmt::Display) -> Error {
+    Error::Pdf(ifpdf_model::Error::new(
+        ifpdf_model::ErrorKind::Unsupported,
+        format!("page fonts: {error}"),
+    ))
 }
 
 /// The warnings of the page content. A repair for which a render refuses the page becomes

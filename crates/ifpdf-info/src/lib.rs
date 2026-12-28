@@ -54,7 +54,9 @@ use std::fmt;
 
 use ifpdf_content::{Interpreter, Options, Spent};
 use ifpdf_host::Cancel;
-use ifpdf_model::{Document, ErrorKind};
+use ifpdf_model::{Document, ErrorKind, LayerChoice, LayerChoiceError, Layers};
+
+pub use ifpdf_model::AnnotationChoice;
 
 pub use data::{
     AlternateConfig, AlternateLayer, AnnotationCount, BoxName, Boxes, ColorSpaceData,
@@ -150,6 +152,17 @@ pub struct Request {
     /// holds it: `FileData::sha256` carries it unchecked, and the file is not hashed again.
     /// `None`: computed.
     pub file_sha256: Option<[u8; 32]>,
+    /// The annotations whose appearances count into the lists of the page (inks, colour spaces,
+    /// fonts, images, profiles, features and the others), in both runs of a page. With
+    /// [`AnnotationChoice::WithoutMarkup`] the lists describe the page a viewer reads, without its
+    /// comments, and a broken comment does not fail the page. `PageData::annotations` counts the
+    /// annotations of the file, whatever the choice; with [`AnnotationChoice::None`] too they are
+    /// read, and a broken one fails the page. [`inks_with`] takes no request: the comments count.
+    pub annotations: AnnotationChoice,
+    /// The layers as `LayerChoice::Screen` reads them, for the conditions of the command line on an
+    /// input with `-dPrinted=false`. `LayerData::print` then tells that state.
+    #[doc(hidden)]
+    pub screen_layers: bool,
     /// `true`: an annotation without `/AP` is read as the file writes it, with nothing drawn: its
     /// page has the feature `annotation_synth` and a `render.unmodelled` note, and lists none of
     /// its inks, spaces, fonts and halftones. `false`, the default: the report reads the
@@ -438,7 +451,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
     for warning in doc.warnings() {
         notes.add(None, warning.code, &warning.text);
     }
-    let (layers, refused) = layers_or_absent(doc, &mut notes);
+    let (layers, refused) = layers_or_absent(doc, request.screen_layers, &mut notes);
     for warning in layers.warnings() {
         notes.add(None, warning.code, &warning.text);
     }
@@ -447,6 +460,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
         layers.clone(),
         Options {
             limits: limits.content,
+            annotations: request.annotations,
             ..Options::default()
         },
     );
@@ -475,6 +489,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             doc.layers_ignored(),
             Options {
                 limits: limits.content,
+                annotations: request.annotations,
                 ..Options::default()
             },
         );
@@ -490,7 +505,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
     // call's were, refused or not; the warnings are the call's reading's.
     let verdicts = request
         .forms
-        .then(|| doc.layers().unwrap_or_else(|_| doc.layers_absent()));
+        .then(|| read_layers(doc, request.screen_layers).unwrap_or_else(|_| doc.layers_absent()));
     let groups = layers.groups().to_vec();
     // A refused set is read as absent, with a note carrying the refusal code.
     let intents = match doc.output_intents() {
@@ -648,7 +663,7 @@ pub fn inks_with(
     equivalent: Option<Equivalent>,
 ) -> Result<InkList, ifpdf_model::Error> {
     let mut notes = notes::Notes::default();
-    let (layers, _) = layers_or_absent(doc, &mut notes);
+    let (layers, _) = layers_or_absent(doc, false, &mut notes);
     let mut interpreter = Interpreter::with_layers(
         doc,
         layers,
@@ -687,6 +702,19 @@ pub fn inks_with(
     })
 }
 
+/// The layers as printed, or, for `screen`, as a viewer opens them.
+fn read_layers(doc: &Document, screen: bool) -> Result<Layers<'_>, ifpdf_model::Error> {
+    if !screen {
+        return doc.layers();
+    }
+    match doc.chosen_layers(&LayerChoice::Screen) {
+        Ok((layers, _)) => Ok(layers),
+        Err(LayerChoiceError::Pdf(error)) => Err(error),
+        // Only `LayerChoice::States` names layers.
+        Err(_) => Ok(doc.layers_absent()),
+    }
+}
+
 /// The layers of the call, read once for the census interpreter and `Data::layers`:
 /// [`Document::layers`], or, on a refusal, the absent reading ([`Document::layers_absent`]) and
 /// one note in `notes` carrying the refusal code, with the refusal (`LayerConfig::refused`). The
@@ -694,9 +722,10 @@ pub fn inks_with(
 /// drops them.
 fn layers_or_absent<'d>(
     doc: &'d Document,
+    screen: bool,
     notes: &mut notes::Notes,
-) -> (ifpdf_model::Layers<'d>, Option<RefusalData>) {
-    match doc.layers() {
+) -> (Layers<'d>, Option<RefusalData>) {
+    match read_layers(doc, screen) {
         Ok(layers) => (layers, None),
         Err(error) => {
             notes.add(

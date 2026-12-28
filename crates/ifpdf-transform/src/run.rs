@@ -9,7 +9,8 @@ use ifpdf_conform::Part;
 use ifpdf_content::edit::{self, Rewrite, resolve, resolve_dict};
 use ifpdf_content::{Interpreter, Options};
 use ifpdf_model::{
-    Body, Bytes, Category, Dict, Document, Name, ObjId, Object, Page, PageEdit, Put, StreamData,
+    AnnotationChoice, Body, Bytes, Category, Dict, Document, Name, ObjId, Object, Page, PageEdit,
+    Put, StreamData,
 };
 
 use crate::annots::Stage;
@@ -55,8 +56,9 @@ fn composed<'d>(
         return Ok(true);
     }
     let limits = &interpreter.options().limits;
-    let walked = ifpdf_content::compositor::signs(doc, page, true, false, limits)
-        .map_err(|_| Error::new(code::LIMIT, "work limit exceeded"))?;
+    let walked =
+        ifpdf_content::compositor::signs(doc, page, AnnotationChoice::Print, false, limits)
+            .map_err(|_| Error::new(code::LIMIT, "work limit exceeded"))?;
     if walked.found {
         return Ok(true);
     }
@@ -661,7 +663,7 @@ fn prepare(
     let interpreter = Interpreter::new(
         doc,
         Options {
-            annotations: true,
+            annotations: AnnotationChoice::Print,
             ..Options::default()
         },
     )?

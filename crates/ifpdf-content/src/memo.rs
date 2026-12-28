@@ -1247,12 +1247,16 @@ impl<'d> Memo<'d> {
         self.contexts.get(context).map(|found| &found.resources)
     }
 
-    /// The page annotations, once per run.
-    pub(crate) fn annotations(&mut self, page: &Page<'d>) -> Result<Arc<Vec<Annotation>>, Error> {
+    /// The page annotations read with the `choice` of the run, once per run.
+    pub(crate) fn annotations(
+        &mut self,
+        page: &Page<'d>,
+        choice: crate::AnnotationChoice,
+    ) -> Result<Arc<Vec<Annotation>>, Error> {
         if let Some(found) = &self.annotations {
             return Ok(found.clone());
         }
-        let (read, omitted) = page.annotations_omitted()?;
+        let (read, omitted) = page.annotations_chosen(choice)?;
         self.annotations_omitted = omitted;
         self.keep_annotations(read)
     }

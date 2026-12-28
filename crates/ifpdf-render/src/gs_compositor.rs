@@ -2,7 +2,7 @@
 //! [`ifpdf_content::compositor`], shared with `ifpdf-transform`. Here: the limit of the walk as
 //! the render's error.
 
-use ifpdf_model::{Document, Page, Value};
+use ifpdf_model::{AnnotationChoice, Document, Page, Value};
 
 use crate::Error;
 
@@ -13,7 +13,7 @@ pub(crate) use ifpdf_content::compositor::Walked;
 pub(crate) fn enabled_and_gs(
     doc: &Document,
     page: &Page<'_>,
-    annotations: bool,
+    annotations: AnnotationChoice,
     array_sign: bool,
     opaque: bool,
     limits: &ifpdf_content::Limits,
@@ -34,7 +34,7 @@ pub(crate) fn enabled_and_gs(
 pub(crate) fn enabled(
     doc: &Document,
     page: &Page<'_>,
-    annotations: bool,
+    annotations: AnnotationChoice,
     array_sign: bool,
     opaque: bool,
     limits: &ifpdf_content::Limits,

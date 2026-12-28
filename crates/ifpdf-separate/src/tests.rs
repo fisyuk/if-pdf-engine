@@ -119,6 +119,11 @@ fn files(options: &Options) -> Result<Vec<(String, Vec<u8>)>, Error> {
             .to_vec(),
         stream,
     ];
+    files_of(&objects, options)
+}
+
+/// The separation files of the document of `objects`, the catalog first.
+fn files_of(objects: &[Vec<u8>], options: &Options) -> Result<Vec<(String, Vec<u8>)>, Error> {
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
@@ -210,4 +215,41 @@ fn axes_out_of_range_are_ticket() {
         ..Options::default()
     };
     assert!(options.check().is_ok());
+}
+
+/// The census reads the layers of the render. The only ink of the page is in a form whose layer is
+/// off in `/D` and on in a viewer.
+#[test]
+fn census_reads_the_screen_layers() {
+    let stream = |dict: &str, data: &str| {
+        let length = data.len();
+        format!("<< {dict} /Length {length} >>\nstream\n{data}\nendstream").into_bytes()
+    };
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] \
+          /AS [<< /Event /View /Category [/View] /OCGs [6 0 R] >>] >> >> >>"
+            .to_vec(),
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Contents 4 0 R \
+          /Resources << /XObject << /Fm 5 0 R >> >> >>"
+            .to_vec(),
+        stream("", "/Fm Do"),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 72 36] /OC 6 0 R \
+             /Resources << /ColorSpace << /X [/Separation /Orange /DeviceCMYK 7 0 R] >> >>",
+            "/X cs 1 scn 20 2 10 10 re f",
+        ),
+        b"<< /Type /OCG /Name (L) /Usage << /View << /ViewState /ON >> >> >>".to_vec(),
+        b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.5 1 0] /N 1 >>".to_vec(),
+    ];
+    let composite = |layers: LayerChoice| Options {
+        bits: Bits::Sixteen,
+        plates: false,
+        compression: Compression::None,
+        layers,
+        ..Options::default()
+    };
+    assert!(files_of(&objects, &composite(LayerChoice::Document)).is_ok());
+    let refused = files_of(&objects, &composite(LayerChoice::Screen)).unwrap_err();
+    assert_eq!(refused.code, "separate.ticket", "{refused:?}");
 }

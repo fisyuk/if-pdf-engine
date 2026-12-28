@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use ifpdf_cos::lexer::{Lexer, TokenKind, whitespace};
 use ifpdf_model::{
-    Annotation, Appearance, BorderNote, Category, Chain, Dict, Error, ErrorKind, LinkBorder,
-    LinkView, Name, ObjId, Object, OcKind, OwnAppearance, OwnDrawing, OwnKind, OwnPiece, Painted,
-    Rect, Value,
+    Annotation, AnnotationChoice, Appearance, BorderNote, Category, Chain, Dict, Error, ErrorKind,
+    LinkBorder, LinkView, Name, ObjId, Object, OcKind, OwnAppearance, OwnDrawing, OwnKind,
+    OwnPiece, Painted, Rect, Value,
 };
 
 use crate::census::Feature;
@@ -7302,6 +7302,18 @@ impl<'i, 'd> Run<'i, 'd> {
         match name {
             b"EMC" => {
                 self.args(name, ops, &[], at);
+                if self
+                    .mark_floor
+                    .is_some_and(|floor| self.marks.len() <= floor)
+                {
+                    // The open level is not the comment's. The outcome of the frame depends on
+                    // it: a form run here is run again for another annotation.
+                    self.content("EMC without BMC (class 2)", at.from);
+                    if let Some(frame) = self.frames.last_mut() {
+                        frame.borrowed = true;
+                    }
+                    return Ok(());
+                }
                 if self.marks.len() > self.gs_marks {
                     self.note(
                         "pdf.gs_limit",
@@ -8232,8 +8244,8 @@ fn cell_transparency(
     })
 }
 
-/// A printable annotation (§12.5.5): the appearance is executed with the matrix `AA = Matrix × A`.
-/// The printable annotation number `index` in the page `/Annots`.
+/// The annotation number `index` in the page `/Annots`, if the run draws it (§12.5.5): the
+/// appearance is executed with the matrix `AA = Matrix × A`.
 pub(crate) fn annotation(
     run: &mut Run<'_, '_>,
     annotation: Annotation,
@@ -8252,10 +8264,12 @@ pub(crate) fn annotation(
         return Err(error.clone());
     }
     // The run of one annotation takes it as visible in the reading mode of its list: under
-    // `-dPrinted=false` the plan flattens a shown annotation without `Print`.
-    let drawn = match run.pick {
-        Some(_) => annotation.shown(),
-        None => annotation.printed(),
+    // `-dPrinted=false` the plan flattens a shown annotation without `Print`. The page run draws what
+    // its choice shows; under `Print` it asks `printed()`: the flattening census runs by the default
+    // options over a list read for the screen.
+    let drawn = match (run.pick, run.it.options.annotations) {
+        (None, AnnotationChoice::Print) => annotation.printed(),
+        _ => annotation.shown(),
     };
     if !drawn {
         return Ok(());

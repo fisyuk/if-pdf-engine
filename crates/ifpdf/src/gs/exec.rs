@@ -5,10 +5,10 @@
 use std::io::Read;
 use std::path::Path;
 
-use ifpdf_content::{Interpreter, Options, Sink};
+use ifpdf_content::{Options, Sink};
 use ifpdf_model::{
-    BoxKind, Bytes, Document, ExternalFiles, Limits, Page, Permit, REPAIRED_COPY, Repair,
-    RepairKind, Warning,
+    AnnotationChoice, BoxKind, Bytes, Document, ExternalFiles, Limits, Page, Permit, REPAIRED_COPY,
+    Repair, RepairKind, Warning,
 };
 
 use super::boxes;
@@ -763,10 +763,11 @@ fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
     fn known<'a>(
         slot: &'a mut Option<ifpdf_info::Data>,
         doc: &Document,
+        keys: &super::plan::InputKeys,
     ) -> Result<&'a ifpdf_info::Data, CliError> {
         let data = match slot.take() {
             Some(data) => data,
-            None => cond::facts(doc)?,
+            None => cond::facts(doc, keys)?,
         };
         Ok(slot.insert(data))
     }
@@ -783,13 +784,9 @@ fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
             let Some(doc) = &o.doc else { continue };
             let mut notes = Vec::new();
             let reason = match check.cond {
-                Cond::Printed if source.keys.screen => {
-                    cond::printed(doc, &o.pages, !source.keys.hide_annots)?
-                }
-                Cond::Printed => None,
-                Cond::Fonts => cond::fonts(known(slot, doc)?, &o.pages),
+                Cond::Fonts => cond::fonts(known(slot, doc, &source.keys)?, &o.pages),
                 Cond::MaxSpots => cond::spots(
-                    known(slot, doc)?,
+                    known(slot, doc, &source.keys)?,
                     &o.pages,
                     check.switch.value.int().unwrap_or(0),
                 ),
@@ -798,7 +795,7 @@ fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
                 }
                 Cond::OutputIntent => cond::intent(doc, &plan.switches, &mut notes)?,
                 Cond::Halftone => cond::halftone(doc, &o.pages)?,
-                Cond::CidType0 => cond::cid_type0(known(slot, doc)?, &o.pages),
+                Cond::CidType0 => cond::cid_type0(known(slot, doc, &source.keys)?, &o.pages),
             };
             if plan.device.family != Family::Pdfwrite {
                 for w in notes.iter().filter(|w| !repair_code(w.code)) {
@@ -866,10 +863,14 @@ fn census(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
         };
         let stop = source.keys.stop;
         let options = Options {
-            annotations: !(stop && source.keys.hide_annots),
+            annotations: match stop || source.keys.screen {
+                true => cond::annotations(&source.keys),
+                false => AnnotationChoice::Print,
+            },
             ..Options::default()
         };
-        let mut read = Interpreter::new(doc, options).map_err(|e| model(&o.label, e))?;
+        let mut read =
+            cond::interpreter(doc, &source.keys, options).map_err(|e| model(&o.label, e))?;
         // The gs reading of what gs draws.
         read.value.set_gs_reading(true);
         read.value.set_patterns_never_stop(stop);

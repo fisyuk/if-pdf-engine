@@ -32,6 +32,7 @@ use ifpdf_separate::{
 };
 
 use super::boxes;
+use super::cond;
 use super::exec::{Opened, Report, repair_code};
 use super::joined::{self, Joined};
 use super::output::Output;
@@ -493,6 +494,31 @@ struct Census {
     synth: bool,
 }
 
+/// `-dPrinted=false` on an input a black step edits: refused where the print and the screen draw a
+/// different page, for the step follows the print (`cond::printed`).
+fn screen_beside_black(plan: &Plan, opened: &[Opened]) -> Result<(), CliError> {
+    if !plan.inputs.iter().any(|source| source.keys.screen)
+        || crate::pdfwrite::plan::black(&plan.switches, false)?.is_none()
+    {
+        return Ok(());
+    }
+    for (source, o) in plan.inputs.iter().zip(opened) {
+        let Some(doc) = o.doc.as_ref().filter(|_| source.keys.screen) else {
+            continue;
+        };
+        if let Some(reason) = cond::printed(doc, &o.pages, !source.keys.hide_annots)? {
+            return Err(CliError::new(
+                "switch.unsupported",
+                format!(
+                    "-dPrinted=false with -dBlackText or -dBlackVector: {}: {reason}",
+                    o.label
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Spot inks of the page by the interpreter census — the same as `separate` sees —, the
 /// colourants it dropped and whether it holds `annotation_synth`. `viewer` is the
 /// viewer-appearances switch of the run: off on a page the black step left with an annotation
@@ -501,7 +527,7 @@ struct Census {
 fn spots(
     doc: &Document,
     number: u32,
-    annotations: bool,
+    keys: &super::plan::InputKeys,
     viewer: bool,
     force: ifpdf_content::Force,
     label: &str,
@@ -517,11 +543,12 @@ fn spots(
         .page(number as usize)
         .ok_or_else(|| CliError::new("pages.not_found", format!("{label}: page {number}")))?
         .map_err(at)?;
-    let mut interpreter = ifpdf_content::Interpreter::new(
+    let mut interpreter = cond::interpreter(
         doc,
+        keys,
         ifpdf_content::Options {
             limits: ifpdf_content::Limits::default(),
-            annotations,
+            annotations: cond::annotations(keys),
             device: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         },
     )
@@ -625,7 +652,7 @@ fn check_names(
                 let spots = spots(
                     doc,
                     number,
-                    !source.keys.hide_annots,
+                    &source.keys,
                     !drawing.left.contains(&(number as usize)),
                     force,
                     &o.label,
@@ -701,6 +728,7 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
     super::keys::color(&plan.switches)?;
     super::keys::device_link(&plan.switches)?;
     // Before the census of the plate names and before the render.
+    screen_beside_black(plan, opened)?;
     let drawings = super::black::run(plan, opened, report)?;
     if dev.disk(output) {
         check_names(
@@ -863,7 +891,6 @@ fn pages(
         report
             .progress
             .push(format!("Processing pages {first} through {last_page}."));
-        let annotations = !source.keys.hide_annots;
         let profiles = profiles(plan, doc)?;
         for &number in &o.pages {
             n += 1;
@@ -897,7 +924,7 @@ fn pages(
             } = spots(
                 doc,
                 number,
-                annotations,
+                &source.keys,
                 !left,
                 keys.force,
                 &o.label,
@@ -931,7 +958,8 @@ fn pages(
                 device_link: device_link.clone(),
                 page_box: page_box(&source.keys, doc, number, plan, &label)?,
                 composite: !dev.psd() && dev != Dev::Tiffsep1,
-                annotations,
+                annotations: cond::annotations(&source.keys),
+                layers: cond::layers(&source.keys),
                 draft: plan.draft,
                 // Off only where the drawing is skipped: a page the step left, under the 'draft'.
                 viewer_appearances: !(left && plan.draft),

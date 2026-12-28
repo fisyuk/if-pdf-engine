@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Category, Chain, Document, Error, ErrorKind, Name, ObjId, Object, Value};
+use ifpdf_model::{
+    AnnotationChoice, Category, Chain, Document, Error, ErrorKind, Name, ObjId, Object, Value,
+};
 
 use crate::census::Feature;
 use crate::cie::{IccHeader, icc_header};
@@ -551,9 +553,9 @@ impl Run<'_, '_> {
     /// The capacity N (E1, 'Output'): a look through the page resources without executing and
     /// unpacking. It takes in `/ColorSpace`, recursively the resources of forms, images, shadings,
     /// patterns, Type 3 fonts and the `/AP /N` of all annotations, if it is a stream and
-    /// annotations are drawn (`Options::annotations`); it does not take in soft mask groups and the
-    /// `/AP` state dictionaries. Each place of a value is looked through once: a shared space under
-    /// N names is parsed once.
+    /// annotations are drawn (`Options::annotations`), those the choice leaves out included; it does
+    /// not take in soft mask groups and the `/AP` state dictionaries. Each place of a value is looked
+    /// through once: a shared space under N names is parsed once.
     fn capacity(&mut self) -> Result<usize, Error> {
         let mut names = BTreeSet::new();
         let mut seen: BTreeSet<ObjId> = BTreeSet::new();
@@ -562,18 +564,19 @@ impl Run<'_, '_> {
         let mut done_contexts = BTreeSet::new();
         // The `/AP /N` of all page annotations, if it is a stream, only when annotations are drawn
         // (`-dShowAnnots`).
-        let list = if self.it.options.annotations {
-            self.memo.annotations(self.page)?
-        } else {
+        let choice = self.it.options.annotations;
+        let list = if choice == AnnotationChoice::None {
             Default::default()
+        } else {
+            self.memo.annotations(self.page, choice)?
         };
         for annotation in list.iter() {
-            let ap = match annotation.value.key(b"AP") {
-                Some(child) => resolve(&mut self.memo, child)?,
-                None => None,
-            };
-            let normal = match ap.as_ref().and_then(|ap| ap.key(b"N")) {
-                Some(child) => resolve(&mut self.memo, child)?,
+            // `/AP` or `/AP /N` that cannot be read, of an entry the choice leaves out, is absent.
+            //
+            let passed = choice.passes_broken() && !annotation.shown();
+            let ap = self.appearance_key(&annotation.value, b"AP", passed)?;
+            let normal = match &ap {
+                Some(ap) => self.appearance_key(ap, b"N", passed)?,
                 None => None,
             };
             if let Some(normal) = normal
@@ -648,6 +651,23 @@ impl Run<'_, '_> {
             }
         }
         Ok(names.len())
+    }
+
+    /// The value of `key` on the way to the appearance of an annotation; with `passed` one that
+    /// cannot be read is absent, limits apart ([`Run::scan_key`]).
+    fn appearance_key(
+        &mut self,
+        value: &Value,
+        key: &[u8],
+        passed: bool,
+    ) -> Result<Option<Value>, Error> {
+        if passed {
+            return self.scan_key(value, key);
+        }
+        match value.key(key) {
+            Some(child) => resolve(&mut self.memo, child),
+            None => Ok(None),
+        }
     }
 
     /// The object's own `/Resources` for the look-through; read errors, except limits, are skipped.

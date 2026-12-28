@@ -75,7 +75,7 @@ use std::fmt;
 
 use ifpdf_content::Interpreter;
 use ifpdf_host::{CommitError, HostFile, OutputSink, Resources, SinkKind, check_output_name};
-use ifpdf_model::{Document, Page, Warning};
+use ifpdf_model::{Document, LayerChoiceError, Page, Warning};
 use ifpdf_plates::{
     Equivalent, FileContent, FileFormat, FileSpec, Ink, JPEG_MAX_SIDE, PageWriter, PlateSpec,
     PsdChannels, PsdSpot, TiffCompression, jpeg_cmyk_worst, psd_check, psd_size, worst_size,
@@ -85,6 +85,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 pub use downscale::DOWNSCALE_MAX;
+pub use ifpdf_model::{AnnotationChoice, LayerChoice};
 pub use ifpdf_plates::OneBitCompression;
 pub use ifpdf_render::{KeepBlack, KeepCmyk, KeepGray, KeepRgb, Window};
 pub use onebit::{OneBit, Screens};
@@ -518,6 +519,7 @@ impl Job<'_> {
             options.screen = true;
         }
         options.annotations = s.annotations;
+        options.layers = s.layers.clone();
         options.draft = s.draft;
         options.viewer_appearances = s.viewer_appearances;
         options.bpc = s.bpc;
@@ -705,16 +707,22 @@ impl Job<'_> {
                 Ok(geometry) => geometry.device,
                 Err(_) => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             };
-            let mut interpreter = Interpreter::new(
+            let (layers, _) = self.doc.chosen_layers(&options.layers).map_err(|error| {
+                let error = match error {
+                    LayerChoiceError::Pdf(error) => ifpdf_render::Error::Pdf(error),
+                    unknown => ifpdf_render::Error::Options(unknown.to_string()),
+                };
+                render_error(number, &error)
+            })?;
+            let mut interpreter = Interpreter::with_layers(
                 self.doc,
+                layers,
                 ifpdf_content::Options {
                     limits: options.content,
                     annotations: options.annotations,
                     device,
                 },
-            )
-            .map_err(|error| pdf_error(Some(number), &error))?
-            .value;
+            );
             // The target media of the render: without it a placed `Watermark` with
             // `/FixedPrint` would refuse the page before the raster.
             interpreter.set_target_media(geometry.as_ref().ok().and_then(|g| g.media));

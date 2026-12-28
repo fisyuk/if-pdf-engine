@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use common::{bin, call, dir};
+use common::{bin, call, dir, tiff_tags, tiff16};
 use ifpdf_host::MemorySink;
 use ifpdf_separate::{Bits, CompositeFormat, Compression, Format, Limits, Options, Separate};
 
@@ -302,59 +302,6 @@ fn psd_equals_separate_and_format() {
     let psd = gsref::read::psd(&std::fs::read(d.join("o.psd")).unwrap(), MAX).unwrap();
     let names: Vec<&[u8]> = psd.channels.iter().skip(4).map(|(n, _)| &n[..]).collect();
     assert_eq!(names, [&b"Alpha"[..], b"YELLOW", b"Zeta"]);
-}
-
-/// Raw 16-bit samples of an uncompressed `II` TIFF: strips by tags 273 and 279 (SHORT or LONG).
-/// IFD entries: tag → (type, count, value or offset).
-type Tags = BTreeMap<u16, (u16, u32, u32)>;
-
-fn tiff_tags(b: &[u8]) -> Tags {
-    assert_eq!(&b[..2], b"II");
-    let le16 = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
-    let le32 = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-    let ifd = le32(4) as usize;
-    let mut tags = BTreeMap::new();
-    for i in 0..le16(ifd) as usize {
-        let e = ifd + 2 + 12 * i;
-        tags.insert(le16(e), (le16(e + 2), le32(e + 4), le32(e + 8)));
-    }
-    tags
-}
-
-fn tiff16(b: &[u8]) -> (Vec<u16>, Tags) {
-    let le16 = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
-    let le32 = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-    let tags = tiff_tags(b);
-    let list = |tag: u16| -> Vec<usize> {
-        let (typ, count, value) = tags[&tag];
-        let size = if typ == 3 { 2 } else { 4 };
-        if count as usize * size <= 4 {
-            return if typ == 3 {
-                vec![(value & 0xFFFF) as usize]
-            } else {
-                vec![value as usize]
-            };
-        }
-        (0..count as usize)
-            .map(|i| {
-                let at = value as usize + i * size;
-                if typ == 3 {
-                    le16(at) as usize
-                } else {
-                    le32(at) as usize
-                }
-            })
-            .collect()
-    };
-    let mut raw = Vec::new();
-    for (at, len) in list(273).into_iter().zip(list(279)) {
-        raw.extend_from_slice(&b[at..at + len]);
-    }
-    let v = raw
-        .chunks(2)
-        .map(|p| u16::from_le_bytes([p[0], p[1]]))
-        .collect();
-    (v, tags)
 }
 
 /// K3-P1 and 'Format' for `tiff64nc`: composite = the 16-bit process plates of `separate`.

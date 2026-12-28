@@ -1052,7 +1052,7 @@ pub fn times(doc: &Document, part: &ifpdf_conform::Part) -> ContentTimes {
 fn base(doc: &Document, limits: &Limits, pages: &mut [(PageTime, Vec<Target>)]) {
     let options = Options {
         limits: limits.content,
-        annotations: true,
+        annotations: ifpdf_model::AnnotationChoice::Print,
         ..Options::default()
     };
     let Ok(read) = Interpreter::new(doc, options) else {
@@ -1119,7 +1119,7 @@ fn timed(
                 decoded: limits.content.decoded.min(meter.work.left()),
                 ..limits.content
             },
-            annotations: true,
+            annotations: ifpdf_model::AnnotationChoice::Print,
             ..Options::default()
         };
         if interpreter

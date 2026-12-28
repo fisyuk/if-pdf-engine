@@ -195,7 +195,7 @@ pub(crate) fn read(doc: &Document, all: bool, cancel: &Cancel) -> Content {
         } else {
             if plain.is_none() {
                 let options = Options {
-                    annotations: false,
+                    annotations: ifpdf_model::AnnotationChoice::None,
                     ..Options::default()
                 };
                 match Interpreter::new(doc, options) {

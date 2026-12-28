@@ -124,6 +124,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `cmap::tounicode_chain` and `cmap::Link` read a `/ToUnicode` CMap together with the bases
   of its `/UseCMap`.
 - `agl::dingbat` gives the character of a ZapfDingbats glyph name.
+- `Interpreter::markup`: a run of the drawn markup annotations of a page, without its content.
 
 #### ifpdf-cos
 
@@ -163,6 +164,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   the text of the warning, which the PDF/A and PDF/X conversions add to their notes.
 - `embed::Class::Symbolic` is the class of an embedded Symbol or ZapfDingbats.
 
+#### ifpdf-geometry
+
+- `markup_on_screen` and `MarkupArea`: the boxes outside which a page with its comments equals
+  the page without them, or the whole page.
+
 #### ifpdf-host
 
 - `open_permitted` and `open_regular` open a file that an input names, under permits or with no
@@ -184,6 +190,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   names it. The records of the pages take at most 64 MiB in a call.
 - `Request::annotations_as_written`: the report reads only the annotation appearances written
   in the file, as it did before.
+- `Request::annotations`: the annotations the lists of a page count. `WithoutMarkup` gives the
+  inks, fonts, images and colour spaces of the page without its comments.
 
 #### ifpdf-inks
 
@@ -221,6 +229,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Permit`, also in `ifpdf-cos` and `ifpdf-host`: the files an input may read, made by
   `Permit::file`, `Permit::folder`, `Permit::below` or, from the text of a permit key,
   `Permit::list`.
+- `AnnotationChoice`: which annotations are drawn: `None`, `Print`, `Screen`,
+  `WithoutMarkup` (no comments, for readings) and `MarkupOnScreen` (with them, for showing).
+- `Page::annotations_chosen` and `Annotation::is_markup`.
+- `LayerChoice::Screen`: the layers of the `View` event, as Ghostscript reads them with
+  `-dPrinted=false`.
 
 #### ifpdf-pdfa
 
@@ -283,6 +296,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 #### ifpdf-separate
 
 - `PageData::noted`: the same records for a page; the JSON report does not carry them.
+- `Options::layers`: the layers of the plates and of the ink census.
 
 #### ifpdf-transform
 
@@ -492,6 +506,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `ifpdf info` lists the inks, colour spaces and fonts of an annotation without an appearance
   that the engine draws itself.
 - The `schema` number of `ifpdf info` is 19 (was 18).
+- `-dPrinted=false` draws on every raster device, the print proof, `nullpage` and `txtwrite`:
+  every annotation with neither Hidden nor NoView, a popup only when open, and the layers by the
+  `/AS` entries of the `View` event. Before, a page with an annotation that print and screen
+  draw differently, or a document with `/AS`, was refused; it still is beside `-dBlackText` and
+  `-dBlackVector`, and so is a page with a `Link` without `/AP`, although both draw it when its
+  Print flag is set. Unlike Ghostscript, an annotation whose own `/OC` is off is not drawn, and
+  an optional content membership dictionary whose `/OCGs` is one dictionary takes `/Usage` only
+  through `/AS` and follows a valid `/VE`, by ISO 32000-2.
 
 #### ifpdf-content
 
@@ -524,6 +546,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   written in the resources without an object of its own. With `CensusDetail::Halftone` or
   `CensusDetail::Placement` it also does so under an inherited pattern that was set in a
   content stream begun with another halftone.
+- Breaking: `Options::annotations` and the argument of `compositor::signs` are an
+  `AnnotationChoice` (were `bool`): `true` is `Print`, `false` is `None`.
 
 #### ifpdf-cos
 
@@ -578,6 +602,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   is gone.
 - The `programs` limit of font loading counts the file of a substitute font in full once a
   page and at most 128 KiB each further time.
+
+#### ifpdf-geometry
+
+- Breaking: `Options::annotations` is an `AnnotationChoice` (was `bool`).
 
 #### ifpdf-image
 
@@ -737,6 +765,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `FileOptions::page_box`, the CropBox by default: the corners of an inverted box are put in order,
   as in `ifpdf-render`. So the preview of a page with such a CropBox may have another size than
   before with no option set; the result then has a `pdf.by_standard` warning.
+- Breaking: `FileOptions::annotations` is an `AnnotationChoice` (was `bool`).
 
 #### ifpdf-render
 
@@ -774,6 +803,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   has another size than in Ghostscript, and the call warns with `pdf.by_standard`.
 - A kept document (`Options::kept`) serves one census of a page both to `ppi` = n and to
   `resolution` `[n, n]`.
+- Breaking: `Options::annotations` and the argument of `Composes::new` and of
+  `compositor_enabled` are an `AnnotationChoice` (were `bool`).
 
 #### ifpdf-separate
 
@@ -790,6 +821,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   record of the page fits; its files are the same.
 - `Options::page_box`: the same for the plates. The default, the MediaBox, gives the plates of
   before.
+- Breaking: `Options::annotations` is an `AnnotationChoice` (was `bool`); `Options` has the new
+  field `layers`, a struct literal must name it.
+
+#### ifpdf-text
+
+- Breaking: `Options::annotations` is an `AnnotationChoice` (was `bool`).
 
 #### ifpdf-transform
 

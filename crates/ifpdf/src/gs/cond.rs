@@ -6,9 +6,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Document, ObjId, Object, Step, Warning};
+use ifpdf_model::{
+    AnnotationChoice, Document, LayerChoice, LayerChoiceError, ObjId, Object, Read, Step, Warning,
+};
 
 use super::parse::{Switch, Value};
+use super::plan::InputKeys;
 
 use crate::{CliError, PREFIX};
 
@@ -16,11 +19,50 @@ fn model(e: ifpdf_model::Error) -> CliError {
     CliError::new(e.kind.code(), e.message)
 }
 
-/// `-dPrinted=false`: the reason for refusal or `None` (R5; ISO 32000-2 §12.5.3, Table 167;
-/// measurement §3 A). The modes draw differently an annotation without Hidden whose Print and
-/// NoView
-/// are both cleared or both set, and `/Link` without `/AP`; not counted if the input has
-/// `-dShowAnnots=false`. `/AS` in `/OCProperties /D` is always counted.
+/// The annotations the input draws by its keys: none with `-dShowAnnots=false`, else those of the
+/// screen with `-dPrinted=false`.
+pub fn annotations(keys: &InputKeys) -> AnnotationChoice {
+    match (keys.hide_annots, keys.screen) {
+        (true, _) => AnnotationChoice::None,
+        (false, true) => AnnotationChoice::Screen,
+        (false, false) => AnnotationChoice::Print,
+    }
+}
+
+/// The layers the input draws by its keys: those of the screen with `-dPrinted=false`.
+pub fn layers(keys: &InputKeys) -> LayerChoice {
+    match keys.screen {
+        true => LayerChoice::Screen,
+        false => LayerChoice::Document,
+    }
+}
+
+/// An interpreter over [`layers`], with the warnings of their reading; `Interpreter::new` reads the
+/// layers of a print whatever the keys.
+pub fn interpreter<'d>(
+    doc: &'d Document,
+    keys: &InputKeys,
+    options: ifpdf_content::Options,
+) -> Result<Read<ifpdf_content::Interpreter<'d>>, ifpdf_model::Error> {
+    let (layers, warnings) = match doc.chosen_layers(&layers(keys)) {
+        Ok(read) => read,
+        Err(LayerChoiceError::Pdf(error)) => return Err(error),
+        // Only `LayerChoice::States` names layers.
+        Err(_) => (doc.layers()?, Vec::new()),
+    };
+    Ok(Read {
+        value: ifpdf_content::Interpreter::with_layers(doc, layers, options),
+        warnings,
+    })
+}
+
+/// `-dPrinted=false` beside a black step (`gs/black.rs`): the reason for refusal or `None` (R5; ISO
+/// 32000-2 §12.5.3, Table 167; measurement §3 A). The step edits the annotations a print draws and
+/// asks the layers of a print, so it is refused where the screen differs: an annotation without
+/// Hidden whose Print and NoView are both cleared or both set. A `/Link` without `/AP` is refused
+/// too, though print and screen both draw it with Print set (the refusals of this pair stay). None
+/// is counted if the input has `-dShowAnnots=false`. `/AS` in `/OCProperties /D` is always counted.
+///
 pub fn printed(
     doc: &Document,
     pages: &[u32],
@@ -42,10 +84,19 @@ pub fn printed(
         for a in annotations {
             let (hidden, print, no_view) = (a.flags & 2 != 0, a.flags & 4 != 0, a.flags & 32 != 0);
             let link = a.subtype.as_bytes() == b"Link" && a.appearance.is_none() && !no_view;
-            if !hidden && (print == no_view || link) {
+            if hidden {
+                continue;
+            }
+            if print == no_view {
                 return Ok(Some(format!(
                     "page {number}: /{} annotation with /F {} is drawn differently on screen",
                     String::from_utf8_lossy(a.subtype.as_bytes()),
+                    a.flags
+                )));
+            }
+            if link {
+                return Ok(Some(format!(
+                    "page {number}: /Link annotation with /F {} has no /AP: not supported here",
                     a.flags
                 )));
             }
@@ -63,23 +114,25 @@ fn dict(doc: &Document, object: Option<&Object>) -> Option<ifpdf_model::Dict> {
     }
 }
 
-/// `/OCProperties /D` has a non-empty `/AS`.
+/// `/OCProperties /D` has an `/AS` with a dictionary in it: no other item applies.
 fn d_has_as(doc: &Document) -> bool {
     let Some(d) =
         dict(doc, doc.catalog().get(b"OCProperties")).and_then(|oc| dict(doc, oc.get(b"D")))
     else {
         return false;
     };
-    match d.get(b"AS") {
-        Some(Object::Array(a)) => !a.is_empty(),
-        Some(Object::Ref(id)) => doc
-            .value(*id)
-            .ok()
-            .flatten()
-            .and_then(|v| v.object().cloned())
-            .is_some_and(|o| matches!(o, Object::Array(a) if !a.is_empty())),
-        _ => false,
-    }
+    let items = match d.get(b"AS") {
+        Some(Object::Array(a)) => a.clone(),
+        Some(Object::Ref(id)) => {
+            let value = doc.value(*id).ok().flatten();
+            match value.and_then(|v| v.object().cloned()) {
+                Some(Object::Array(a)) => a,
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    items.iter().any(|item| dict(doc, Some(item)).is_some())
 }
 
 fn on(ranges: &[[u32; 2]], pages: &[u32]) -> Option<u32> {
@@ -92,10 +145,16 @@ fn on(ranges: &[[u32; 2]], pages: &[u32]) -> Option<u32> {
 /// The file information of one input for the font and spot conditions: one full `ifpdf-info`
 /// pass. `exec::checks` computes it once per input and passes it to [`fonts`], [`spots`] and
 /// [`cid_type0`]. Annotations are read as written: the font of an appearance the engine draws
-/// itself is no font of the input, and `pdfwrite` draws nothing of a kept annotation.
-pub fn facts(doc: &Document) -> Result<ifpdf_info::Data, CliError> {
+/// itself is no font of the input, and `pdfwrite` draws nothing of a kept annotation. With
+/// `-dPrinted=false` the information is of what the input draws ([`annotations`], [`layers`]);
+/// without, the printed annotations count, under `-dShowAnnots=false` too.
+pub fn facts(doc: &Document, keys: &InputKeys) -> Result<ifpdf_info::Data, CliError> {
     let mut request = ifpdf_info::Request::default();
     request.annotations_as_written = true;
+    if keys.screen {
+        request.annotations = annotations(keys);
+        request.screen_layers = true;
+    }
     ifpdf_info::info_request(doc, &request, &ifpdf_host::Cancel::new())
         .map(|r| r.data)
         .map_err(|e| match e {

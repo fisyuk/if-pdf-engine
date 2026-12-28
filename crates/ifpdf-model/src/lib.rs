@@ -66,7 +66,7 @@ mod value;
 
 pub use annots::geometry;
 pub use annots::{
-    Annotation, Appearance, BorderNote, EntryStop, LINK_AP as ANNOT_LINK_AP,
+    Annotation, AnnotationChoice, Appearance, BorderNote, EntryStop, LINK_AP as ANNOT_LINK_AP,
     LINK_AP_BORDER_BAD as ANNOT_LINK_AP_BORDER_BAD,
     LINK_AP_BORDER_NULL as ANNOT_LINK_AP_BORDER_NULL,
     LINK_AP_BORDER_SHORT as ANNOT_LINK_AP_BORDER_SHORT, LINK_AP_C_NULL as ANNOT_LINK_AP_C_NULL,

@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use ifpdf_host::Resources;
-use ifpdf_model::{BoxKind, Bytes, Document, ErrorKind, Page, Warning};
+use ifpdf_model::{AnnotationChoice, BoxKind, Bytes, Document, ErrorKind, Page, Warning};
 use ifpdf_render::{Options, geometry};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -89,8 +89,8 @@ pub struct FileOptions {
     pub ppi: u32,
     /// The page box.
     pub page_box: BoxKind,
-    /// Printable annotations are drawn.
-    pub annotations: bool,
+    /// Which annotations are drawn, as `ifpdf_render::Options::annotations`. [`AnnotationChoice::Print`].
+    pub annotations: AnnotationChoice,
     /// A transparent background: alpha by the share of painted subpixels, PNG only.
     pub transparent: bool,
     /// Smoothing: a render at k × ppi (k = 4, with a shortage of memory 2 or 1) and averaging of k
@@ -109,7 +109,7 @@ impl Default for FileOptions {
             page: 1,
             ppi: 72,
             page_box: BoxKind::Crop,
-            annotations: true,
+            annotations: AnnotationChoice::Print,
             transparent: false,
             antialias: true,
             format: Format::Png,

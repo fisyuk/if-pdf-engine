@@ -320,7 +320,7 @@ pub fn run(doc: &mut Document, plan: &TextPaths, limits: &Limits) -> Result<Repo
         let doc: &Document = doc;
         let options = ifpdf_content::Options {
             limits: limits.content,
-            annotations: true,
+            annotations: ifpdf_model::AnnotationChoice::Print,
             ..ifpdf_content::Options::default()
         };
         let interpreter = ifpdf_content::Interpreter::new(doc, options)

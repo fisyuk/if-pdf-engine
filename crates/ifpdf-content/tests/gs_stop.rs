@@ -3665,7 +3665,7 @@ fn cut_page() {
         wrong.push(format!("annotated: {got:?}"));
     }
     let hidden = Options {
-        annotations: false,
+        annotations: ifpdf_model::AnnotationChoice::None,
         ..Options::default()
     };
     let got = stops_on(&run_page(&annotated, true, hidden).0, RG);

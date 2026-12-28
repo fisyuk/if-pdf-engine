@@ -405,8 +405,6 @@ pub const GEOMETRY_KEYS: [&str; 14] = [
 /// A condition on the file: the class is decided by the selected pages of the inputs (R5).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Cond {
-    /// `-dPrinted=false`: annotations that the modes draw differently, and `/D /AS`.
-    Printed,
     /// Substitution fonts: the selected pages have a non-embedded font.
     Fonts,
     /// `-dMaxSpots=N`: the selected page has more than N spot inks.
@@ -1026,11 +1024,12 @@ pub const ROWS: &[Row] = &[
         "true",
         "measured",
     ),
-    cond(
+    all(
         &["Printed"],
         When::Bool(false),
-        Cond::Printed,
-        "screen mode: refused if a selected page has an annotation the modes draw differently, or /OCProperties /D has /AS",
+        Supported,
+        true,
+        "screen mode: annotations drawn unless Hidden or NoView, a popup only when open; layers by /AS for the View event. With -dBlackText or -dBlackVector: refused if a selected page has an annotation print and screen draw differently or a Link without /AP, or /OCProperties /D has /AS",
     ),
     all(
         &["NoUserUnit"],

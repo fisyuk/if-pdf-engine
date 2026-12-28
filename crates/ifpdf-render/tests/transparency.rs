@@ -82,7 +82,7 @@ struct Case {
     /// bits rounds differently from a single application).
     twin16: Option<Vec<u8>>,
     /// Printable annotations (`Options::annotations`, `-dShowAnnots`).
-    annotations: bool,
+    annotations: ifpdf_model::AnnotationChoice,
     /// 'Draft' (`Options::draft`): the not-ready is skipped, the result is compared with gs.
     draft: bool,
     /// A 'by the standard' case whose gs mode (`Options::gs_mode`) repeats gs: its result is
@@ -118,7 +118,7 @@ fn case_pdf(name: impl Into<String>, pdf: Vec<u8>) -> Case {
         complaint: false,
         twin: None,
         twin16: None,
-        annotations: true,
+        annotations: ifpdf_model::AnnotationChoice::Print,
         draft: false,
         gs_mode: false,
         psd: None,
@@ -146,7 +146,7 @@ impl Case {
     }
 
     fn without_annotations(mut self) -> Case {
-        self.annotations = false;
+        self.annotations = ifpdf_model::AnnotationChoice::None;
         self
     }
 
@@ -330,7 +330,7 @@ impl Job<'_> {
     fn recipe(&self) -> gsref::Recipe {
         let mut r = gsref::Recipe::new(self.device.gsref(), self.ppi);
         r.profiles = Some(Set::Gsref.recipe());
-        if !self.case.annotations {
+        if self.case.annotations == ifpdf_model::AnnotationChoice::None {
             r.annots = gsref::Annots::None;
         }
         r
@@ -5458,7 +5458,12 @@ fn spots_reach_equivalents_and_composite() {
     for (name, pdf) in pages {
         let doc = open(&pdf);
         let page = doc.page(1).unwrap().unwrap();
-        let enabled = ifpdf_render::compositor_enabled(&doc, &page, true, &Default::default());
+        let enabled = ifpdf_render::compositor_enabled(
+            &doc,
+            &page,
+            ifpdf_model::AnnotationChoice::Print,
+            &Default::default(),
+        );
         if !matches!(enabled, Ok(true)) {
             bad.push(format!("{name}: the compositor is not on: {enabled:?}"));
             continue;

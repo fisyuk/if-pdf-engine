@@ -213,7 +213,7 @@ fn api_checks_options() {
         sep::Options {
             prefix: "x".repeat(64),
             page_box: ifpdf_model::BoxKind::Trim,
-            annotations: false,
+            annotations: ifpdf_model::AnnotationChoice::None,
             ..at(72)
         },
         sep::Options {

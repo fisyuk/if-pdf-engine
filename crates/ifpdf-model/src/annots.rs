@@ -16,17 +16,21 @@
 //! `ToggleNoView` do not act, as in print. The repairs, the not-ready, the widget check and the
 //! appearance choice warnings are counted for the visible ones in their own mode
 //! ([`Annotation::shown`]).
+//!
+//! Which annotations a page run draws is an [`AnnotationChoice`]: [`rule`] gives, for each entry,
+//! the purpose its flags are read by or that the choice leaves it out.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_cos::{Dict, Error, Name, ObjId, Object};
 
 use crate::Read;
 use crate::document::Document;
+use crate::layers::Wrong;
 use crate::omitted::{Omissions, Omitted, Painted};
 use crate::page::{Page, Rect, rect_of};
 use crate::read::{
-    Copies, GS_REPAIR, Got, Nulls, Reach, Reader, STOP, Unusable, kind_of, malformed, number,
-    warning,
+    Copies, GS_REPAIR, Got, NullItem, Nulls, Reach, Reader, STOP, Unusable, kind_of, malformed,
+    number, warning,
 };
 use crate::value::{Step, Value, empty};
 use border::{Dash, dash_of, number_of, numbers_of};
@@ -196,6 +200,28 @@ const STANDARD: [&[u8]; 26] = [
     b"Redact",
 ];
 
+/// The markup annotation types (ISO 32000-2 Table 171; ISO 32000-1 Table 169 has no `Projection`).
+const MARKUP: [&[u8]; 18] = [
+    b"Text",
+    b"FreeText",
+    b"Line",
+    b"Square",
+    b"Circle",
+    b"Polygon",
+    b"PolyLine",
+    b"Highlight",
+    b"Underline",
+    b"Squiggly",
+    b"StrikeOut",
+    b"Caret",
+    b"Stamp",
+    b"Ink",
+    b"FileAttachment",
+    b"Sound",
+    b"Redact",
+    b"Projection",
+];
+
 /// The appearance of an annotation when printing (§12.5.5).
 #[derive(Clone, Copy, Debug)]
 pub enum Appearance<'a> {
@@ -242,6 +268,117 @@ pub enum Purpose {
     View,
 }
 
+impl Purpose {
+    /// The choice that reads the flags of every entry by this purpose.
+    fn choice(self) -> AnnotationChoice {
+        match self {
+            Purpose::Print => AnnotationChoice::Print,
+            Purpose::View => AnnotationChoice::Screen,
+        }
+    }
+}
+
+/// Which annotations of a page are drawn. A markup annotation, a comment, is one of the types
+/// of ISO 32000-2 Table 171: `Text`, `FreeText`, `Line`, `Square`, `Circle`, `Polygon`,
+/// `PolyLine`, `Highlight`, `Underline`, `Squiggly`, `StrikeOut`, `Caret`, `Stamp`, `Ink`,
+/// `FileAttachment`, `Sound`, `Redact`, `Projection`.
+///
+/// [`WithoutMarkup`] and [`MarkupOnScreen`] are the two pages of a viewer: the page itself, and the
+/// page with its comments. A broken item of `/Annots` that these two do not draw does not refuse
+/// the page; [`Print`] and [`Screen`] refuse what they always did.
+///
+/// [`Print`]: AnnotationChoice::Print
+/// [`Screen`]: AnnotationChoice::Screen
+/// [`WithoutMarkup`]: AnnotationChoice::WithoutMarkup
+/// [`MarkupOnScreen`]: AnnotationChoice::MarkupOnScreen
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum AnnotationChoice {
+    /// Nothing; `/Annots` is not read.
+    None,
+    /// As Ghostscript prints: `Print` and not `Hidden`, a `Popup` with `/Open true` only.
+    #[default]
+    Print,
+    /// As Ghostscript draws for the screen (`-dPrinted=false`): neither `Hidden` nor `NoView`, a
+    /// `Popup` with `/Open true` only. Replies and states are drawn too.
+    Screen,
+    /// As [`AnnotationChoice::Print`], less the markup annotations and less `Popup`.
+    WithoutMarkup,
+    /// As [`AnnotationChoice::WithoutMarkup`], and in their places in `/Annots` the markup
+    /// annotations with neither `Hidden` nor `NoView`, whatever `Print` says. Left out are the
+    /// replies, `/IRT` a dictionary without `/RT /Group` (Table 172: a reply is not displayed
+    /// individually), and the states, a `Text` with a `/StateModel` (12.5.6.3).
+    MarkupOnScreen,
+}
+
+impl AnnotationChoice {
+    /// Whether a broken item of `/Annots` that the choice does not draw is passed over instead of
+    /// refusing the page.
+    #[doc(hidden)]
+    pub fn passes_broken(self) -> bool {
+        matches!(
+            self,
+            AnnotationChoice::WithoutMarkup | AnnotationChoice::MarkupOnScreen
+        )
+    }
+}
+
+/// How `choice` reads the flags of the entry `value` of the type `subtype`; `None`: it does not
+/// draw the entry, whatever its flags. The one rule of every reader.
+fn rule(
+    reader: &mut Reader<'_>,
+    choice: AnnotationChoice,
+    value: &Value,
+    subtype: &[u8],
+) -> Result<Option<Purpose>, Error> {
+    Ok(match choice {
+        AnnotationChoice::None => None,
+        AnnotationChoice::Print => Some(Purpose::Print),
+        AnnotationChoice::Screen => Some(Purpose::View),
+        _ if subtype == b"Popup" => None,
+        _ if !MARKUP.contains(&subtype) => Some(Purpose::Print),
+        AnnotationChoice::WithoutMarkup => None,
+        AnnotationChoice::MarkupOnScreen => {
+            (!answers(reader, value, subtype)?).then_some(Purpose::View)
+        }
+    })
+}
+
+/// Whether the markup annotation `value` is a reply or a state: by the entry alone, never by
+/// its parent. A key that cannot be read is one of another kind.
+fn answers(reader: &mut Reader<'_>, value: &Value, subtype: &[u8]) -> Result<bool, Error> {
+    if subtype == b"Text" {
+        let state = match unless_limit(reader.key(value, b"StateModel"))? {
+            Some(Got::Found(found)) => !matches!(found.object(), Some(Object::Null)),
+            Some(Got::Absent | Got::Missing(_)) => false,
+            None => true,
+        };
+        if state {
+            return Ok(true);
+        }
+    }
+    let parent = match unless_limit(reader.key(value, b"IRT"))? {
+        Some(Got::Found(found)) => found.stream().is_none() && found.dict().is_some(),
+        _ => false,
+    };
+    if !parent {
+        return Ok(false);
+    }
+    Ok(match unless_limit(reader.key(value, b"RT"))? {
+        Some(Got::Found(found)) => found.object().and_then(Object::as_name) != Some(b"Group"),
+        _ => true,
+    })
+}
+
+/// What was read, `None` where it cannot be; an error of the kind `Limit` goes out.
+fn unless_limit<T>(read: Result<T, Error>) -> Result<Option<T>, Error> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(error) if error.kind == ifpdf_cos::ErrorKind::Limit => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 /// What is known about the annotations page.
 #[derive(Clone, Copy)]
 struct Context {
@@ -250,8 +387,8 @@ struct Context {
     /// The document version is 2.0 and above (the greater of the header and the catalog
     /// `/Version`).
     v2: bool,
-    /// The read mode.
-    purpose: Purpose,
+    /// Which entries are drawn.
+    choice: AnnotationChoice,
     /// The page run's read ([`Page::annotations_omitted`]): an entry without a usable `/Subtype`
     /// stays in the list, marked, in the default reading too.
     marks: bool,
@@ -372,7 +509,14 @@ impl Annotation {
         self.printed
     }
 
-    /// Whether it is visible in the reading mode ([`Page::annotations_for`]): when printing —
+    /// Whether it is a markup annotation, a comment: one of the types of ISO 32000-2 Table 171
+    /// ([`AnnotationChoice`]).
+    pub fn is_markup(&self) -> bool {
+        MARKUP.contains(&self.subtype.as_bytes())
+    }
+
+    /// Whether it is visible in the reading mode ([`Page::annotations_for`],
+    /// [`Page::annotations_chosen`]): when printing —
     /// [`printed`], on screen — not `Hidden` and not `NoView`, `Popup` — with `/Open true`. The
     /// appearance, repairs and not-ready items are counted for visible ones.
     ///
@@ -696,7 +840,8 @@ impl Page<'_> {
     /// in the default reading too.
     ///
     pub fn annotations_for(&self, purpose: Purpose) -> Result<Read<Vec<Annotation>>, Error> {
-        self.read_annotations((purpose, false), None, false, &mut Omissions::default())
+        let choice = purpose.choice();
+        self.read_annotations((choice, false), None, false, &mut Omissions::default())
     }
 
     /// [`Page::annotations`] with the records of what the reader leaves undrawn of `/Annots`, each
@@ -707,8 +852,27 @@ impl Page<'_> {
     /// refuses the list (Table 166 forbids it, the run leaves the annotation out, not the page); a
     /// widget without a field still refuses it.
     pub fn annotations_omitted(&self) -> Result<(Read<Vec<Annotation>>, Omissions), Error> {
+        self.annotations_chosen(AnnotationChoice::Print)
+    }
+
+    /// The page run's read for `choice` ([`Page::annotations_omitted`] is the one for
+    /// [`AnnotationChoice::Print`]): [`Annotation::shown`] says what the choice draws. With
+    /// [`AnnotationChoice::None`] the list is empty and `/Annots` is not read.
+    ///
+    /// A choice that passes broken items ([`AnnotationChoice::passes_broken`]) reads of an entry it
+    /// does not draw only what says so. The entry stays in the list as a stub, not
+    /// [`Annotation::shown`], without `/Rect` and appearance. A null item or a reference to a
+    /// missing object is skipped, with the note of the null items under the gs reading. An item
+    /// that is no dictionary, or whose reference cannot be followed, is skipped with one
+    /// `pdf.annots` note per page; under the gs reading the second keeps its `pdf.gs_repair` note.
+    /// `/Annots` that is no array, a broken entry that is drawn, an `/F` that leaves open whether it
+    /// is, and every error of the kind `Limit` refuse the list (D4).
+    pub fn annotations_chosen(
+        &self,
+        choice: AnnotationChoice,
+    ) -> Result<(Read<Vec<Annotation>>, Omissions), Error> {
         let mut skipped = Omissions::default();
-        let read = self.read_annotations((Purpose::Print, true), None, false, &mut skipped)?;
+        let read = self.read_annotations((choice, true), None, false, &mut skipped)?;
         Ok((read, skipped))
     }
 
@@ -725,7 +889,8 @@ impl Page<'_> {
         &self,
         purpose: Purpose,
     ) -> Result<Read<Vec<Annotation>>, Error> {
-        self.read_annotations((purpose, false), None, true, &mut Omissions::default())
+        let choice = purpose.choice();
+        self.read_annotations((choice, false), None, true, &mut Omissions::default())
     }
 
     /// [`Page::annotations_for`] in the kept form of the stop variant: an annotation whose
@@ -743,7 +908,7 @@ impl Page<'_> {
         kept: &dyn Fn(&Name) -> bool,
     ) -> Result<Read<Vec<Annotation>>, Error> {
         self.read_annotations(
-            (purpose, false),
+            (purpose.choice(), false),
             Some(kept),
             false,
             &mut Omissions::default(),
@@ -752,7 +917,7 @@ impl Page<'_> {
 
     fn read_annotations(
         &self,
-        (purpose, marks): (Purpose, bool),
+        (choice, marks): (AnnotationChoice, bool),
         kept: Option<&dyn Fn(&Name) -> bool>,
         skip_nulls: bool,
         skipped: &mut Omissions,
@@ -762,6 +927,10 @@ impl Page<'_> {
         let file = reader.file();
         let place = Some(self.value().holder());
         let mut annotations = Vec::new();
+        if choice == AnnotationChoice::None {
+            return Ok(reader.finish(annotations));
+        }
+        let passes = choice.passes_broken();
         // Under the gs reading an `/Annots` that refers to a compressed object that is a single
         // reference, or to a chain that loops, is no annotation, as gs draws it; the stop
         // variant refuses.
@@ -812,12 +981,14 @@ impl Page<'_> {
         let context = Context {
             rotated: self.rotate() != 0,
             v2: version.major >= 2,
-            purpose,
+            choice,
             marks,
         };
         let mut copies = Copies::new(doc.limits.file_bytes);
         // The null items under the gs reading: skipped wherever they stand.
         let mut nulls = Nulls::new("/Annots");
+        // The items that are no annotation dictionary, passed over by the choice.
+        let mut wrong = Wrong::default();
         for index in 0..len {
             // A repeat is recognized by number before reading.
             let raw = match array.object() {
@@ -837,8 +1008,21 @@ impl Page<'_> {
             // Under the gs reading an item that refers to a single-reference member or a loop is
             // skipped, the later items read; the stop variant refuses.
             //
-            let got = match reader.item_or_unusable(&array, index, true)? {
+            let got = if passes {
+                reader.kids_item_or_unusable(&array, index, true)?
+            } else {
+                reader.item_or_unusable(&array, index, true)?
+            };
+            let got = match got {
                 Ok(got) => got,
+                Err(unusable) if passes && (reader.gs_stop || !reader.gs_reading) => {
+                    let kind = match unusable {
+                        Unusable::Loop(_) => "a reference chain that loops",
+                        Unusable::Member(..) => "a compressed object that is a single reference",
+                    };
+                    wrong.add(index, kind);
+                    continue;
+                }
                 Err(unusable) => {
                     let text = unusable.text("an /Annots item");
                     if reader.gs_stop {
@@ -857,8 +1041,25 @@ impl Page<'_> {
                     continue;
                 }
             };
-            if let Got::Found(found) = &got {
-                reader.chain_stop(raw, found.id(), place, "an /Annots item")?;
+            let mut chained = match &got {
+                Got::Found(found) => reader.chain_stop(raw, found.id(), place, "an /Annots item"),
+                Got::Absent | Got::Missing(_) => Ok(()),
+            };
+            let null = match &got {
+                Got::Missing(_) => true,
+                Got::Found(found) => matches!(found.object(), Some(Object::Null)),
+                Got::Absent => false,
+            };
+            if passes {
+                if null {
+                    if reader.gs_reading {
+                        let item = reader.kids_null_item(&got, raw.is_none());
+                        nulls.add(index, item.unwrap_or(NullItem::Direct));
+                    }
+                    continue;
+                }
+            } else {
+                std::mem::replace(&mut chained, Ok(()))?;
             }
             // Under the stop variant the item refuses as in the default reading.
             let mut tail = "";
@@ -868,13 +1069,7 @@ impl Page<'_> {
                     continue;
                 }
                 tail = STOP;
-            } else if skip_nulls
-                && match &got {
-                    Got::Missing(_) => true,
-                    Got::Found(found) => matches!(found.object(), Some(Object::Null)),
-                    Got::Absent => false,
-                }
-            {
+            } else if skip_nulls && null {
                 continue;
             }
             let value = match got {
@@ -892,6 +1087,10 @@ impl Page<'_> {
                 Got::Absent => return Err(malformed(file, place, "no /Annots item")),
             };
             if value.stream().is_some() || value.dict().is_none() {
+                if passes {
+                    wrong.add(index, kind_of(value.object()));
+                    continue;
+                }
                 return Err(malformed(
                     file,
                     place,
@@ -918,6 +1117,9 @@ impl Page<'_> {
                     (kept, skip_nulls),
                     (index, doc.limits.depth),
                 )?;
+                if parsed.shown {
+                    chained?;
+                }
                 copies.spend(file, place, parsed.subtype.as_bytes().len(), "annotations")?;
                 known.insert(id, annotations.len());
                 annotations.push(own_records(parsed, &mut memo));
@@ -937,6 +1139,14 @@ impl Page<'_> {
             annotations.push(own_records(parsed, &mut memo));
         }
         nulls.finish(&mut reader, place, None);
+        if let Some(text) = wrong.text(
+            "items are not annotation dictionaries",
+            "item is not an annotation dictionary",
+            |index| format!("at index {index}"),
+            |part, _| format!("/Annots: {part}: skipped (ISO 32000-2 Table 31)"),
+        ) {
+            reader.warn(warning(file, "pdf.annots", place, text));
+        }
         Ok(reader.finish(annotations))
     }
 }
@@ -1014,11 +1224,16 @@ fn annotation(
         }),
     };
     let subtype = subtype.unwrap_or_else(|| Name::new(b""));
+    let drawn_by = rule(reader, context.choice, &value, subtype.as_bytes())?;
     let kept_form = kept.is_some();
     let kept = kept.is_some_and(|kept| kept(&subtype));
     // `/F`, `/Rect`: null and a reference to a missing object are the absent key (§7.3.7,
     // §7.3.10).
-    let got = reader.key(&value, b"F")?;
+    let got = match drawn_by {
+        Some(_) => reader.key(&value, b"F")?,
+        // The choice leaves the entry out whatever `/F` is.
+        None => unless_limit(reader.key(&value, b"F"))?.unwrap_or(Got::Absent),
+    };
     //
     //
     let mut mark = None;
@@ -1030,6 +1245,7 @@ fn annotation(
         Got::Absent | Got::Missing(_) => 0,
         Got::Found(found) => match found.object() {
             Some(Object::Int(raw)) => flags(reader, *raw, place),
+            _ if drawn_by.is_none() => 0,
             other => {
                 return Err(refuse(format!(
                     "annotation /F is not an integer: {}",
@@ -1038,6 +1254,28 @@ fn annotation(
             }
         },
     };
+    // The popup's `/Open` is read at most once: both modes ask for it.
+    let mut opened = None;
+    let name = subtype.as_bytes();
+    // An entry the choice does not draw is left out before `/Rect`, `/FT` and `/AP` are read. One
+    // without a usable `/Subtype` goes on: the run notes it.
+    let early = if context.choice.passes_broken() {
+        let (printed, shown) = visible(reader, drawn_by, &value, (name, flags), &mut opened)?;
+        if !shown && no_subtype.is_none() {
+            if let Some(purpose) = drawn_by {
+                not_printed(reader, purpose, name, flags);
+            }
+            let gs_reading = reader.gs_reading;
+            return Ok(Annotation {
+                printed,
+                ..blank(value, (index, subtype, flags), gs_reading)
+            });
+        }
+        Some((printed, shown))
+    } else {
+        None
+    };
+    let purpose = drawn_by.unwrap_or(Purpose::Print);
     let got = reader.key(&value, b"Rect")?;
     //
     //
@@ -1059,22 +1297,9 @@ fn annotation(
             Some(rect_of(reader, found.object(), "Rect", place, None)?.normalized())
         }
     };
-    let name = subtype.as_bytes();
-    // The popup's `/Open` is read at most once: both modes ask for it.
-    let mut opened = None;
-    // gs: 3D is printed without `Print` too; by Table 165 — not. `Popup` — only with `/Open
-    // true`.
-    let printed = flags & HIDDEN == 0
-        && flags & PRINT != 0
-        && (name != b"Popup" || open(reader, &value, &mut opened)?);
-    // Screen: not `Hidden` and not `NoView`.
-    //
-    let shown = match context.purpose {
-        Purpose::Print => printed,
-        Purpose::View => {
-            flags & (HIDDEN | NO_VIEW) == 0
-                && (name != b"Popup" || open(reader, &value, &mut opened)?)
-        }
+    let (printed, shown) = match early {
+        Some(early) => early,
+        None => visible(reader, drawn_by, &value, (name, flags), &mut opened)?,
     };
     // An invisible widget without `/FT` or `/T` is skipped silently by Ghostscript.
     let no_field = no_subtype.is_some()
@@ -1116,27 +1341,14 @@ fn annotation(
             None => false,
         };
         return Ok(Annotation {
-            id: value.id(),
-            index,
-            subtype,
-            flags,
             rect,
-            appearance: None,
-            value,
             printed,
             shown,
-            view: View::Empty,
-            repair: None,
-            pending: Pending::default(),
             no_field: true,
             no_subtype,
-            gs_reading: reader.gs_reading,
             no_field_stream,
             entry_stop,
-            link_ap_border: None,
-            link_ap_noted: false,
-            gs_no_stream: false,
-            omitted: None,
+            ..blank(value, (index, subtype, flags), reader.gs_reading)
         });
     }
     if shown && !STANDARD.contains(&name) && flags & INVISIBLE != 0 {
@@ -1144,7 +1356,7 @@ fn annotation(
             file,
             "pdf.gs_reading",
             place,
-            match context.purpose {
+            match purpose {
                 Purpose::Print => {
                     "standard: Invisible hides an annotation of a non-standard type (Table 165); taken: Invisible has no effect, the annotation is printed"
                 }
@@ -1154,15 +1366,7 @@ fn annotation(
             },
         ));
     }
-    if context.purpose == Purpose::Print && name == b"3D" && flags & (PRINT | HIDDEN) == 0 {
-        reader.warn(warning(
-            file,
-            "pdf.by_standard",
-            // Once per page per mode (R10): without an object number.
-            None,
-            NOT_PRINTED_3D,
-        ));
-    }
+    not_printed(reader, purpose, name, flags);
     let chosen = appearance(reader, memo, &value, kept)?;
     let mut view = chosen.view;
     let mut repair = None;
@@ -1259,6 +1463,78 @@ fn annotation(
         gs_no_stream,
         omitted: None,
     })
+}
+
+/// Whether the entry `value` of the type `name` is printed and whether it is drawn, its flags read by
+/// `drawn_by`; with `None` it is not, and a popup whose `/Open` cannot be read counts as closed.
+fn visible(
+    reader: &mut Reader<'_>,
+    drawn_by: Option<Purpose>,
+    value: &Value,
+    (name, flags): (&[u8], u32),
+    opened: &mut Option<bool>,
+) -> Result<(bool, bool), Error> {
+    let mut open = |reader: &mut Reader<'_>| {
+        if name != b"Popup" {
+            return Ok(true);
+        }
+        let read = open(reader, value, opened);
+        match drawn_by {
+            Some(_) => read,
+            None => Ok(unless_limit(read)?.unwrap_or(false)),
+        }
+    };
+    // gs: 3D is printed without `Print` too; by Table 165 — not. `Popup` — only with `/Open
+    // true`.
+    let printed = flags & HIDDEN == 0 && flags & PRINT != 0 && open(reader)?;
+    // Screen: not `Hidden` and not `NoView`.
+    //
+    let shown = match drawn_by {
+        None => false,
+        Some(Purpose::Print) => printed,
+        Some(Purpose::View) => flags & (HIDDEN | NO_VIEW) == 0 && open(reader)?,
+    };
+    Ok((printed, shown))
+}
+
+/// The `pdf.by_standard` note of a `3D` annotation without Print ([`NOT_PRINTED_3D`]).
+fn not_printed(reader: &mut Reader<'_>, purpose: Purpose, name: &[u8], flags: u32) {
+    if purpose == Purpose::Print && name == b"3D" && flags & (PRINT | HIDDEN) == 0 {
+        let file = reader.file();
+        // Once per page per mode (R10): without an object number.
+        reader.warn(warning(file, "pdf.by_standard", None, NOT_PRINTED_3D));
+    }
+}
+
+/// The annotation `value` with nothing to draw, neither printed nor shown.
+fn blank(
+    value: Value,
+    (index, subtype, flags): (usize, Name, u32),
+    gs_reading: bool,
+) -> Annotation {
+    Annotation {
+        id: value.id(),
+        index,
+        subtype,
+        flags,
+        rect: None,
+        appearance: None,
+        value,
+        printed: false,
+        shown: false,
+        view: View::Empty,
+        repair: None,
+        pending: Pending::default(),
+        no_field: false,
+        no_subtype: None,
+        gs_reading,
+        no_field_stream: false,
+        entry_stop: None,
+        link_ap_border: None,
+        link_ap_noted: false,
+        gs_no_stream: false,
+        omitted: None,
+    }
 }
 
 /// `/Open true` of a `Popup`; another value or none — closed (Table 183). What was read is kept in
@@ -2121,8 +2397,191 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use super::{STOP, WIDGET_NO_FIELD};
+    use super::{AnnotationChoice, STOP, WIDGET_NO_FIELD};
     use crate::page::tests::repeats;
+    use crate::{Annotation, Bytes, Document, Error, Limits, Read};
+
+    /// The choices that read `/Annots`, in the order of the columns below.
+    const CHOICES: [AnnotationChoice; 4] = [
+        AnnotationChoice::Print,
+        AnnotationChoice::Screen,
+        AnnotationChoice::WithoutMarkup,
+        AnnotationChoice::MarkupOnScreen,
+    ];
+
+    /// A page with `annots` in `/Annots`. Object 4 is an annotation, 5 a reference to itself, 6 an
+    /// appearance, 99 is missing.
+    fn page_with(annots: &str) -> Document {
+        let page =
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{annots}] >>");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            &page,
+            "<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /F 4 >>",
+            "5 0 R",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length 0 >>\nstream\n\nendstream",
+        ]
+        .map(|body| body.as_bytes().to_vec());
+        let bytes = Bytes::from(ifpdf_cos::testing::document(&objects));
+        Document::open(bytes, &Limits::default()).expect("the file opens")
+    }
+
+    fn chosen(doc: &Document, choice: AnnotationChoice) -> Result<Read<Vec<Annotation>>, Error> {
+        let page = doc.page(1).expect("page 1").expect("page 1 reads");
+        Ok(page.annotations_chosen(choice)?.0)
+    }
+
+    /// What each choice draws, by D1 (the table), D2 (ISO 32000-2 Table 171) and D3 (Tables 172,
+    /// 175).
+    ///
+    #[test]
+    fn choices_draw() {
+        let mut rows: Vec<(String, [bool; 4])> = Vec::new();
+        // `/F` absent, Hidden, Print, NoView, Print and NoView: printed, on the screen.
+        let flags = [
+            ("", false, true),
+            ("/F 2", false, false),
+            ("/F 4", true, true),
+            ("/F 32", false, false),
+            ("/F 36", true, false),
+        ];
+        let markup = "Text FreeText Line Square Circle Polygon PolyLine Highlight Underline \
+                      Squiggly StrikeOut Caret Stamp Ink FileAttachment Sound Redact Projection";
+        for (flag, print, screen) in flags {
+            for name in markup.split_whitespace() {
+                let row = [print, screen, false, screen];
+                rows.push((format!("/Subtype /{name} {flag}"), row));
+            }
+            for name in [
+                "Widget /FT /Tx /T (a)",
+                "Link",
+                "Watermark",
+                "RichMedia",
+                "Own",
+            ] {
+                rows.push((
+                    format!("/Subtype /{name} {flag}"),
+                    [print, screen, print, print],
+                ));
+            }
+        }
+        for (popup, print, screen) in [
+            ("/F 4", false, false),
+            ("/F 4 /Open true", true, true),
+            ("/Open true", false, true),
+        ] {
+            rows.push((
+                format!("/Subtype /Popup {popup}"),
+                [print, screen, false, false],
+            ));
+        }
+        // Replies and states: gs draws them in both modes.
+        for (keys, drawn) in [
+            ("/Text /IRT 4 0 R", false),
+            ("/Text /IRT << /Subtype /Text >>", false),
+            ("/Square /IRT 4 0 R", false),
+            ("/Text /IRT 4 0 R /RT /R", false),
+            ("/Text /IRT 4 0 R /RT /X", false),
+            ("/Text /IRT 4 0 R /RT null", false),
+            ("/Text /IRT 4 0 R /RT (Group)", false),
+            ("/Text /IRT 4 0 R /RT 5 0 R", false),
+            ("/Text /IRT 4 0 R /RT /Group", true),
+            ("/Text /RT /R", true),
+            ("/Text /IRT null", true),
+            ("/Text /IRT 99 0 R", true),
+            ("/Text /IRT 42", true),
+            ("/Text /IRT 6 0 R", true),
+            ("/Text /IRT 5 0 R", true),
+            ("/Text /StateModel (Review)", false),
+            ("/Text /StateModel 5 0 R", false),
+            ("/Text /StateModel (Review) /IRT 4 0 R /RT /Group", false),
+            ("/Text /StateModel null", true),
+            ("/Text /StateModel 99 0 R", true),
+            ("/Square /StateModel (Review)", true),
+        ] {
+            rows.push((format!("/Subtype {keys} /F 4"), [true, true, false, drawn]));
+        }
+        // No markup annotation: `/IRT` has no meaning.
+        rows.push((String::from("/Subtype /Link /IRT 4 0 R /F 4"), [true; 4]));
+        let annots: Vec<String> = rows
+            .iter()
+            .map(|(keys, _)| format!("<< /Type /Annot /Rect [0 0 9 9] {keys} >>"))
+            .collect();
+        let doc = page_with(&annots.join(" "));
+        for (at, choice) in CHOICES.into_iter().enumerate() {
+            let list = chosen(&doc, choice).expect("the list reads").value;
+            assert_eq!(list.len(), rows.len(), "{choice:?}");
+            for (entry, (keys, row)) in list.iter().zip(&rows) {
+                assert_eq!(entry.shown(), row[at], "{choice:?} {keys}");
+                assert_eq!(entry.printed(), row[0], "{choice:?} {keys}: printed()");
+            }
+        }
+        let none = chosen(&doc, AnnotationChoice::None).expect("nothing is read");
+        assert!(none.value.is_empty() && none.warnings.is_empty());
+    }
+
+    /// A broken item refuses the page by the choices that draw it, and by the two gs modes, which
+    /// keep their refusals (D4).
+    #[test]
+    fn broken_items_by_choice() {
+        let annot = |keys: &str| format!("<< /Type /Annot {keys} >>");
+        let entry = |keys: &str| annot(&format!("/Rect [0 0 9 9] {keys}"));
+        // The item, whether each choice reads the page, whether the item stays in the list.
+        let rows = [
+            (String::from("42"), [false, false, true, true], false),
+            (String::from("6 0 R"), [false, false, true, true], false),
+            (String::from("null"), [false, false, true, true], false),
+            (String::from("99 0 R"), [false, false, true, true], false),
+            (String::from("5 0 R"), [false, false, true, true], false),
+            (
+                entry("/Subtype /Square /F (a)"),
+                [false, false, true, false],
+                true,
+            ),
+            (entry("/Subtype /Link /F (a)"), [false; 4], true),
+            (
+                annot("/Subtype /Square /F 4 /Rect (a)"),
+                [false, false, true, false],
+                true,
+            ),
+            (annot("/Subtype /Link /F 4 /Rect (a)"), [false; 4], true),
+            // Hidden, and a reply: not drawn by the choice.
+            (
+                annot("/Subtype /Square /F 2 /Rect (a)"),
+                [false, false, true, true],
+                true,
+            ),
+            (
+                annot("/Subtype /Link /F 2 /Rect (a)"),
+                [false, false, true, true],
+                true,
+            ),
+            (
+                annot("/Subtype /Text /IRT 4 0 R /F 4 /Rect (a)"),
+                [false, false, true, true],
+                true,
+            ),
+            (entry("/Subtype /Widget /F 4"), [false; 4], true),
+            (
+                entry("/Subtype /Popup /F 4 /AP << /N 6 0 R >> /Open 5 0 R"),
+                [false, false, true, true],
+                true,
+            ),
+        ];
+        let sound = entry("/Subtype /Link /F 4");
+        for (item, reads, kept) in rows {
+            let doc = page_with(&format!("{item} {sound}"));
+            for (choice, reads) in CHOICES.into_iter().zip(reads) {
+                let read = chosen(&doc, choice);
+                assert_eq!(read.is_ok(), reads, "{choice:?} {item}");
+                let Ok(read) = read else { continue };
+                let shown: Vec<bool> = read.value.iter().map(Annotation::shown).collect();
+                let expected: &[bool] = if kept { &[false, true] } else { &[true] };
+                assert_eq!(shown, expected, "{choice:?} {item}");
+            }
+        }
+    }
 
     /// One annotation with an unusable `/AP` named 10^4 times in `/Annots`: one record per
     /// item, all items sharing the one read's records, in a fixed time.

@@ -11,7 +11,8 @@ use common::{ISOCOATED, PSO, Pdf, stream};
 use ifpdf_host::Cancel;
 use ifpdf_model::{Bytes, Document, Limits, Repair};
 use ifpdf_render::{
-    IccCmyk, KeptDocument, Options, Profiles, Window, render, render_measured, render_rows_measured,
+    AnnotationChoice, IccCmyk, KeptDocument, Options, Profiles, Window, render, render_measured,
+    render_rows_measured,
 };
 
 type Outcome = Result<ifpdf_render::Rendered, ifpdf_render::Error>;
@@ -648,6 +649,48 @@ fn a_store_through_the_cmyk_modes() {
     assert_eq!(change(IccCmyk::Device), (0, 0), "Device");
     assert_eq!(change(IccCmyk::Convert), (0, 1), "Convert again");
     assert_eq!(change(IccCmyk::listed([digest])), (0, 0), "listed");
+}
+
+/// One store for the page with its comments and without them. No record of one choice answers the
+/// other, and the image of the page is decoded once. The comment has an ink of its own: a census of
+/// the page without it lacks the plate.
+#[test]
+fn a_store_through_the_annotation_choices() {
+    let mut pdf = Pdf::new("0 0 72 72", "q 72 0 0 72 0 0 cm /A Do Q");
+    pdf.page += " /Annots [6 0 R]";
+    pdf.resources = "/XObject << /A 5 0 R >>".into();
+    pdf.objects = vec![
+        stream(
+            "/Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Filter /FlateDecode",
+            &zlib(&samples(64 * 64, 3)),
+        ),
+        b"<< /Type /Annot /Subtype /Square /Rect [9 9 60 60] /AP << /N 7 0 R >> >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /ColorSpace \
+             << /S [/Separation /Note /DeviceCMYK 8 0 R] >> >>",
+            b"/S cs 1 scn 0 0 9 9 re f",
+        ),
+        b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 1 0] /N 1 >>".to_vec(),
+    ];
+    let doc = open(pdf.bytes());
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let render = |annotations| {
+        let mut options = banded(72);
+        options.annotations = annotations;
+        let before = kept.stats();
+        let plates = same(&doc, &kept, &options).expect("renders").plates;
+        let after = kept.stats();
+        let decoded = after.image_misses - before.image_misses;
+        (plates, decoded, after.page_hits - before.page_hits)
+    };
+    let without = render(AnnotationChoice::WithoutMarkup);
+    let with = render(AnnotationChoice::MarkupOnScreen);
+    let again = render(AnnotationChoice::WithoutMarkup);
+    assert!(with.0 != without.0, "the comment is drawn");
+    assert!(again.0 == without.0);
+    assert_eq!([without.1, with.1, again.1], [1, 0, 0], "decodes");
+    assert_eq!([without.2, with.2, again.2], [0, 0, 1], "page records");
 }
 
 //

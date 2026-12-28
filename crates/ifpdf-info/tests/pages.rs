@@ -413,6 +413,97 @@ fn widget_without_field_counted_not_printed() {
     assert_eq!(found, expected);
 }
 
+/// The page a viewer reads, without its comments. Page 1 has a comment with a colour space, a font
+/// and an image of its own; page 2 one more, whose `/AP /N` is a chain that loops. An object in a
+/// layer that is off gives each page its second run.
+#[test]
+fn without_the_comments() {
+    let content = b"0 1 0 0 k 0 0 10 10 re f /X cs 1 scn 10 0 10 10 re f \
+                    /OC /L BDC 0 0 0 1 k 0 0 5 5 re f EMC";
+    let resources = format!(
+        "<</ColorSpace <</X {}>> /Properties <</L 110 0 R>>>>",
+        sep("X")
+    );
+    let page = |annots: &str| {
+        Page::new(content, &resources)
+            .extra(&format!(" /MediaBox [0 0 200 200] /Annots [{annots}]"))
+    };
+    let comment = |appearance: &str| {
+        format!("<</Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /F 4 /AP <</N {appearance}>>>>")
+    };
+    let drawn = b"1 0 0 rg BT /F 9 Tf (a) Tj ET /Y cs 1 scn 0 0 9 9 re f /I Do";
+    let own = format!(
+        "<</Font <</F <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>>> /XObject <</I 103 0 R>> \
+         /ColorSpace <</Y {}>>>>",
+        sep("Y")
+    );
+    let bytes = Doc::new(vec![page("100 0 R"), page("100 0 R 101 0 R")])
+        .catalog(" /OCProperties <</OCGs [110 0 R] /D <</OFF [110 0 R]>>>>")
+        .obj(100, comment("102 0 R").as_bytes())
+        .obj(101, comment("104 0 R").as_bytes())
+        .obj(102, &form(drawn, &own, ""))
+        .obj(
+            103,
+            &stream(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB \
+                 /BitsPerComponent 8",
+                b"abc",
+            ),
+        )
+        .obj(104, b"105 0 R")
+        .obj(105, b"104 0 R")
+        .obj(110, b"<</Type /OCG /Name (L)>>")
+        .bytes();
+    let run = |annotations| {
+        let mut request = ifpdf_info::Request::default();
+        request.features_shown = true;
+        request.layer_inks = true;
+        request.annotations = annotations;
+        ifpdf_info::info_request(&open(&bytes), &request, &ifpdf_host::Cancel::new())
+            .expect("a report")
+            .data
+    };
+    let failed = |data: &ifpdf_info::Data| -> Vec<_> {
+        let entries = data.pages.iter();
+        entries
+            .map(|page| (page.numbers.clone(), page.error.is_some()))
+            .collect()
+    };
+    let inks = |data: &ifpdf_info::Data| -> Vec<String> {
+        data.inks.iter().map(|ink| ink.name.clone()).collect()
+    };
+    let has = |data: &ifpdf_info::Data, feature: &str| {
+        let shown = data.features_shown.iter().flatten();
+        shown
+            .flat_map(|entry| entry.features.iter().flatten())
+            .any(|name| name == feature)
+    };
+    let layer_ink = |data: &ifpdf_info::Data, ink: &str| {
+        let sets = data.layer_inks.iter().flatten();
+        sets.flat_map(|set| &set.inks)
+            .any(|found| found.name == ink)
+    };
+    let y = "Y".to_owned();
+
+    let all = run(ifpdf_info::AnnotationChoice::Print);
+    assert_eq!(failed(&all), [(vec![[1, 1]], false), (vec![[2, 2]], true)]);
+    assert!(inks(&all).contains(&y) && layer_ink(&all, "Y") && has(&all, "annotation"));
+    assert!(!all.fonts.is_empty() && !all.images.is_empty());
+
+    let without = run(ifpdf_info::AnnotationChoice::WithoutMarkup);
+    assert!(failed(&without).iter().all(|(_, error)| !error));
+    assert!(inks(&without).contains(&"X".to_owned()) && layer_ink(&without, "X"));
+    assert!(!inks(&without).contains(&y) && !layer_ink(&without, "Y"));
+    assert!(!has(&without, "annotation"));
+    assert!(without.fonts.is_empty() && without.images.is_empty());
+    let spaces = |data: &ifpdf_info::Data| {
+        data.color_spaces
+            .iter()
+            .any(|space| space.family == "DeviceRGB")
+    };
+    assert!(spaces(&all) && !spaces(&without), "no RGB");
+}
+
 /// An entry of `/Annots` without `/Subtype`, printed with `/AP` or neither, is noted once and
 /// not counted, and the page reads, in the default reading too; the empty name `/` (ISO 32000-2
 /// §7.3.5) is a subtype like any other.

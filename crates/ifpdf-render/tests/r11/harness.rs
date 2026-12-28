@@ -97,7 +97,7 @@ pub struct Case {
     /// only at 16 bits).
     pub psd: Option<Expect>,
     /// Printable annotations: `Options::annotations` and `-dShowAnnots` (`gsref` `annots`).
-    pub annotations: bool,
+    pub annotations: ifpdf_model::AnnotationChoice,
     /// Resolution of the case's works: [`PPI`] or [`Case::at_ppi`].
     pub ppi: u32,
     /// A declared `pdf.by_standard` for 'matched' ([`Case::match_counted`]): a part of its text.
@@ -119,7 +119,7 @@ pub fn case(name: impl Into<String>, pdf: Vec<u8>) -> Case {
         codes: Vec::new(),
         forbid: Vec::new(),
         psd: None,
-        annotations: true,
+        annotations: ifpdf_model::AnnotationChoice::Print,
         ppi: PPI,
         counted: None,
         psd_job: true,
@@ -209,9 +209,9 @@ impl Case {
         self
     }
 
-    /// Without annotations: `Options::annotations` = false, for gs `-dShowAnnots=false`.
+    /// Without annotations: `Options::annotations` = `None`, for gs `-dShowAnnots=false`.
     pub fn without_annotations(mut self) -> Case {
-        self.annotations = false;
+        self.annotations = ifpdf_model::AnnotationChoice::None;
         self
     }
 
@@ -517,7 +517,7 @@ impl Job<'_> {
     fn recipe(&self) -> gsref::Recipe {
         let mut r = gsref::Recipe::new(self.device.gsref(), self.case.ppi);
         r.profiles = Some(Set::Gsref.recipe());
-        if !self.case.annotations {
+        if self.case.annotations == ifpdf_model::AnnotationChoice::None {
             r.annots = gsref::Annots::None;
         }
         r

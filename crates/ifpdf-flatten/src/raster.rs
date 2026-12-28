@@ -11,7 +11,7 @@ use std::io::Write as _;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use ifpdf_content::{Feature, Interpreter};
-use ifpdf_model::{Bytes, Dict, Document, Name, Object, Page, Put, StreamData};
+use ifpdf_model::{AnnotationChoice, Bytes, Dict, Document, Name, Object, Page, Put, StreamData};
 use ifpdf_render::{Bits, Plates, Samples};
 
 use crate::error::{Error, LIMIT, RENDER, SPOTS};
@@ -201,7 +201,12 @@ fn render_in_passes(
     options.page_space = true;
     options.bits = Bits::Eight;
     // P2, R1: with `Render` drawn annotations are stamped in; the census — with them too.
-    options.annotations = flatten.annotations == crate::Annotations::Render;
+    let annotated = flatten.annotations == crate::Annotations::Render;
+    options.annotations = if annotated {
+        AnnotationChoice::Print
+    } else {
+        AnnotationChoice::None
+    };
     // P2, R5: the plan's spot colourants — through the alternate.
     options.unavailable = crate::unavailable(flatten);
     // T8: the sources' CMYK is P itself, DeviceCMYK goes into the plates without conversion.
@@ -242,7 +247,7 @@ fn render_in_passes(
     )?
     .value;
     // The views the engine draws, as in the render.
-    interpreter.set_viewer_appearances(options.annotations);
+    interpreter.set_viewer_appearances(annotated);
     let census = interpreter.inks(page)?;
     if census.features.contains(&Feature::InkDrop) {
         return Err(Error::new(

@@ -32,7 +32,7 @@ fn plates(pdf: &Pdf) -> Plates {
     let doc = open(&bytes);
     let page = doc.page(1).expect("page 1").expect("the page reads");
     let mut options = gs_options(72);
-    options.annotations = true;
+    options.annotations = ifpdf_model::AnnotationChoice::Print;
     render(&doc, &page, &options)
         .expect("the page is drawn")
         .plates

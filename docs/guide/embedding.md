@@ -699,6 +699,63 @@ for) and by capping `threads`. `ifpdf_host::ThreadClass` is the helper the engin
 (`current()` on the calling thread, `apply()` in a worker); a host that spawns its own threads
 may use it in the same way.
 
+## Annotations of a viewer
+
+`annotations` in the options of `ifpdf-render`, `ifpdf-separate`, `ifpdf-preview`,
+`ifpdf-geometry`, `ifpdf-text` and `ifpdf-content`, and in `ifpdf_info::Request`, chooses which
+annotations a call draws or reads. The type is one, `ifpdf_model::AnnotationChoice`, re-exported by
+each of them:
+
+| Choice | Annotations |
+|---|---|
+| `None` | none; `/Annots` is not read |
+| `Print`, the default | those a print shows, by the rule of Ghostscript |
+| `Screen` | those Ghostscript shows with `-dPrinted=false`: neither Hidden nor NoView, a `Popup` only when it is open; replies and states too |
+| `WithoutMarkup` | as `Print`, without the markup annotations and without `Popup` |
+| `MarkupOnScreen` | as `WithoutMarkup`, and in their places in `/Annots` the markup annotations with neither Hidden nor NoView, without replies and states |
+
+Markup is the list of ISO 32000-2, Table 171, `Projection` included: comments, stamps, highlights,
+drawings. A form field, a link or a watermark is not markup and is drawn as in a print. A reply is
+a markup annotation whose `/IRT` is a dictionary, unless `/RT` is `/Group`; a state is a `Text`
+annotation with a `/StateModel`.
+
+A viewer needs two pages. `WithoutMarkup` is the page for every reading: ink values, lists,
+measuring, so that a comment never counts as ink. `MarkupOnScreen` is the page to show. A broken
+comment does not refuse the first one: an entry the choice does not draw is not judged, and an item
+of `/Annots` that is no annotation is passed over with `pdf.annots`. A broken entry that is drawn
+refuses the page, as in a print.
+
+Under `MarkupOnScreen` a comment changes nothing outside its own marks: a marked content sequence
+it leaves open ends with its appearance stream, and it cannot close one of the page. A page is composed (transparency) if any
+of its annotations asks for it, drawn or not, as in Ghostscript, so
+`ifpdf_render::Composes::new(doc, choice)` gives one answer for both pages. The exception is a
+comment whose drawing alone brings the transparency; `markup_on_screen` then answers `Page`.
+
+`ifpdf_geometry::markup_on_screen` tells which part of the page differs between the two:
+
+```rust,no_run
+use ifpdf_geometry::{MarkupArea, Options, markup_on_screen};
+
+fn redraw(doc: &ifpdf_model::Document, page: &ifpdf_model::Page<'_>) {
+    match markup_on_screen(doc, page, &Options::default()) {
+        // Default user space: draw again the tiles that touch a box.
+        Ok(MarkupArea::Boxes(boxes)) => println!("{} boxes", boxes.len()),
+        // `MarkupArea::Page`, or an error: draw the whole page.
+        _ => println!("the whole page"),
+    }
+}
+```
+
+Outside the boxes, each grown by two output pixels per side, the two renders have equal samples:
+continuous tone, `ifpdf_render::Options::keys` at their default, all other options alike. `Page` is
+the answer when a comment paints a spot ink, brings the transparency by its drawing alone, or paints
+something without bounds, and for a document opened with `Document::open_gs_reading_stop`. The call
+runs the comments only, not the page content, so its time does not depend on the length of the page
+content. The boxes hold for every choice of layers.
+
+One `KeptDocument` serves both pages: decoded images are shared, the records of a page are kept for
+each choice apart.
+
 ## Layers of a viewer
 
 A layer panel reads `ifpdf_info::Data`: `layers` gives each layer its `id` (`[num, gen]` of
@@ -719,12 +776,15 @@ keeps the group and adds the note. Only layers listed in `/OCProperties` `/OCGs`
 reported.
 
 `ifpdf_render::Options::layers` chooses what a render draws by: `LayerChoice::Document` (the
-file's reading, the default), `LayerChoice::Absent` (no optional content; it also draws a
+file's reading for a print, the default), `LayerChoice::Screen` (the file's reading for the
+screen: `/AS` entries of the `View` event, by `/ViewState`, as Ghostscript reads them with
+`-dPrinted=false`), `LayerChoice::Absent` (no optional content; it also draws a
 document whose `/OCProperties` is refused), or `LayerChoice::States` (a state per layer
 `id`, the others as in the file). The page census follows the choice, so the inks of the
-page are those of the drawing. `ifpdf_text::Options::layers` takes the same choice for the text
-list. The engine applies neither radio groups nor locks: the panel keeps those rules and passes
-the states it wants drawn.
+page are those of the drawing. `ifpdf_text::Options::layers` and
+`ifpdf_separate::Options::layers` take the same choice for the text list and the plates. The engine
+applies neither radio groups nor locks: the panel keeps those rules and passes the states it wants
+drawn.
 
 ### Alternate configurations
 

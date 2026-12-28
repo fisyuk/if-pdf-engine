@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use common::{annot_pdf, dir, page_pdf, stream};
 use ifpdf::gs::output::{self, Output};
 use ifpdf::gs::parse::{self, Form, Input, Item, Switch, Value};
-use ifpdf::gs::plan::{self, Plan};
+use ifpdf::gs::plan::{self, InputKeys, Plan};
 use ifpdf::gs::switches::{self, Class, Cond, Kind, classify};
 use ifpdf::gs::{cond, exec, pages, ps};
 use ifpdf::{BIN, CliError, GsEnv, run};
@@ -76,6 +76,7 @@ fn classes_by_row() {
         ("-dShowAnnots=false", Cmyk, Supported),
         ("-dShowAnnots=true", Cmyk, NoAction),
         ("-dPrinted=true", Cmyk, NoAction),
+        ("-dPrinted=false", Cmyk, Supported),
         // P3: `/UserUnit` is removed by an in-memory edit of the document.
         ("-dNoUserUnit", Cmyk, Supported),
         // The colour proof removes `/UserUnit` the same way.
@@ -322,7 +323,6 @@ fn classes_by_row() {
         assert_eq!(class(arg, kind), expected, "{arg} on {kind:?}");
     }
     let conds: &[(&str, Cond)] = &[
-        ("-dPrinted=false", Cond::Printed),
         ("-dUsePDFX3Profile", Cond::OutputIntent),
         ("-dMaxSpots=3", Cond::MaxSpots),
         ("-sFONTPATH=/f", Cond::Fonts),
@@ -483,46 +483,119 @@ fn default_value_is_absence() {
     assert_eq!(class("-dMaxSpots=10", Kind::Cmyk), Class::NoAction);
 }
 
-/// `-dPrinted=false` (synthetics §3 A): without annotations, `/F 4`, `/F 32` — no action;
-/// `/F 0`, without `/F`, `/F 36`, `/Link` without `/AP`, `/AS` in `/D` — a refusal; `/F 0` with
-/// `-dShowAnnots=false` — no action; `/AS` with it — a refusal.
+/// `-dPrinted=false`. A page with four places that the print and the screen draw each their own
+/// way: a square and a text in a layer with `/ViewState /OFF`, a form in a spot ink whose own `/OC`
+/// is a layer off in `/D` with `/ViewState /ON`, a `Square` with `/F 0`, a `Link` without `/AP`.
+///
 #[test]
 fn printed_false() {
-    let check = |bytes: Vec<u8>, show: bool| cond::printed(&doc(bytes), &[1], show).expect("model");
-    let none = page_pdf("0 0 0 1 k 10 10 20 20 re f", "", "", "", &[]);
-    assert_eq!(check(none, true), None);
-    for f in [4, 32, 2, 6] {
-        assert_eq!(
-            check(annot_pdf(Some(f), "Square", true), true),
-            None,
-            "/F {f}"
-        );
-    }
-    for f in [Some(0), None, Some(36)] {
-        assert!(
-            check(annot_pdf(f, "Square", true), true).is_some(),
-            "/F {f:?}"
-        );
-        assert_eq!(check(annot_pdf(f, "Square", true), false), None, "/F {f:?}");
-    }
-    assert!(check(annot_pdf(Some(4), "Link", false), true).is_some());
-    let ocg = "<< /Type /OCG /Name (L) /Usage << /Print << /PrintState /OFF >> >> >>".to_owned();
-    let with_as = page_pdf(
-        "",
-        "",
-        "",
-        "/OCProperties << /OCGs [5 0 R] /D << /ON [5 0 R] /AS [<< /Event /Print /OCGs [5 0 R] /Category [/Print] >>] >> >>",
-        &[ocg],
+    let layer = |name: &str, state: &str| {
+        format!("<< /Type /OCG /Name ({name}) /Usage << /View << /ViewState /{state} >> >> >>")
+    };
+    let page = page_pdf(
+        "/OC /L1 BDC 0 0 0 1 k 2 2 10 10 re f BT /F1 8 Tf 2 24 Td (Hidden) Tj ET EMC \
+         BT /F1 8 Tf 38 24 Td (Seen) Tj ET /Fm Do",
+        "/Properties << /L1 5 0 R >> /XObject << /Fm 7 0 R >> \
+         /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        "/Annots [<< /Type /Annot /Subtype /Square /F 0 /Rect [38 2 48 12] /AP << /N 9 0 R >> >> \
+         << /Type /Annot /Subtype /Link /F 0 /Rect [56 2 66 12] /Border [0 0 4] >>]",
+        "/OCProperties << /OCGs [5 0 R 6 0 R] /D << /OFF [6 0 R] \
+         /AS [<< /Event /View /Category [/View] /OCGs [5 0 R 6 0 R] >>] >> >>",
+        &[
+            layer("One", "OFF"),
+            layer("Two", "ON"),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 72 36] /OC 6 0 R /Resources << \
+                 /ColorSpace << /X [/Separation /Orange /DeviceCMYK 8 0 R] >> >>",
+                "/X cs 1 scn 20 2 10 10 re f",
+            ),
+            "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.5 1 0] /N 1 >>".to_owned(),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
+                "0 0 0 1 k 0 0 10 10 re f",
+            ),
+        ],
     );
-    assert!(check(with_as.clone(), true).is_some());
-    assert!(check(with_as, false).is_some());
-    // `-dShowAnnots=false` before and after `-dPrinted=false`: the input has both keys.
-    for line in [
-        "-sDEVICE=nullpage -dShowAnnots=false -dPrinted=false a.pdf",
-        "-sDEVICE=nullpage -dPrinted=false -dShowAnnots=false a.pdf",
+    let d = dir("s1373_printed");
+    std::fs::write(d.join("a.pdf"), page).expect("input");
+    let run = |args: &[&str], out: &str| {
+        let mut line = vec!["-q", "-dBATCH", "-dNOPAUSE", "-r72", "-o", out];
+        line.extend_from_slice(args);
+        line.push("a.pdf");
+        let done = common::call(&common::bin(), &line, &d);
+        let error = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert_eq!(done.status.code(), Some(0), "{args:?}: {error}");
+        std::fs::read(d.join(out)).expect("output")
+    };
+    // The middle of the first three places, a point of the border of the last; the rows go down.
+    let places =
+        [(7, 7), (25, 7), (43, 7), (56, 7)].map(|(x, y): (usize, usize)| (35 - y) * 72 + x);
+    let screen = "-dPrinted=false";
+    for (keys, drawn) in [
+        (&[][..], [true, false, false, false]),
+        (&[screen], [false, true, true, true]),
+        (&[screen, "-dShowAnnots=false"], [false, true, false, false]),
+        (&["-dShowAnnots=false", screen], [false, true, false, false]),
     ] {
-        let k = &plan_of(line).expect("plan").inputs[0].keys;
-        assert!(k.hide_annots && k.screen, "{line}");
+        let rgb = run(&[&["-sDEVICE=png16m"], keys].concat(), "a.png");
+        let png = gsref::read::png(&rgb, 1 << 20).expect("PNG");
+        // The channels are ink, 0 the paper.
+        let gsref::read::PngImage::Rgb { channels, .. } = png else {
+            panic!("RGB expected");
+        };
+        let found = places.map(|at| channels.iter().any(|channel| channel[at] != 0));
+        assert_eq!(found, drawn, "png16m {keys:?}");
+        // A spot ink the census misses is refused here.
+        let (cmyk, _) = common::tiff16(&run(&[&["-sDEVICE=tiff64nc"], keys].concat(), "a.tif"));
+        let found = places.map(|at| cmyk[4 * at..4 * at + 4] != [0; 4]);
+        assert_eq!(found, drawn, "tiff64nc {keys:?}");
+    }
+    for (keys, hidden) in [(&[][..], true), (&[screen], false)] {
+        let text = run(&[&["-sDEVICE=txtwrite"], keys].concat(), "a.txt");
+        let text = String::from_utf8_lossy(&text).into_owned();
+        assert!(text.contains("Seen"), "{keys:?}: {text}");
+        assert_eq!(text.contains("Hidden"), hidden, "{keys:?}: {text}");
+    }
+
+    // A black step edits what the print draws: refused where the screen draws another page.
+    let layered = |entries: &str| {
+        let ocg = "<< /Type /OCG /Name (L) >>".to_owned();
+        let catalog = format!("/OCProperties << /OCGs [5 0 R] /D << /AS [{entries}] >> >>");
+        page_pdf("0 0 0 1 k 2 2 10 10 re f", "", "", &catalog, &[ocg])
+    };
+    let square = |flags: u32| annot_pdf(Some(flags), "Square", true);
+    let link = annot_pdf(Some(4), "Link", false);
+    for (name, bytes, more, refused) in [
+        ("an annotation", square(0), "", true),
+        ("printed too", square(4), "", false),
+        ("printed only", square(36), "", true),
+        ("no annotations", square(0), " -dShowAnnots=false", false),
+        // Drawn by both, refused all the same (D9).
+        ("a link without /AP", link, "", true),
+        (
+            "/AS",
+            layered("<< /Event /Print /OCGs [5 0 R] >>"),
+            "",
+            true,
+        ),
+        ("/AS of null items", layered("null null"), "", false),
+    ] {
+        std::fs::write(d.join("b.pdf"), bytes).expect("input");
+        let line = "-q -sDEVICE=tiff32nc -r72 -o b.tif -dBlackText -dPrinted=false";
+        let line = format!("{line}{more} b.pdf");
+        let line: Vec<&str> = line.split(' ').collect();
+        let done = common::call(&common::bin(), &line, &d);
+        let error = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert_eq!(
+            done.status.code(),
+            Some(i32::from(refused)),
+            "{name}: {error}"
+        );
+        assert_eq!(
+            error.contains("switch.unsupported"),
+            refused,
+            "{name}: {error}"
+        );
     }
 }
 
@@ -542,12 +615,18 @@ fn font_switches() {
         ],
     );
     assert_eq!(
-        cond::fonts(&cond::facts(&doc(type3)).expect("info"), &[1]),
+        cond::fonts(
+            &cond::facts(&doc(type3), &InputKeys::default()).expect("info"),
+            &[1]
+        ),
         None
     );
     let none = page_pdf("0 0 0 1 k 10 10 20 20 re f", "", "", "", &[]);
     assert_eq!(
-        cond::fonts(&cond::facts(&doc(none)).expect("info"), &[1]),
+        cond::fonts(
+            &cond::facts(&doc(none), &InputKeys::default()).expect("info"),
+            &[1]
+        ),
         None
     );
     let helvetica = page_pdf(
@@ -557,7 +636,11 @@ fn font_switches() {
         "",
         &["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned()],
     );
-    let reason = cond::fonts(&cond::facts(&doc(helvetica)).expect("info"), &[1]).expect("refusal");
+    let reason = cond::fonts(
+        &cond::facts(&doc(helvetica), &InputKeys::default()).expect("info"),
+        &[1],
+    )
+    .expect("refusal");
     assert!(reason.contains("Helvetica"), "{reason}");
 }
 

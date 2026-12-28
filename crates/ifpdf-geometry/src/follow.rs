@@ -10,8 +10,8 @@ use ifpdf_content::{
 };
 use ifpdf_font::Fonts;
 use ifpdf_model::{
-    Annotation, Document, LayerChoice, LayerChoiceError, Object as Obj, Omitted, Page, Rect,
-    Repaired, Value,
+    Annotation, AnnotationChoice, Document, LayerChoice, LayerChoiceError, Object as Obj, Omitted,
+    Page, Rect, Repaired, Value,
 };
 
 use crate::clip::Node;
@@ -599,7 +599,7 @@ impl<'d, 'l> Follower<'d, 'l> {
         doc: &'d Document,
         page: &Page<'_>,
         fonts: Fonts<'d, 'l>,
-        (layers, annotations): (&LayerChoice, bool),
+        (layers, annotations): (&LayerChoice, AnnotationChoice),
         limits: Limits,
         cancel: ifpdf_host::Cancel,
     ) -> Result<Follower<'d, 'l>, Error> {
@@ -797,7 +797,7 @@ mod tests {
             objects: 2,
             ..Limits::default()
         };
-        let layers = (&LayerChoice::default(), true);
+        let layers = (&LayerChoice::default(), AnnotationChoice::Print);
         let mut follower = Follower::new(doc, &page, fonts, layers, geometry, Default::default())
             .expect("a follower");
         let options = ifpdf_content::Options::default();

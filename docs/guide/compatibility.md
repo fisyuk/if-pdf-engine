@@ -45,6 +45,13 @@ same synthetic files, recorded in the repository:
   other only in case;
 - reading damaged files: which repair is made and what is read;
 - which annotations `pdfwrite` keeps;
+- the page of the screen, `-dPrinted=false` on the raster devices and `txtwrite`: every
+  annotation without Hidden and NoView, a `Popup` only with `/Open true`, a `Link` without
+  `/AP`, and the layers by the `/AS` entries of the `View` event and `/ViewState` (measured: 48
+  cases on `png16m` and `pamcmyk32`); an appearance the engine makes itself, of a `Link` or a
+  `Square` without `/AP`, equals Ghostscript at 150 ppi and differs at 72 ppi by its outline, as
+  in a print (measured); what else differs is under "Differs by the standard" and,
+  beside `-dBlackText` and `-dBlackVector`, under "Differs by decision";
 - the appearance Ghostscript draws itself for a print annotation without `/AP` (ISO
   32000-2 Table 166 requires one): the `Square`, `Circle`, `Polygon`, `PolyLine` without
   line endings, `Line` with every `/LE` ending, `Ink`, `Underline`, `StrikeOut` and
@@ -840,6 +847,15 @@ what the engine did; what Ghostscript does is listed on this page.
   devices (measured). The engine reads that entry as null (ISO 32000-2, 7.3.10, 7.3.7),
   applies the entries after it and composes the page, with `pdf.by_standard`. `pdfwrite`
   keeps the entry, so Ghostscript draws the engine's output as it draws the input.
+- An annotation whose own `/OC` is off is not drawn, in a print and with `-dPrinted=false`
+  (ISO 32000-2, 8.11.3.3); Ghostscript reads no `/OC` of an annotation (measured, case
+  `annot_oc_off`).
+- With `-dPrinted=false` an optional content membership dictionary whose `/OCGs` is one
+  dictionary follows the state of its group: without `/AS`, `/Usage` has no effect (ISO
+  32000-2, 8.11.4.4), and a valid `/VE` wins over `/OCGs` (8.11.2.2), with
+  `pdf.by_standard`. Ghostscript takes `/ViewState` of that one group with and without
+  `/AS`, and does not read `/VE` (measured, cases `oc_ocmd_dict_no_as`,
+  `oc_ocmd_dict_alloff`, `oc_ocmd_ve_as`).
 - An `/AS` item of the default optional content configuration that refers to an object
   number with no cross-reference entry is null (ISO 32000-2, 7.3.10): where array items
   are read as Ghostscript reads them, the engine skips it and applies the later entries,
@@ -1530,6 +1546,12 @@ what the engine did; what Ghostscript does is listed on this page.
   `transform.not_ready`, which names the objects, and Ghostscript writes the file without the
   image (measured, 10.08.0). With `-difPDFKeepUnconverted=true` the image is left as written,
   with a warning.
+- `-dPrinted=false` together with `-dBlackText` or `-dBlackVector` on the CMYK devices is
+  refused (`switch.unsupported`) where the print and the screen draw another page: the black
+  step edits the annotations of a print. A page with a `Link` without `/AP` that the screen
+  shows is refused too, although print and screen both draw it when its Print flag is set. The
+  two work together on a page without such an annotation in a document whose default layer
+  configuration has no `/AS`.
 - Without an annotation key (`-dPreserveAnnots`, `-dShowAnnots`, `-dPrinted`,
   `-dShowAcroForm`) `pdfwrite` copies every annotation as it is (change only what was
   asked), where Ghostscript `pdfwrite` writes the types outside its kept set into the page

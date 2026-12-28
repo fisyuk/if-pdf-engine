@@ -90,7 +90,7 @@ fn input(plan: &Plan, keys: &InputKeys, o: &Opened) -> Result<(), CliError> {
         let mut interpreter = Interpreter::new(
             &doc,
             Options {
-                annotations: false,
+                annotations: ifpdf_model::AnnotationChoice::None,
                 ..Options::default()
             },
         )

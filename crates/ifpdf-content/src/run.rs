@@ -9,7 +9,8 @@ use ifpdf_cos::lexer::{
     TokenKind, UNCLOSED,
 };
 use ifpdf_model::{
-    Annotation, Error, ErrorKind, ObjId, Object, Omitted, Page, Painted, Rect, Value, Warning,
+    Annotation, AnnotationChoice, Error, ErrorKind, ObjId, Object, Omitted, Page, Painted, Rect,
+    Value, Warning,
 };
 
 use crate::census::Feature;
@@ -932,6 +933,11 @@ pub(crate) struct Run<'i, 'd> {
     /// A cut was made with an annotation appearance in the stack: the page frame, ended by
     /// it, reads no further annotation ([`Run::finish`]).
     pub(crate) cut_appearance: bool,
+    /// The depth of `marks` where the markup annotation now drawn began, under
+    /// [`AnnotationChoice::MarkupOnScreen`]: it closes no level below it, and the levels it leaves
+    /// open end with it, so a comment hides nothing drawn after it (ISO 32000-2 §14.6.1). `None`
+    /// everywhere else: gs keeps one stack per page.
+    pub(crate) mark_floor: Option<usize>,
     /// The annotation stop after a cut was raised in this run ([`Run::cut_stop`]).
     pub(crate) cut_stopped: bool,
     pub(crate) forms: usize,
@@ -1021,6 +1027,8 @@ pub(crate) struct Run<'i, 'd> {
     /// The one annotation of the run ([`crate::Interpreter::annotation_inks`]): no page
     /// content.
     pub(crate) pick: Option<usize>,
+    /// The markup annotations of the run alone ([`crate::Interpreter::markup`]): no page content.
+    pub(crate) markup_alone: bool,
     /// The annotation of [`Run::pick`] stays an annotation in the output; `false` — it is
     /// flattened.
     pub(crate) kept_form: bool,
@@ -1227,6 +1235,7 @@ impl<'i, 'd> Run<'i, 'd> {
             cutting: false,
             mask_drop: None,
             cut_appearance: false,
+            mark_floor: None,
             cut_stopped: false,
             forms: 0,
             done: BTreeMap::new(),
@@ -1261,6 +1270,7 @@ impl<'i, 'd> Run<'i, 'd> {
             ended: None,
             page_cs: None,
             pick: None,
+            markup_alone: false,
             kept_form: false,
             given: None,
             unpaired_args: false,
@@ -1336,6 +1346,12 @@ impl<'i, 'd> Run<'i, 'd> {
         kind.done = std::mem::take(&mut self.done);
         kind.never = std::mem::take(&mut self.never);
         work.tiles = self.tiles;
+    }
+
+    /// The run of the markup annotations alone ([`Run::markup_alone`]).
+    pub(crate) fn with_markup_alone(mut self) -> Self {
+        self.markup_alone = true;
+        self
     }
 
     /// The run of the annotation `index` of `list` alone ([`Run::pick`]), kept if `kept`
@@ -1620,9 +1636,10 @@ impl<'i, 'd> Run<'i, 'd> {
         if let Some(list) = self.given.take() {
             self.memo.given_annotations(list, self.pick)?;
         }
-        // The run of one annotation reads no page content.
+        // The run of one annotation or of the markup annotations reads no page content.
         let parts = match self.pick {
             Some(_) => Vec::new(),
+            None if self.markup_alone => Vec::new(),
             None => {
                 let (read, omitted) = page.contents_omitted()?;
                 self.read_omitted_set(omitted);
@@ -4292,7 +4309,8 @@ impl<'i, 'd> Run<'i, 'd> {
         let compat = frame.compat;
         let open_marks = self.marks.len() > frame.marks_at.0;
         let entry_marks = frame.marks_at.0;
-        let restore = open_marks && cached(level, frame.mode.d1);
+        let comment = level == Level::Annotation && self.mark_floor.is_some();
+        let restore = open_marks && (comment || cached(level, frame.mode.d1));
         // The page frame ends once more after its annotations: those notes repeat.
         let ending =
             page && self.ended.is_some() && !matches!(frame.cont, Some(Cont::Annotations(_)));
@@ -4343,13 +4361,15 @@ impl<'i, 'd> Run<'i, 'd> {
             }
         }
         if restore {
-            self.close_marks(entry_marks)?;
+            // The sinks that keep their stack by the operators see a comment's levels closed too.
+            self.close_marks(entry_marks, comment.then_some(At { from: end, to: end }))?;
         }
         // After a cut in an annotation appearance the page frame leaves, in a full run and in
         // the run of one annotation alike; re-armed, the faulting appearance would run and cut
         // again.
-        if page && (self.it.options.annotations || self.pick.is_some()) && !self.cut_appearance {
-            // The printed annotations come after the page content, in the same frame; the run of
+        let annotated = self.it.options.annotations != AnnotationChoice::None;
+        if page && (annotated || self.pick.is_some()) && !self.cut_appearance {
+            // The drawn annotations come after the page content, in the same frame; the run of
             // one annotation starts at it.
             let first = self.pick.unwrap_or(0);
             if let Some(frame) = self.frames.last_mut()
@@ -4366,8 +4386,9 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// The marks above `depth` closed as by `EMC`: the end of a stream whose open sequences end
-    /// with it (ISO 32000-2 §14.6.1; [`cached`]).
-    fn close_marks(&mut self, depth: usize) -> Result<(), Error> {
+    /// with it (ISO 32000-2 §14.6.1; [`cached`], [`Run::mark_floor`]). With `emit` each closed level
+    /// is an `EMC` for the sink at that place.
+    fn close_marks(&mut self, depth: usize, emit: Option<At>) -> Result<(), Error> {
         while self.marks.len() > depth {
             let Some(mark) = self.marks.pop() else {
                 break;
@@ -4377,6 +4398,10 @@ impl<'i, 'd> Run<'i, 'd> {
             }
             if mark.hides {
                 self.hidden = self.hidden.saturating_sub(1);
+            }
+            if let Some(at) = emit {
+                self.relayer()?;
+                self.emit(b"EMC", &[], at);
             }
         }
         self.relayer()
@@ -4413,6 +4438,12 @@ impl<'i, 'd> Run<'i, 'd> {
             self.note(
                 crate::BY_STANDARD,
                 "BMC/BDC without EMC in a pattern cell, a d1 glyph or a soft mask group: the sequence ends with that stream (ISO 32000-2 §14.6.1: a sequence lies in one content stream)",
+                end,
+            );
+        } else if open_marks && level == Level::Annotation && self.mark_floor.is_some() {
+            self.note(
+                crate::BY_STANDARD,
+                "BMC/BDC without EMC in the appearance of a markup annotation: the sequence ends with that stream (ISO 32000-2 §14.6.1: a sequence lies in one content stream)",
                 end,
             );
         } else if open_marks {
@@ -4500,7 +4531,11 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// The annotation `next` and the continuation with the next one.
     fn annotation(&mut self, next: usize) -> Result<(), Error> {
-        let list = self.memo.annotations(self.page)?;
+        let choice = self.it.options.annotations;
+        let list = self.memo.annotations(self.page, choice)?;
+        let comment = choice == AnnotationChoice::MarkupOnScreen
+            && list.get(next).is_some_and(Annotation::is_markup);
+        self.mark_floor = comment.then_some(self.marks.len());
         if self.pick.is_none() {
             let omitted = self.memo.annotations_omitted();
             self.read_omitted_set(omitted);
@@ -4512,6 +4547,9 @@ impl<'i, 'd> Run<'i, 'd> {
         };
         if let Some(frame) = self.frames.last_mut() {
             frame.cont = Some(Cont::Annotations(next + 1));
+        }
+        if self.markup_alone && !annotation.is_markup() {
+            return Ok(());
         }
         crate::ops::annotation(self, annotation.clone(), next)
     }

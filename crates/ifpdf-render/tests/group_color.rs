@@ -1293,7 +1293,14 @@ pub fn census_missing(pdf: &[u8]) -> Vec<ifpdf_render::Missing> {
         .value;
     let outcome = interpreter.inks(&page).expect("census");
     let mut features: BTreeSet<Feature> = outcome.features.clone();
-    if ifpdf_render::compositor_enabled(&doc, &page, true, &features).expect("compositor") {
+    if ifpdf_render::compositor_enabled(
+        &doc,
+        &page,
+        ifpdf_model::AnnotationChoice::Print,
+        &features,
+    )
+    .expect("compositor")
+    {
         features.insert(Feature::GsCompositor);
     }
     ifpdf_render::missing(&features)

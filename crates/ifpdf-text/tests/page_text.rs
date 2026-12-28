@@ -520,7 +520,7 @@ fn what_the_list_holds() {
         assert_eq!(after[run] == *place, run.0 != "Cell", "{run:?}");
     }
     let mut options = Options::default();
-    options.annotations = false;
+    options.annotations = ifpdf_model::AnnotationChoice::None;
     let bare = text_with(&doc, &options).expect("a list");
     assert_eq!(names(&bare), all[..6]);
     assert!(

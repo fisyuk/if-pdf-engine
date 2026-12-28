@@ -83,7 +83,7 @@ pub(crate) struct Walk<'d, 'l> {
     marks: Option<Marks<'d>>,
     options: Options,
     pub(crate) error: Option<Error>,
-    objects: Vec<Object>,
+    pub(crate) objects: Vec<Object>,
     stored: Vec<Stored>,
     warnings: Vec<Warning>,
     frames: Vec<Frame>,
@@ -192,6 +192,12 @@ impl<'d, 'l> Walk<'d, 'l> {
             refused: BTreeSet::new(),
             follow: None,
         }
+    }
+
+    /// Something the page paints has no bounds here: a point that is not finite, or a text in a font
+    /// whose outlines are not read.
+    pub(crate) fn unbounded(&self) -> bool {
+        self.infinite > 0 || !self.refused.is_empty()
     }
 
     fn stop(&mut self, error: Error) -> Flow {
@@ -727,6 +733,86 @@ impl<'d, 'l> Walk<'d, 'l> {
             }
         }
         Ok(())
+    }
+
+    /// The box `glyphs` mark in the space of [`ifpdf_content::MARK_PPI`], on outlines, its sizes
+    /// within [`crate::markup::MARK_ERROR`] of what the render device measures; `Ok(None)`: nothing
+    /// is marked. `Err(None)`: no measure here, a font without outlines or a glyph too large.
+    pub(crate) fn marks(
+        &mut self,
+        font: &Arc<Font>,
+        glyphs: &[ifpdf_content::Glyph],
+    ) -> Result<Option<[f64; 4]>, Option<Error>> {
+        let [_, largest] = ifpdf_model::OWN_TEXT_MAP_FONT_SIZES;
+        // Two ems at the largest size of own text, the largest glyph the render measures.
+        let largest = 2.0 * largest * ifpdf_content::MARK_PPI / 72.0;
+        let mut found = EMPTY;
+        for glyph in glyphs {
+            if self.options.cancel.is_cancelled() {
+                return Err(Some(Error::Cancelled));
+            }
+            let Some(gs) = glyph.gs else {
+                return Ok(None);
+            };
+            let outline = match self.fonts.outline(font, glyph.code) {
+                Ok(Some(outline)) => outline,
+                Ok(None) => continue,
+                Err(refusal) => return Err(reason(refusal).err()),
+            };
+            let program = outline.matrix;
+            let [a, b, c, d, ..] = gs.matrix.map(f64::from);
+            let [x, y] = gs.origin.map(|v| v as f64 / 256.0);
+            let place = |p: [f64; 2]| {
+                let [u, v] = apply(&program, p);
+                [u * a + v * c + x, u * b + v * d + y]
+            };
+            let mut own = EMPTY;
+            let mut join = |[x, y]: [f64; 2]| {
+                own = [own[0].min(x), own[1].min(y), own[2].max(x), own[3].max(y)];
+            };
+            let mut current = [0.0; 2];
+            for segment in &outline.segments {
+                match *segment {
+                    ifpdf_font::OutlineSegment::Move(p) => current = place(p),
+                    ifpdf_font::OutlineSegment::Line(p) => {
+                        join(current);
+                        current = place(p);
+                        join(current);
+                    }
+                    ifpdf_font::OutlineSegment::Cubic(p1, p2, p3) => {
+                        let (p1, p2, p3) = (place(p1), place(p2), place(p3));
+                        for step in 0..=64u32 {
+                            let t = f64::from(step) / 64.0;
+                            let s = 1.0 - t;
+                            let at = |i: usize| -> f64 {
+                                let of = |p: [f64; 2]| p.get(i).copied().unwrap_or_default();
+                                s * s * s * of(current)
+                                    + 3.0 * s * s * t * of(p1)
+                                    + 3.0 * s * t * t * of(p2)
+                                    + t * t * t * of(p3)
+                            };
+                            join([at(0), at(1)]);
+                        }
+                        current = p3;
+                    }
+                    ifpdf_font::OutlineSegment::Close => {}
+                }
+            }
+            if own == EMPTY {
+                continue;
+            }
+            let side = (own[2] - own[0]).max(own[3] - own[1]);
+            if side.is_nan() || side > largest {
+                return Err(None);
+            }
+            found = [
+                found[0].min(own[0]),
+                found[1].min(own[1]),
+                found[2].max(own[2]),
+                found[3].max(own[3]),
+            ];
+        }
+        Ok((found != EMPTY).then_some(found))
     }
 
     /// One `geometry.font` warning per font; a limit is an error of the call.

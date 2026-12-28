@@ -34,6 +34,11 @@ fn reopen(doc: &Document) -> Document {
 fn rendered(doc: &Document, annotations: bool) -> (Plates, bool) {
     let page = doc.page(1).expect("page").expect("readable");
     let mut options = Options::new(72);
+    let annotations = if annotations {
+        ifpdf_model::AnnotationChoice::Print
+    } else {
+        ifpdf_model::AnnotationChoice::None
+    };
     options.annotations = annotations;
     let plates = render(doc, &page, &options).expect("render").plates;
     let composes = Composes::new(doc, annotations)
@@ -48,7 +53,7 @@ fn rendered(doc: &Document, annotations: bool) -> (Plates, bool) {
 fn drafted(doc: &Document) -> Plates {
     let page = doc.page(1).expect("page").expect("readable");
     let mut options = Options::new(72);
-    options.annotations = true;
+    options.annotations = ifpdf_model::AnnotationChoice::Print;
     options.draft = true;
     render(doc, &page, &options).expect("render").plates
 }

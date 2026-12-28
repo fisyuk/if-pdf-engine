@@ -84,8 +84,12 @@ Every raster device of the command line draws pages with this renderer
   their `/SMask`, strokes and shadings inside groups, the SoftLight blend mode at 8 and
   16 bits (`ifpdf-blend`).
 - Optional content (`/OC`) and the choice of printed annotations; on raster devices
-  `-dShowAnnots=false` leaves annotations out. Through the API a render also takes a
-  caller's layer states, or draws without optional content.
+  `-dShowAnnots=false` leaves annotations out and `-dPrinted=false` draws the annotations
+  and layers of the screen. Through the API a render also takes a caller's layer states, or
+  draws without optional content.
+- The two pages of a viewer (`AnnotationChoice`): without the comments, for every reading, and
+  with them, for showing; `ifpdf_geometry::markup_on_screen` gives the boxes where the two
+  differ.
 - Annotation appearances (`/AP`) on the plates; form fields without an appearance are
   drawn as Ghostscript draws them.
 - Anti-aliasing and an sRGB or gray preview made from the plates, written as PNG or

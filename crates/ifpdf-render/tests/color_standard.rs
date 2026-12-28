@@ -3556,10 +3556,17 @@ fn page_cs_composes_keeps_group() {
         };
         let doc = open(&pdf.bytes());
         let page = doc.page(1).unwrap().unwrap();
-        let composes = ifpdf_render::Composes::new(&doc, true).unwrap();
+        let composes =
+            ifpdf_render::Composes::new(&doc, ifpdf_model::AnnotationChoice::Print).unwrap();
         assert_eq!(composes.page(&page).unwrap(), want, "Composes, {cs:?}");
         assert_eq!(
-            ifpdf_render::compositor_enabled(&doc, &page, true, &Default::default()).unwrap(),
+            ifpdf_render::compositor_enabled(
+                &doc,
+                &page,
+                ifpdf_model::AnnotationChoice::Print,
+                &Default::default()
+            )
+            .unwrap(),
             want,
             "compositor_enabled, {cs:?}"
         );

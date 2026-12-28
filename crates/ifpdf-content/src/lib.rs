@@ -129,6 +129,7 @@ pub use font::{
     CMapKind, Font, FontKind, Glyph, GlyphGs, Type3, encoding_names, undrawn_font_filter,
 };
 pub use force::Force;
+pub use ifpdf_model::AnnotationChoice;
 /// The record of an object a page leaves out, handed to [`Sink::omitted`].
 pub use ifpdf_model::Omitted;
 /// The record of an object drawn with a repair, handed to [`Sink::repaired`].
@@ -232,8 +233,8 @@ impl Default for Limits {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     pub limits: Limits,
-    /// Run the printable annotations.
-    pub annotations: bool,
+    /// Which annotations are run ([`AnnotationChoice`]): by default the printed ones.
+    pub annotations: AnnotationChoice,
     /// The initial device matrix of the gs chain: 72 ppi without a flip, the identity.
     pub device: [f64; 6],
 }
@@ -242,7 +243,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             limits: Limits::default(),
-            annotations: true,
+            annotations: AnnotationChoice::Print,
             device: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         }
     }
@@ -853,6 +854,17 @@ impl<'d> Interpreter<'d> {
             .0
     }
 
+    /// The markup annotations of `page` that [`Options::annotations`] draws, run as
+    /// [`Interpreter::run`] runs them after the page content, with no page content: what they paint
+    /// and the colourants and features they bring. The work does not depend on the content.
+    ///
+    pub fn markup(&self, page: &Page<'d>, sink: &mut dyn Sink) -> Result<Outcome, Error> {
+        run::Run::new(self, page, sink, run::Repeats::Run)
+            .with_markup_alone()
+            .execute()
+            .0
+    }
+
     /// As [`Interpreter::inks`], the run polling `cancel` where the others poll the flag of
     /// [`Interpreter::set_cancel`]: a caller that shares the interpreter stops this run
     /// alone. The error of a cancelled run is the one `set_cancel` names.
@@ -999,9 +1011,13 @@ mod page_work {
             limits,
             ..Options::default()
         };
-        let raster = Interpreter::new(&doc, options(true)).expect("raster").value;
+        let raster = Interpreter::new(&doc, options(AnnotationChoice::Print))
+            .expect("raster")
+            .value;
         let raster = raster.inks(&page).expect_err("the raster run refuses");
-        let check = Interpreter::new(&doc, options(false)).expect("check").value;
+        let check = Interpreter::new(&doc, options(AnnotationChoice::None))
+            .expect("check")
+            .value;
         let list = std::sync::Arc::new(page.annotations().expect("list").value);
         let mut work = PageWork::default();
         check.inks_shared(&page, &mut work).expect("page content");
@@ -1019,5 +1035,118 @@ mod page_work {
         check
             .annotation_inks(&page, &list, 0, false, &mut PageWork::default())
             .expect("one annotation's run alone");
+    }
+}
+
+/// A comment beside the other annotations of its page.
+#[cfg(test)]
+mod comments {
+    use super::*;
+    use ifpdf_model::Bytes;
+
+    /// The visibility of every paint in order, and how many levels of marked content the two kinds
+    /// of sinks saw closed.
+    #[derive(Default)]
+    struct Seen {
+        paints: Vec<bool>,
+        unmarks: usize,
+        ends: usize,
+    }
+
+    impl Sink for Seen {
+        fn operator(&mut self, operator: &Operator<'_>) -> Flow {
+            self.ends += usize::from(operator.name == b"EMC");
+            Flow::Continue
+        }
+        fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+            self.paints.push(paint.visible);
+            Flow::Continue
+        }
+        fn oc_unmark(&mut self) {
+            self.unmarks += 1;
+        }
+        fn omitted(&mut self, _: Omitted) {}
+    }
+
+    /// A page of `content` with a comment of `comment` whose appearance is `drawn`, then a widget
+    /// with `widget` that fills one rectangle. `/Off` is a layer that is off, `/On` one that is on.
+    fn page(content: &str, (comment, drawn): (&str, &str), widget: &str) -> Document {
+        let stream = |dict: &str, data: &str| {
+            format!(
+                "<< {dict} /Length {} >>\nstream\n{data}\nendstream",
+                data.len()
+            )
+        };
+        let layers = "/Resources << /Properties << /Off 8 0 R /On 9 0 R >> >>";
+        let form = format!("/Type /XObject /Subtype /Form /BBox [0 0 9 9] {layers}");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [8 0 R 9 0 R] /D << /OFF [8 0 R] >> >> >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] {layers} /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"),
+            stream("", content),
+            format!("<< /Type /Annot /Subtype /Square /F 4 {comment} /AP << /N 7 0 R >> >>"),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Btn /T (w) /F 4 /Rect [0 0 9 9] {widget} /AP << /N 10 0 R >> >>"),
+            stream(&form, drawn),
+            "<< /Type /OCG /Name (Off) >>".to_owned(),
+            "<< /Type /OCG /Name (On) >>".to_owned(),
+            stream(&form, "0 0 1 1 re f"),
+        ]
+        .map(String::into_bytes);
+        let bytes = Bytes::from(ifpdf_cos::testing::document(&objects));
+        Document::open(bytes, &ifpdf_model::Limits::default()).expect("the file opens")
+    }
+
+    fn seen(doc: &Document, annotations: AnnotationChoice) -> Seen {
+        let options = Options {
+            annotations,
+            ..Options::default()
+        };
+        let mut run = Interpreter::new(doc, options).expect("layers").value;
+        run.set_census_forms(true);
+        let page = doc.page(1).expect("page 1").expect("page 1");
+        let mut seen = Seen::default();
+        run.census(&page, &mut seen).expect("the page runs");
+        seen
+    }
+
+    /// A level a comment leaves open hides nothing after it, and the sinks see it closed once.
+    #[test]
+    fn open_level_ends_with_the_comment() {
+        let comment = ("/Rect [0 0 9 9]", "/OC /Off BDC 0 0 1 1 re f");
+        let doc = page("", comment, "");
+        let shown = seen(&doc, AnnotationChoice::MarkupOnScreen);
+        assert_eq!(shown.paints, [false, true], "the widget is drawn");
+        assert_eq!((shown.unmarks, shown.ends), (1, 1));
+        // gs keeps one stack per page.
+        let gs = seen(&doc, AnnotationChoice::Screen);
+        assert_eq!(gs.paints, [false, false]);
+        assert_eq!((gs.unmarks, gs.ends), (0, 0));
+    }
+
+    /// An `EMC` too many in a comment closes no level of the page.
+    #[test]
+    fn comment_closes_no_level_of_the_page() {
+        let comment = ("/Rect [0 0 9 9]", "EMC 0 0 1 1 re f");
+        let doc = page("/OC /On BDC 0 0 1 1 re f", comment, "");
+        let shown = seen(&doc, AnnotationChoice::MarkupOnScreen);
+        assert_eq!(shown.paints, [true, true, true]);
+        assert_eq!((shown.unmarks, shown.ends), (0, 0));
+        let gs = seen(&doc, AnnotationChoice::Screen);
+        assert_eq!((gs.unmarks, gs.ends), (1, 1));
+    }
+
+    /// The transparency walk reads the list with the choice: a broken comment that is not drawn
+    /// hides no sign of the widget after it.
+    #[test]
+    fn walk_passes_a_broken_comment() {
+        let doc = page("", ("/Rect 5", ""), "/CA 0.5");
+        let page = doc.page(1).expect("page 1").expect("page 1");
+        let found = |choice| {
+            compositor::signs(&doc, &page, choice, false, &Limits::default())
+                .expect("within the limits")
+                .found
+        };
+        assert!(found(AnnotationChoice::WithoutMarkup));
+        assert!(!found(AnnotationChoice::Print), "the list is refused");
     }
 }

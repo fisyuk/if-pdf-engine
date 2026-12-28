@@ -42,7 +42,7 @@ use ifpdf_content::{Feature, Interpreter, Outcome};
 use ifpdf_model::{Document, LayerChoiceError, Page, Warning};
 
 pub use ifpdf_content::FontKind;
-pub use ifpdf_model::{LayerChoice, Rect};
+pub use ifpdf_model::{AnnotationChoice, LayerChoice, Rect};
 pub use place::{Nesting, Place};
 
 use ifpdf_geometry::{follow, shown};
@@ -52,8 +52,9 @@ use walk::{Used, Walk, resolve};
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
-    /// Text of the annotation appearances, as `ifpdf_render::Options::annotations`. `true`.
-    pub annotations: bool,
+    /// Whose appearances give text, as `ifpdf_render::Options::annotations`.
+    /// [`AnnotationChoice::Print`].
+    pub annotations: AnnotationChoice,
     /// Which states of optional content the list follows, as `ifpdf_render::Options::layers`.
     pub layers: LayerChoice,
     pub limits: Limits,
@@ -78,7 +79,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
-            annotations: true,
+            annotations: AnnotationChoice::Print,
             layers: LayerChoice::default(),
             limits: Limits::default(),
             cancel: ifpdf_host::Cancel::new(),

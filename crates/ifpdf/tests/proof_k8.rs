@@ -39,7 +39,10 @@ fn file_options(page: u32, r: &Recipe, transparent: bool) -> FileOptions {
             PageBox::Art => BoxKind::Art,
             PageBox::Media => BoxKind::Media,
         },
-        annotations: r.annots == Annots::Print,
+        annotations: match r.annots {
+            Annots::Print => ifpdf_model::AnnotationChoice::Print,
+            _ => ifpdf_model::AnnotationChoice::None,
+        },
         transparent,
         antialias: r.aa > 1,
         format: Format::Png,

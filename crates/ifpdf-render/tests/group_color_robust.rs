@@ -241,7 +241,14 @@ fn census_ready(bytes: &[u8]) -> Option<bool> {
     interpreter.set_gs_reading(true);
     let outcome = interpreter.inks(&page).ok()?;
     let mut features = outcome.features.clone();
-    if ifpdf_render::compositor_enabled(&doc, &page, true, &features).ok()? {
+    if ifpdf_render::compositor_enabled(
+        &doc,
+        &page,
+        ifpdf_model::AnnotationChoice::Print,
+        &features,
+    )
+    .ok()?
+    {
         features.insert(ifpdf_content::Feature::GsCompositor);
     }
     Some(ifpdf_render::missing(&features).is_empty())

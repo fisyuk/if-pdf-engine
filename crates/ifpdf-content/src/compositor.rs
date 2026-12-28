@@ -5,10 +5,11 @@
 //!
 //! The walk covers `/Resources` of the page and, recursively, the resources of forms, of
 //! patterns (for a shading pattern its `/ExtGState`) and of Type 3 fonts; with
-//! `annotations` also the annotations of the page (subtype `/Highlight`; `/BM`, `/CA`,
-//! `/ca` of the dictionary) and the resources of their appearance `/AP /N` (the `/Group`
-//! of the appearance is not a sign). Every indirect object is visited once; every entry
-//! of the dictionaries is read. The page group is not a sign (§1, last row of the table).
+//! `annotations` other than [`AnnotationChoice::None`] also every annotation of the page, drawn by
+//! that choice or not (subtype `/Highlight`; `/BM`, `/CA`, `/ca` of the dictionary), and the
+//! resources of their appearance `/AP /N` (the `/Group` of the appearance is not a sign). Every
+//! indirect object is visited once; every entry of the dictionaries is read. The page group is not
+//! a sign (§1, last row of the table).
 //!
 //!
 //! A broken entry is not a sign. A reference to an undefined object ends the walk of its
@@ -34,15 +35,17 @@ use std::collections::BTreeSet;
 
 use ifpdf_model::{Category, Chain, Dict, Document, Name, ObjId, Object, Page, Resources, Value};
 
-use crate::{Feature, Limits};
+use crate::{AnnotationChoice, Feature, Limits};
 
-/// The transparency sign in the resources of the page `page` (§1). `annotations`: the
-/// annotations of the page are looked through too. `array_sign` (rollback A3, V8): `/BM`
-/// as an array is a sign.
+/// The transparency sign in the resources of the page `page` (§1). `annotations`: with any choice
+/// but [`AnnotationChoice::None`] every annotation of the page is looked through too, whether the
+/// choice draws it or not, so a page is composed alike with its comments and without them.
+/// `array_sign` (rollback A3, V8): `/BM` as an array is a sign.
+///
 pub fn signs(
     doc: &Document,
     page: &Page<'_>,
-    annotations: bool,
+    annotations: AnnotationChoice,
     array_sign: bool,
     limits: &Limits,
 ) -> Result<Walked, Exceeded> {
@@ -70,7 +73,7 @@ pub fn content_composes(features: &BTreeSet<Feature>) -> bool {
 pub fn signs_and_gs(
     doc: &Document,
     page: &Page<'_>,
-    annotations: bool,
+    annotations: AnnotationChoice,
     array_sign: bool,
     limits: &Limits,
 ) -> Result<(Walked, bool), Exceeded> {
@@ -228,8 +231,9 @@ impl Walk<'_, '_> {
     }
 
     /// The signs of the page: its resources, then its annotations.
-    fn page(&mut self, page: &Page<'_>, annotations: bool) -> Result<bool, Exceeded> {
-        Ok(self.resources(page.resources())? || (annotations && self.annotations(page)?))
+    fn page(&mut self, page: &Page<'_>, annotations: AnnotationChoice) -> Result<bool, Exceeded> {
+        Ok(self.resources(page.resources())?
+            || (annotations != AnnotationChoice::None && self.annotations(page, annotations)?))
     }
 
     /// Whether this walk reads what `raw` refers to: a chain longer than [`GS_CHAIN`] only under
@@ -484,10 +488,11 @@ impl Walk<'_, '_> {
     /// Annotations — every entry of `/Annots`, flags not read: `/Highlight`; `/BM` other
     /// than Normal, `/CA` or `/ca` ≠ 1 in the dictionary; the resources of the stream
     /// `/AP /N` (its `/Group` is not a sign).
-    fn annotations(&mut self, page: &Page<'_>) -> Result<bool, Exceeded> {
-        // The page run's list: an entry without `/Subtype` stays in it, marked, where the
-        // page draws, so a sibling's sign is still found.
-        let Ok((read, _)) = page.annotations_omitted() else {
+    fn annotations(&mut self, page: &Page<'_>, choice: AnnotationChoice) -> Result<bool, Exceeded> {
+        // The page run's list: an entry without `/Subtype` stays in it, marked, where the page
+        // draws, so a sibling's sign is still found. Read with the choice, a broken comment it does
+        // not draw hides no sibling either.
+        let Ok((read, _)) = page.annotations_chosen(choice) else {
             return Ok(false);
         };
         for annotation in read.value {

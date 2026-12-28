@@ -1735,7 +1735,7 @@ pub(crate) fn pass_alone(
     let interpreter = ifpdf_content::Interpreter::new(
         doc,
         ifpdf_content::Options {
-            annotations: true,
+            annotations: ifpdf_model::AnnotationChoice::Print,
             ..ifpdf_content::Options::default()
         },
     )?

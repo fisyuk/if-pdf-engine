@@ -398,7 +398,13 @@ fn plan_counts_compositor_and_a() {
         options.threads = 4;
         let outcome = census(&doc, &page, &options);
         assert_eq!(
-            ifpdf_render::compositor_enabled(&doc, &page, true, &outcome.features).expect("signs"),
+            ifpdf_render::compositor_enabled(
+                &doc,
+                &page,
+                ifpdf_model::AnnotationChoice::Print,
+                &outcome.features
+            )
+            .expect("signs"),
             composing,
             "{states}"
         );

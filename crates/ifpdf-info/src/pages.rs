@@ -1581,8 +1581,14 @@ fn read<'a>(
     data.declared = Some(declared);
     data.declared_boxes = Some(declared_boxes);
     // The page run's own read: an entry without a usable `/Subtype` stays in the list, marked, and
-    // does not fail the page in the default reading.
-    let annotations = match page.annotations_omitted() {
+    // does not fail the page in the default reading. The counts are of the file: a choice that
+    // passes broken comments passes them here too, any other reads as a print.
+    //
+    let read = match interpreter.options().annotations {
+        choice if choice.passes_broken() => page.annotations_chosen(choice),
+        _ => page.annotations_omitted(),
+    };
+    let annotations = match read {
         Ok((read, _)) => {
             notes.extend(read.warnings.iter().map(|w| (w.code, w.text.clone())));
             read.value

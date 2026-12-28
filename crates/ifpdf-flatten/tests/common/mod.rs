@@ -314,7 +314,11 @@ pub fn refused(objects: &[Vec<u8>], flatten: &Flatten) -> ifpdf_flatten::Error {
 pub fn sweep(flatten: &Flatten) -> ifpdf_render::Options {
     let mut options = ifpdf_render::Options::new(flatten.ppi);
     options.page_space = true;
-    options.annotations = flatten.annotations == Annotations::Render;
+    options.annotations = if flatten.annotations == Annotations::Render {
+        ifpdf_model::AnnotationChoice::Print
+    } else {
+        ifpdf_model::AnnotationChoice::None
+    };
     let unavailable: BTreeSet<Vec<u8>> = flatten
         .unavailable
         .iter()

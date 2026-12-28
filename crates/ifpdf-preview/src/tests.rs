@@ -265,7 +265,11 @@ fn library(pdf: &[u8], ppi: u32, annotations: bool, transparent: bool) -> crate:
     let page = doc.page(1).unwrap().unwrap();
     let mut render = ifpdf_render::Options::new(ppi);
     render.page_box = ifpdf_model::BoxKind::Crop;
-    render.annotations = annotations;
+    render.annotations = if annotations {
+        ifpdf_model::AnnotationChoice::Print
+    } else {
+        ifpdf_model::AnnotationChoice::None
+    };
     render.limits.memory = ifpdf_host::LIBRARY_MEMORY;
     preview(
         &doc,
@@ -644,7 +648,7 @@ fn unmodelled_annotation_is_left_out_with_its_note() {
     let none = run(
         source,
         FileOptions {
-            annotations: false,
+            annotations: ifpdf_model::AnnotationChoice::None,
             ..Default::default()
         },
     );
@@ -747,7 +751,7 @@ fn transparent_background_alpha_is_ink_coverage() {
         source,
         FileOptions {
             transparent: true,
-            annotations: false,
+            annotations: ifpdf_model::AnnotationChoice::None,
             ..Default::default()
         },
     );
@@ -959,12 +963,15 @@ fn annotated_source(catalog: &str, page: &str, annots: &[&str]) -> Vec<u8> {
 
 /// The input preview PNG with print annotations (`annotations`) or without them.
 fn input_png(pdf: &[u8], scale: f32, annotations: bool) -> Vec<u8> {
-    let annotations = if annotations { "print" } else { "none" };
     let result = run(
         pdf.to_vec(),
         FileOptions {
             ppi: ppi_of(scale),
-            annotations: annotations == "print",
+            annotations: if annotations {
+                ifpdf_model::AnnotationChoice::Print
+            } else {
+                ifpdf_model::AnnotationChoice::None
+            },
             ..Default::default()
         },
     );
@@ -1144,7 +1151,7 @@ fn page_cs_group_kept_on_sheet() {
     .unwrap();
     let page = doc.page(1).unwrap().unwrap();
     assert!(
-        ifpdf_render::Composes::new(&doc, true)
+        ifpdf_render::Composes::new(&doc, ifpdf_model::AnnotationChoice::Print)
             .unwrap()
             .page(&page)
             .unwrap(),

@@ -171,7 +171,7 @@ impl<'d> Detector<'d> {
     ) -> Result<Detector<'d>, Error> {
         let options = Options {
             limits: limits.content,
-            annotations: true,
+            annotations: ifpdf_model::AnnotationChoice::Print,
             ..Options::default()
         };
         let mut interpreter = Interpreter::new(doc, options)?.value;

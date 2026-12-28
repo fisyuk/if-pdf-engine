@@ -807,8 +807,9 @@ pub struct Options {
     /// compositor's device and group buffers, where the plates keep cv >> 8; a soft mask and the
     /// shadings of a page without the compositor keep cv >> 8.
     pub contone_samples: bool,
-    /// Print annotations: yes (the recipe `annots=print`).
-    pub annotations: bool,
+    /// Which annotations are drawn. [`AnnotationChoice::Print`] (the recipe
+    /// `annots=print`).
+    pub annotations: AnnotationChoice,
     /// The 'draft': unfinished work is skipped instead of a refusal; the gs colour conversion
     /// complaints go as
     /// gs does.
@@ -1040,7 +1041,7 @@ pub enum ImageFilter {
 }
 
 /// Which states of optional content a render draws by ([`Options::layers`]).
-pub use ifpdf_model::LayerChoice;
+pub use ifpdf_model::{AnnotationChoice, LayerChoice};
 
 /// Rollbacks of the transparency rules: each flag changes one rule to the 'naive' one; a render
 /// with a rollback must give a different hash.
@@ -1589,7 +1590,7 @@ impl Default for Options {
             bits: Bits::Eight,
             screen: false,
             contone_samples: false,
-            annotations: true,
+            annotations: AnnotationChoice::Print,
             draft: false,
             viewer_appearances: true,
             limits: Limits::default(),
@@ -2196,7 +2197,7 @@ const BLEND_UNFOUND_BY_STANDARD: &str = "by the standard (ISO 32000-2 §11.6.3):
 pub fn compositor_enabled(
     doc: &Document,
     page: &Page<'_>,
-    annotations: bool,
+    annotations: AnnotationChoice,
     features: &BTreeSet<Feature>,
 ) -> Result<bool, Error> {
     compositor_enabled_with(
@@ -2216,7 +2217,7 @@ pub fn compositor_enabled(
 pub(crate) fn compositor_enabled_with(
     doc: &Document,
     page: &Page<'_>,
-    annotations: bool,
+    annotations: AnnotationChoice,
     features: &BTreeSet<Feature>,
     page_cs: Option<Option<&ifpdf_content::ColorSpace>>,
     cancel: &ifpdf_host::Cancel,

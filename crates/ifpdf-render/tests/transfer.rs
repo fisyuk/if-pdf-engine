@@ -87,7 +87,7 @@ fn own36(bytes: &[u8]) -> Result<gsref::Rendered, Error> {
     let doc = common::open(bytes);
     let page = doc.page(1).unwrap().unwrap();
     let mut options = common::gs_options(36);
-    options.annotations = true;
+    options.annotations = ifpdf_model::AnnotationChoice::Print;
     ifpdf_render::render(&doc, &page, &options).map(|r| common::to_gsref(&r.plates))
 }
 
@@ -175,7 +175,7 @@ fn page_copy_left_out_as_source() {
         let doc = common::open(bytes);
         let page = doc.page(1).unwrap().unwrap();
         let mut options = common::gs_options(36);
-        options.annotations = true;
+        options.annotations = ifpdf_model::AnnotationChoice::Print;
         let rendered = ifpdf_render::render(&doc, &page, &options).expect("the page draws");
         let records: Vec<_> = (rendered.omitted.list.iter())
             .map(|o| (o.reason, o.whole, o.code, o.text.clone()))

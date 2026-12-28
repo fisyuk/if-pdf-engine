@@ -38,6 +38,7 @@ use ifpdf_preview::{
 };
 
 use super::boxes;
+use super::cond;
 use super::exec::{Opened, Report, repair_code};
 use super::joined::{self, Joined};
 use super::output::Output;
@@ -579,7 +580,8 @@ fn pages(
         // The canvas and `PageOffset`.
         render.media = plan.media;
         render.translate = plan.translate;
-        render.annotations = !source.keys.hide_annots;
+        render.annotations = cond::annotations(&source.keys);
+        render.layers = cond::layers(&source.keys);
         render.draft = plan.draft;
         // `-dNOCACHE` (any value) on the device path and the print proof alike, only without
         // anti-aliasing: gs text with it does not change there.

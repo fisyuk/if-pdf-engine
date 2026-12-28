@@ -1,12 +1,12 @@
 //! The render's compositor decision for placing a page as a form, the same as in [`crate::render`]:
-//! the gs sign by the page resources (and by every `/Annots` entry with `annotations`), a `/BM`
-//! array in what is painted, a transparency that an annotation's appearance or a state after a
-//! missing `/ExtGState` entry brings (`annotation_composes`, `state_after_missing`), or a page
-//! group colour space not equal to the output: a page placed on a sheet keeps its `/Group` then.
-//!
+//! the gs sign by the page resources (and by every `/Annots` entry with any `annotations` but
+//! [`AnnotationChoice::None`]), a `/BM` array in what is painted, a transparency that an
+//! annotation's appearance or a state after a missing `/ExtGState` entry brings
+//! (`annotation_composes`, `state_after_missing`), or a page group colour space not equal to the
+//! output: a page placed on a sheet keeps its `/Group` then.
 use ifpdf_content::Interpreter;
 use ifpdf_host::Cancel;
-use ifpdf_model::{Document, Page};
+use ifpdf_model::{AnnotationChoice, Document, Page};
 
 use crate::{Error, compositor_enabled_with};
 
@@ -15,13 +15,14 @@ use crate::{Error, compositor_enabled_with};
 pub struct Composes<'d> {
     doc: &'d Document,
     interpreter: Interpreter<'d>,
-    annotations: bool,
+    annotations: AnnotationChoice,
 }
 
 impl<'d> Composes<'d> {
     /// The interpreter with `ifpdf_content::Options { annotations, ..Default::default() }`;
-    /// an error of `doc.layers()` is an error of `new`.
-    pub fn new(doc: &'d Document, annotations: bool) -> Result<Composes<'d>, Error> {
+    /// an error of `doc.layers()` is an error of `new`. The choices but [`AnnotationChoice::None`]
+    /// answer alike, unless the drawing of an annotation brings the transparency.
+    pub fn new(doc: &'d Document, annotations: AnnotationChoice) -> Result<Composes<'d>, Error> {
         let mut interpreter = Interpreter::new(
             doc,
             ifpdf_content::Options {
@@ -128,14 +129,14 @@ mod tests {
         cancel.cancel();
 
         let short = document(10);
-        let composes = Composes::new(&short, true).unwrap();
+        let composes = Composes::new(&short, AnnotationChoice::Print).unwrap();
         let page = short.page(1).unwrap().unwrap();
         assert!(!composes.page(&page).unwrap());
         let error = composes.page_cancellable(&page, &cancel).unwrap_err();
         assert_eq!(error.code(), "render.cancelled");
 
         let long = document(5_000);
-        let composes = Composes::new(&long, true).unwrap();
+        let composes = Composes::new(&long, AnnotationChoice::Print).unwrap();
         let page = long.page(1).unwrap().unwrap();
         // Before `cancel_wins`: the error is that of the run, so the run has got the flag.
         let Error::Pdf(error) = composes.composes(&page, &cancel).unwrap_err() else {

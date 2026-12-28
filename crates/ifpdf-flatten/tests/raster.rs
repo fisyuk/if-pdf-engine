@@ -553,7 +553,7 @@ fn kept_annotation_keeps_page_resource_names() {
         "/G is not taken by the appearance"
     );
     let mut options = sweep(&flatten);
-    options.annotations = true;
+    options.annotations = ifpdf_model::AnnotationChoice::Print;
     common::same_plates(
         &plates_with(&open(&objects), &options),
         &plates_with(&output, &options),

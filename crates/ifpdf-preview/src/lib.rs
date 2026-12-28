@@ -56,6 +56,7 @@ pub use file::{
     Data, Encoded, Error, FileOptions, Format, MAX_INPUT_BYTES, MAX_OUTPUT_PIXELS, MESSAGES_MAX,
     Outcome, check_input, preview_file,
 };
+pub use ifpdf_model::AnnotationChoice;
 /// The records of the objects a drawn page leaves out, draws with a repair or notes.
 pub use ifpdf_model::{
     NOTE_REASONS, Omissions, Omitted, Painted, REASONS, REPAIR_REASONS, Repaired, RepairedSet,

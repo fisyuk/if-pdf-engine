@@ -8,9 +8,10 @@ mod xml;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use ifpdf_content::{Interpreter, Options};
-use ifpdf_model::Warning;
+use ifpdf_content::Options;
+use ifpdf_model::{AnnotationChoice, Warning};
 
+use super::cond;
 use super::exec::{Opened, Report, repair_code};
 use super::output::Output;
 use super::plan::Plan;
@@ -41,7 +42,7 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
 /// page geometry.
 fn options(device: [f64; 6]) -> Options {
     Options {
-        annotations: false,
+        annotations: AnnotationChoice::None,
         device,
         ..Options::default()
     }
@@ -77,10 +78,10 @@ fn stops(plan: &Plan, opened: &[Opened]) -> Result<(), CliError> {
                 .map_err(model)?;
             let geometry = geometry(plan, source, doc, number, &page, &label)?;
             let options = Options {
-                annotations: !source.keys.hide_annots,
+                annotations: cond::annotations(&source.keys),
                 ..options(geometry.value.device)
             };
-            let mut read = Interpreter::new(doc, options).map_err(model)?;
+            let mut read = cond::interpreter(doc, &source.keys, options).map_err(model)?;
             read.value.set_gs_reading(true);
             read.value.set_tint_check(every_colourant());
             let outcome = read.value.census(&page, &mut Discard).map_err(model)?;
@@ -160,7 +161,8 @@ fn pages(
                 .ok_or_else(|| CliError::new("pages.not_found", label.clone()))?
                 .map_err(model)?;
             let geometry = geometry(plan, source, doc, number, &page, &label)?;
-            let mut read = Interpreter::new(doc, options(geometry.value.device)).map_err(model)?;
+            let mut read = cond::interpreter(doc, &source.keys, options(geometry.value.device))
+                .map_err(model)?;
             // The gs reading of what gs draws.
             read.value.set_gs_reading(true);
             read.value.set_tint_check(every_colourant());

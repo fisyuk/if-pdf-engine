@@ -138,7 +138,7 @@ fn run_into(bytes: &[u8], reading: Reading, sink: &mut Recorder) -> Result<Outco
     }?;
     // The printable annotations run too.
     let options = Options {
-        annotations: true,
+        annotations: ifpdf_model::AnnotationChoice::Print,
         ..Options::default()
     };
     let mut interpreter = Interpreter::new(&doc, options)?.value;

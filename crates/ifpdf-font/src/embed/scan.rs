@@ -109,7 +109,7 @@ fn model_error(e: &ifpdf_model::Error) -> Error {
 pub(crate) fn pass(doc: &Document, limits: &ifpdf_content::Limits) -> Result<Pass, Error> {
     let options = Options {
         limits: *limits,
-        annotations: true,
+        annotations: ifpdf_model::AnnotationChoice::Print,
         ..Options::default()
     };
     let interpreter = Interpreter::new(doc, options)

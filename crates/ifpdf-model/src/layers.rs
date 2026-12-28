@@ -1,6 +1,6 @@
-//! Layers (§8.11) — for print only, by the Ghostscript 10.08.0 rule, and where gs on a valid
-//! input contradicts the standard — by the standard (decision 2026-11-29 'the standard outranks
-//! gs').
+//! Layers (§8.11) — for print, and for the screen by [`LayerChoice::Screen`], by the Ghostscript
+//! 10.08.0 rule, and where gs on a valid input contradicts the standard — by the standard (decision
+//! 2026-11-29 'the standard outranks gs').
 //!
 //!
 //! The OCG state: `/BaseState /OFF` turns off all OCGs, then `/ON`; otherwise all are `ON`, and
@@ -20,6 +20,9 @@
 //! an OCMD whose `/OCGs` names no group (Table 97). An OCMD with a visibility expression is drawn
 //! by it (§8.11.2.2, [`read_expression`]), where gs reads `/OCGs` and `/P`; a `/VE` that is no
 //! expression is passed over, as in gs.
+//!
+//! The screen (gs `-dPrinted=false`) is the same reading for the View event ([`Event`]): `/AS`
+//! entries with `/Event /View`, by `/Usage /View /ViewState`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -78,6 +81,13 @@ pub enum LayerChoice {
     /// another one, every id of a document without `/OCProperties` included, is an error of the
     /// options before the page is read. The warnings of the file's reading stay.
     States(BTreeMap<[u32; 2], bool>),
+    /// The file's reading for the screen, as Ghostscript opens it under `-dPrinted=false`: `/AS`
+    /// entries of `/D` with `/Event /View` by `/Usage /View /ViewState`, where
+    /// [`LayerChoice::Document`] reads `/Event /Print` and `/PrintState`. Every other rule is that
+    /// of the print reading: no state is ON, `/Category` is not read, `/AS` does not reach an OCMD
+    /// whose `/OCGs` is an array. A group whose state by the standard (§8.11.4.4, ISO 32000-2
+    /// Table 101) is another gives `pdf.gs_reading`.
+    Screen,
 }
 
 /// Why [`Document::chosen_layers`] gives no layers.
@@ -152,6 +162,31 @@ impl<'s> Meter<'s> {
     }
 }
 
+/// The event a reading applies `/AS` for (ISO 32000-2 Table 101): the names it goes by.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Event {
+    Print,
+    View,
+}
+
+impl Event {
+    /// The name of `/Event`, of the category and of the dictionary in `/Usage`.
+    fn name(self) -> &'static str {
+        match self {
+            Event::Print => "Print",
+            Event::View => "View",
+        }
+    }
+
+    /// The state key of that dictionary (Table 100).
+    fn state(self) -> &'static str {
+        match self {
+            Event::Print => "PrintState",
+            Event::View => "ViewState",
+        }
+    }
+}
+
 /// Which configuration dictionary a reading is of: the place its notes name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Of {
@@ -186,8 +221,12 @@ struct Configured {
     base: Base,
     on: BTreeSet<ObjId>,
     off: BTreeSet<ObjId>,
-    /// `/AS` states with `/Event /Print` in order: the last one applies.
-    print: BTreeMap<ObjId, bool>,
+    /// `/AS` states of the reading's event in order: the last one applies.
+    usage: BTreeMap<ObjId, bool>,
+    /// `/D` for the screen: the states of its `/AS` by the standard (§8.11.4.4, Table 101), where
+    /// an entry applies by its `/Category` and an OCG without a state is not in it. Empty in print,
+    /// where the standard applies no `/AS` (§8.11.4.5).
+    standard: BTreeMap<ObjId, bool>,
     /// The §8.11.2.3 rule applies: there is no `/Intent` or it is exactly `/View` (Table 99).
     ///
     intents: bool,
@@ -203,7 +242,8 @@ impl Default for Configured {
             base: Base::On,
             on: BTreeSet::new(),
             off: BTreeSet::new(),
-            print: BTreeMap::new(),
+            usage: BTreeMap::new(),
+            standard: BTreeMap::new(),
             intents: true,
             intent_passed: false,
         }
@@ -231,10 +271,9 @@ impl Configured {
         on && !self.off.contains(&ocg)
     }
 
-    /// The state in print, `/AS` applied: [`Layers::is_on`]. `before` is as in
-    /// [`Configured::opened`].
+    /// The state with `/AS` applied: [`Layers::is_on`]. `before` is as in [`Configured::opened`].
     fn printed(&self, ocg: ObjId, before: bool) -> bool {
-        self.print
+        self.usage
             .get(&ocg)
             .copied()
             .unwrap_or_else(|| self.base(ocg, before))
@@ -245,21 +284,55 @@ impl Configured {
 struct Known {
     /// The numbers read as objects, as in [`references`].
     read: BTreeSet<ObjId>,
-    /// The print state of an OCG ([`print_state`]).
-    states: BTreeMap<ObjId, Option<bool>>,
+    /// The state of an OCG for the event ([`event_state`]).
+    states: BTreeMap<ObjId, Stated>,
+    event: Event,
 }
 
-impl Known {
-    /// `listed`: the OCGs of `/OCGs`, read.
-    fn new(listed: &BTreeSet<ObjId>) -> Known {
-        Known {
-            read: listed.clone(),
-            states: BTreeMap::new(),
+/// The `/PrintState` or `/ViewState` of an OCG.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Stated {
+    Absent,
+    /// A part of another kind, read as ON under the gs reading.
+    Wrong,
+    Is(bool),
+}
+
+impl Stated {
+    /// As the engine takes it.
+    fn taken(self) -> Option<bool> {
+        match self {
+            Stated::Absent => None,
+            Stated::Wrong => Some(true),
+            Stated::Is(on) => Some(on),
+        }
+    }
+
+    /// As the standard reads it: a value it does not name is no state.
+    fn valid(self) -> Option<bool> {
+        match self {
+            Stated::Absent | Stated::Wrong => None,
+            Stated::Is(on) => Some(on),
         }
     }
 }
 
-/// Document layers for printing.
+impl Known {
+    /// For print; `listed`: the OCGs of `/OCGs`, read.
+    fn new(listed: &BTreeSet<ObjId>) -> Known {
+        Known::of(listed, Event::Print)
+    }
+
+    fn of(listed: &BTreeSet<ObjId>, event: Event) -> Known {
+        Known {
+            read: listed.clone(),
+            states: BTreeMap::new(),
+            event,
+        }
+    }
+}
+
+/// Document layers for printing, or for the screen ([`LayerChoice::Screen`]).
 #[derive(Clone, Debug)]
 pub struct Layers<'a> {
     doc: &'a Document,
@@ -268,6 +341,8 @@ pub struct Layers<'a> {
     listed: BTreeSet<ObjId>,
     /// What `/D` sets.
     d: Configured,
+    /// The event `/AS` is applied for.
+    event: Event,
     /// OCG intents by number and `/Intent` values by reference — once per document: otherwise the
     /// time is the `/Intent` length × the number of OCMD.
     intent_memo: Arc<Mutex<BTreeMap<IntentKey, Intent>>>,
@@ -297,8 +372,14 @@ impl Document {
     /// crashes on it. [`Document::open`] and [`Document::open_with`] refuse each of these parts
     /// with `pdf.malformed`.
     pub fn layers(&self) -> Result<Layers<'_>, Error> {
+        self.layers_for(Event::Print)
+    }
+
+    /// [`Document::layers`] for `event`.
+    fn layers_for(&self, event: Event) -> Result<Layers<'_>, Error> {
         let mut reader = self.reader();
         let mut layers = self.absent(Absence::File);
+        layers.event = event;
         let file = reader.file();
         let catalog = self.catalog_value();
         let place = Some(catalog.holder());
@@ -357,7 +438,7 @@ impl Document {
         layers.read_groups(&mut reader, &properties)?;
         // The OCGs read by a step are one set for the whole call: `/ON`, `/OFF` and `/OCGs` of each
         // `/AS` entry do not read them again.
-        let mut known = Known::new(&layers.listed);
+        let mut known = Known::of(&layers.listed, event);
         layers.configuration(&mut reader, &properties, &mut known)?;
         layers.differences(&mut reader);
         layers.warnings = reader.warnings;
@@ -386,17 +467,22 @@ impl Document {
     }
 
     /// The layers of a [`LayerChoice`] with the warnings of their reading: the file's reading, the
-    /// reading without `/OCProperties`, or the file's reading with the caller's states.
+    /// reading without `/OCProperties`, the file's reading with the caller's states, or the file's
+    /// reading for the screen.
     pub fn chosen_layers(
         &self,
         choice: &LayerChoice,
     ) -> Result<(Layers<'_>, Vec<Warning>), LayerChoiceError> {
         let states = match choice {
             LayerChoice::Absent => return Ok((self.layers_ignored(), Vec::new())),
-            LayerChoice::Document => None,
+            LayerChoice::Document | LayerChoice::Screen => None,
             LayerChoice::States(states) => Some(states),
         };
-        let mut layers = self.layers()?;
+        let event = match choice {
+            LayerChoice::Screen => Event::View,
+            _ => Event::Print,
+        };
+        let mut layers = self.layers_for(event)?;
         let warnings = layers.warnings().to_vec();
         if let Some(states) = states {
             let mut ids = BTreeMap::new();
@@ -422,6 +508,7 @@ impl Document {
             groups: Vec::new(),
             listed: BTreeSet::new(),
             d: Configured::default(),
+            event: Event::Print,
             intent_memo: Arc::default(),
             warnings: Vec::new(),
             absence,
@@ -823,31 +910,38 @@ fn only_view(reader: &mut Reader<'_>, intent: &Value) -> Result<bool, Error> {
     })
 }
 
-/// Whether the dictionary `entry` of `/Event /Print`, item `index` of the `/AS` of an alternate,
-/// applies by its `/Category` (§8.11.4.4, Table 101): `/Print` is in it, or the required key is
-/// absent or no array, with a note. No other category is evaluated: a note gives their number and
-/// the first.
-fn prints(reader: &mut Reader<'_>, entry: &Value, index: usize) -> Result<bool, Error> {
-    let place = Some(entry.holder());
-    let what = format!("/Category of /AS item {index}");
+/// What the `/Category` of an `/AS` entry says (§8.11.4.4, Table 101).
+enum Categories {
+    /// The required key is absent or no array: its kind.
+    None(&'static str),
+    Read {
+        /// The category of the event is in it.
+        named: bool,
+        /// The number of the other items, none of them evaluated.
+        others: usize,
+        /// The first of them.
+        first: Option<String>,
+    },
+}
+
+/// Reads the `/Category` of `entry` for `event`; `what` names the key in a note.
+fn categories(
+    reader: &mut Reader<'_>,
+    entry: &Value,
+    event: Event,
+    what: &str,
+) -> Result<Categories, Error> {
     let got = reader.key(entry, b"Category")?;
-    let array = match reader.absent(got, place, &what) {
+    let array = match reader.absent(got, Some(entry.holder()), what) {
         Got::Found(found) if is_array(&found) => found,
-        got => {
-            let why = match &got {
-                Got::Found(found) => format!("not an array ({})", kind_of(found.object())),
-                Got::Absent | Got::Missing(_) => String::from("absent"),
-            };
-            let text = format!("{what} is {why} (Table 101: required): the dictionary applies");
-            note(reader, place, text);
-            return Ok(true);
-        }
+        Got::Found(found) => return Ok(Categories::None(kind_of(found.object()))),
+        Got::Absent | Got::Missing(_) => return Ok(Categories::None("absent")),
     };
     let len = match array.object() {
         Some(Object::Array(items)) => items.len(),
         _ => 0,
     };
-    let mut print = false;
+    let mut named = false;
     let mut others = 0usize;
     let mut first = None;
     for item in 0..len {
@@ -857,7 +951,7 @@ fn prints(reader: &mut Reader<'_>, entry: &Value, index: usize) -> Result<bool, 
             Got::Absent | Got::Missing(_) => Some(&NULL),
         };
         match object.and_then(Object::as_name) {
-            Some(b"Print") => print = true,
+            Some(name) if name == event.name().as_bytes() => named = true,
             name => {
                 others += 1;
                 first.get_or_insert_with(|| match name {
@@ -867,12 +961,48 @@ fn prints(reader: &mut Reader<'_>, entry: &Value, index: usize) -> Result<bool, 
             }
         }
     }
+    Ok(Categories::Read {
+        named,
+        others,
+        first,
+    })
+}
+
+/// Whether the dictionary `entry` of the event, item `index` of the `/AS` of an alternate, applies
+/// by its `/Category` (§8.11.4.4, Table 101): the category of the event is in it, or the required
+/// key is absent or no array, with a note. No other category is evaluated: a note gives their
+/// number and the first.
+fn prints(
+    reader: &mut Reader<'_>,
+    entry: &Value,
+    index: usize,
+    event: Event,
+) -> Result<bool, Error> {
+    let place = Some(entry.holder());
+    let what = format!("/Category of /AS item {index}");
+    let (named, others, first) = match categories(reader, entry, event, &what)? {
+        Categories::None(kind) => {
+            let why = match kind {
+                "absent" => String::from(kind),
+                kind => format!("not an array ({kind})"),
+            };
+            let text = format!("{what} is {why} (Table 101: required): the dictionary applies");
+            note(reader, place, text);
+            return Ok(true);
+        }
+        Categories::Read {
+            named,
+            others,
+            first,
+        } => (named, others, first),
+    };
     if let Some(first) = first {
+        let name = event.name();
         let other = match others {
-            1 => format!("1 item other than /Print ({first})"),
-            count => format!("{count} items other than /Print, the first {first},"),
+            1 => format!("1 item other than /{name} ({first})"),
+            count => format!("{count} items other than /{name}, the first {first},"),
         };
-        let tail = if print {
+        let tail = if named {
             ""
         } else {
             "; the dictionary is passed over"
@@ -880,7 +1010,41 @@ fn prints(reader: &mut Reader<'_>, entry: &Value, index: usize) -> Result<bool, 
         let text = format!("{what}: {other} not evaluated (§8.11.4.4){tail}");
         note(reader, place, text);
     }
-    Ok(print)
+    Ok(named)
+}
+
+/// Whether the standard applies an entry of the `/AS` of `/D` for the screen by its `/Category`. It
+/// decides a note, not the state taken, so a `/Category` that cannot be read refuses nothing: it is
+/// counted in `wrong` with those absent or no array, and the entry applies, as in [`prints`].
+/// `read` holds the answers of the arrays by reference: a shared one is walked once.
+fn asked(
+    reader: &mut Reader<'_>,
+    entry: &Value,
+    index: usize,
+    read: &mut BTreeMap<ObjId, Option<bool>>,
+    wrong: &mut Wrong<usize>,
+) -> Result<bool, Error> {
+    let shared = entry
+        .dict()
+        .and_then(|dict| dict.get(b"Category"))
+        .and_then(Object::as_ref_id);
+    let known = shared.and_then(|id| read.get(&id).copied());
+    let (named, kind) = match known {
+        Some(named) => (named, "read before"),
+        None => match categories(reader, entry, Event::View, "/Category in /AS") {
+            Ok(Categories::Read { named, .. }) => (Some(named), ""),
+            Ok(Categories::None(kind)) => (None, kind),
+            Err(error) if error.kind == ifpdf_cos::ErrorKind::Limit => return Err(error),
+            Err(_) => (None, "not readable"),
+        },
+    };
+    if let Some(id) = shared {
+        read.insert(id, named);
+    }
+    if named.is_none() {
+        wrong.add(index, kind);
+    }
+    Ok(named.unwrap_or(true))
 }
 
 /// The name of a category for a text, at most 32 characters of it. One long name can stand behind
@@ -897,10 +1061,11 @@ fn category(name: &[u8]) -> String {
     out
 }
 
-/// `/AS` with `/Event /Print`: each OCG from `/OCGs` — by its `/Usage /Print /PrintState`. In `/D`
-/// no state is `ON` and `/Category` is not read, as in gs. An alternate follows the standard
-/// (§8.11.4.4, Table 101): no state leaves the OCG unchanged, and [`prints`] reads `/Category`.
-///
+/// `/AS` with the `/Event` of `known`: each OCG from `/OCGs` — by its `/Usage /Print /PrintState`,
+/// for the screen by `/Usage /View /ViewState`. In `/D` no state is `ON` and `/Category` is not
+/// read, as in gs. An alternate follows the standard (§8.11.4.4, Table 101): no state leaves the
+/// OCG unchanged, and [`prints`] reads `/Category`. For the screen `/D` keeps that side too,
+/// [`Configured::standard`], for the notes of [`Layers::differences`].
 ///
 /// The state of an OCG depends only on it, so the order of entries does not matter. A shared
 /// reference does not multiply the work: an indirect `/AS` entry and an indirect `/OCGs` array
@@ -941,8 +1106,13 @@ fn read_usage(
         Some(Object::Array(items)) => items.len(),
         _ => 0,
     };
+    let event = known.event;
+    let screen = of == Of::Default && event == Event::View;
     let mut entries = BTreeSet::new();
-    let mut arrays = BTreeSet::new();
+    // The `/OCGs` arrays walked, and whether the standard's side was then taken too: an array that
+    // an entry outside its category named first is walked once more for one inside.
+    let mut arrays: BTreeMap<ObjId, bool> = BTreeMap::new();
+    let mut category_arrays = BTreeMap::new();
     let mut pairs = 0usize;
     // The null items under the gs reading: skipped, the later entries apply.
     let mut nulls = Nulls::of_as();
@@ -952,7 +1122,9 @@ fn read_usage(
     let mut items = Wrong::default();
     let mut entry_groups = Wrong::default();
     let mut group_items = Wrong::default();
-    let mut keys = Keys::default();
+    let mut keys = Keys::new(event);
+    // For the screen: the entries without a `/Category` array.
+    let mut uncategorized = Wrong::default();
     for index in 0..len {
         // A repeat of an entry is recognized by number before reading.
         //
@@ -1004,23 +1176,37 @@ fn read_usage(
         // §7.3.10).
         //
         let got = reader.key(&entry, b"Event")?;
-        let print = match reader.absent(got, at, "/Event in /AS") {
-            Got::Found(found) => found.object().and_then(Object::as_name) == Some(b"Print"),
+        let named = match reader.absent(got, at, "/Event in /AS") {
+            Got::Found(found) => {
+                found.object().and_then(Object::as_name) == Some(event.name().as_bytes())
+            }
             Got::Absent | Got::Missing(_) => false,
         };
-        if !print {
+        if !named {
             continue;
         }
-        if of != Of::Default && !prints(reader, &entry, index)? {
+        if of != Of::Default && !prints(reader, &entry, index, event)? {
             continue;
         }
+        let standard = !screen
+            || asked(
+                reader,
+                &entry,
+                index,
+                &mut category_arrays,
+                &mut uncategorized,
+            )?;
+        // Nothing is left to take from an array walked with this side of the standard.
+        let walked = |arrays: &BTreeMap<ObjId, bool>, id: ObjId| {
+            arrays.get(&id).is_some_and(|taken| *taken || !standard)
+        };
         // A shared `/OCGs` array by reference — by number before reading.
         //
         let shared = entry
             .dict()
             .and_then(|dict| dict.get(b"OCGs"))
             .and_then(Object::as_ref_id);
-        if shared.is_some_and(|id| arrays.contains(&id)) {
+        if shared.is_some_and(|id| walked(&arrays, id)) {
             continue;
         }
         let got = reader.key(&entry, b"OCGs")?;
@@ -1039,10 +1225,11 @@ fn read_usage(
                 ));
             }
         };
-        if let Some(id) = groups.id()
-            && !arrays.insert(id)
-        {
-            continue;
+        if let Some(id) = groups.id() {
+            if walked(&arrays, id) {
+                continue;
+            }
+            arrays.insert(id, standard);
         }
         let mut skip = |item, kind| group_items.add((index, item), kind);
         for id in references(reader, &groups, AS_OCGS, false, &mut known.read, &mut skip)? {
@@ -1057,14 +1244,20 @@ fn read_usage(
             let state = match known.states.get(&id) {
                 Some(state) => *state,
                 None => {
-                    let state = print_state(reader, id, &mut keys)?;
+                    let state = event_state(reader, id, event, &mut keys)?;
                     known.states.insert(id, state);
                     state
                 }
             };
             let unstated = (of == Of::Default).then_some(true);
-            if let Some(state) = state.or(unstated) {
-                out.print.insert(id, state);
+            if let Some(state) = state.taken().or(unstated) {
+                out.usage.insert(id, state);
+            }
+            if screen
+                && standard
+                && let Some(state) = state.valid()
+            {
+                out.standard.insert(id, state);
             }
         }
     }
@@ -1093,6 +1286,17 @@ fn read_usage(
         repair(reader, place, text);
     }
     keys.finish(reader);
+    if let Some(text) = uncategorized.text(
+        "entries have no /Category array",
+        "entry has no /Category array",
+        at_index,
+        |part, one| {
+            let applies = if one { "it applies" } else { "they apply" };
+            format!("/AS: {part} (Table 101: required): {applies}")
+        },
+    ) {
+        note(reader, place, text);
+    }
     Ok(())
 }
 
@@ -1239,33 +1443,43 @@ impl<'a> Layers<'a> {
         Ok(())
     }
 
-    /// `pdf.gs_reading` for each OCG whose Ghostscript state when printing is not equal to the
-    /// state of `/D` by the standard.
+    /// `pdf.gs_reading` for each OCG whose Ghostscript state is not equal to the state by the
+    /// standard: in print that of `/D`, on the screen `/AS` applied to it (§8.11.4.4, Table 101).
     fn differences(&self, reader: &mut Reader<'_>) {
         let file = reader.file();
         let mut all = self.listed.clone();
         all.extend(self.d.on.iter().copied());
         all.extend(self.d.off.iter().copied());
-        all.extend(self.d.print.keys().copied());
+        all.extend(self.d.usage.keys().copied());
         all.remove(&DIRECT);
         for id in all {
-            let printed = self.is_on(id);
-            let standard = self.is_on_default(id);
-            if printed == standard {
+            let taken = self.is_on(id);
+            let standard = match self.d.standard.get(&id) {
+                Some(state) => *state,
+                None => self.is_on_default(id),
+            };
+            if taken == standard {
                 continue;
             }
             let state = |on: bool| if on { "ON" } else { "OFF" };
-            let text = if self.d.print.contains_key(&id) {
-                format!(
-                    "standard: a printing application does not apply /AS (§8.11.4.5), OCG {}; taken: /AS with /Event /Print is applied, OCG {}",
-                    state(standard),
-                    state(printed)
-                )
+            let text = if self.d.usage.contains_key(&id) {
+                match self.event {
+                    Event::Print => format!(
+                        "standard: a printing application does not apply /AS (§8.11.4.5), OCG {}; taken: /AS with /Event /Print is applied, OCG {}",
+                        state(standard),
+                        state(taken)
+                    ),
+                    Event::View => format!(
+                        "standard: a viewer applies an /AS entry by its /Category, and an OCG without /ViewState keeps its state (§8.11.4.4, ISO 32000-2 Table 101), OCG {}; taken: /AS with /Event /View is applied without its /Category, no /ViewState is ON, OCG {}",
+                        state(standard),
+                        state(taken)
+                    ),
+                }
             } else {
                 format!(
                     "standard: with /BaseState /OFF only /ON is applied (§8.11.4.5 b), OCG {}; taken: /OFF is applied after /ON, OCG {}",
                     state(standard),
-                    state(printed)
+                    state(taken)
                 )
             };
             reader.warn(warning(file, "pdf.gs_reading", Some(id), text));
@@ -1282,7 +1496,8 @@ impl<'a> Layers<'a> {
         &self.groups
     }
 
-    /// The OCG state when printing by the Ghostscript rule.
+    /// The OCG state when printing, or on the screen ([`LayerChoice::Screen`]), by the Ghostscript
+    /// rule.
     pub fn is_on(&self, ocg: ObjId) -> bool {
         if !self.declared {
             return true;
@@ -1354,13 +1569,22 @@ impl<'a> Layers<'a> {
         self.d.base(ocg, true)
     }
 
-    /// Whether the OCG has an `/AS` state with `/Event /Print` that applies: not one the caller's
+    /// Whether the OCG has an `/AS` state of the reading's event that applies: not one the caller's
     /// states replace ([`Layers::with_states`]).
-    fn printed(&self, ocg: ObjId) -> bool {
-        self.d.print.contains_key(&ocg) && !self.states.contains_key(&ocg)
+    fn by_usage(&self, ocg: ObjId) -> bool {
+        self.d.usage.contains_key(&ocg) && !self.states.contains_key(&ocg)
     }
 
-    /// Visibility when printing: `oc` is the value of `/OC` or an entry of `/Properties` as in the
+    /// The state on the screen by the standard's `/AS` ([`Configured::standard`]), else
+    /// [`Layers::base`].
+    fn on_screen(&self, ocg: ObjId) -> bool {
+        match self.d.standard.get(&ocg) {
+            Some(state) if self.by_usage(ocg) => *state,
+            _ => self.base(ocg),
+        }
+    }
+
+    /// Visibility when printing, or on the screen ([`LayerChoice::Screen`]): `oc` is the value of `/OC` or an entry of `/Properties` as in the
     /// file. A value that is no dictionary hides nothing, so the answer is visible: null without a
     /// note, a reference to a missing object, which is null (§7.3.10), with `pdf.missing_object`,
     /// any other kind with `pdf.oc`. A reference chain that loops is a refusal.
@@ -1657,7 +1881,10 @@ impl<'a> Layers<'a> {
             if self.has_effect(reader, member.id, group)? {
                 kept.push(member.id);
             }
-            groups.push((member.id, member_usage(reader, shape, member.id, group)?));
+            groups.push((
+                member.id,
+                member_usage(reader, shape, member.id, group, self.event)?,
+            ));
         }
         let policy = policy_of(reader, dict.get(b"P"), id)?;
         let gs = self.gs_visible(shape, &groups, &policy);
@@ -1722,19 +1949,27 @@ impl<'a> Layers<'a> {
                         //
                         true
                     } else if let (Shape::Single, [(group, usage)]) = (shape, all) {
-                        if self.printed(*group) {
-                            // An OCG from `/AS` with `/Event /Print` — as gs: `/Usage /Print
+                        if self.by_usage(*group) {
+                            // An OCG from `/AS` with the event (here for Print) — as gs: `/Usage /Print
                             // /PrintState` over `/P`. By the standard `/P` is from the state after
-                            // `/AS`, and without `PrintState` the state does not change
-                            // (§8.11.4.4).
+                            // `/AS`, and without `PrintState` the state does not change (§8.11.4.4).
                             //
-                            let standard = applies(policy, [usage.unwrap_or(self.base(*group))]);
+                            //
+                            let state = match self.event {
+                                Event::Print => usage.unwrap_or(self.base(*group)),
+                                Event::View => self.on_screen(*group),
+                            };
+                            let standard = applies(policy, [state]);
                             if standard != gs {
                                 reader.warn(warning(
                                     file,
                                     "pdf.gs_reading",
                                     id,
-                                    "standard: OCMD by /P from the state of the OCG after /AS (§8.11.2.2, §8.11.4.4); taken: /Usage /Print /PrintState of the OCG over /P",
+                                    format!(
+                                        "standard: OCMD by /P from the state of the OCG after /AS (§8.11.2.2, §8.11.4.4); taken: /Usage /{} /{} of the OCG over /P",
+                                        self.event.name(),
+                                        self.event.state()
+                                    ),
                                 ));
                             }
                             gs
@@ -1747,15 +1982,21 @@ impl<'a> Layers<'a> {
                         }
                     } else {
                         // An array — as gs: base(·) without `/AS` (§8.11.4.5 allows this too).
+                        let (state, when): (fn(&Self, ObjId) -> bool, _) = match self.event {
+                            Event::Print => (Layers::is_on, " when printing"),
+                            Event::View => (Layers::on_screen, ""),
+                        };
                         if kept
                             .iter()
-                            .any(|group| self.is_on(*group) != self.base(*group))
+                            .any(|group| state(self, *group) != self.base(*group))
                         {
                             reader.warn(warning(
                                 file,
                                 "pdf.gs_reading",
                                 id,
-                                "standard: a viewer applies /AS when printing (§8.11.4.5); taken: for an OCMD with an /OCGs array /AS is not read",
+                                format!(
+                                    "standard: a viewer applies /AS{when} (§8.11.4.5); taken: for an OCMD with an /OCGs array /AS is not read"
+                                ),
                             ));
                         }
                         applies(policy, kept.iter().map(|group| self.base(*group)))
@@ -1766,11 +2007,11 @@ impl<'a> Layers<'a> {
         Ok(Seen { ours, gs: Some(gs) })
     }
 
-    /// The gs answer for an OCMD from the shape of its `/OCGs`, the groups with their `/Usage
-    /// /Print /PrintState`, and `/P`: no `/OCGs` — visible; no dictionary at all — by `/BaseState`;
-    /// a dictionary — `/P` from base(G), then `/Usage` over it; an array — `/P` from base(·)
-    /// without `/AS`. A `/P` that is no name — visible (measurement Z1 `p_not_name_*`,
-    /// `dict_p_int_*`).
+    /// The gs answer for an OCMD from the shape of its `/OCGs`, the groups with their state in `/Usage`
+    /// for the event, and `/P`: no `/OCGs` — visible; no dictionary at all — by `/BaseState`; a
+    /// dictionary — `/P` from base(G), then `/Usage` over it; an array — `/P` from base(·) without
+    /// `/AS`. A `/P` that is no name — visible (measurement Z1 `p_not_name_*`, `dict_p_int_*`).
+    ///
     fn gs_visible(&self, shape: Shape, groups: &[(ObjId, Option<bool>)], policy: &Policy) -> bool {
         let policy = match policy {
             Policy::Known(name) => name,
@@ -1819,7 +2060,10 @@ impl<'a> Layers<'a> {
                 continue;
             };
             member_type(reader, id, member.id, group)?;
-            groups.push((member.id, member_usage(reader, shape, member.id, group)?));
+            groups.push((
+                member.id,
+                member_usage(reader, shape, member.id, group, self.event)?,
+            ));
         }
         let policy = policy_of(reader, dict.get(b"P"), id)?;
         Ok(self.gs_visible(shape, &groups, &policy))
@@ -2251,15 +2495,17 @@ fn member_type(
     }
 }
 
-/// `/Usage /Print /PrintState` of a member: read by gs only for an `/OCGs` that is a dictionary.
+/// `/Usage /Print /PrintState` of a member, or `/Usage /View /ViewState`: read by gs only for an
+/// `/OCGs` that is a dictionary.
 fn member_usage(
     reader: &mut Reader<'_>,
     shape: Shape,
     member: ObjId,
     group: &Dict,
+    event: Event,
 ) -> Result<Option<bool>, Error> {
     match shape {
-        Shape::Single => usage_state(reader, member, group),
+        Shape::Single => usage_state(reader, member, group, event),
         _ => Ok(None),
     }
 }
@@ -2700,10 +2946,18 @@ impl Layers<'_> {
     }
 }
 
-/// The `/Usage /Print /PrintState` of the OCG of the dictionary `dict`: `ON`, `OFF` or `None` if
+/// The `/Usage /Print /PrintState` of the OCG of the dictionary `dict`, for the View event its
+/// `/Usage /View /ViewState`: `ON`, `OFF` or `None` if
 /// there is no key. Another value — a refusal: gs complains (`An object has an unexpected value`,
 /// measurement Z1 `dict_usage_foo`).
-fn usage_state(reader: &mut Reader<'_>, id: ObjId, dict: &Dict) -> Result<Option<bool>, Error> {
+fn usage_state(
+    reader: &mut Reader<'_>,
+    id: ObjId,
+    dict: &Dict,
+    event: Event,
+) -> Result<Option<bool>, Error> {
+    let (name, key) = (event.name(), event.state().as_bytes());
+    let what = format!("/{} OCG", event.state());
     let place = Some(id).filter(|id| *id != DIRECT);
     let Some(usage) = sub_dict(reader, dict.get(b"Usage"), place, "/Usage OCG")? else {
         return Ok(None);
@@ -2711,19 +2965,20 @@ fn usage_state(reader: &mut Reader<'_>, id: ObjId, dict: &Dict) -> Result<Option
     let Some(usage) = usage.dict() else {
         return Ok(None);
     };
-    let Some(print) = sub_dict(reader, usage.get(b"Print"), place, "/Usage /Print OCG")? else {
+    let part = format!("/Usage /{name} OCG");
+    let Some(states) = sub_dict(reader, usage.get(name.as_bytes()), place, &part)? else {
         return Ok(None);
     };
-    let Some(print) = print.dict() else {
+    let Some(states) = states.dict() else {
         return Ok(None);
     };
     // Null and a reference to a null or a missing object are the absent key (§7.3.7,
     // §7.3.10).
-    match print.get(b"PrintState") {
+    match states.get(key) {
         None | Some(Object::Null) => return Ok(None),
-        Some(Object::Ref(target)) => match reach_end(reader, *target, place, "/PrintState OCG")? {
+        Some(Object::Ref(target)) => match reach_end(reader, *target, place, &what)? {
             (end, None) => {
-                reader.missing(place, "/PrintState OCG", end, ABSENT);
+                reader.missing(place, &what, end, ABSENT);
                 return Ok(None);
             }
             (_, Some(parsed)) if matches!(parsed.body, Body::Object(Object::Null)) => {
@@ -2733,20 +2988,14 @@ fn usage_state(reader: &mut Reader<'_>, id: ObjId, dict: &Dict) -> Result<Option
         },
         Some(_) => {}
     }
-    match name_of(
-        reader,
-        print.get(b"PrintState"),
-        place,
-        "/PrintState OCG",
-        &[b"ON", b"OFF"],
-    )? {
+    match name_of(reader, states.get(key), place, &what, &[b"ON", b"OFF"])? {
         Some(b"ON") => Ok(Some(true)),
         Some(_) => Ok(Some(false)),
-        None if print.get(b"PrintState").is_none() => Ok(None),
+        None if states.get(key).is_none() => Ok(None),
         None => Err(malformed(
             reader.file(),
             place,
-            "/PrintState of OCG is neither ON nor OFF",
+            format!("/{} of OCG is neither ON nor OFF", event.state()),
         )),
     }
 }
@@ -2842,20 +3091,39 @@ fn name_of(
 
 /// The OCG keys of another kind read as ON under the gs reading: counted per
 /// [`Document::layers`] call, the note in the OCG met first.
-#[derive(Default)]
 struct Keys {
+    event: Event,
     usage: Wrong<ObjId>,
-    print: Wrong<ObjId>,
+    part: Wrong<ObjId>,
     state: Wrong<ObjId>,
 }
 
 impl Keys {
+    fn new(event: Event) -> Keys {
+        Keys {
+            event,
+            usage: Wrong::default(),
+            part: Wrong::default(),
+            state: Wrong::default(),
+        }
+    }
+
     /// One note per key.
     fn finish(&self, reader: &mut Reader<'_>) {
+        let (name, state) = (self.event.name(), self.event.state());
         let keys = [
-            (&self.usage, "/Usage of OCG is not a dictionary"),
-            (&self.print, "/Usage /Print of OCG is not a dictionary"),
-            (&self.state, "/PrintState of OCG is neither /ON nor /OFF"),
+            (
+                &self.usage,
+                String::from("/Usage of OCG is not a dictionary"),
+            ),
+            (
+                &self.part,
+                format!("/Usage /{name} of OCG is not a dictionary"),
+            ),
+            (
+                &self.state,
+                format!("/{state} of OCG is neither /ON nor /OFF"),
+            ),
         ];
         for (wrong, what) in keys {
             let text = wrong.text(
@@ -2871,10 +3139,15 @@ impl Keys {
     }
 }
 
-/// The OCG `id` state in print by its `/Usage /Print /PrintState`; `None` where there is none (ON in
-/// `/D`, as in gs). Under the gs reading a key of another kind, and a `/PrintState` name other than
-/// `/ON` and `/OFF`, is ON, counted in `keys`.
-fn print_state(reader: &mut Reader<'_>, id: ObjId, keys: &mut Keys) -> Result<Option<bool>, Error> {
+/// The state of the OCG `id` for `event` by its `/Usage /Print /PrintState` or `/Usage /View
+/// /ViewState`; absent, it is ON in `/D`, as in gs. Under the gs reading a key of another kind, and
+/// a state name other than `/ON` and `/OFF`, is ON, counted in `keys`.
+fn event_state(
+    reader: &mut Reader<'_>,
+    id: ObjId,
+    event: Event,
+    keys: &mut Keys,
+) -> Result<Stated, Error> {
     let file = reader.file();
     let place = Some(id);
     let group = reader
@@ -2893,40 +3166,244 @@ fn print_state(reader: &mut Reader<'_>, id: ObjId, keys: &mut Keys) -> Result<Op
     if group.stream().is_some() || group.dict().is_none() {
         return Err(refuse("dictionary", &Got::Found(group)));
     }
-    // `/Usage`, `/Print`, `/PrintState`: null and a reference to a missing object are the absent
-    // key (§7.3.7, §7.3.10).
+    // `/Usage`, `/Print`, `/PrintState` and those of the screen: null and a reference to a missing
+    // object are the absent key (§7.3.7, §7.3.10).
     let got = reader.key(&group, b"Usage")?;
     let usage = match reader.absent(got, place, "/Usage OCG") {
-        Got::Absent => return Ok(None),
+        Got::Absent => return Ok(Stated::Absent),
         Got::Found(found) if found.stream().is_none() && found.dict().is_some() => found,
         Got::Found(found) if gs_reads(reader) => {
             keys.usage.add(id, kind_of(found.object()));
-            return Ok(Some(true));
+            return Ok(Stated::Wrong);
         }
         other => return Err(refuse("/Usage", &other)),
     };
-    let got = reader.key(&usage, b"Print")?;
-    let print = match reader.absent(got, place, "/Usage /Print OCG") {
-        Got::Absent => return Ok(None),
+    let part = format!("/Usage /{}", event.name());
+    let got = reader.key(&usage, event.name().as_bytes())?;
+    let states = match reader.absent(got, place, &format!("{part} OCG")) {
+        Got::Absent => return Ok(Stated::Absent),
         Got::Found(found) if found.stream().is_none() && found.dict().is_some() => found,
         Got::Found(found) if gs_reads(reader) => {
-            keys.print.add(id, kind_of(found.object()));
-            return Ok(Some(true));
+            keys.part.add(id, kind_of(found.object()));
+            return Ok(Stated::Wrong);
         }
-        other => return Err(refuse("/Usage /Print", &other)),
+        other => return Err(refuse(&part, &other)),
     };
-    let got = reader.key(&print, b"PrintState")?;
-    match reader.absent(got, place, "/PrintState OCG") {
-        Got::Absent => Ok(None),
+    let state = format!("/{}", event.state());
+    let got = reader.key(&states, event.state().as_bytes())?;
+    match reader.absent(got, place, &format!("{state} OCG")) {
+        Got::Absent => Ok(Stated::Absent),
         Got::Found(found) => match found.object().and_then(Object::as_name) {
-            Some(b"OFF") => Ok(Some(false)),
-            Some(b"ON") => Ok(Some(true)),
+            Some(b"OFF") => Ok(Stated::Is(false)),
+            Some(b"ON") => Ok(Stated::Is(true)),
             _ if gs_reads(reader) => {
                 keys.state.add(id, kind_of(found.object()));
-                Ok(Some(true))
+                Ok(Stated::Wrong)
             }
-            _ => Err(refuse("/PrintState", &Got::Found(found))),
+            _ => Err(refuse(&state, &Got::Found(found))),
         },
-        other => Err(refuse("/PrintState", &other)),
+        other => Err(refuse(&state, &other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Bytes, Document, LayerChoice, Limits, ObjId, Object, Repair, Warning};
+
+    /// The entries of `/D`, `/Usage` of the group 6 and the membership dictionary 7, if any; the
+    /// visibility in print and on the screen, and whether the screen gives `pdf.gs_reading`.
+    ///
+    struct Case(
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        [bool; 2],
+        bool,
+    );
+
+    const OFF: &str = "/Usage << /View << /ViewState /OFF >> >>";
+    const ON: &str = "/Usage << /View << /ViewState /ON >> >>";
+    const BOTH: &str = "/Usage << /View << /ViewState /OFF >> /Print << /PrintState /ON >> >>";
+    const VIEW: &str = "/AS [<< /Event /View /OCGs [6 0 R] /Category [/View] >>]";
+    const D_OFF: &str = "/OFF [6 0 R] /AS [<< /Event /View /OCGs [6 0 R] /Category [/View] >>]";
+    const AS: &str = "/AS [<< /Event /View /OCGs [6 0 R] /Category [/View] >> \
+                      << /Event /Print /OCGs [6 0 R] /Category [/Print] >>]";
+
+    /// The first column is gs in print, the second gs on the screen, except the three rows of `BY`.
+    const CASES: [Case; 20] = [
+        Case("plain", "", "", "", [true, true], false),
+        Case(
+            "as_null_only",
+            "/AS [null null]",
+            OFF,
+            "",
+            [true, true],
+            false,
+        ),
+        Case("as_empty", "/AS []", OFF, "", [true, true], false),
+        Case("no_as_view_off", "", OFF, "", [true, true], false),
+        Case("as_view_off", VIEW, OFF, "", [true, false], false),
+        Case("as_view_on_d_off", D_OFF, ON, "", [false, true], false),
+        Case("as_view_nostate_d_off", D_OFF, "", "", [false, true], true),
+        Case(
+            "as_view_nostate_usage",
+            D_OFF,
+            "/Usage << /View << >> >>",
+            "",
+            [false, true],
+            true,
+        ),
+        Case(
+            "as_view_name_x",
+            D_OFF,
+            "/Usage << /View << /ViewState /X >> >>",
+            "",
+            [false, true],
+            true,
+        ),
+        Case(
+            "as_view_category_zoom",
+            "/AS [<< /Event /View /OCGs [6 0 R] /Category [/Zoom] >>]",
+            "/Usage << /Zoom << /min 2 >> /View << /ViewState /OFF >> >>",
+            "",
+            [true, false],
+            true,
+        ),
+        Case(
+            "as_view_no_category",
+            "/AS [<< /Event /View /OCGs [6 0 R] >>]",
+            OFF,
+            "",
+            [true, false],
+            false,
+        ),
+        Case(
+            "as_print_only",
+            "/AS [<< /Event /Print /OCGs [6 0 R] /Category [/Print] >>]",
+            BOTH,
+            "",
+            [true, true],
+            false,
+        ),
+        Case("as_both", AS, BOTH, "", [true, false], false),
+        Case(
+            "as_export",
+            "/AS [<< /Event /Export /OCGs [6 0 R] /Category [/Export] >>]",
+            OFF,
+            "",
+            [true, true],
+            false,
+        ),
+        Case(
+            "ocmd_dict_no_as",
+            "",
+            OFF,
+            "/OCGs 6 0 R",
+            [true, true],
+            false,
+        ),
+        Case(
+            "ocmd_dict_alloff",
+            "",
+            ON,
+            "/OCGs 6 0 R /P /AllOff",
+            [false, false],
+            false,
+        ),
+        Case(
+            "ocmd_dict_as",
+            AS,
+            BOTH,
+            "/OCGs 6 0 R",
+            [true, false],
+            false,
+        ),
+        Case(
+            "ocmd_array_as",
+            AS,
+            BOTH,
+            "/OCGs [6 0 R]",
+            [true, true],
+            true,
+        ),
+        Case(
+            "ocmd_ve_as",
+            AS,
+            BOTH,
+            "/OCGs [6 0 R] /VE [/And 6 0 R]",
+            [true, false],
+            false,
+        ),
+        // Not of the measure: no `/AS`, §8.11.4.5 b.
+        Case(
+            "base_state_off",
+            "/BaseState /OFF /ON [6 0 R] /OFF [6 0 R]",
+            "",
+            "",
+            [false, false],
+            true,
+        ),
+    ];
+
+    /// The rows drawn by the standard, where the gs screen draws the opposite (D9).
+    const BY: [&str; 3] = ["ocmd_dict_no_as", "ocmd_dict_alloff", "ocmd_ve_as"];
+
+    /// The visibility of the layer of `case` by `choice` in the gs reading, with every note.
+    fn read(case: &Case, choice: &LayerChoice) -> (bool, Vec<Warning>) {
+        let Case(name, d, usage, member, ..) = case;
+        let objects = [
+            format!(
+                "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << {d} >> >> >>"
+            ),
+            String::from("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            String::from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 80] >>"),
+            String::from("null"),
+            String::from("null"),
+            format!("<< /Type /OCG /Name (a) {usage} >>"),
+            format!("<< /Type /OCMD {member} >>"),
+        ]
+        .map(String::into_bytes);
+        let bytes = Bytes::from(ifpdf_cos::testing::document(&objects));
+        let doc = Document::open_gs_reading(bytes, &Limits::default(), Repair::off()).expect(name);
+        let (layers, mut notes) = doc.chosen_layers(choice).expect(name);
+        let oc = Object::Ref(ObjId::new(if member.is_empty() { 6 } else { 7 }, 0));
+        let seen = layers.visible(&oc).expect(name);
+        notes.extend(seen.warnings);
+        (seen.value, notes)
+    }
+
+    /// The layers of the measure for print and for the screen; on the screen a departure from
+    /// the standard is noted, a state the standard asks for is not.
+    #[test]
+    fn screen_layers() {
+        for case in &CASES {
+            let Case(name, .., [print, screen], differs) = case;
+            assert_eq!(
+                read(case, &LayerChoice::Document).0,
+                *print,
+                "{name}, print"
+            );
+            let (seen, notes) = read(case, &LayerChoice::Screen);
+            assert_eq!(seen, *screen, "{name}, screen: {notes:?}");
+            let of = |code: &str| notes.iter().filter(|note| note.code == code).count();
+            assert_eq!(
+                of("pdf.gs_reading"),
+                usize::from(*differs),
+                "{name}: {notes:?}"
+            );
+            assert_eq!(
+                of("pdf.by_standard") > 0,
+                BY.contains(name),
+                "{name}: {notes:?}"
+            );
+            let says = |text: &str| notes.iter().any(|note| note.text.contains(text));
+            assert!(!says("passed over"), "{name}: {notes:?}");
+            assert_eq!(
+                says("8.11.4.5 b"),
+                *name == "base_state_off",
+                "{name}: {notes:?}"
+            );
+        }
     }
 }

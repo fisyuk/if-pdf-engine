@@ -28,6 +28,9 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 ///   `Document` value, [`KeptDocument::document`]); another document renders as without the store.
 ///   The store holds an `Arc` of the document: while it lives the document cannot be edited or
 ///   dropped.
+/// - **Both pages of a viewer.** One store serves the page without its comments and the page with
+///   them ([`crate::AnnotationChoice`], [`Options::annotations`]): the decoded images are shared,
+///   the page records are kept per choice.
 /// - **One `Profiles` value.** A link is kept for the colour configuration of the render
 ///   ([`Options::profiles`], [`Options::color`] but its spot ceiling, [`Options::draft`],
 ///   [`Options::bpc`], [`Options::keep_black`], the colour keys, [`Options::color_gs`] and its

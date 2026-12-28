@@ -134,7 +134,14 @@ fn walk(row: &Row, resources: &str, value: &str, objects: &[(u32, &str)]) -> (Wa
     )
     .expect("open");
     let page = doc.page(1).expect("page 1").expect("page");
-    signs_and_gs(&doc, &page, true, false, &Limits::default()).expect("within the limits")
+    signs_and_gs(
+        &doc,
+        &page,
+        ifpdf_model::AnnotationChoice::Print,
+        false,
+        &Limits::default(),
+    )
+    .expect("within the limits")
 }
 
 /// Every holder of a value, the value direct and by one, two and three references. Catches a key of

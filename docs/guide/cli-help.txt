@@ -56,7 +56,7 @@ Switches (class on CMYK / RGB and gray devices; on nullpage, and on txtwrite exc
   -dShowAnnots (value: false): supported; no annotations
   -dShowAnnots (value: true): no action; gs default true; annotations shown
   -dPrinted (value: true): no action; gs default true; print mode of annotations and layers
-  -dPrinted (value: false): by file; screen mode: refused if a selected page has an annotation the modes draw differently, or /OCProperties /D has /AS
+  -dPrinted (value: false): supported; screen mode: annotations drawn unless Hidden or NoView, a popup only when open; layers by /AS for the View event. With -dBlackText or -dBlackVector: refused if a selected page has an annotation print and screen draw differently or a Link without /AP, or /OCProperties /D has /AS
   -dNoUserUnit (value: true): supported; /UserUnit removed from the selected pages in memory before rendering
   -dNoUserUnit (value: false): no action; gs default false; /UserUnit applied
   -sDefaultGrayProfile: supported; on gray devices: refused (exit 1); without -difPDFProof: supported (the DeviceGray source on RGB devices too, and on gray devices it is not the device profile); ICC profile of DeviceGray; default is ours: sGrey; the gray print proof keeps its own sGrey as the target, so it cannot take another DeviceGray profile
