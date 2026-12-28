@@ -127,6 +127,9 @@ Every raster device of the command line draws pages with this renderer
   On the command line `-c "<</PageOffset [x y]>> setpagedevice" -f` makes no window: it
   moves the page on its canvas by any fraction of a pixel, as Ghostscript does, on the
   contone raster devices (`Options::translate` of `ifpdf-render` and `ifpdf-separate`).
+- The whole media box: a page, or a window of it, drawn with what lies outside its CropBox
+  (`Options::crop_clip` of `ifpdf-render`;
+  [using the engine as a library](embedding.md#windows-of-a-page)).
 - Inks hidden and recoloured on screen without a new render: the composite of chosen plates
   in 16 bits of a wide RGB, the spot inks in the colours the file gives them (`spot_colours`
   and `ScreenLink` of `ifpdf-preview`;

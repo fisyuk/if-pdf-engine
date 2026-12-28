@@ -489,10 +489,10 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
     // §1.3 item 3, §1.6: the CropBox clip when the page box is MediaBox. The rectangle — CropBox
     // minus the origin of the normalized MediaBox, both without `/UserUnit`, then × UserUnit
     // (at UserUnit 2 and 2.5, with the MediaBox origin not at zero and with `/Rotate 90` — so).
-    //
+    // Without `crop_clip` the CropBox is not read: nothing is told of its numbers.
     //
     let mut crop = None;
-    if from_media && !page_space {
+    if from_media && !page_space && options.crop_clip {
         let read = page.gs_box(BoxKind::Crop)?;
         warnings.extend(read.warnings);
         if let Some(c) = read.value {
@@ -681,13 +681,8 @@ mod tests {
         assert_eq!(clip.y0, 0);
     }
 
-    /// The size, the `device` matrix and the notes `pdf.by_standard` of a one-page file at 72 ppi.
-    fn boxed(
-        media: &str,
-        entry: &str,
-        page_box: BoxKind,
-        gs_mode: bool,
-    ) -> ([u32; 2], [f64; 6], Vec<String>) {
+    /// A one-page file with `/MediaBox [media]` and `entry` in its page.
+    fn one_page(media: &str, entry: &str) -> ifpdf_model::Document {
         let mut out = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for object in [
@@ -706,7 +701,17 @@ mod tests {
         out.extend(format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF").bytes());
         let limits = ifpdf_model::Limits::default();
         let bytes = ifpdf_model::Bytes::from(out);
-        let doc = ifpdf_model::Document::open(bytes, &limits).unwrap();
+        ifpdf_model::Document::open(bytes, &limits).unwrap()
+    }
+
+    /// The size, the `device` matrix and the notes `pdf.by_standard` of a one-page file at 72 ppi.
+    fn boxed(
+        media: &str,
+        entry: &str,
+        page_box: BoxKind,
+        gs_mode: bool,
+    ) -> ([u32; 2], [f64; 6], Vec<String>) {
+        let doc = one_page(media, entry);
         let mut options = Options::new(72);
         options.page_box = page_box;
         options.gs_mode = gs_mode;
@@ -719,6 +724,45 @@ mod tests {
             found.device,
             notes.map(|w| w.text).collect(),
         )
+    }
+
+    /// `crop_clip` lifts the clip of a raster of the MediaBox, also where the page lacks the
+    /// named box, and never chooses the raster. With it off that CropBox is not read: a number
+    /// past the reading limit of gs is not told of.
+    #[test]
+    fn crop_clip_lifts_the_clip_alone() {
+        let plain = "/CropBox [15 9 80 70]";
+        let far = "/CropBox [10 10 4294967296 90]";
+        // The box asked for, the page's entry, the clip by default, `pdf.gs_limit` by default.
+        let rows = [
+            (BoxKind::Media, plain, true, 0),
+            (BoxKind::Trim, plain, true, 0),
+            (BoxKind::Crop, plain, false, 0),
+            (BoxKind::Media, far, true, 1),
+        ];
+        for (kind, entry, clipped, limits) in rows {
+            let doc = one_page("0 0 100 100", entry);
+            let page = doc.page(1).unwrap().unwrap();
+            let read = |crop_clip| {
+                let mut options = Options::new(72);
+                options.page_box = kind;
+                options.crop_clip = crop_clip;
+                let read = layout(&page, &options).unwrap();
+                let told = read.warnings.iter().filter(|w| w.code == "pdf.gs_limit");
+                (read.value.crop.is_some(), told.count(), read.value.geometry)
+            };
+            let (on, off) = (read(true), read(false));
+            let row = format!("{kind:?} {entry}");
+            assert_eq!((on.0, on.1), (clipped, limits), "{row}: by default");
+            assert_eq!((off.0, off.1), (false, 0), "{row}: without the clip");
+            assert_eq!(on.2.beyond_gs, limits > 0, "{row}: by default");
+            assert!(!off.2.beyond_gs, "{row}: without the clip");
+            let same = Geometry {
+                beyond_gs: on.2.beyond_gs,
+                ..off.2
+            };
+            assert_eq!(on.2, same, "{row}: the geometry");
+        }
     }
 
     /// The note is there exactly where the two differ. Sizes and origins of the gs mode: by that

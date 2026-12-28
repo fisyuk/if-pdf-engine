@@ -774,8 +774,27 @@ pub struct Options {
     /// The page box, as `-dUse<Box>Box` of gs; MediaBox by default. The corners of the box are any
     /// two diagonally opposite ones (ISO 32000-2 7.9.5), so an inverted box is the box with its
     /// corners in order, within the MediaBox. gs takes them in the order of the file: where that
-    /// makes another box, [`geometry`] and the render warn with `pdf.by_standard`.
+    /// makes another box, [`geometry`] and the render warn with `pdf.by_standard`. Where the raster
+    /// is the MediaBox, by this choice or because the page lacks the named box or gives it no area,
+    /// the CropBox clips it ([`Options::crop_clip`]).
     pub page_box: BoxKind,
+    /// Whether the CropBox clips a raster of the MediaBox: `true` by default, for the contents
+    /// "shall be clipped (cropped) to this rectangle" (ISO 32000-2, Table 31, `CropBox`). `false`
+    /// draws the whole MediaBox, with the rotation, the unit, a window, a canvas and `translate`
+    /// as before.
+    ///
+    /// The size, the matrices and the target media of [`Geometry`] are the same with both values.
+    /// With `false` and any `page_box` but [`BoxKind::Crop`], the plates, the warnings and
+    /// [`Geometry::beyond_gs`] are those of the page without its `/CropBox`, which is then not
+    /// read: a number of it past the reading limit of gs gives no `pdf.gs_limit`.
+    ///
+    /// No effect where no such clip is: with `page_space`, and where `page_box` names a box other
+    /// than the MediaBox and the raster is that box. A CropBox larger than the MediaBox gives the
+    /// same picture with both values; with one wholly outside it the default draws nothing. On a
+    /// canvas ([`Media::Fixed`],
+    /// [`Media::Fit`]) and with `translate` the page box stays the clip: what lies past the
+    /// MediaBox stays hidden.
+    pub crop_clip: bool,
     /// The 'page space' geometry (the flattening raster): the box is MediaBox (`page_box` has no
     /// effect), without the `/Rotate` rotation, without the CropBox clip; the raster origin is the
     /// lower left corner of MediaBox, the size grows upwards: W = ⌈w·ppi/72⌉, H = ⌈h·ppi/72⌉ (w, h
@@ -1589,6 +1608,7 @@ impl Default for Options {
             resolution: None,
             media: Media::Page,
             page_box: BoxKind::Media,
+            crop_clip: true,
             page_space: false,
             bits: Bits::Eight,
             screen: false,

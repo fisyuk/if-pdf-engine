@@ -1817,6 +1817,20 @@ mod charge_tests {
         assert!(key(ImageFilter::Document) != key(ImageFilter::Off));
     }
 
+    /// Two renders that differ in [`Options::crop_clip`] share no page record, no prepared page
+    /// and no census: every key is made by [`PageKey::of`].
+    #[test]
+    fn crop_clip_is_in_the_page_key() {
+        let doc = gray_page(4);
+        let page = doc.page(1).expect("the page").expect("the page reads");
+        let key = |crop_clip| {
+            let mut options = Options::new(72);
+            options.crop_clip = crop_clip;
+            PageKey::of(&page, &options, false)
+        };
+        assert!(key(true) != key(false));
+    }
+
     /// The output pixel is in the page key and not in the census key; 0 and 17 are refused.
     ///
     #[test]

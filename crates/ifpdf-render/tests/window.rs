@@ -1075,6 +1075,25 @@ fn window_rotate() {
     check_family("rotate");
 }
 
+/// Without the clip of the CropBox the plates are those of the page without its `/CropBox`, groups
+/// and the soft mask included, with the rotation and the unit in place.
+#[test]
+fn crop_clip_off_is_the_page_without_its_crop_box() {
+    let drawn = |crop_box: &str, crop_clip: bool| {
+        let mut pdf = transparency();
+        pdf.page.push_str(" /Rotate 90 /UserUnit 1.5");
+        pdf.page.push_str(crop_box);
+        let mut options = Options::new(PPI);
+        options.resolution = Some([100.4, 100.4]);
+        options.crop_clip = crop_clip;
+        plates(&open(&pdf.bytes()), &options, false)
+    };
+    let crop_box = " /CropBox [15 9 80 70]";
+    let want = drawn("", true);
+    assert_eq!(first_difference(&drawn(crop_box, false), &want), None);
+    assert!(first_difference(&drawn(crop_box, true), &want).is_some());
+}
+
 /// W1: a `MAX_SIDE` × `MAX_SIDE` window at the default limits is refused by a limit before any
 /// window-sized buffer (a window-sized allocation before the check would be a bomb), by the
 /// render and by the streaming render.

@@ -328,6 +328,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   timer.
 - Images with such data are drawn; they were left out as `unmodelled`. The budget of their symbols
   counts in `Limits::memory` and `Spent::memory`, in a render served from a store too.
+- `Options::crop_clip`, `true` by default: at `false` a render of the MediaBox is not clipped
+  by the CropBox and shows what lies outside it too, with the rotation, the unit, windows, a
+  canvas and `translate` as before. The size and the matrices `geometry` gives do not change.
+  The option has no effect with `page_space`, or where `page_box` names another box, which
+  the page has with an area. `docs/guide/embedding.md` ("Windows of a page") says more.
 
 #### ifpdf-separate
 

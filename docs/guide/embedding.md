@@ -530,6 +530,19 @@ pixel, its pixels are drawn anew. `render.options` refuses a number that is not 
 above `ifpdf_raster::MAX_SIDE` pixels at the resolution, and `translate` together with
 `page_space`, `Media::Fit` or a window.
 
+The whole media box: a render of the MediaBox (`Options::page_box` at `BoxKind::Media`, the
+default) is clipped by the CropBox, as ISO 32000-2 asks. `Options::crop_clip` at `false` lifts
+that clip, and the render shows what lies outside the CropBox too, with the rotation, the unit,
+windows, a canvas and `translate` as before. The picture and the warnings are those of the page
+without its `/CropBox`. The raster does not change: `geometry` gives the same size and matrices with both
+values, so a viewer plans the same tiles, and only its own key of a tile needs the option. One
+`KeptDocument` serves both: images and links are shared, page records are kept apart, so the way
+back is served from the store. The information about the file does not follow the option:
+`Page::crop_box` and `ifpdf_info` still tell the CropBox of the file. Where `page_box` names
+another box, which the page has with an area, the raster is that box and the option has no
+effect; where the page lacks that box, the MediaBox is drawn and the option applies. With
+`page_space` there is no such clip to lift.
+
 Planning tiles: `ifpdf_render::geometry(page, &options).value` gives the `width` and
 `height` of the page raster for those options without rendering the page. Cut that
 rectangle into tiles of the size the viewer draws; the last column and row of tiles may
