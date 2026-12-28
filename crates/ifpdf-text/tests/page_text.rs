@@ -217,6 +217,40 @@ fn a_box_is_the_drawn_outline() {
     }
 }
 
+/// "Hy" of a `FreeText` without `/AP` at 97 pt under `Tz` 400, wider than the render fills a glyph,
+/// stands where the same text of the page content does, the height of "Hy" below the top line
+/// (398).
+#[test]
+fn a_wide_own_text_stands_by_its_height() {
+    let quads = |annot: &str, content: &str| {
+        let page =
+            format!("/MediaBox [0 0 900 400] /Resources << /Font << /F {HELVETICA} >> >> {annot}");
+        let runs = text(&file("", &page, content, &[])).runs;
+        assert_eq!(runs.len(), 1, "{annot}");
+        let quads = runs[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.quad.expect("a box"));
+        quads.flatten().collect::<Vec<_>>()
+    };
+    let da = "/F 97 Tf 400 Tz";
+    let page = |y: f64| quads("", &format!("BT {da} 2 {y} Td (Hy) Tj ET"));
+    let ys = page(0.0).into_iter().map(|[_, y]| y);
+    let (low, high) = ys.fold((f64::MAX, f64::MIN), |(a, b), y| (a.min(y), b.max(y)));
+    let own = quads(
+        &format!(
+            "/Annots [<< /Type /Annot /Subtype /FreeText /Rect [0 0 900 400] /F 4 /DA ({da}) \
+             /Contents (Hy) /Border [0 0 0] >>]"
+        ),
+        "",
+    );
+    // `marks` rounds each edge to a pixel of 720 ppi.
+    for (own, twin) in own.iter().zip(page(398.0 - (high - low))) {
+        let near = (own[0] - twin[0]).abs() < 0.11 && (own[1] - twin[1]).abs() < 0.11;
+        assert!(near, "{own:?}, {twin:?}");
+    }
+}
+
 /// A `/ToUnicode` CMap with the entries `body` for codes of `len` bytes.
 fn to_unicode(body: &str, len: usize) -> String {
     let (low, high) = ("00".repeat(len), "FF".repeat(len));

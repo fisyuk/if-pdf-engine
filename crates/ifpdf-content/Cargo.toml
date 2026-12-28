@@ -19,6 +19,7 @@ include = [
     "/cmaps/LICENSE.txt",
     "/cmaps/UPSTREAM",
     "/data/fontmap.txt",
+    "/data/own_faces.txt",
     "/fonts/agl/glyphlist.txt",
     "/fonts/agl/zapfdingbats.txt",
     "/fonts/agl/LICENSE.md",

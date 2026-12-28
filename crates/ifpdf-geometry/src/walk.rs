@@ -618,15 +618,12 @@ impl<'d, 'l> Walk<'d, 'l> {
 
     /// The box `glyphs` mark in the space of [`ifpdf_content::MARK_PPI`], on outlines, its sizes
     /// within [`crate::markup::MARK_ERROR`] of what the render device measures; `Ok(None)`: nothing
-    /// is marked. `Err(None)`: no measure here, a font without outlines or a glyph too large.
+    /// is marked. `Err(None)`: no measure here, a font without outlines or a box that is not finite.
     pub(crate) fn marks(
         &mut self,
         font: &Arc<Font>,
         glyphs: &[ifpdf_content::Glyph],
     ) -> Result<Option<[f64; 4]>, Option<Error>> {
-        let [_, largest] = ifpdf_model::OWN_TEXT_MAP_FONT_SIZES;
-        // Two ems at the largest size of own text, the largest glyph the render measures.
-        let largest = 2.0 * largest * ifpdf_content::MARK_PPI / 72.0;
         let mut found = EMPTY;
         for glyph in glyphs {
             if self.options.cancel.is_cancelled() {
@@ -682,8 +679,7 @@ impl<'d, 'l> Walk<'d, 'l> {
             if own == EMPTY {
                 continue;
             }
-            let side = (own[2] - own[0]).max(own[3] - own[1]);
-            if side.is_nan() || side > largest {
+            if !(own[2] - own[0]).is_finite() || !(own[3] - own[1]).is_finite() {
                 return Err(None);
             }
             found = [
@@ -1235,6 +1231,19 @@ impl Sink for Walk<'_, '_> {
 
     fn cid_matrix(&mut self, font: &Arc<Font>, code: u32) -> Option<[f32; 4]> {
         self.fonts.cid_matrix(font, code).ok().flatten()
+    }
+
+    /// The box own text is placed by; `None` for a font without a measure here.
+    fn marked(&mut self, font: &Arc<Font>, glyphs: &[ifpdf_content::Glyph]) -> Option<[f64; 4]> {
+        match self.marks(font, glyphs) {
+            Ok(found) => found,
+            Err(error) => {
+                if let Some(error) = error {
+                    self.error.get_or_insert(error);
+                }
+                None
+            }
+        }
     }
 
     /// One execution per cell.

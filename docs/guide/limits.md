@@ -220,6 +220,13 @@ force plus one byte, not what the header needs, so raise `codec_memory` by a lar
 default limits an A3 CMYK sheet of 8 bits at 600 ppi (7016 × 9921 samples) passes, with an opacity
 channel too.
 
+A JBIG2 image with symbol dictionaries or text regions (scanned text) decodes under a budget, as only
+its data tell the size of its symbols: 4 MiB beside the memory its headers ask for, then 8 times more
+at each step up to `codec_memory`; the whole step counts to the memory of the page. Data that need
+more are refused by `codec_memory`. The work of such a decode counts to the image work of the page,
+each step anew: up to 8 pixels for a byte of the budget and dictionary, and the pixels decoded; a
+decode that passes the rest of the limit stops.
+
 ## `ifpdf_info::Limits`
 
 The `info` report. A hit is a note `info.limit`, not an error: the report names the limit and what was left unread. The list of alternate layer configurations (`alternate_configs`) is bounded by `items` and `file_bytes` of `ifpdf_model::Limits`, with the same note.
@@ -356,7 +363,7 @@ Font loading inside page rendering. A hit gives `render.limit`.
 
 ## `ifpdf_render::Limits`
 
-Page rendering: every raster device, preview and separation. Above 600 ppi, `ifpdf_render::Limits::for_ppi` raises the area and length limits. A hit gives `render.limit`. For a JPEG 2000 image `codec_memory` acts as told under `ifpdf_image::Limits`.
+Page rendering: every raster device, preview and separation. Above 600 ppi, `ifpdf_render::Limits::for_ppi` raises the area and length limits. A hit gives `render.limit`. For a JPEG 2000 image and a JBIG2 image with symbols `codec_memory` acts as told under `ifpdf_image::Limits`.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -367,7 +374,7 @@ Page rendering: every raster device, preview and separation. Above 600 ppi, `ifp
 | `work` | 17179869184 (2^34) | fill work per page: edges plus records of all fills and clip areas |
 | `image_bytes` | 1073741824 (2^30) | bytes of one image's data or decoded output |
 | `codec_memory` | 1073741824 (2^30) | bytes of codec memory for one image |
-| `image_work` | 34359738368 (2^35) | bytes decoded by images per page, repeats included; for JPEG 2000 at least one per decoded sample; before an image codec (`/JBIG2Globals` too) the output of every filter and at least half of its input, also where the image is then not drawn |
+| `image_work` | 34359738368 (2^35) | bytes decoded by images per page, repeats included; for JPEG 2000 at least one per decoded sample; for JBIG2 one for each pixel of its page, regions and symbols, in each pass over the data, and before symbols are decoded a bound on their pixels; before an image codec (`/JBIG2Globals` too) the output of every filter and at least half of its input, also where the image is then not drawn |
 | `image_cache` | 268435456 (2^28) | bytes of the colour cache of one image |
 | `stroke_segments` | 67108864 (2^26) | stroke segments per page after flattening and dashing |
 | `stroke_edges` | 1073741824 (2^30) | edges of stroke pieces per page |

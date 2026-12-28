@@ -147,6 +147,25 @@ fn own_appearances() {
     }
 }
 
+/// The error of the height an own text is placed by grows with the text above 97 pt, so the area
+/// of one line at 194 pt is twice as high as at 97 pt.
+#[test]
+fn the_margin_grows_with_the_text() {
+    let height = |size: u32| {
+        let annot = format!(
+            "/Subtype /FreeText /Rect [0 0 200 200] /DA (/Helv {size} Tf) /Contents (H) /Border [0 \
+             0 0]"
+        );
+        let doc = document("", "", &annot, [b"null".to_vec(), b"null".to_vec()]);
+        match area(&doc) {
+            MarkupArea::Boxes(boxes) => boxes[0][3] - boxes[0][1],
+            page => panic!("{page:?}"),
+        }
+    };
+    let (small, large) = (height(97), height(194));
+    assert!((large / small - 2.0).abs() < 1e-3, "{small}, {large}");
+}
+
 /// An appearance stream: the clip of its `/BBox` as it is placed.
 #[test]
 fn appearance_streams() {

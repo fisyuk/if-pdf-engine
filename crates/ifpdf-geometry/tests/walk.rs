@@ -318,6 +318,44 @@ fn text_of_an_unknown_cmap_has_the_bounds_of_its_stand_in() {
     assert_eq!(unknown, bounds("Nope"));
 }
 
+/// The text of a `FreeText` without `/AP` has the box of the same text in the page content whose
+/// baseline is the height of "Hy" below the top line (398).
+#[test]
+fn own_text_has_the_bounds_of_page_text() {
+    let bounds = |annot: &str, content: &str| {
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+        let doc = support::open(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 900 400] /Contents 4 0 R /Resources \
+                 << /Font << /F {font} >> >> {annot} >>"
+            )
+            .into_bytes(),
+            support::stream("", content.as_bytes()),
+        ]);
+        let page = doc.page(1).expect("page 1").expect("page");
+        let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+        let text = geometry.objects().iter().find(|o| o.kind == Kind::Text);
+        text.unwrap_or_else(|| panic!("{annot}: the show")).bounds
+    };
+    for da in ["/F 12 Tf", "/F 97 Tf 400 Tz"] {
+        let page = |y: f64| bounds("", &format!("BT {da} 2 {y} Td (Hy) Tj ET"));
+        let [_, bottom, _, top] = page(0.0);
+        let own = bounds(
+            &format!(
+                "/Annots [<< /Type /Annot /Subtype /FreeText /Rect [0 0 900 400] /F 4 /DA ({da}) \
+                 /Contents (Hy) /Border [0 0 0] >>]"
+            ),
+            "",
+        );
+        let twin = page(398.0 - (top - bottom));
+        for (own, twin) in own.iter().zip(twin) {
+            assert!((own - twin).abs() < 0.01, "{da}: {own}, {twin}");
+        }
+    }
+}
+
 /// An entry names the groups the model reads (ISO 32000-2 8.11.2.2), the last two operands of
 /// `BDC` carry it, and the reading of the memberships is bounded.
 #[test]

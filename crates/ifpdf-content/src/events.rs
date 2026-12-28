@@ -140,8 +140,10 @@ pub trait Sink {
     /// placement at its gs chain, which the caller gives in a space of [`crate::MARK_PPI`] with no
     /// page matrix (the y axis down, [`crate::marking_glyphs`]); the union of a bitmap's pixel box
     /// and of an outline's path box, `[x0, y0, x1, y1]` in the pixels of that space. `None`: the
-    /// sink measures nothing (the default), or no glyph marks anything.
-    ///
+    /// sink measures nothing (the default), or no glyph marks anything. A box that is not finite
+    /// is a gauge that failed: the text is not drawn, the annotation gives
+    /// [`crate::Feature::AnnotationSynth`]. A large glyph has a finite box; a caller asks for no
+    /// size above [`crate::MARK_SIZE`].
     fn marked(&mut self, font: &Arc<Font>, glyphs: &[Glyph]) -> Option<[f64; 4]> {
         let _ = (font, glyphs);
         None

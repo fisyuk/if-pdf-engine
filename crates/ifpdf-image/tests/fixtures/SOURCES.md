@@ -1,7 +1,7 @@
 # Sources of the test files
 
 The files here were made for the engine's tests by the project's scripts, except the
-JBIG2 streams `generic_*.jb2`, which come from hayro-jbig2. Tools named below are
+JBIG2 streams `generic_*.jb2`, which come from hayro-jbig2, and `sym_*`, which come from SerenityOS. Tools named below are
 outside programs that only wrote or measured the files.
 
 | Files | How they were made |
@@ -12,6 +12,7 @@ outside programs that only wrote or measured the files.
 | `K22.jb2`–`K26.jb2`, `K26.globals` | JBIG2 segments (page information, immediate generic region with MMR) written by the project's scripts; the MMR data by `tiffcp -c g4` |
 | `jbig2k.tsv` | rows of Ghostscript 10.08.0 output for `K22`–`K26` |
 | `generic_*.jb2` | the test streams of hayro-jbig2 at https://github.com/LaurenzV/hayro/tree/3f3825c3e50bb41ed6ec6c3f4b6007978bd13def/hayro-jbig2/tests/streams, without the file header and the segments of types 49–51 (the embedded organization of a PDF stream) |
+| `sym_*.jb2`, `sym_symbol-global.globals` | the image data and the `/JBIG2Globals` of `bitmap-<name>.pdf` of the PDFium test corpus, https://pdfium.googlesource.com/pdfium_tests/+/refs/heads/main/third_party/jbig2/ (2026-12-28), which holds the JBIG2 tests of SerenityOS (revision df40f5b88efb3f582, https://github.com/SerenityOS/serenity/tree/master/Tests/LibGfx/test-inputs/jbig2/json) as PDF files; the bytes are unchanged; BSD-2-Clause (`THIRD-PARTY-LICENSES.md`) |
 | `jbig2.tsv` | Ghostscript 10.08.0 rasters of those streams |
 | `m11.tsv` | Ghostscript 10.08.0 rasters of synthetic images with `/Interpolate` (seed 1717) |
 | `rev.tsv` | Ghostscript 10.08.0 rasters of synthetic review cases |

@@ -841,10 +841,6 @@ fn own_appearance_is_the_twin_content() {
 fn own_appearance_leaves_the_unmeasured_shapes() {
     for (name, body) in [
         (
-            "ft_big",
-            "/Subtype /FreeText /DA (/Helv 52 Tf) /Contents (x)",
-        ),
-        (
             "ft_it_nocl",
             "/Subtype /FreeText /DA (/Helv 12 Tf) /IT /FreeTextCallout",
         ),
@@ -865,22 +861,21 @@ fn own_appearance_leaves_the_unmeasured_shapes() {
         let annot = format!("<< /Type /Annot {body} /Rect [40 40 160 160] /F 4 >>");
         assert_eq!(own(&annot), OwnAppearance::Other, "{name}");
     }
-    // A `FreeText` at 60, an outline gauge the `/Rect` gate does not lower (`h_ft60_low`), is
-    // drawn by the model (the run checks its font); at 52 (`ft_big`), between the sizes drawn,
-    // it is not.
-    let OwnAppearance::Drawn(drawing) = own(
-        "<< /Type /Annot /Subtype /FreeText /DA (/Helv 60 Tf) /Contents (x) /Rect [40 40 160 160] /F 4 >>",
-    ) else {
-        panic!("ft_60: not drawn");
-    };
-    assert!(
-        drawing
-            .pieces
-            .iter()
-            .any(|piece| matches!(&piece.kind, OwnKind::Text(text) if text.size == 60.0)),
-        "ft_60: {:?}",
-        drawing.pieces
-    );
+    // A `FreeText` is drawn at every size, with a `Tz` too.
+    for size in [52.0, 300.0] {
+        let OwnAppearance::Drawn(drawing) = own(&format!(
+            "<< /Type /Annot /Subtype /FreeText /DA (/Helv {size} Tf 50 Tz) /Contents (x) /Rect [40 \
+             40 160 160] /F 4 >>"
+        )) else {
+            panic!("{size}: not drawn");
+        };
+        assert!(
+            (drawing.pieces.iter())
+                .any(|piece| matches!(&piece.kind, OwnKind::Text(text) if text.size == size)),
+            "{size}: {:?}",
+            drawing.pieces
+        );
+    }
 }
 
 /// The own appearance of `annot` with the objects `extra` from number 5 on; the page has the
@@ -1720,6 +1715,40 @@ fn a_wrong_key_stops_after_what_gs_drew() {
             "{body}"
         );
     }
+    // A fill alone reads no border.
+    let blue = "/IC [0 0 1]";
+    for shape in [
+        "/Subtype /Square".to_string(),
+        "/Subtype /Circle".into(),
+        format!("/Subtype /Polygon {points}"),
+    ] {
+        let twin = own(&annot(&format!("{shape} {blue}")));
+        assert!(matches!(twin, OwnAppearance::Drawn(_)), "{shape}: {twin:?}");
+        for (key, color) in [
+            ("/Border 5 0 R", ""),
+            ("/BS 5 0 R", " /C []"),
+            ("/BS << /W 5 0 R >>", ""),
+            ("/BS << /S 5 0 R >>", " /C []"),
+            ("/BS << /S /D /D 5 0 R >>", ""),
+        ] {
+            let (found, notes) = own_noted(&annot(&format!("{shape} {blue}{color} {key}")));
+            assert_eq!(found, twin, "{shape} {key}");
+            assert_eq!(
+                (notes.iter().map(|note| (note.code, note.text))).collect::<Vec<_>>(),
+                [(REP, OWN_LOOP_DRAWN[4])],
+                "{shape} {key}"
+            );
+        }
+    }
+    for color in ["/C [1 0 0]", "/C 5 0 R"] {
+        let found = own(&annot(&format!(
+            "/Subtype /Square {blue} {color} /Border 5 0 R"
+        )));
+        assert!(
+            !matches!(found, OwnAppearance::Drawn(_)),
+            "{color}: a border that loops still stops: {found:?}"
+        );
+    }
     // Outside the table, a second loop, one beside another stop: not drawn here, no error.
     for body in [
         format!("/Subtype /Polygon {points} {red} /BS 5 0 R"),
@@ -2265,6 +2294,9 @@ fn shown(
         prefix: prefix.to_string(),
         layout,
         bytes: bytes.to_vec(),
+        auto_size: false,
+        last_gray: false,
+        short_color: false,
     }
 }
 
@@ -2383,7 +2415,16 @@ fn text_pieces_are_the_twin_layout() {
             "ft_size0",
             "/Subtype /FreeText /DA (/Helv 0 Tf 0 0 1 rg) /Contents (Hy) /Border [0 0 2]".into(),
             "",
-            vec![plain(border2)],
+            vec![
+                plain(border2),
+                text_of(
+                    OwnText {
+                        auto_size: true,
+                        ..shown(helv(), 12.0, &blue, "", field(42.0, 42.0, 158.0, 158.0), b"Hy")
+                    },
+                    None,
+                ),
+            ],
             Some((READ, OWN_FREETEXT)),
         ),
         (
@@ -2615,20 +2656,24 @@ fn widget_text_is_the_twin_layout() {
         name: b"Helv".to_vec(),
         widget: true,
     };
+    // The flag of the text that is set.
+    const ZERO: Option<&str> = Some("auto_size");
+    const LAST: Option<&str> = Some("last_gray");
+    const SHORT: Option<&str> = Some("short_color");
     for (name, da, q, ff, expected) in [
         (
             "wd_q0",
             "/Helv 12 Tf 1 0 0 rg",
             0,
             0,
-            Some((12.0, vec![1.0, 0.0, 0.0], vec![], false)),
+            Some((12.0, vec![1.0, 0.0, 0.0], vec![], false, None)),
         ),
         (
             "wd_q1",
             "/Helv 12 Tf 1 0 0 rg",
             1,
             0,
-            Some((12.0, vec![1.0, 0.0, 0.0], vec![], true)),
+            Some((12.0, vec![1.0, 0.0, 0.0], vec![], true, None)),
         ),
         (
             "wd_tc",
@@ -2640,6 +2685,7 @@ fn widget_text_is_the_twin_layout() {
                 vec![0.0, 0.0, 1.0],
                 vec![(5.0, "Tc"), (7.0, "Tw")],
                 true,
+                None,
             )),
         ),
         (
@@ -2647,15 +2693,15 @@ fn widget_text_is_the_twin_layout() {
             "/Helv 12 Tf 0 0 1 rg 2 Tz",
             1,
             0,
-            Some((12.0, vec![0.0, 0.0, 1.0], vec![(2.0, "Tz")], true)),
+            Some((12.0, vec![0.0, 0.0, 1.0], vec![(2.0, "Tz")], true, None)),
         ),
-        // 0.75 · the height 120: 90, an outline gauge of the map fonts.
+        // 0.75 · the height 120: 90.
         (
             "wd_tf0_small",
             "/Helv 0 Tf",
             0,
             0,
-            Some((90.0, vec![], vec![], false)),
+            Some((90.0, vec![], vec![], false, None)),
         ),
         // `TL`, `Ts`, `Tr` kept as `Tz`, `Tc`, `Tw` are.
         (
@@ -2663,16 +2709,52 @@ fn widget_text_is_the_twin_layout() {
             "/Helv 12 Tf 2 TL",
             0,
             0,
-            Some((12.0, vec![], vec![(2.0, "TL")], false)),
+            Some((12.0, vec![], vec![(2.0, "TL")], false, None)),
         ),
         (
             "sh_neg_wd",
             "/Helv -20 Tf",
             0,
             0,
-            Some((-20.0, vec![], vec![], false)),
+            Some((-20.0, vec![], vec![], false, None)),
         ),
-        ("wd_zero_real", "/Helv 0.0 Tf", 0, 0, None),
+        // Any other zero, with the flag of the note; D8: the gray of the last operand, and the
+        // colour before an `sc` of too few.
+        (
+            "wd_zero_real",
+            "/Helv 0.0 Tf",
+            0,
+            0,
+            Some((90.0, vec![], vec![], false, ZERO)),
+        ),
+        (
+            "wd_zero_minus",
+            "/Helv -0 Tf",
+            0,
+            0,
+            Some((90.0, vec![], vec![], false, ZERO)),
+        ),
+        (
+            "da_wd_sconly",
+            "/Helv 12 Tf 1 0 0 sc",
+            0,
+            0,
+            Some((12.0, vec![0.0], vec![], false, LAST)),
+        ),
+        (
+            "da_wd_sclast",
+            "/Helv 12 Tf 0 0.5 scn",
+            0,
+            0,
+            Some((12.0, vec![0.5], vec![], false, LAST)),
+        ),
+        (
+            "da_wd_scfew",
+            "/Helv 12 Tf /DeviceRGB cs 1 0 0 sc 0.5 sc",
+            0,
+            0,
+            Some((12.0, vec![1.0, 0.0, 0.0], vec![], false, SHORT)),
+        ),
         ("wd_unknown", "/Helv 12 Tf foo", 0, 0, None),
     ] {
         let got = super::OwnField {
@@ -2683,7 +2765,7 @@ fn widget_text_is_the_twin_layout() {
             rect: [40.0, 40.0, 160.0, 160.0],
         }
         .text(da.as_bytes(), q, ff);
-        let expected = expected.map(|(size, color, state, centred)| OwnText {
+        let expected = expected.map(|(size, color, state, centred, flag)| OwnText {
             font: font(),
             size,
             color: (!color.is_empty()).then_some(color),
@@ -2692,6 +2774,9 @@ fn widget_text_is_the_twin_layout() {
             prefix: String::new(),
             layout: line(centred),
             bytes: b"Hello Hy".to_vec(),
+            auto_size: flag == ZERO,
+            last_gray: flag == LAST,
+            short_color: flag == SHORT,
         });
         assert_eq!(got, expected, "{name}");
     }
@@ -2741,10 +2826,7 @@ fn widget_text_is_the_twin_layout() {
         },
         "wd_multiline"
     );
-    // `0 Tf`: 0.75 · the height (A59). 90 at height 120 drawn (`wd_tf0_small`, the run checks
-    // the font); 49.5 at height 66, between the sizes drawn, not; 22.5 at height 30. Above 97
-    // pt, and a `Tz` other than 100 above 30 pt, not drawn here.
-    //
+    // `0 Tf`: 0.75 · the height (A59). Every size, with a `Tz` too.
     let field = |b: f64| super::OwnField {
         value: b"Hy".to_vec(),
         da: None,
@@ -2753,8 +2835,7 @@ fn widget_text_is_the_twin_layout() {
         rect: [40.0, b, 160.0, 160.0],
     };
     let size = |b: f64, da: &[u8]| field(b).text(da, 0, 0).map(|text| text.size);
-    assert_eq!(size(94.0, b"/Helv 0 Tf"), None, "wd_tf0 at 49.5");
+    assert_eq!(size(94.0, b"/Helv 0 Tf"), Some(49.5));
     assert_eq!(size(130.0, b"/Helv 0 Tf"), Some(22.5));
-    assert_eq!(size(40.0, b"/Helv 97.25 Tf"), None, "above 97");
-    assert_eq!(size(40.0, b"/Helv 40 Tf 0 g 50 Tz"), None, "Tz above 30");
+    assert_eq!(size(40.0, b"/Helv 97.25 Tf 0 g 50 Tz"), Some(97.25));
 }

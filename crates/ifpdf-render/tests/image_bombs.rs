@@ -644,7 +644,7 @@ fn codec_work_is_pixels() {
     // The guard of 'no unpacking' on refusal: `true` — the time, `false` — the codec output
     // (`n*n/8`, the CCITT size). Flate: printed only, no refused run (`pixels == 0`).
     for (name, bytes, pixels, timed) in [
-        ("JBIG2 4096²", &jbig2, 4 * n * n, true),
+        ("JBIG2 4096²", &jbig2, 2 * n * n, true),
         ("CCITT 4096²", &ccitt, n * n, false),
         ("Flate 8192 × 4096", &flate, 0, false),
     ] {
@@ -1045,10 +1045,15 @@ fn jbig2_1x1(data: &[u8]) -> Vec<u8> {
 #[test]
 #[ignore]
 fn jbig2_pattern_and_halftone_bombs() {
+    let tall = |first: u32| -> Vec<u8> {
+        (first..first + 4)
+            .flat_map(|number| jbig2_segment(number, 16, &[0, 1, 255, 0, 0, 0xff, 0xfe]))
+            .collect()
+    };
     let over = [
         (
-            "patterns 65 535 × 1 × 32",
-            [jbig2_page_1x1(), jbig2_patterns(1, 65_535, 1, 32)].concat(),
+            "4 × 65 535 patterns 1 × 255",
+            [jbig2_page_1x1(), tall(1)].concat(),
         ),
         (
             "halftone grid 65 535²",
@@ -1059,16 +1064,11 @@ fn jbig2_pattern_and_halftone_bombs() {
             ]
             .concat(),
         ),
-        // A halftone region of 7 bytes, which `hayro-jbig2` skips, before a dictionary without
-        // data: 66 bytes in all.
+        // A halftone region of 7 bytes, which `hayro-jbig2` skips, before dictionaries without
+        // data: 120 bytes in all.
         (
-            "patterns 65 535 × 1 × 32 after a short halftone",
-            [
-                jbig2_page_1x1(),
-                jbig2_segment(1, 22, &[0; 7]),
-                jbig2_segment(2, 16, &[0, 1, 32, 0, 0, 0xff, 0xfe]),
-            ]
-            .concat(),
+            "4 × 65 535 patterns 1 × 255 after a short halftone",
+            [jbig2_page_1x1(), jbig2_segment(1, 22, &[0; 7]), tall(2)].concat(),
         ),
     ];
     for (name, data) in over {

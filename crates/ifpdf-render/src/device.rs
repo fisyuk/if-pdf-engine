@@ -5834,22 +5834,41 @@ mod tests {
         });
     }
 
-    /// The gauge of a glyph too large: "Hy" at 1000 pt is refused with the unbounded box before
-    /// any fill (the page's spent work unchanged, no page error); at 97 pt the work of the fill
-    /// goes into the page's count.
+    /// A glyph too large to fill is measured by its outline: "Hy" at 1000 pt has 1000 / 97 of
+    /// the box at 97 pt, and the page's spent work does not change; at 97 pt the work of the
+    /// fill goes into the page's count.
     #[test]
-    fn marked_box_refuses_a_huge_glyph() {
+    fn marked_box_of_a_huge_glyph() {
         with_gauge(|device, fonts| {
             let before = device.spent.work;
-            assert_eq!(
-                gauge(device, &fonts[0], b"Hy", 1000.0),
-                Some(marked::REFUSED)
-            );
+            let huge = gauge(device, &fonts[0], b"Hy", 1000.0).unwrap();
             assert_eq!(device.spent.work, before);
             assert!(device.error.is_none());
-            let drawn = gauge(device, &fonts[0], b"Hy", 97.0).unwrap();
-            assert!(drawn.iter().all(|v| v.is_finite()), "{drawn:?}");
+            let filled = gauge(device, &fonts[0], b"Hy", 97.0).unwrap();
             assert!(device.spent.work > before);
+            for side in [0, 1] {
+                let grown = (huge[side + 2] - huge[side]) / (filled[side + 2] - filled[side]);
+                let ratio = grown / (1000.0 / 97.0);
+                assert!((ratio - 1.0).abs() < 0.01, "{huge:?}, {filled:?}");
+            }
+        });
+    }
+
+    /// A [`Gauge`](marked::Gauge) with no work left answers the unbounded box to an outline,
+    /// and to a bitmap after it, so a flattening refuses the text.
+    #[test]
+    fn a_failed_gauge_is_unbounded() {
+        with_gauge(|device, fonts| {
+            let mut options = Options::new(72);
+            options.limits.work = 0;
+            let library = marked::GaugeFonts::new(&options).unwrap();
+            let doc = device.doc;
+            let mut failed = library.gauge(doc);
+            for size in [97.0, 12.0] {
+                let glyphs = ifpdf_content::marking_glyphs(b"H", &[722.0], size, 100.0);
+                assert_eq!(failed.marked(&fonts[0], &glyphs), Some(marked::REFUSED));
+                assert!(failed.error().is_some());
+            }
         });
     }
 

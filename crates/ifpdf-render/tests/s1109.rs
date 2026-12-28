@@ -193,20 +193,35 @@ const P2_HELV: &str =
 //
 fn p2_case(annot: &str, catalog: &str, twin: &str, xobjects: &[String]) -> (Plates, Plates) {
     let mut drawn = Pdf::new("0 0 200 200", BACK);
-    drawn.resources = P2_RES.into();
+    // The coloured cell of `wd_pattern`, the same object of both files.
+    let cell = common::stream(
+        "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 7 5] /XStep 7 /YStep 5 /Resources << >>",
+        b"1 0 0 rg 0 0 3 5 re f 0 0 1 rg 3 0 4 2 re f",
+    );
+    drawn.resources = format!("{P2_RES} /Pattern << /P1 6 0 R >>");
     drawn.catalog = catalog.into();
     drawn.page.push_str(" /Annots [5 0 R]");
-    drawn.objects = vec![format!("<< /Type /Annot {annot} /F 4 >>").into_bytes()];
+    drawn.objects = vec![
+        format!("<< /Type /Annot {annot} /F 4 >>").into_bytes(),
+        cell.clone(),
+    ];
     let mut model = Pdf::new("0 0 200 200", &format!("{BACK}q {twin} Q"));
     let forms: String = (0..xobjects.len())
         .map(|k| format!("/X{k} {} 0 R ", k + 5))
         .collect();
     model.resources = format!(
         "{P2_RES} /Font << /Helvetica << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
-         /TB << /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >> /Helv {P2_HELV} >> \
-         /XObject << {forms}>>"
+         /TB << /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >> /Helv {P2_HELV} \
+         /FL << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences [ 1 \
+         /afii10024 ] >> >> /FD << /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >> \
+         /FJ << /Type /Font /Subtype /Type0 /BaseFont /Sans /Encoding /UniJIS-UTF16-H \
+         /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Sans /CIDSystemInfo << \
+         /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> >>] >> >> \
+         /XObject << {forms}>> /Pattern << /P1 {} 0 R >>",
+        xobjects.len() + 5
     );
     model.objects = xobjects.iter().map(|x| x.as_bytes().to_vec()).collect();
+    model.objects.push(cell);
     (plates(&drawn), plates(&model))
 }
 
@@ -220,8 +235,11 @@ fn p2_case(annot: &str, catalog: &str, twin: &str, xobjects: &[String]) -> (Plat
 /// by the bitmap gauge h 34.3, as the census page `a762cfbef95692c8`. Each text row is a page whose
 /// only text is the own appearance: the font library is made for it. Catches the piece's font not
 /// reached, h or W not applied, the opacity not on the text, the rotation on the border, the groups
-/// nested or composited Normal, a size limit lifted in the model but not end to end.
-///
+/// nested or composited Normal, a size limit lifted in the model but not end to end. `wd_faces`: a
+/// text in four fonts, the stand-ins of the engine beside fonts of the page that name the same
+/// glyphs another way; `wd_pattern` (T6, D8; measure `s381_shapes`, `pat_*`): a text in a tiling
+/// pattern of the page. Catches a stand-in dictionary the render reads otherwise than a page font,
+/// and a cell with its phase at the annotation.
 ///
 ///
 #[test]
@@ -382,6 +400,28 @@ fn own_appearance_text_and_groups_are_drawn_as_the_twin() {
                 "5 Ts 0 0 1 rg BT /Helv 12 Tf 42 96.28 Td <{}> Tj ET",
                 hex(b"Hy field")
             ),
+            &[][..],
+        ),
+        (
+            "wd_faces",
+            format!(
+                "/Subtype /Widget /FT /Tx /T (f) /DA (/Helv 12 Tf 0 0 1 rg) \
+                 /V <FEFF0048002004160020007900202713 0020 6F22> {dr} /Rect [40 40 160 160]"
+            ),
+            String::new(),
+            "0 0 1 rg BT /Helv 12 Tf 42 96.28 Td <4820> Tj /FL 12 Tf <01> Tj /Helv 12 Tf <207920> \
+             Tj /FD 12 Tf <33> Tj /Helv 12 Tf <20> Tj /FJ 12 Tf <6F22> Tj ET"
+                .to_string(),
+            &[][..],
+        ),
+        (
+            "wd_pattern",
+            format!(
+                "/Subtype /Widget /FT /Tx /T (f) /DA (/Helv 60 Tf /Pattern cs /P1 scn) /V (HH) {dr} \
+                 /Rect [41 43 163 161]"
+            ),
+            String::new(),
+            "/Pattern cs /P1 scn BT /Helv 60 Tf 43 80.7 Td <4848> Tj ET".to_string(),
             &[][..],
         ),
         (

@@ -3,12 +3,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ifpdf_content::{
-    Flow, Font, FontKind, Glyph as Shown, Lookup, MARK_PPI, Operator, Paint, PaintKind, Pos, Scope,
-    Sink,
+    Flow, Font, FontKind, Glyph as Shown, Lookup, Operator, Paint, PaintKind, Pos, Scope, Sink,
 };
 use ifpdf_font::{Fonts, Refusal};
 use ifpdf_geometry::paints::pattern_key;
-use ifpdf_model::{Document, ErrorKind, OWN_TEXT_MAP_FONT_SIZES, ObjId, Object, Value};
+use ifpdf_model::{Document, ErrorKind, ObjId, Object, Value};
 
 use crate::inks::{Inks, Painting};
 use crate::place::{Node, Step};
@@ -437,7 +436,7 @@ impl<'d, 'l> Walk<'d, 'l> {
         Ok(found)
     }
 
-    /// The box `glyphs` mark in the space of [`MARK_PPI`], as the render device answers it, on
+    /// The box `glyphs` mark in the space of [`ifpdf_content::MARK_PPI`], as the render device answers it, on
     /// outlines: each edge at a whole pixel.
     fn marks(&mut self, font: &Arc<Font>, glyphs: &[Shown]) -> Result<Option<[f64; 4]>, Refusal> {
         let mut union: Option<[f64; 4]> = None;
@@ -455,7 +454,7 @@ impl<'d, 'l> Walk<'d, 'l> {
                 continue;
             };
             let [x0, y0, x1, y1] = extent.map(f64::round);
-            if (x1 - x0).max(y1 - y0) > MARK_MAX {
+            if !(x1 - x0).is_finite() || !(y1 - y0).is_finite() {
                 return Ok(Some(UNMEASURED));
             }
             union = Some(union.map_or([x0, y0, x1, y1], |[a, b, c, d]| {
@@ -466,14 +465,7 @@ impl<'d, 'l> Walk<'d, 'l> {
     }
 }
 
-/// The largest side of a glyph in the space of [`MARK_PPI`], as the render takes it: two ems at
-/// the largest size of own text.
-const MARK_MAX: f64 = {
-    let [_, largest] = OWN_TEXT_MAP_FONT_SIZES;
-    2.0 * largest * MARK_PPI / 72.0
-};
-
-/// The answer for a larger glyph: the interpreter does not draw the appearance.
+/// The answer for a glyph whose box is not finite: the interpreter does not draw the appearance.
 const UNMEASURED: [f64; 4] = [
     f64::NEG_INFINITY,
     f64::NEG_INFINITY,

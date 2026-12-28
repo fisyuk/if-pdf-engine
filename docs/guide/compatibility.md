@@ -70,13 +70,15 @@ same synthetic files, recorded in the repository:
   ppi, and so does the engine; at 150 ppi the engine draws each as Ghostscript within one
   level per channel but a `Highlight` with an anticlockwise arc, `hl_ccw`, at one pixel, and
   the `Stamp` captions `Draft`, `Confidential` and `ForPublicRelease` at one pixel each, by
-  up to 63 levels; Ghostscript's own twin differs from it there too). A text of a size above
-  30 points, the `0 Tf` widget among them, is drawn up to 45 points in any font, and from 58
-  to 97 points in a font that is not embedded and whose name the engine's font map holds,
-  where Ghostscript places it by the glyph outlines (measured: the engine places "Hy" at Ghostscript's height to 0.0005 point there). Between
-  45 and 58 points, where the engine's height of some faces is one 720 ppi pixel off, above 97
-  points, where Ghostscript places the text on the top line, above 45 points in another font,
-  and a widget text with `Tz` other than 100 above 30 points are not drawn yet.
+  up to 63 levels; Ghostscript's own twin differs from it there too). A text is drawn at every
+  size, in every font and with every `Tz`; up to 97 points its line height is within 0.1 point of
+  Ghostscript's (measured). Above 97 points Ghostscript places the first line with its baseline on
+  the top line, so that the letters rise above `/Rect`, and all lines on one baseline (measured);
+  the engine places it by its height inside `/Rect` (ISO 32000-2 12.5.5), with a
+  `pdf.by_standard` note. A size of zero in `/DA`, however it is written, is auto-size (ISO 32000-2
+  12.7.4.3): 0.75 of the height of a `Widget`, the smaller of that and 12 points in a `FreeText`;
+  where Ghostscript shows no text for it (`0.0` or `-0`, and any zero in a `FreeText`; measured),
+  with a `pdf.by_standard` note.
   Keys Ghostscript does not read there are read as absent, as it reads them (measured: Ghostscript draws each equal to its twin without the key): `/BE`,
   `/RD` outside `Square`, `Circle`, `FreeText` and `Link`, `/MK /R`, an `/IT` other than
   `/FreeTextCallout`, an empty `/C` or `/IC`, `/CA` and `/ca` of a `Line` or an `Ink` without an
@@ -103,11 +105,19 @@ same synthetic files, recorded in the repository:
   its own, so under a two-byte CMap such as `Identity-H` each byte is an incomplete code
   (CID 0); a one-line `Widget` passes the whole string, split by the CMap. The text in a
   Type 3 font is placed by the height of the `d1` boxes of its "H" and "y", or of `/FontBBox`,
-  up to 194 points (measured). A `/DA` font found nowhere whose name the
+  whatever that height is (measured up to 270 points); above a size of 97 points as in any other
+  font, with the note. A `/DA` font found nowhere whose name the
   engine's font map holds is drawn in that face (`nm_*`), a negative size at the height of the
   positive one, and a colour set by `cs` and `scn` in the named space of the
-  resources the font is looked up in; a name not found there and a `Pattern` space are not
-  drawn. After a hidden marked-content sequence the page leaves open the graphics are drawn and
+  resources the font is looked up in, or in a pattern of those resources, which paints the text and
+  the border of a `FreeText` (measured for a coloured and an uncoloured tiling pattern and an axial
+  shading: equal to Ghostscript's to 3 levels of 255, but for the edge pixels of the border, which
+  differ in a plain colour as well); a name not found there, and an uncoloured
+  pattern without an underlying space (8.7.3.3), are not
+  drawn, and flattening refuses a text painted in a pattern (`annots.own_view`). `sc` or `scn` with more than one operand in the initial DeviceGray draws the gray of the
+  last, and one with too few operands for the device space set before it draws the colour before it,
+  both as in Ghostscript, with a `pdf.gs_repair` note; the second refuses the page under
+  `-dPDFSTOPONERROR` (measured). After a hidden marked-content sequence the page leaves open the graphics are drawn and
   the text is not (`oc_*`, `ocb_*`). Where Ghostscript ends an
   annotation on a key of a wrong type (a `FreeText` `/Contents`, `/CL` or `/Rotate`, a widget
   `/Q` or `/Ff` that is not an integer, a `Popup` `/Contents` or `/T` that is not a string, a
@@ -312,8 +322,8 @@ same synthetic files, recorded in the repository:
   stream, is left aside. Rendering, `-dNoOutputFonts`, flattening and the geometry walk
   also draw what still cannot be read: a stream with no code space or no entry gives codes
   of 4 bytes, each CID 0, and a font whose `/Encoding` names no known CMap, or whose CMap
-  stream is based on an unknown one, is drawn with Helvetica and WinAnsiEncoding at `Tf`
-  and in an annotation drawn from its `/DA`. An ExtGState `/Font` with such a font is not
+  stream is based on an unknown one, is drawn with Helvetica and WinAnsiEncoding at `Tf`,
+  and in an annotation drawn from its `/DA` with the standard font of its name, or Helvetica. An ExtGState `/Font` with such a font is not
   set: the font before it stays, `/Font` and the keys after it have no effect, and under
   `-dPDFSTOPONERROR` the content is cut there inside a text object and the page is refused
   outside one. `ifpdf info`, `txtwrite`, PDF/A and PDF/X go on judging the document's own
@@ -1046,14 +1056,20 @@ what the engine did; what Ghostscript does is listed on this page.
   UTF-16BE or UTF-8, without the mark and without language escape sequences (ISO 32000-2
   7.9.2.2): `/Contents` of a `FreeText` and a `Popup`, `/T` of a `Popup`, `/V` of a `Widget`. Each
   character is shown by the first code the font has for it: by `/ToUnicode`, the glyph names of a
-  simple font, a predefined Unicode CMap, or WinAnsiEncoding in the stand-in Helvetica.
+  simple font, a predefined Unicode CMap, or WinAnsiEncoding in a stand-in face of the engine.
   Ghostscript shows the bytes or pairs of bytes as codes, and the engine gives a
   `pdf.by_standard` note (measured). A string without a mark
-  stays the codes of the found font, as in Ghostscript; in the stand-in Helvetica it is
+  stays the codes of the found font, as in Ghostscript; in a stand-in face it is
   PDFDocEncoding (7.9.2.2), where Ghostscript shows the byte in WinAnsiEncoding, with a note where
-  the two differ (measured). A character without a code is left out, as white
-  space where it is one; the annotation is then reported with `render.unmodelled` unless the
-  character is white space or invisible, and flattening refuses it (`annots.own_view`).
+  the two differ (measured). A character the font has no code for is shown in another face of the
+  engine, at its place in the line, with one `pdf.by_standard` note: in the Liberation face the
+  engine takes for a font of the `/DA` font's name and flags that is not embedded (Helvetica's
+  where that gives no Liberation face), else in Symbol or ZapfDingbats, else in PDFE CJK Sans. A
+  white space the font has neither a code nor a space for is the space of that Liberation face,
+  with no note. Flattening refuses such a text (`annots.own_view`). A character no face of the
+  engine has is left out, and the annotation is reported with `render.unmodelled`; so are a
+  character and a white space without a code in a text with vertical writing and in a `Stamp`
+  caption.
 - On an annotation without `/AP` of every kind but `Popup`, and on the border of a `Link`, `/CA`
   is the opacity of the strokes and `/ca` that of fills and text, `/ca` absent being `/CA` (ISO
   32000-2 Table 166). Ghostscript reads one value, `/CA`, else `/ca`, and only for the fill and
@@ -1221,15 +1237,34 @@ what the engine did; what Ghostscript does is listed on this page.
   table segment is drawn; it was left out (`unmodelled`). A halftone region equals the
   generic-region image of the same bitmap, as Ghostscript draws it (measure `i4_jbig2`,
   `halftone`). A refinement region or a table segment is drawn by the standard
-  (ISO/IEC 14492 and ISO 32000-2, 7.4.7) with a `pdf.by_standard` note; Ghostscript 10.08
+  (ISO/IEC 14492 and ISO 32000-2, 7.4.7) with a `pdf.by_standard` note (the next item names
+  those without it); Ghostscript 10.08
   leaves out the measured synthetic images that hold them, with "recoverable image error"
   (`refinement`, `table`), and what it does with such data from real encoders is not
   measured. A region larger than the page is drawn clipped to the page, silently, as
   Ghostscript draws it (`region_over_page`). The memory and work of these segments are
   counted before decoding, and a hit of the `codec_memory` limit gives `render.limit`
-  ([Limits](limits.md)). Symbol dictionaries and text regions, an arithmetic pattern
-  dictionary of patterns wider than 127 pixels, and the segment shapes not listed here, are
-  still left out (`unmodelled`).
+  ([Limits](limits.md)).
+- A JBIG2 image with symbol dictionaries and text regions, the usual form of a scanned text
+  page, is drawn; it was left out (`unmodelled`). On 84 pages of scans of the PDFBox tests and on
+  the streams of the PDFium tests that Ghostscript draws as their reference bitmap, the engine
+  draws the same pixels (measure `i2_engine`). It draws by the standard, with a `pdf.by_standard`
+  note, what Ghostscript 10.08 leaves out or draws otherwise: symbols with retained coding contexts
+  (ISO/IEC 14492, 7.4.2.2), Huffman coding with refinement (6.5.8.2, 6.4.11), a symbol dictionary
+  or a text region that refers to more than 4 segments (7.2.4) and a generic region with the
+  extended template (6.2.5.3). A table segment that a symbol dictionary or a text region uses, and
+  a refinement region that refines a text region or, referring to no segment, covers the page, are
+  drawn as Ghostscript draws them, without the note.
+- Broken JBIG2 data is drawn as Ghostscript draws it in the measured cases: a second page
+  information segment ends the page, a segment of an unknown kind is skipped, a page of unknown
+  height without stripes takes its height from `/Height`, one whose end of stripe rows do not grow
+  from the largest of them, and a text region without its dictionary is left out. A page with a
+  broken symbol dictionary keeps what needs no symbols; Ghostscript leaves out that text too,
+  sometimes the whole image with it, and draws parts of the text of a dictionary that
+  exports more symbols than it has. A colour image (a colour palette segment, a region with the
+  colour extension) is not drawn, as in Ghostscript: ISO 32000-2, 7.4.7, excludes it. Images with a
+  side over 65,535 pixels or with regions of more than 4 page areas are still left out
+  (`unmodelled`).
 - CCITT Group 3 data (`/K` of 0 or above) under `/EncodedByteAlign true` without
   `/EndOfLine`, with an EOL pattern before each row that ends on a byte boundary: the engine
   accepts the patterns and draws all rows (ISO 32000-2, 7.4.6, Table 11), with a
@@ -1319,7 +1354,8 @@ what the engine did; what Ghostscript does is listed on this page.
     is a missing font, as in Ghostscript.
   - A type 4 mesh whose first vertex has a flag other than 0 (ISO 32000-2, 8.7.4.5.5:
     nothing to join it to; Ghostscript's picture changes from run to run, so there is no
-    drawing to follow, measure `p1`, `f4_*`), and some JPEG 2000, CCITT and JBIG2 images: left out where Ghostscript
+    drawing to follow, measure `p1`, `f4_*`), some JPEG 2000 and CCITT images, and the text of a
+    JBIG2 symbol dictionary that exports more symbols than it has: left out where Ghostscript
     draws them (from 60 to 6743 pixels where measured). A type 6 or 7 mesh whose first patch
     has a flag other than 0 is left out as in Ghostscript, which draws nothing of it (measure
     `p1c`). An inline image whose end the

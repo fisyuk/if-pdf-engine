@@ -319,11 +319,55 @@ fn refused_by_memory(outcome: &Outcome) {
     );
 }
 
+/// W of the image of [`symbol_image`]: the first budgets of the globals and of the page.
+const SYMBOL_BUDGETS: u64 = 8 << 20;
+
+/// The image `sym_symbol-global` of `ifpdf-image` with `parms` in its dictionary, and its
+/// `/JBIG2Globals`, which is object `globals`.
+fn symbol_image(parms: &str, globals: u32) -> [Vec<u8>; 2] {
+    let file = |name: &str| {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ifpdf-image/tests/fixtures");
+        std::fs::read(format!("{dir}/{name}")).unwrap()
+    };
+    let parms = format!(
+        "/Type /XObject /Subtype /Image /Width 399 /Height 400 /BitsPerComponent 1 {parms} \
+         /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals {globals} 0 R >>"
+    );
+    [
+        stream(&parms, &file("sym_symbol-global.jb2")),
+        stream("", &file("sym_symbol-global.globals")),
+    ]
+}
+
+/// The working memory of a JBIG2 image with symbols under a mask with `/Matte`, which no reader of
+/// the store decodes: in the memory limit and in `spent.memory`.
+#[test]
+fn symbols_under_matte_hold_their_memory() {
+    let mut pdf = Pdf::new("0 0 18 18", "q 18 0 0 18 0 0 cm /A Do Q");
+    pdf.resources = "/XObject << /A 5 0 R >>".into();
+    let space = "/ColorSpace [/CalGray << /WhitePoint [0.9505 1 1.089] >>] /SMask 7 0 R";
+    pdf.objects = symbol_image(space, 6).into();
+    pdf.objects.push(stream(
+        "/Type /XObject /Subtype /Image /Width 399 /Height 400 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8 /Matte [0]",
+        &[128; 399 * 400],
+    ));
+    let doc = open(pdf.bytes());
+    let page = doc.page(1).unwrap().unwrap();
+    let options = Options::new(72);
+    let spent = render(&doc, &page, &options).expect("renders").spent;
+    let own = spent.memory - spent.color.memory;
+    assert!(own > SYMBOL_BUDGETS, "{own}");
+    let options = within(options, SYMBOL_BUDGETS);
+    refused_by_memory(&render(&doc, &page, &options));
+}
+
 /// A decode's working memory, which a record of its rows stands for, depends on the thread count
 /// of the render that is served, not of the one that put the record. The record is put at 72 ppi
 /// and serves 150 ppi: at the default limit, at the least that renders fresh and one byte below,
 /// by the store and by the hook of a second store. The restart fixture decodes in bands, the
-/// progressive one holds its coefficients, the JPX decode takes its budget from the room.
+/// progressive one holds its coefficients, the JPX decode takes its budget from the room, the
+/// JBIG2 one has two symbol budgets of 4 MiB, of the globals and of the page.
 ///
 #[test]
 fn served_decode_memory_as_fresh() {
@@ -333,17 +377,29 @@ fn served_decode_memory_as_fresh() {
         "/Width 8 /Height 6 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode",
         &fixture("jpx_rgb_alpha.jp2"),
     );
+    let mut symbols = Pdf::new("0 0 18 18", "q 18 0 0 18 0 0 cm /A Do Q");
+    symbols.resources = "/XObject << /A 5 0 R >>".into();
+    symbols.objects = symbol_image("/ColorSpace /DeviceGray", 6).into();
+    let symbols = open(symbols.bytes());
     let mut needs = Vec::new();
     for (name, doc) in [
         ("restart", restart),
         ("progressive", progressive),
         ("jpx", jpx),
+        ("symbols", symbols),
     ] {
         for (put, serve) in [(1, 8), (8, 1)] {
             let first = threaded(Options::new(72), put);
             let options = threaded(Options::new(150), serve);
             let memory = least(&doc, &options, |o, v| o.limits.memory = v);
             needs.push(memory);
+            if name == "symbols" {
+                let page = doc.page(1).unwrap().unwrap();
+                let spent = render(&doc, &page, &options).expect("renders").spent;
+                assert!(memory >= SYMBOL_BUDGETS, "{memory}");
+                let own = spent.memory - spent.color.memory;
+                assert!(own >= SYMBOL_BUDGETS, "{own}");
+            }
             let hook = Arc::new(Records::default());
             same(&doc, &hook.store(&doc, u64::MAX), &first).expect("renders");
             for hooked in [false, true] {
@@ -648,12 +704,15 @@ fn damaged_bands_through_the_hook() {
     hook.done();
 }
 
-/// A window that misses the image, whose reading the prepared page answers: the decode it
-/// stands for refuses at the limit below its working memory. The reading of a damaged JPEG is
-/// charged as at the render's own thread count.
+/// A window that misses the image, whose reading the prepared page answers: the decode it stands
+/// for refuses at the limit below its working memory, of a JPEG and of a JBIG2 image with symbols.
+/// The reading of a damaged JPEG is charged as at the render's own thread count.
+///
 #[test]
 fn answered_reading_memory_as_fresh() {
-    let doc = masked_page(&fixture("dct_rgb_restart_444.jpg"), "DeviceRGB");
+    let restart = masked_page(&fixture("dct_rgb_restart_444.jpg"), "DeviceRGB");
+    let [image, globals] = symbol_image("/ColorSpace /DeviceGray", 7);
+    let symbols = masked(image, Some(globals));
     // Both windows miss the image: a prepared page keeps a reading its own window did not draw.
     let below = |threads, y| {
         let mut options = threaded(banded(72), threads);
@@ -665,20 +724,20 @@ fn answered_reading_memory_as_fresh() {
         });
         options
     };
-    for (put, serve) in [(1, 8), (8, 1)] {
+    for (doc, put, serve) in [(&restart, 1, 8), (&restart, 8, 1), (&symbols, 1, 1)] {
         let options = below(serve, 60);
-        let memory = least(&doc, &options, |o, v| o.limits.memory = v);
+        let memory = least(doc, &options, |o, v| o.limits.memory = v);
         let kept = || {
             let kept = KeptDocument::new(doc.clone(), u64::MAX);
-            same(&doc, &kept, &below(put, 44)).expect("renders");
+            same(doc, &kept, &below(put, 44)).expect("renders");
             kept
         };
         for limit in [options.limits.memory, memory] {
             let kept = kept();
-            same(&doc, &kept, &within(options.clone(), limit)).expect("renders");
+            same(doc, &kept, &within(options.clone(), limit)).expect("renders");
             assert_eq!(kept.stats().images, 1, "{:?}", kept.stats());
         }
-        refused_by_memory(&same(&doc, &kept(), &within(options, memory - 1)));
+        refused_by_memory(&same(doc, &kept(), &within(options, memory - 1)));
     }
     let doc = masked_page(&restart_jpeg(4096, 2048, Damage::Cut), "DeviceGray");
     let charges = [1, 8].map(|serve| {
@@ -694,6 +753,19 @@ fn answered_reading_memory_as_fresh() {
 /// A JPEG in the top left quarter of a 72 × 72 pt page, under a soft mask.
 fn masked_page(jpeg: &[u8], space: &str) -> Arc<Document> {
     let (w, h) = jpeg_size(jpeg);
+    let image = stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /{space} \
+             /BitsPerComponent 8 /Filter /DCTDecode"
+        ),
+        jpeg,
+    );
+    masked(image, None)
+}
+
+/// The image XObject `image` in the top left quarter of a 72 × 72 pt page, under a soft mask; `more`
+/// is object 7.
+fn masked(image: Vec<u8>, more: Option<Vec<u8>>) -> Arc<Document> {
     let mut pdf = Pdf::new("0 0 72 72", "/G gs q 36 0 0 36 0 36 cm /A Do Q");
     // Under a soft mask a window that misses the image reads it all the same.
     pdf.resources = "/ExtGState << /G << /SMask << /S /Luminosity /G 6 0 R >> >> >> \
@@ -704,14 +776,8 @@ fn masked_page(jpeg: &[u8], space: &str) -> Arc<Document> {
          /Group << /S /Transparency /CS /DeviceGray >>",
         b"0.5 g 0 0 72 72 re f",
     );
-    let image = stream(
-        &format!(
-            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /{space} \
-             /BitsPerComponent 8 /Filter /DCTDecode"
-        ),
-        jpeg,
-    );
     pdf.objects = vec![image, mask];
+    pdf.objects.extend(more);
     open(pdf.bytes())
 }
 

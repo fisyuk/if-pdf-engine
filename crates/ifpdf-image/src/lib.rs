@@ -58,8 +58,10 @@ pub struct Limits {
     /// The data or the codec output of one image, in bytes.
     pub image_bytes: u64,
     /// The codec memory: OpenJPEG, libjpeg (with a room every block, without one the coefficient
-    /// buffer of a multi-scan frame), the JBIG2 raster, the CCITT rows. With a room
-    /// ([`Opened::set_room`]) DCT's and JPX's budget is the smaller of this limit and the room.
+    /// buffer of a multi-scan frame), the JBIG2 rasters, by the headers, and the budget of its
+    /// symbol bitmaps beside them (4 MiB, then ×8 up to this limit), the CCITT rows. With a room
+    /// ([`Opened::set_room`]) DCT's and JPX's budget is the smaller of this limit and the room; a
+    /// step of JBIG2's budget that passes the room is refused, not cut.
     /// For JPX and CCITT an estimate from the header is checked at open, before the page memory is
     /// counted: the CCITT rows against the limit; a JPX image is refused when its i32 planes, or
     /// what OpenJPEG holds beside them if above 512 KiB, pass it and all its decode holds, the
@@ -368,7 +370,8 @@ pub struct Layout {
     /// and its own buffers; it can be above [`Limits::codec_memory`]) with the rows of
     /// its subsampled components and its output past `row_bytes · height` (the codestream size can
     /// be above the one of the dictionary), the
-    /// `hayro-jbig2` rasters, the CCITT rows; 0 for DCT, whose header is read at the decode (its W
+    /// `hayro-jbig2` rasters without the symbol bitmaps, whose size only the coded data give (W of
+    /// [`Opened::working`]), the CCITT rows; 0 for DCT, whose header is read at the decode (its W
     /// is checked there against the room, [`Opened::set_room`]).
     pub codec_memory: u64,
 }

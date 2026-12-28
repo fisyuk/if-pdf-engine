@@ -134,6 +134,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Interpreter::markup`: a run of the drawn markup annotations of a page, without its content.
 - `Interpreter::set_census_values` and `Sink::inherited`: a census that runs a repeated form,
   glyph or pattern cell again where it inherits something that no earlier run of it had.
+- `MARK_SIZE`: the largest size, 97 points, at which `Sink::marked` is asked to measure an
+  own appearance text.
 
 #### ifpdf-cos
 
@@ -189,6 +191,15 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `opacity` opens the opacity channel of a JPEG 2000 image as a DeviceGray image
   (`Opacity`), `smask::opacity_event` gives its image event, and
   `Opened::divided_by_opacity` divides premultiplied colour samples by it.
+- JBIG2 symbol dictionaries and text regions, the form of most scanned text pages, are decoded, in
+  `/JBIG2Globals` too, with generic regions of unknown length, pages of unknown height and
+  arithmetic patterns wider than 127 pixels. Their symbol bitmaps decode under a budget inside
+  `Limits::codec_memory`, and their work counts to the image work.
+- A generic region with the extended template is decoded, with a `pdf.by_standard` note:
+  Ghostscript draws another picture.
+- Symbols with retained coding contexts, Huffman coding with refinement, and a symbol dictionary
+  or a text region that refers to more than 4 segments are decoded by ISO/IEC 14492, with a
+  `pdf.by_standard` note: Ghostscript leaves them out or draws them otherwise.
 
 #### ifpdf-info
 
@@ -254,6 +265,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `LayerChoice::Screen`: the layers of the `View` event, as Ghostscript reads them with
   `-dPrinted=false`.
 - `Value::items`: the weight of the indirect object a value lies in, what reading it costs.
+- `OwnText::auto_size`, `OwnText::last_gray`, `OwnText::short_color` and
+  `OwnSpace::pattern`, and the texts `ANNOT_OWN_DA_LAST_GRAY` and `ANNOT_OWN_DA_SHORT`.
+  Code that builds `OwnText` or `OwnSpace` field by field must set the new fields.
 
 #### ifpdf-pdfa
 
@@ -312,6 +326,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Composes::page_cancellable`: `Composes::page` that a flag stops with `render.cancelled`. The
   sum over the pages of a file is the caller's to bound: one flag for all of them, set by its own
   timer.
+- Images with such data are drawn; they were left out as `unmodelled`. The budget of their symbols
+  counts in `Limits::memory` and `Spent::memory`, in a render served from a store too.
 
 #### ifpdf-separate
 
@@ -550,6 +566,32 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - A colour conversion counts what it keeps for each `cs` and `CS` that names a colour space
   in a resource dictionary against its memory limit, about 260 bytes each of 1 GiB: a file
   with millions of them stops with `pdf.limit`.
+- A field or a `FreeText` without `/AP` shows its text at every size, in every font and
+  with every `Tz`; before, many sizes above 30 points were left out. Up to 97 points the
+  line height is within 0.1 point of Ghostscript's. Above 97 points the text stands inside
+  `/Rect`, with a `pdf.by_standard` note, where Ghostscript lets it rise above it; so in a
+  Type 3 font too.
+- A font size of zero in `/DA` is auto-size, however it is written: 0.75 of the height of a
+  field, the smaller of that and 12 points in a `FreeText`. Where Ghostscript shows no
+  text for it (`0.0` or `-0`, and any zero in a `FreeText`), there is a `pdf.by_standard`
+  note.
+- A character the `/DA` font has no code for is shown in another face of the engine
+  (Liberation, Symbol, ZapfDingbats, PDFE CJK Sans), with a `pdf.by_standard` note;
+  Ghostscript takes no other face. This holds for a string with a byte order mark and for
+  text in a stand-in face of the engine. It is left out, with `render.unmodelled`, where no face
+  has it, in vertical writing and in a `Stamp` caption. Flattening
+  (`-dPreserveAnnots=false`) refuses a text that takes a character or a white space from
+  another face (`annots.own_view`).
+- A `/Pattern` colour of `/DA` paints the text and the border of a `FreeText`, and the text
+  of a field; before, the annotation was left out. Flattening refuses it
+  (`annots.own_view`).
+- `sc` or `scn` of `/DA` with a wrong number of operands is drawn as in Ghostscript in two
+  cases, with `pdf.gs_repair`: two or more in the initial DeviceGray give the gray of the
+  last; too few for a device space set before give the colour before it, and
+  `-dPDFSTOPONERROR` refuses the page.
+- A text whose `/DA` font is a Type 0 font of an unknown CMap, under a name the engine's
+  font map holds, is drawn in the face of that name, as in Ghostscript; before, it was left
+  out.
 
 #### ifpdf-content
 
@@ -584,6 +626,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   content stream begun with another halftone.
 - Breaking: `Options::annotations` and the argument of `compositor::signs` are an
   `AnnotationChoice` (were `bool`): `true` is `Print`, `false` is `None`.
+- A box of `Sink::marked` that is not finite now means a failed gauge, whose text is not
+  drawn; before, it was also the answer for a large glyph, which now has its finite box.
 
 #### ifpdf-cos
 
@@ -666,6 +710,16 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   chain fails.
 - JPEG data with a fault met after the last row give their samples, with a note in
   `Notes::drawn` whose `was` is set, as for data that end early; they were an error.
+- `hayro-jbig2` 0.5.0. A JBIG2 image without violations decodes once, not twice, and its image
+  work is counted once. Data with violations decode again without the strict checks, then without
+  their symbols ("JBIG2: broken symbol data: the text left out", `pdf.gs_repair`).
+- `Opened::set_room` bounds a JBIG2 decode with symbols too: a step of their budget past the room
+  is refused by the memory limit. `Opened::working` returns that budget.
+- Broken JBIG2 streams are drawn as Ghostscript draws them, with `pdf.gs_repair`: a second page
+  information segment, a segment of an unknown kind, a page of unknown height without stripes or
+  with end rows that do not grow. They were left out as `unmodelled`.
+- The notes on JBIG2 table segments and refinement regions are given only where Ghostscript does
+  not draw them.
 
 #### ifpdf-info
 
@@ -763,6 +817,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - Breaking, also in `ifpdf-cos`: `ExternalFiles::Permitted` holds `permits: Vec<Permit>`, and
   its `folder` only locates a relative name. To read the folder of the input as before, add
   `Permit::below(folder)`.
+- `ANNOT_OWN_LOOP_DRAWN` holds 5 texts, was 4.
 
 #### ifpdf-pdfa
 
@@ -850,6 +905,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `compositor_enabled` are an `AnnotationChoice` (were `bool`).
 - The records of an `ImageRecords` hook have a new format: each is asked for under a new key and
   offered again.
+- A JBIG2 image with a colour palette segment or a colour region is left out with `pdf.content`
+  naming ISO 32000-2, 7.4.7, which does not allow it, no longer as `unmodelled`.
 - With a JPEG image that decodes in bands (sequential, with restart markers, one scan and no
   vertical subsampling), a page record or the stored rows of the image serve fewer thread counts
   in some cases, so that `Spent` and the refusals stay those of a fresh render: a damaged image
@@ -1099,6 +1156,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   whose `/Colorants` entries are converted; images, shadings, `Indexed` spaces or uncoloured
   patterns that use the space under several intents; and one `cs` or `CS` painted under
   several, which Ghostscript converts for a `Separation`.
+- A `Square`, `Circle` or `Polygon` without `/AP`, filled by `/IC` with no `/C` or an empty
+  one, whose border key refers to a reference chain that loops has its fill drawn, with
+  `pdf.gs_repair`; `-dPDFSTOPONERROR` does not stop there, as in Ghostscript.
 
 #### ifpdf-color
 
@@ -1137,6 +1197,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `PageGeometry::new` no longer slows down with the depth of coloured tiling patterns one
   inside another: 500 such cells with 20,000 rectangles in a `DeviceN` of 32 inks took
   11.6 s, now 0.01 s. What it answers is unchanged.
+- `PageGeometry` places the text of a `FreeText` without `/AP` as the render does; it
+  stood one line off.
 
 #### ifpdf-info
 
@@ -1268,6 +1330,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - The warning `pdfwrite.outline_dropped`: bookmarks of every input are kept.
 - Breaking: `pdfwrite::plan::images::preset` and `pdfwrite::plan::images::Preset` of the
   command-line crate. The sets are now in `pdfwrite::preset`.
+
+#### ifpdf-model
+
+- `OWN_TEXT_MAX_SIZE`, `OWN_TEXT_MAP_FONT_SIZES` and `OWN_TEXT_TZ_MAX_SIZE`.
 
 #### ifpdf-render
 

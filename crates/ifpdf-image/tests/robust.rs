@@ -105,6 +105,7 @@ fn jbig2_byte_replacements() {
         ("generic_mmr.jb2", 163, 109),
         ("generic_template1.jb2", 0, 0),
         ("K22.jb2", 32, 8),
+        ("sym_symbol-symbolrefine-textrefine-export.jb2", 399, 400),
     ] {
         let (w, h) = if w == 0 {
             let row = tsv("jbig2.tsv")

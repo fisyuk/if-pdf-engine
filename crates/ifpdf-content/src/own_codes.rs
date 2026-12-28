@@ -11,6 +11,7 @@ use crate::cmap::{Inverse, Link, tounicode_chain};
 use crate::font::{CMapKind, Font, FontKind};
 use crate::memo::{ENTRY, Memo, Place};
 use crate::ops::unless_broken;
+use crate::own_faces::{self, Face};
 use crate::read::resolve;
 
 /// The `pdf.by_standard` note of a text shown by its characters where gs 10.08 shows the bytes or
@@ -64,8 +65,34 @@ pub(crate) struct Encoded {
     pub(crate) bytes: Vec<u8>,
     /// The length of each code in `bytes`; 0 is a line break.
     pub(crate) lengths: Vec<u8>,
+    /// The font of each code: 0, or one more than the place in `faces`; empty where all are of the
+    /// font of the text.
+    pub(crate) by: Vec<u8>,
+    /// The stand-in fonts of the text.
+    pub(crate) faces: Vec<Face>,
+    /// Whether a character, not a space alone, is of a stand-in font.
+    pub(crate) other: bool,
     /// Whether a character of the text has no code and is left out with a record (D9).
     pub(crate) missing: bool,
+}
+
+impl Encoded {
+    /// Add `code` of the stand-in font `face`, or of the font of the text.
+    fn push(&mut self, code: &[u8], face: Option<Face>) {
+        let by = face.map_or(0, |face| {
+            let known = self.faces.iter().position(|other| *other == face);
+            let at = known.unwrap_or_else(|| {
+                self.faces.push(face);
+                self.faces.len() - 1
+            });
+            // A text has at most the 33 blocks of one Liberation face and 8 other fonts.
+            u8::try_from(at + 1).unwrap_or(u8::MAX)
+        });
+        self.by.push(by);
+        self.lengths
+            .push(u8::try_from(code.len()).unwrap_or(u8::MAX));
+        self.bytes.extend(code);
+    }
 }
 
 impl<'f> Codes<'f> {
@@ -134,15 +161,17 @@ impl<'f> Codes<'f> {
     }
 
     /// `text` in the codes of the font (D9): white space without a code is the space, a control or
-    /// default-ignorable character without one is left out, any other is missing. CR and LF break
-    /// the line each where the text has `lines`, as in a string of bytes; else they are one space.
-    pub(crate) fn encode(&self, text: &str, lines: bool) -> Encoded {
+    /// default-ignorable character without one is left out. Any other, and white space in a font
+    /// without a space, is of a stand-in font, the Liberation face `stand` first; missing where no
+    /// face has it, and without `stand`. CR and LF break the line each where the text has `lines`, as
+    /// in a string of bytes; else they are one space.
+    pub(crate) fn encode(&self, text: &str, lines: bool, stand: Option<&'static str>) -> Encoded {
         let mut out = Encoded::default();
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
             let line_end = matches!(c, '\r' | '\n');
             if line_end && lines {
-                out.lengths.push(0);
+                out.push(&[], None);
                 continue;
             }
             if c == '\r' {
@@ -150,14 +179,25 @@ impl<'f> Codes<'f> {
             }
             let own = if line_end { None } else { self.code(c) };
             match own.or_else(|| white(c).then(|| self.code(' ')).flatten()) {
-                Some(code) => {
-                    out.lengths
-                        .push(u8::try_from(code.len()).unwrap_or(u8::MAX));
-                    out.bytes.extend(code);
-                }
+                Some(code) => out.push(&code, None),
                 None if !white(c) && pictureless(c) => {}
-                None => out.missing = true,
+                None => {
+                    let found = stand.and_then(|name| match white(c) {
+                        true => Some(own_faces::space(name)),
+                        false => own_faces::face(c, name),
+                    });
+                    match found {
+                        Some((face, code)) => {
+                            out.other |= !white(c);
+                            out.push(&code, Some(face));
+                        }
+                        None => out.missing = true,
+                    }
+                }
             }
+        }
+        if out.faces.is_empty() {
+            out.by = Vec::new();
         }
         out
     }
@@ -182,7 +222,7 @@ fn pictureless(c: char) -> bool {
 }
 
 /// The value of `key` in `value`, a reference resolved; a broken one is absent.
-fn get(memo: &mut Memo<'_>, value: &Value, key: &[u8]) -> Result<Option<Value>, Error> {
+pub(crate) fn get(memo: &mut Memo<'_>, value: &Value, key: &[u8]) -> Result<Option<Value>, Error> {
     match value.key(key) {
         Some(child) => unless_broken(resolve(memo, child)),
         None => Ok(None),
@@ -349,7 +389,7 @@ mod tests {
         let font = crate::font::load(&mut memo, value, place, false).unwrap();
         let font = font.unwrap_or_else(|refusal| panic!("{refusal}"));
         let codes = Codes::of(&mut memo, &mut Kept::default(), &font).unwrap();
-        codes.encode(text, lines)
+        codes.encode(text, lines, None)
     }
 
     /// The code of a character by `/ToUnicode` first, then by the glyph names of a simple font or

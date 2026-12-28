@@ -17,9 +17,10 @@ use crate::events::{Caller, StreamRef};
 use crate::font::{Code, Font, Unloaded, Width};
 use crate::matrix::Matrix;
 use crate::memo::{ENTRY, Memo, Place};
-use crate::ops::unless_broken;
+use crate::ops::{PatternInfo, unless_broken};
 use crate::own_codes::{Codes, OWN_MARKED, OWN_PDFDOC, encodings_differ};
-use crate::own_text::{MarkCode, OwnShow, OwnUnit, mark_codes};
+use crate::own_faces::{self, Face};
+use crate::own_text::{Faced, MarkCode, OwnShow, OwnUnit, Segment, coded, mark_codes};
 use crate::read::{Bridge, resolve};
 use crate::run::{Cont, Level, NewFrame, Run, ScopeData};
 use crate::state::{Alpha, GState, Group};
@@ -50,9 +51,20 @@ pub(crate) struct OwnRun {
     /// no code for: the record `annotation_synth` beside it, and no flattening.
     ///
     pub(crate) lost: bool,
+    /// The stop after the drawing that the `/DA` of a field gives, as that of
+    /// [`ifpdf_model::OwnAppearance::Halted`].
+    pub(crate) stop: Option<&'static str>,
 }
 
 impl OwnRun {
+    /// Whether the page alone draws it, no flattening: a text takes a character or a space of a
+    /// stand-in font, which a form would have to embed, or a pattern colours it (D8).
+    ///
+    pub(crate) fn of_the_page(&self) -> bool {
+        (self.units.iter()).any(|unit| matches!(unit, OwnUnit::Faced(_)))
+            || (self.colors.iter().flatten()).any(|color| color.pattern.is_some())
+    }
+
     /// A drawing of plain pieces only.
     pub(crate) fn plain(drawing: OwnDrawing) -> Box<OwnRun> {
         Box::new(OwnRun {
@@ -62,6 +74,7 @@ impl OwnRun {
             colors: Vec::new(),
             notes: Vec::new(),
             lost: false,
+            stop: None,
         })
     }
 }
@@ -118,6 +131,7 @@ pub(crate) fn prepare(
     let mut colors = Vec::new();
     let mut notes = Vec::new();
     let mut lost = false;
+    let mut stop = None;
     for piece in &mut drawing.pieces {
         let field = matches!(piece.kind, OwnKind::Field(_));
         if let OwnKind::Field(field) = &piece.kind {
@@ -151,9 +165,7 @@ pub(crate) fn prepare(
         let source = match &text.font {
             OwnTextFont::Named(name) => Source::Named(name),
             OwnTextFont::Da { name, widget } => {
-                // The font found, or the note of the font drawn in its place, `absent`: of one
-                // found nowhere.
-                let mut absent = false;
+                // The font found, or the note of the font drawn in its place.
                 let looked = da_resource(run, &annotation.value, Category::Font, name, *widget)?;
                 let found = match looked {
                     Lookup::Found(value, place) => {
@@ -164,28 +176,22 @@ pub(crate) fn prepare(
                         }
                     }
                     Lookup::Unreachable => return Ok(None),
-                    Lookup::Missing => {
-                        absent = true;
-                        Err(missing.unwrap_or(if *widget {
-                            ifpdf_model::ANNOT_OWN_WIDGET_FONT
-                        } else {
-                            ifpdf_model::ANNOT_OWN_FREETEXT_FONT
-                        }))
-                    }
+                    Lookup::Missing => Err(missing.unwrap_or(if *widget {
+                        ifpdf_model::ANNOT_OWN_WIDGET_FONT
+                    } else {
+                        ifpdf_model::ANNOT_OWN_FREETEXT_FONT
+                    })),
                 };
                 match found {
                     Ok(source) => source,
                     Err(note) => {
                         // P1 D2 (d), (e): the font note and Helvetica (`t_nf_nope`, `t_nf_tiro`,
                         // `t_nf_helv`), or the font of the engine map of that name (measure
-                        // `s316_shapes`, `sh_nm_*`). A Type 0 font of an unknown CMap with such a
-                        // name is not measured.
+                        // `s316_shapes`, `sh_nm_*`), a Type 0 font of an unknown CMap too (measure
+                        // `s381_shapes`, `t0_*`).
                         let face = crate::substitute::map_entries()
                             .map(|(face, _)| face)
                             .find(|face| face.as_bytes() == name);
-                        if face.is_some_and(|face| face != "Helvetica") && !absent {
-                            return Ok(None);
-                        }
                         drawing.note = Some(BorderNote {
                             code: "pdf.gs_repair",
                             text: note,
@@ -195,8 +201,20 @@ pub(crate) fn prepare(
                 }
             }
         };
-        if text.size.abs() > ifpdf_model::OWN_TEXT_MAX_SIZE && !map_font(run, &source)? {
-            return Ok(None);
+        if text.last_gray {
+            notes.push(BorderNote {
+                code: "pdf.gs_repair",
+                text: ifpdf_model::ANNOT_OWN_DA_LAST_GRAY,
+            });
+        }
+        if text.short_color {
+            stop = Some(ifpdf_model::ANNOT_OWN_DA_SHORT);
+        }
+        if text.auto_size && !text.bytes.is_empty() {
+            by_standard(&mut notes, OWN_AUTO_SIZE);
+        }
+        if text.size.abs() > crate::MARK_SIZE && !text.bytes.is_empty() {
+            by_standard(&mut notes, OWN_LARGE);
         }
         let (unit, missing) = encoded(run, text, &source, field, &mut notes)?;
         lost |= missing;
@@ -210,6 +228,7 @@ pub(crate) fn prepare(
         colors,
         notes,
         lost,
+        stop,
     })))
 }
 
@@ -219,36 +238,67 @@ pub(crate) struct OwnColor {
     space: Arc<ColorSpace>,
     /// `None`: the initial colour of the space.
     pub(crate) components: Option<Arc<[f64]>>,
+    /// The pattern of a space of the family `/Pattern`.
+    pattern: Option<Arc<PatternInfo>>,
     /// The space where it lies, no copy: only the form of a flattening holds one
     /// ([`by_reference`]).
     pub(crate) kept: Value,
 }
 
 /// The colour of `space`, looked up where the font of the `/DA` is. `None`, *not drawn here*: a name
-/// not found, a space that does not parse or reads with a repair, one of the family `/Pattern`, and
-/// another number of components than the space has (ISO 32000-2 Table 73).
+/// not found, a space that does not parse or reads with a repair, and another number of components
+/// than the space has (ISO 32000-2 Table 73). A space of the family `/Pattern` has the components of
+/// its underlying space and a pattern the `scn` of a page sets (8.7; measure `s381_shapes`,
+/// `pat_*`), looked up in the same places; without one it is not drawn.
 fn da_color(
     run: &mut Run<'_, '_>,
     annotation: &Value,
     space: &OwnSpace,
     widget: bool,
 ) -> Result<Option<OwnColor>, Error> {
-    let found = da_resource(run, annotation, Category::ColorSpace, &space.name, widget)?;
-    let Lookup::Found(value, place) = found else {
-        return Ok(None);
+    let mut pattern = None;
+    if let Some(name) = &space.pattern {
+        let found = da_resource(run, annotation, Category::Pattern, name, widget)?;
+        let Lookup::Found(value, place) = found else {
+            return Ok(None);
+        };
+        let Ok(info) = run.pattern_at(value, place)? else {
+            return Ok(None);
+        };
+        pattern = Some(info);
+    }
+    let (parsed, kept) = if space.name == b"Pattern" {
+        // The family by its name, no resource (ISO 32000-2 8.6.3): no underlying space.
+        let Some(info) = &pattern else {
+            return Ok(None);
+        };
+        let parsed = Arc::new(ColorSpace::Pattern { base: None });
+        (parsed, info.value.clone())
+    } else {
+        let found = da_resource(run, annotation, Category::ColorSpace, &space.name, widget)?;
+        let Lookup::Found(value, place) = found else {
+            return Ok(None);
+        };
+        let Ok(parsed) = crate::space::strict(run.space_at(place, value.clone(), false)?.0) else {
+            return Ok(None);
+        };
+        (parsed, value)
     };
-    let Ok(parsed) = crate::space::strict(run.space_at(place, value.clone(), false)?.0) else {
-        return Ok(None);
+    let (family, count) = match &*parsed {
+        ColorSpace::Pattern { base } => (true, base.as_ref().map_or(0, |base| base.components())),
+        other => (false, other.components()),
     };
-    let wrong = (space.components.as_ref())
-        .is_some_and(|components| components.len() != parsed.components());
+    let wrong = (space.components.as_ref()).is_some_and(|components| components.len() != count);
+    // An uncoloured pattern is painted in a colour of the underlying space (ISO 32000-2 8.7.3.3).
+    let colorless = count == 0 && pattern.as_ref().is_some_and(|info| info.uncolored);
     let fault = match &run.it.tint_check {
         Some(check) => check.fault(run.it.doc, &parsed).is_some(),
         None => false,
     };
     if wrong
+        || colorless
         || fault
-        || matches!(*parsed, ColorSpace::Pattern { .. })
+        || family != pattern.is_some()
         || crate::space::short_table(&mut run.memo, &parsed)
     {
         return Ok(None);
@@ -256,7 +306,8 @@ fn da_color(
     Ok(Some(OwnColor {
         space: parsed,
         components: space.components.as_deref().map(Arc::from),
-        kept: value,
+        pattern,
+        kept,
     }))
 }
 
@@ -270,6 +321,12 @@ fn set_color(run: &mut Run<'_, '_>, color: OwnColor, fill: bool) -> Result<(), E
         set.components = components;
     }
     set.gs_differs = selected.differs;
+    if let Some(info) = &color.pattern
+        && let Some((pattern, differs)) = run.pattern_ref(info, b"scn", 0)?
+    {
+        set.pattern = Some(pattern);
+        set.gs_differs = differs;
+    }
     if let Some(frame) = run.frame_mut() {
         if fill {
             frame.state.fill = set;
@@ -307,11 +364,24 @@ fn encoded(
         Ok(font) if laid_out(&font) => font,
         _ => return Ok((unit, false)),
     };
+    // The faces beside the font of the text; a `Stamp` caption is in one font, and under vertical
+    // writing a horizontal glyph would push the text along x.
+    let stand = match source {
+        _ if font.vertical() || matches!(text.layout, OwnLayout::Caption { .. }) => None,
+        Source::Named(name) => Some(*name),
+        Source::Found { .. } => Some(own_faces::text_face(&mut run.memo, &font)?),
+    };
     let codes = Codes::of(&mut run.memo, &mut run.cache.codes, &font)?;
-    let encoded = codes.encode(&shown, lines);
-    run.memo
-        .retain(encoded.bytes.len() + encoded.lengths.len(), None)?;
+    let encoded = codes.encode(&shown, lines, stand);
+    run.memo.retain(
+        encoded.bytes.len() + encoded.lengths.len() + encoded.by.len(),
+        None,
+    )?;
+    if encoded.other {
+        by_standard(notes, own_faces::OWN_FACE);
+    }
     let same = field
+        && encoded.faces.is_empty()
         && (text.bytes.strip_prefix(&[0xFE, 0xFF]))
             .is_some_and(|rest| *rest == encoded.bytes && rest.first().is_none_or(|b| *b == 0));
     let note = if departs {
@@ -319,19 +389,19 @@ fn encoded(
     } else {
         (text.bytes.iter().any(|byte| encodings_differ(*byte))).then_some(OWN_PDFDOC)
     };
-    if let Some(note) = note
-        && !notes.iter().any(|known| known.text == note)
-    {
-        notes.push(BorderNote {
-            code: "pdf.by_standard",
-            text: note,
-        });
+    if let Some(note) = note {
+        by_standard(notes, note);
     }
     text.bytes = encoded.bytes;
-    let unit = if lines {
-        OwnUnit::Codes(encoded.lengths)
-    } else {
-        unit
+    let unit = match stand {
+        Some(name) if !encoded.faces.is_empty() => OwnUnit::Faced(Faced {
+            lengths: encoded.lengths,
+            by: encoded.by,
+            faces: encoded.faces,
+            name,
+        }),
+        _ if lines => OwnUnit::Codes(encoded.lengths),
+        _ => unit,
     };
     Ok((unit, encoded.missing))
 }
@@ -368,39 +438,30 @@ fn type0(run: &mut Run<'_, '_>, value: &Value) -> Result<bool, Error> {
 
 /// The notes of [`unknown_cmap`], one per clause.
 const DA_UNKNOWN_CMAP: &str = "annotation without /AP: /Encoding of the Type0 font of /DA names no \
-                               CMap (ISO 32000-2 9.7.5.2), drawn with Helvetica";
+                               CMap (ISO 32000-2 9.7.5.2), drawn with the standard font of its \
+                               name, or Helvetica";
 const DA_UNKNOWN_BASE: &str = "annotation without /AP: the CMap stream of the font of /DA is based \
-                               on an unknown CMap (ISO 32000-2 9.7.5.3), drawn with Helvetica";
+                               on an unknown CMap (ISO 32000-2 9.7.5.3), drawn with the \
+                               standard font of its name, or Helvetica";
 
-/// Whether `source` is a non-embedded font of a name the engine's font map holds: a font of a
-/// name, or a found font dictionary whose `/BaseFont` [`crate::substitute::mapped`] resolves and
-/// whose `/FontDescriptor` has no `/FontFile`, `/FontFile2` or `/FontFile3`; never a Type 0 font,
-/// whose `/FontDescriptor` is in its descendant. Only such a font is drawn above
-/// [`ifpdf_model::OWN_TEXT_MAX_SIZE`]: the outline gauges are measured on faces of the map only.
-///
-fn map_font(run: &mut Run<'_, '_>, source: &Source) -> Result<bool, Error> {
-    let Source::Found { value, .. } = source else {
-        return Ok(true);
-    };
-    if type0(run, value)? {
-        return Ok(false);
+/// The `pdf.by_standard` note of a text gs places by a line height of 0: above [`crate::MARK_SIZE`] in
+/// every font, a Type 3 one too (measures `s381_sizes`, `s381_review`).
+const OWN_LARGE: &str = "annotation without /AP: text above 97 points is placed by its height inside \
+                         /Rect (ISO 32000-2 §12.5.5)";
+
+/// The `pdf.by_standard` note of a size the engine gives for a zero in `/DA` (measure
+/// `s381_shapes`, `tf_*`): gs shows no text.
+const OWN_AUTO_SIZE: &str = "annotation without /AP: a font size of zero in /DA is auto-size (ISO \
+                             32000-2 §12.7.4.3)";
+
+/// Add a `pdf.by_standard` note to `notes`, one of each text.
+fn by_standard(notes: &mut Vec<BorderNote>, text: &'static str) {
+    if !notes.iter().any(|known| known.text == text) {
+        notes.push(BorderNote {
+            code: "pdf.by_standard",
+            text,
+        });
     }
-    let base = match value.key(b"BaseFont") {
-        Some(child) => resolve(&mut run.memo, child)?.and_then(|found| found.object().cloned()),
-        None => None,
-    };
-    let Some(Object::Name(name)) = base else {
-        return Ok(false);
-    };
-    if crate::substitute::mapped(name.as_bytes()).is_none() {
-        return Ok(false);
-    }
-    let embedded = entry(run, value, b"FontDescriptor")?.is_some_and(|descriptor| {
-        [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
-            .iter()
-            .any(|key| descriptor.key(key).is_some())
-    });
-    Ok(!embedded)
 }
 
 /// The text piece of a widget field (P2 E7): `/DA`, `/Q`, `/Ff` its own, else inherited
@@ -664,15 +725,16 @@ fn named_in(
     category: Category,
     name: &[u8],
 ) -> Result<Option<(Value, Place)>, Error> {
-    // A colour space is an array or a name (ISO 32000-2 8.6.3), a font a dictionary.
-    let value = if category == Category::ColorSpace {
-        match fonts.key(name) {
-            Some(child) => resolve(&mut run.memo, child)?
-                .filter(|found| !matches!(found.object(), None | Some(Object::Null))),
-            None => None,
+    // A colour space is an array or a name (ISO 32000-2 8.6.3), a font a dictionary, a tiling pattern
+    // a stream (8.7.3.1).
+    let value = match (category, fonts.key(name)) {
+        (_, None) => None,
+        (Category::ColorSpace, Some(child)) => resolve(&mut run.memo, child)?
+            .filter(|found| !matches!(found.object(), None | Some(Object::Null))),
+        (Category::Pattern, Some(child)) => {
+            resolve(&mut run.memo, child)?.filter(|found| found.dict().is_some())
         }
-    } else {
-        entry(run, fonts, name)?
+        _ => entry(run, fonts, name)?,
     };
     let Some(value) = value else {
         return Ok(None);
@@ -909,6 +971,13 @@ pub(crate) fn ready(run: &mut Run<'_, '_>, own: &OwnRun) -> Result<Option<Vec<Re
                 let at = run.frame().map_or(0, |frame| frame.current);
                 crate::text::font_set(run, &font, at);
                 let size = printed(text.size);
+                if let OwnUnit::Faced(faced) = unit {
+                    let like = (opacity, color);
+                    if !faced_content(run, text, faced, &font, size, like, &mut out)? {
+                        return Ok(None);
+                    }
+                    continue;
+                }
                 let laid = text_content(run, text, unit, &font, size)?;
                 let Some((content, widths)) = laid else {
                     return Ok(None);
@@ -947,17 +1016,30 @@ fn printed(value: f64) -> f64 {
 fn load(run: &mut Run<'_, '_>, source: &Source) -> Result<Result<Arc<Font>, Unloaded>, Error> {
     match source {
         Source::Found { value, place } => crate::text::font_of(run, value.clone(), place.clone()),
-        Source::Named(name) => {
-            // No resource dictionary has this context number: the place is the name's own.
-            let place = Place::Local(usize::MAX, Category::Font, Name::new(name.as_bytes()));
-            if let Some(found) = run.cache.fonts.get(&place) {
-                return Ok(found.clone());
-            }
-            match synthetic(name)? {
-                Some(value) => fresh(run, value, place),
-                None => Ok(Err("the synthetic font dictionary is missing".into())),
-            }
-        }
+        Source::Named(name) => made(run, name, || {
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>"
+            )
+        }),
+    }
+}
+
+/// The synthetic font `key` of the dictionary `text`, made once per run.
+fn made(
+    run: &mut Run<'_, '_>,
+    key: &str,
+    text: impl FnOnce() -> String,
+) -> Result<Result<Arc<Font>, Unloaded>, Error> {
+    // No resource dictionary has this context number: the place is the name's own.
+    let place = Place::Local(usize::MAX, Category::Font, Name::new(key.as_bytes()));
+    if let Some(found) = run.cache.fonts.get(&place) {
+        return Ok(found.clone());
+    }
+    let text = text();
+    run.memo.retain(text.len(), None)?;
+    match synthetic(&text)? {
+        Some(value) => fresh(run, value, place),
+        None => Ok(Err("the synthetic font dictionary is missing".into())),
     }
 }
 
@@ -978,16 +1060,16 @@ fn fresh(
     Ok(found)
 }
 
-/// The synthetic font dictionary of `name`, a direct value of an in-memory PDF as the substitute
+/// The synthetic font dictionary `font`, a direct value of an in-memory PDF as the substitute
 /// of a `Tf` name not found is: its values are direct, so nothing in it resolves against the
 /// document of the page. For own appearance text only.
-fn synthetic(name: &str) -> Result<Option<Value>, Error> {
+fn synthetic(font: &str) -> Result<Option<Value>, Error> {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /Font << /F << /Type \
-             /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >> >> >> >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /Font << /F \
+             {font} >> >> >>"
         ),
     ];
     let mut pdf = b"%PDF-1.7\n".to_vec();
@@ -1164,10 +1246,6 @@ fn numbers(run: &mut Run<'_, '_>, value: &Value) -> Result<Option<[f64; 4]>, Err
     Ok(Some(out))
 }
 
-/// The largest height of a line, in points, the sink's gauge answers: twice the largest size it is
-/// measured at. A Type 3 font, which has no gauge, keeps to the same.
-const HEIGHT_MAX: f64 = 2.0 * ifpdf_model::OWN_TEXT_MAP_FONT_SIZES[1];
-
 /// The answer of [`text_content`].
 type Laid = (String, BTreeMap<u8, f64>);
 
@@ -1176,10 +1254,9 @@ type Laid = (String, BTreeMap<u8, f64>);
 /// 0), what the show of a string does by the codes the font makes of it ([`codes_of`]), with `Tc`,
 /// `Tw` and `Tz` of the kept state. gs adds `Tw` at every byte 20 it shows alone, a whole code or
 /// not, in a longer string at a one-byte code 32 (ISO 32000-2 9.3.3), and nothing along x under a
-/// vertical font. `None`: the sink answers an unbounded box, a glyph too large to measure, or a
-/// Type 3 font has a height above [`HEIGHT_MAX`]: *not drawn here*. The content counts in the
+/// vertical font. Above [`crate::MARK_SIZE`] the boxes are those of that size, scaled. `None`: the
+/// sink answers an unbounded box, a gauge that failed: *not drawn here*. The content counts in the
 /// memory of the run before it is written.
-///
 fn text_content(
     run: &mut Run<'_, '_>,
     text: &OwnText,
@@ -1187,15 +1264,7 @@ fn text_content(
     font: &Arc<Font>,
     size: f64,
 ) -> Result<Option<Laid>, Error> {
-    let (mut tz, mut tc, mut tw) = (100.0, 0.0, 0.0);
-    for (value, op) in &text.state {
-        match *op {
-            "Tz" => tz = printed(*value),
-            "Tc" => tc = printed(*value),
-            "Tw" => tw = printed(*value),
-            _ => {}
-        }
-    }
+    let [tz, tc, tw] = spacing(text);
     let simple = font.single_byte();
     // What a show of each unit does to the position, and the widths of its codes: the units of the
     // text, or the whole of it.
@@ -1222,39 +1291,13 @@ fn text_content(
         }
         shows.insert(part, OwnShow { advance, word });
     }
-    let scale = crate::MARK_PPI / 72.0;
-    let height = match &font.type3 {
-        Some(type3) => Some(type3_height(run, font, type3)?),
-        None => None,
-    };
-    let mut mark = |bytes: &[u8]| {
-        let codes: Vec<MarkCode> = codes_of(run, font, bytes)
-            .into_iter()
-            .map(|(_, code)| code)
-            .collect();
-        if simple {
-            widths.extend(codes.iter().filter_map(|code| {
-                let byte = u8::try_from(code.code).ok()?;
-                Some((byte, code.width))
-            }));
-        }
-        let shift = |code: u32, matrix: [f32; 6]| font.vertical_shift(code, matrix);
-        let glyphs = mark_codes(&codes, size.abs(), tz, &shift);
-        run.sink.marked(font, &glyphs)
-    };
-    let h = if size == 0.0 {
-        0.0
-    } else if let Some(height) = height {
-        height * size.abs()
-    } else {
-        mark(b"Hy").map_or(0.0, |[_, y0, _, y1]| (y1 - y0) / scale)
-    };
-    let caption = if matches!(text.layout, ifpdf_model::OwnLayout::Caption { .. }) {
-        mark(&text.bytes).map_or(0.0, |[x0, _, x1, _]| (x1 - x0) / scale)
+    let h = line_height(run, font, b"Hy", size, tz, &mut widths)?;
+    let caption = if matches!(text.layout, OwnLayout::Caption { .. }) {
+        marked(run, font, &text.bytes, size, tz, &mut widths)[0]
     } else {
         0.0
     };
-    if !h.is_finite() || !caption.is_finite() || (height.is_some() && h > HEIGHT_MAX) {
+    if !h.is_finite() || !caption.is_finite() {
         return Ok(None);
     }
     let show = |bytes: &[u8]| {
@@ -1267,6 +1310,164 @@ fn text_content(
     run.memo.retain(bound, None)?;
     let content = crate::own_text::own_text_content(text, unit, simple, h, caption, &show);
     Ok(Some((content, widths)))
+}
+
+/// `Tz`, `Tc` and `Tw` of the state of `text`.
+fn spacing(text: &OwnText) -> [f64; 3] {
+    let mut out = [100.0, 0.0, 0.0];
+    let [tz, tc, tw] = &mut out;
+    for (value, op) in &text.state {
+        match *op {
+            "Tz" => *tz = printed(*value),
+            "Tc" => *tc = printed(*value),
+            "Tw" => *tw = printed(*value),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The width and the height in points of the box [`crate::Sink::marked`] answers for `bytes` in
+/// `font`, 0 for none, at `size`; above [`crate::MARK_SIZE`] at that size, scaled. The widths of
+/// the codes of a simple font go to `widths`.
+fn marked(
+    run: &mut Run<'_, '_>,
+    font: &Arc<Font>,
+    bytes: &[u8],
+    size: f64,
+    tz: f64,
+    widths: &mut BTreeMap<u8, f64>,
+) -> [f64; 2] {
+    let measured = size.abs().min(crate::MARK_SIZE);
+    // Pixels of the gauge for a point of the text.
+    let scale = crate::MARK_PPI / 72.0
+        * if size == 0.0 {
+            1.0
+        } else {
+            measured / size.abs()
+        };
+    let codes: Vec<MarkCode> = codes_of(run, font, bytes)
+        .into_iter()
+        .map(|(_, code)| code)
+        .collect();
+    if font.single_byte() {
+        widths.extend(codes.iter().filter_map(|code| {
+            let byte = u8::try_from(code.code).ok()?;
+            Some((byte, code.width))
+        }));
+    }
+    let shift = |code: u32, matrix: [f32; 6]| font.vertical_shift(code, matrix);
+    let glyphs = mark_codes(&codes, measured, tz, &shift);
+    run.sink
+        .marked(font, &glyphs)
+        .map_or([0.0; 2], |[x0, y0, x1, y1]| {
+            [(x1 - x0) / scale, (y1 - y0) / scale]
+        })
+}
+
+/// The height h of a line of text at `size`: of `hy`, the codes of "Hy" in `font`.
+fn line_height(
+    run: &mut Run<'_, '_>,
+    font: &Arc<Font>,
+    hy: &[u8],
+    size: f64,
+    tz: f64,
+    widths: &mut BTreeMap<u8, f64>,
+) -> Result<f64, Error> {
+    let height = match &font.type3 {
+        Some(type3) => Some(type3_height(run, font, type3)?),
+        None => None,
+    };
+    Ok(if size == 0.0 {
+        0.0
+    } else if let Some(height) = height {
+        height * size.abs()
+    } else {
+        marked(run, font, hy, size, tz, widths)[1]
+    })
+}
+
+/// The stand-in font `face`, made once per run.
+fn stand_in(run: &mut Run<'_, '_>, face: Face) -> Result<Option<Arc<Font>>, Error> {
+    let found = made(run, &face.key(), || face.dictionary())?;
+    let Some(font) = found.ok().filter(|font| laid_out(font)) else {
+        return Ok(None);
+    };
+    let at = run.frame().map_or(0, |frame| frame.current);
+    crate::text::font_set(run, &font, at);
+    Ok(Some(font))
+}
+
+/// The pieces of a text in several fonts added to `out`: one for each run of one font on a line, in
+/// reading order, each at its own place, with the opacity and the colour of `like`. The memory of
+/// each counts before it is made (D12). A stand-in font has no `/Widths` for the writer of a
+/// flattening: such a drawing is not kept ([`OwnRun::of_the_page`]). `false`: *not drawn here*, as
+/// in [`text_content`].
+fn faced_content(
+    run: &mut Run<'_, '_>,
+    text: &OwnText,
+    faced: &Faced,
+    font: &Arc<Font>,
+    size: f64,
+    like: (Option<f64>, Option<OwnColor>),
+    out: &mut Vec<Ready>,
+) -> Result<bool, Error> {
+    let mut fonts = vec![Arc::clone(font)];
+    for face in &faced.faces {
+        let Some(font) = stand_in(run, *face)? else {
+            return Ok(false);
+        };
+        fonts.push(font);
+    }
+    let [tz, tc, tw] = spacing(text);
+    let mut advances: BTreeMap<(u8, &[u8]), f64> = BTreeMap::new();
+    for (by, part) in (faced.by.iter().copied()).zip(coded(&text.bytes, &faced.lengths)) {
+        if advances.contains_key(&(by, part)) {
+            continue;
+        }
+        let Some(font) = fonts.get(usize::from(by)) else {
+            return Ok(false);
+        };
+        let advance = (codes_of(run, font, part).iter())
+            .map(|(next, code)| {
+                let word = !next.partial && next.len == 1 && next.raw == 32;
+                (code.width / 1000.0 * size + tc + if word { tw } else { 0.0 }) * tz / 100.0
+            })
+            .sum();
+        run.memo.retain(ENTRY, None)?;
+        advances.insert((by, part), advance);
+    }
+    let mut widths = BTreeMap::new();
+    let mut h = line_height(run, font, b"Hy", size, tz, &mut widths)?;
+    if h == 0.0
+        && let Some(stand) = stand_in(run, Face::Text(faced.name, 0))?
+    {
+        h = line_height(run, &stand, &own_faces::HY, size, tz, &mut widths)?;
+    }
+    if !h.is_finite() {
+        return Ok(false);
+    }
+    let (opacity, color) = like;
+    let advance = |by: u8, part: &[u8]| advances.get(&(by, part)).copied().unwrap_or(0.0);
+    let mut take = |segment: Segment| {
+        let weight = segment.bound(text) + size_of::<Ready>() + ENTRY;
+        run.memo.retain(weight, None)?;
+        if let Some(font) = fonts.get(usize::from(segment.by)) {
+            out.push(Ready {
+                text: segment.content(text),
+                opacity,
+                color: color.clone(),
+                kind: ReadyKind::Text {
+                    font: Arc::clone(font),
+                    size,
+                    widths: BTreeMap::new(),
+                },
+            });
+        }
+        Ok(())
+    };
+    crate::own_text::segments(text, faced, h, &advance, &mut take)?;
+    Ok(true)
 }
 
 /// The pieces of one own appearance left to run, and the continuation of the frame after them.

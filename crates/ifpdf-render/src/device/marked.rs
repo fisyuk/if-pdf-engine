@@ -80,20 +80,19 @@ enum Mark {
     Empty,
     /// No library, a font refusal, or a glyph without a position.
     Unknown,
-    /// An outline whose frame exceeds [`FRAME_MAX`]: not measured.
+    /// An outline whose box is not finite: not measured.
     Refused,
 }
 
 /// The largest side of the frame an outline glyph is filled in, in pixels of
-/// [`ifpdf_content::MARK_PPI`]: two ems at the largest size the run draws
-/// ([`ifpdf_model::OWN_TEXT_MAP_FONT_SIZES`], 97 pt). The "Hy" of every map face measured lies
-/// within one em at that size (h 86.65 of Helvetica at 97); a larger outline comes only from a
-/// broken font matrix, size or `Tz`.
-const FRAME_MAX: f64 =
-    2.0 * ifpdf_model::OWN_TEXT_MAP_FONT_SIZES[1] * ifpdf_content::MARK_PPI / 72.0;
+/// [`ifpdf_content::MARK_PPI`]: two ems at the largest size a gauge is asked for
+/// ([`ifpdf_content::MARK_SIZE`]). The "Hy" of every map face measured lies within one em at that
+/// size (h 86.65 of Helvetica at 97); a larger outline comes only from a wide `Tz` or a broken
+/// font matrix, and is measured by its box.
+const FRAME_MAX: f64 = 2.0 * ifpdf_content::MARK_SIZE * ifpdf_content::MARK_PPI / 72.0;
 
-/// The box of an outline whose frame exceeds [`FRAME_MAX`]: an unbounded box, which the run
-/// reads as a refused gauge (*not drawn here*).
+/// The answer of a [`Gauge`] that failed, and to an outline whose box is not finite: an unbounded
+/// box, whose text the run does not draw (*not drawn here*).
 pub(crate) const REFUSED: [f64; 4] = [
     f64::NEG_INFINITY,
     f64::NEG_INFINITY,
@@ -105,8 +104,8 @@ pub(crate) const REFUSED: [f64; 4] = [
 /// `[x0, y0, x1, y1]` in pixels of the measuring space. Each outline is filled under the page's
 /// raster limits and its work added to the page's count, as the device's own glyph fill does; a
 /// limit is a page error (the run stops at the next event) and `None`. `None` also: no library, a
-/// font refusal, a glyph without a position, or nothing marked; [`REFUSED`]: an outline too large
-/// to measure.
+/// font refusal, a glyph without a position, or nothing marked; [`REFUSED`]: an outline whose box is
+/// not finite.
 pub(super) fn marked<'d>(
     device: &mut impl Meter<'d>,
     font: &Arc<Font>,
@@ -323,10 +322,11 @@ fn bitmap_box(b: &GlyphBitmap, ox: i64, oy: i64) -> Option<[f64; 4]> {
 }
 
 /// The box an outline glyph marks: the box of the pixels the device's own outline fill marks
-/// (`device/text.rs`: the device path, the nonzero rule, pixel centres, the glyph flatness at
-/// the initial flatness 1.0 of the graphics state, ISO 32000-2 Table 52), its top edge at the
-/// centre of its top pixel row. The fill runs under `limits` in a frame of the outline's box; a
-/// frame wider or taller than [`FRAME_MAX`] is not filled.
+/// (`device/text.rs`: the device path, the nonzero rule, pixel centres, the glyph flatness at the
+/// initial flatness 1.0 of the graphics state, ISO 32000-2 Table 52), its top edge at the centre
+/// of its top pixel row. The fill runs under `limits` in a frame of the outline's box; an outline
+/// whose frame is wider or taller than [`FRAME_MAX`] is not filled, its box is the answer.
+///
 fn outline_pixels(
     segments: &[Seg],
     ox: i64,
@@ -343,9 +343,12 @@ fn outline_pixels(
         x1: x1.ceil() + 2.0,
         y1: y1.ceil() + 2.0,
     };
-    let fits = |side: f64| side.is_finite() && side <= FRAME_MAX;
-    if !fits(frame.x1 - frame.x0) || !fits(frame.y1 - frame.y0) {
+    let sides = [frame.x1 - frame.x0, frame.y1 - frame.y0];
+    if !sides.iter().all(|side| side.is_finite()) {
         return Ok((Mark::Refused, Work::default()));
+    }
+    if sides.iter().any(|side| *side > FRAME_MAX) {
+        return Ok((Mark::Box([x0, y0, x1, y1]), Work::default()));
     }
     let to_pixel = |v: f64| v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
     let clip = ifpdf_raster::Area::Rect(ifpdf_raster::PixelRect {

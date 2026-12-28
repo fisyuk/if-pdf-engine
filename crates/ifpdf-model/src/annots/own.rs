@@ -233,14 +233,16 @@ pub const OWN_LOOP: [(&str, &str); 29] = [
 ];
 
 /// The drawn `pdf.gs_repair` texts of a key whose reference chain loops and that gs draws past:
-/// the `/IC` of the line endings, `/IT`, and the `/Path` of an `Ink` with `/InkList`; the last, of
-/// a `/Border` beside a `/BS` dictionary, which gs reads and the standard ignores (measure
-/// `s316k_keys`).
-pub const OWN_LOOP_DRAWN: [&str; 4] = [
+/// the `/IC` of the line endings, `/IT`, and the `/Path` of an `Ink` with `/InkList`; of a
+/// `/Border` beside a `/BS` dictionary, which gs reads and the standard ignores (measure
+/// `s316k_keys`); the last, of a border key of a fill alone (measure `s381_shapes`, `fill_*`).
+///
+pub const OWN_LOOP_DRAWN: [&str; 5] = [
     looping!("/IC", "drawn without the endings"),
     looping!("/IT", "read as absent"),
     looping!("/Path", "read as absent"),
     looping!("/Border", "ignored beside /BS (ISO 32000-2 Table 166)"),
+    looping!("a border key", "read as absent without /C"),
 ];
 
 /// What gs draws of an annotation whose key loops.
@@ -259,7 +261,7 @@ fn past_loop_of(subtype: &[u8], key: &[u8]) -> Option<Past> {
         .iter()
         .find(|(name, _)| name.as_bytes() == key)
         .map_or("", |(_, text)| text);
-    let [ic, it, path, _] = OWN_LOOP_DRAWN;
+    let [ic, it, path, ..] = OWN_LOOP_DRAWN;
     Some(match (subtype, key) {
         (_, b"IT") => Past::Drawn(it),
         (b"Line" | b"PolyLine" | b"FreeText", b"IC") => Past::Drawn(ic),
@@ -334,34 +336,6 @@ pub const OWN_FREETEXT_DA: &str = "FreeText /DA: unknown operator, skipped";
 pub const OWN_FREETEXT_FONT: &str = "FreeText without /AP: font of /DA not found, drawn";
 pub const OWN_WIDGET_FONT: &str = "Widget without /AP: font of /DA not found, drawn";
 
-/// The largest text size of an own appearance drawn in any font: the render device's h of "Hy"
-/// equals the gs gauge in every face measured up to 45 pt (Helvetica; Times-Bold and Courier,
-/// `s1179_p1c`); between 48 and 55 pt nine of the eleven gauges measured differ by one 720 ppi
-/// pixel (`s1179_p1c`), so a size above 45 and below the first of [`OWN_TEXT_MAP_FONT_SIZES`] is
-/// not drawn here.
-pub const OWN_TEXT_MAX_SIZE: f64 = 45.0;
-
-/// The sizes, both included, at which an own appearance text is drawn by the outline gauge: only
-/// in a non-embedded font whose name the engine's font map holds, which the run decides; elsewhere
-/// up to [`OWN_TEXT_MAX_SIZE`]. Every gs gauge measured from 58 to 97 pt (Helvetica, Times-Bold,
-/// Courier) equals the device's; from 97.25 pt gs places the text at h 0 (`s1179_p1`), not drawn
-/// here.
-///
-pub const OWN_TEXT_MAP_FONT_SIZES: [f64; 2] = [58.0, 97.0];
-
-/// The largest text size of a widget whose `/DA` sets a `Tz` other than 100 that is drawn: the
-/// sizes measured with `Tz` go no further.
-pub const OWN_TEXT_TZ_MAX_SIZE: f64 = 30.0;
-
-/// Whether an own appearance text of `size` is drawn by the model's limits: up to
-/// [`OWN_TEXT_MAX_SIZE`], or within [`OWN_TEXT_MAP_FONT_SIZES`] (the run then checks the font); a
-/// negative one by its absolute value (measure `s316_neg`).
-pub(crate) fn own_text_size_drawn(size: f64) -> bool {
-    let [low, high] = OWN_TEXT_MAP_FONT_SIZES;
-    let size = size.abs();
-    size.is_finite() && (size <= OWN_TEXT_MAX_SIZE || (low..=high).contains(&size))
-}
-
 /// The arm of the `Circle` ellipse (0.55228475 − 0.00045).
 const CIRCLE_ARM: f64 = 0.551_834_75;
 /// The arm of the `Circle` line ending.
@@ -431,14 +405,17 @@ pub enum OwnLayout {
 }
 
 /// A colour of a `/DA` in a space of `/ColorSpace` resources: the caller looks the name up where
-/// it looks up the font of the `/DA`. A name not found, a space of the family `/Pattern` and a
-/// wrong number of components are *not drawn here*.
+/// it looks up the font of the `/DA`. A name not found, a space of the family `/Pattern` without a
+/// pattern and a wrong number of components are *not drawn here*.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnSpace {
     pub name: Vec<u8>,
     /// The operands of the last `sc` or `scn`; `None`: the initial colour of the space (ISO
     /// 32000-2 Table 73, `cs`).
     pub components: Option<Vec<f64>>,
+    /// The name of the pattern, the last operand of that `scn` (ISO 32000-2 Table 73); the space
+    /// is then `Pattern`, or one of that family.
+    pub pattern: Option<Vec<u8>>,
 }
 
 /// A text piece: what the model knows without fonts.
@@ -456,7 +433,26 @@ pub struct OwnText {
     pub prefix: String,
     pub layout: OwnLayout,
     pub bytes: Vec<u8>,
+    /// `size` is the engine's, for a size of zero in `/DA` with which gs shows no text (ISO 32000-2
+    /// 12.7.4.3): the caller notes it.
+    pub auto_size: bool,
+    /// The `/DA` of a `Widget` is that of [`OWN_DA_LAST_GRAY`]: the caller notes it; of a `FreeText`
+    /// the note is beside the drawing.
+    pub last_gray: bool,
+    /// The `/DA` of a `Widget` is that of [`OWN_DA_SHORT`]: the caller ends the drawing with that
+    /// stop; of a `FreeText` the answer is [`OwnAppearance::Halted`].
+    pub short_color: bool,
 }
+
+/// The drawn `pdf.gs_repair` note of a `/DA` with `sc` or `scn` of two or more operands in the
+/// initial DeviceGray (ISO 32000-2 Table 73: one), of which gs reads the last (measure `s381_sc`).
+///
+pub const OWN_DA_LAST_GRAY: &str = "annotation without /AP: sc or scn of /DA has more than one operand in DeviceGray (ISO 32000-2 Table 73), read as the gray of the last";
+
+/// The drawn-then-stop `pdf.gs_repair` note of a `/DA` with `sc` or `scn` of too few operands for a
+/// device space set before it (ISO 32000-2 Table 73): gs leaves the colour before it and stops under
+/// `-dPDFSTOPONERROR` (measure `s381_sc`).
+pub const OWN_DA_SHORT: &str = "annotation without /AP: sc or scn of /DA has too few operands for its colour space (ISO 32000-2 Table 73); drawn in the colour before it";
 
 /// The `/DA` font the drawing names, looked up by the caller as a widget's `/DA` font is; not
 /// found, the drawn `pdf.gs_repair` note `missing` replaces the drawing's note.
@@ -590,6 +586,14 @@ impl Annotation {
             }
             own => own,
         };
+        let own = match own {
+            OwnAppearance::Drawn(drawing) if marks.short_color.get() => {
+                OwnAppearance::Halted(drawing, OWN_DA_SHORT)
+            }
+            // Beside another stop it is not measured.
+            OwnAppearance::Halted(..) if marks.short_color.get() => OwnAppearance::Other,
+            own => own,
+        };
         let mut notes = Vec::new();
         if matches!(own, OwnAppearance::Drawn(_) | OwnAppearance::Halted(..)) {
             let mut by_standard = |on: bool, text| {
@@ -627,6 +631,12 @@ impl Annotation {
                 code: "pdf.gs_repair",
                 text,
             }));
+            if marks.last_gray.get() {
+                notes.push(BorderNote {
+                    code: "pdf.gs_repair",
+                    text: OWN_DA_LAST_GRAY,
+                });
+            }
             if marks.border.get() {
                 notes.push(BorderNote {
                     code: "pdf.gs_repair",
@@ -715,7 +725,9 @@ impl Annotation {
         // A key that loops; two of them, or one beside another stop, are not measured.
         //
         if let Some(key) = reader.marks.looped.get() {
-            let past = if reader.marks.unmeasured.get() || reader.marks.halt.get().is_some() {
+            // A looping border key passed by is a loop too.
+            let another = reader.marks.unmeasured.get() || reader.marks.repair.get().is_some();
+            let past = if another || reader.marks.halt.get().is_some() {
                 None
             } else {
                 past_loop_of(subtype, key)
@@ -849,9 +861,13 @@ struct Marks {
     alpha_type: Cell<bool>,
     /// [`OWN_FREETEXT_DA_LINE`].
     da_line: Cell<bool>,
+    /// The `/DA` of a `FreeText` is that of [`OWN_DA_LAST_GRAY`].
+    last_gray: Cell<bool>,
+    /// The `/DA` of a `FreeText` is that of [`OWN_DA_SHORT`].
+    short_color: Cell<bool>,
     /// The text of [`OWN_LOOP_DRAWN`] of the drawing.
     repair: Cell<Option<&'static str>>,
-    /// A `/Border` beside the `/BS` read loops: the last of [`OWN_LOOP_DRAWN`].
+    /// A `/Border` beside the `/BS` read loops: the fourth of [`OWN_LOOP_DRAWN`].
     border: Cell<bool>,
 }
 
@@ -1258,7 +1274,8 @@ struct Da {
     unknown: bool,
     /// A content operator outside `Tf`, `g`, `rg`, `k`, `G`, `RG`, `K`, `Tc`, `Tw`, `Tz`, `TL`,
     /// `Ts`, `Tr`, more than one `Tf`, a `Tf` font operand that is not a name, or a fill colour
-    /// operator with other operands than 1, 3 or 4 numbers (unmeasured: not drawn here).
+    /// operator with other operands than 1, 3 or 4 numbers (unmeasured: not drawn here), but for
+    /// `last_gray` and `short_color`.
     other: bool,
     /// The operands of the last `g`, `rg` or `k`: the colour T of the border, the callout and
     /// the text.
@@ -1267,6 +1284,10 @@ struct Da {
     /// `scn`; `fill` is `None` then.
     space: Option<OwnSpace>,
     font: Option<Vec<u8>>,
+    /// [`OWN_DA_LAST_GRAY`].
+    last_gray: bool,
+    /// [`OWN_DA_SHORT`].
+    short_color: bool,
     /// The size operand of `Tf`, and whether its token is exactly `0` (P2 E7).
     size: Option<(f64, bool)>,
     /// `Tz`, `Tc`, `Tw`, `TL`, `Ts`, `Tr` with one number each, in order (P2 E7).
@@ -1311,8 +1332,9 @@ fn is_number(token: &[u8]) -> bool {
 /// as absent, with their operands (gs does not read them, `ft_da_w`, `ft_da_d`, `ft_da_cap`,
 /// `ft_da_join`, `wd_da_w`, `ft_da_join_cl`); a `cs` of `/DeviceGray`, `/DeviceRGB`, `/DeviceCMYK`
 /// sets the initial colour (ISO 32000-2 Table 73), then `sc` or `scn` of 1, 3, 4 numbers is read as
-/// `g`, `rg`, `k` (`ft_da_cs`); a `cs` of another name but `/Pattern` is a space of the resources
-/// (measure `s316_shapes`, `sh_cs_*`). Of two `Tf`, the last (`ft_da_2tf`, `wd_da_2tf`).
+/// `g`, `rg`, `k` (`ft_da_cs`); a `cs` of another name is a space of the resources (measure
+/// `s316_shapes`, `sh_cs_*`), `/Pattern` with the pattern of its `scn` alone (`s381_shapes`,
+/// `pat_*`). Of two `Tf`, the last (`ft_da_2tf`, `wd_da_2tf`).
 ///
 fn da_scan(bytes: &[u8], ignored: &[&[u8]], cm: bool) -> Option<Da> {
     let tokens: Vec<&[u8]> = bytes
@@ -1322,6 +1344,7 @@ fn da_scan(bytes: &[u8], ignored: &[&[u8]], cm: bool) -> Option<Da> {
     let mut da = Da::default();
     // The components of the current device space, at first DeviceGray (ISO 32000-2 Table 51).
     let mut count = 1;
+    let mut initial_space = true;
     let mut operands: Vec<&[u8]> = Vec::new();
     let mut array = false;
     for token in &tokens {
@@ -1404,13 +1427,14 @@ fn da_scan(bytes: &[u8], ignored: &[&[u8]], cm: bool) -> Option<Da> {
                     [b"/DeviceGray"] => &[0.0],
                     [b"/DeviceRGB"] => &[0.0, 0.0, 0.0],
                     [b"/DeviceCMYK"] => &[0.0, 0.0, 0.0, 1.0],
-                    [name] if name.starts_with(b"/") && *name != b"/Pattern" => &[],
+                    [name] if name.starts_with(b"/") => &[],
                     _ => {
                         da.other = true;
                         &[]
                     }
                 };
                 count = initial.len();
+                initial_space = false;
                 da.fill = (count > 0).then(|| initial.to_vec());
                 da.space = (count == 0).then(|| OwnSpace {
                     name: operands
@@ -1419,6 +1443,7 @@ fn da_scan(bytes: &[u8], ignored: &[&[u8]], cm: bool) -> Option<Da> {
                         .unwrap_or_default()
                         .to_vec(),
                     components: None,
+                    pattern: None,
                 });
             }
             b"cm" if matrix => {
@@ -1437,6 +1462,13 @@ fn da_scan(bytes: &[u8], ignored: &[&[u8]], cm: bool) -> Option<Da> {
                 }
             }
             b"sc" | b"scn" => {
+                let pattern = (operands.last())
+                    .filter(|_| *token == b"scn" && da.space.is_some())
+                    .and_then(|name| name.strip_prefix(b"/"))
+                    .map(<[u8]>::to_vec);
+                if pattern.is_some() {
+                    operands.pop();
+                }
                 let values: Option<Vec<f64>> = operands
                     .iter()
                     .map(|operand| {
@@ -1446,8 +1478,18 @@ fn da_scan(bytes: &[u8], ignored: &[&[u8]], cm: bool) -> Option<Da> {
                     })
                     .collect();
                 match (values, &mut da.space) {
-                    (Some(values), Some(space)) => space.components = Some(values),
+                    (Some(values), Some(space)) => {
+                        space.components = Some(values);
+                        space.pattern = pattern;
+                    }
                     (Some(values), None) if values.len() == count => da.fill = Some(values),
+                    (Some(values), None) if initial_space && values.len() > 1 => {
+                        da.last_gray = true;
+                        da.fill = values.last().map(|gray| vec![*gray]);
+                    }
+                    (Some(values), None) if !initial_space && values.len() < count => {
+                        da.short_color = true;
+                    }
                     _ => da.other = true,
                 }
             }
@@ -1489,6 +1531,7 @@ fn da_scan(bytes: &[u8], ignored: &[&[u8]], cm: bool) -> Option<Da> {
                         da.fill = Some(values);
                         da.space = None;
                         count = wanted;
+                        initial_space = false;
                     }
                     _ => da.other = true,
                 }
@@ -1500,6 +1543,9 @@ fn da_scan(bytes: &[u8], ignored: &[&[u8]], cm: bool) -> Option<Da> {
     if array {
         return None;
     }
+    // A space without a colour of its own (ISO 32000-2 8.7.3.3).
+    da.other |= (da.space.as_ref())
+        .is_some_and(|space| space.name == b"Pattern" && space.pattern.is_none());
     Some(da)
 }
 
@@ -1519,6 +1565,10 @@ impl Reader<'_> {
         let (found, null) = Self::look(reads, value, key)?;
         if null && !self.null_is_equal(reads, key)? {
             self.marks.null.set(true);
+        }
+        if matches!(found, Key::Loop) && self.fill_alone(reads, key)? {
+            self.marks.repair.set(Some(OWN_LOOP_DRAWN[4]));
+            return Ok(Key::Absent);
         }
         if matches!(found, Key::Loop)
             && self
@@ -1580,17 +1630,25 @@ impl Reader<'_> {
             (b"PolyLine", b"Vertices") | (b"Ink", b"InkList") => !self.has(reads, b"Path")?,
             (b"Ink", b"Path" | b"BS") => self.has(reads, b"InkList")?,
             (b"Widget", b"FT" | b"T") => !self.has(reads, b"Parent")?,
-            // A fill alone: gs reads no border (measure `s316k_keys`, `fill_*`, `bsb_*_ic`).
-            (b"Square" | b"Circle" | b"Polygon", b"BS" | b"W" | b"S" | b"D" | b"Border") => {
-                match Self::look(reads, self.value, b"C")?.0 {
-                    Key::Absent => true,
-                    Key::Found(color) => {
-                        matches!(color.object(), Some(Object::Array(items)) if items.is_empty())
-                    }
-                    Key::Loop => false,
-                }
+            _ => self.fill_alone(reads, key)?,
+        })
+    }
+
+    /// Whether `key` is a border key of a `Square`, `Circle` or `Polygon` without a `/C` or with an
+    /// empty one: a fill alone, whose border gs does not read (measures `s316k_keys`, `fill_*`,
+    /// `bsb_*_ic`; `s381_shapes`, `fill_*`).
+    fn fill_alone(&self, reads: &mut dyn Resolve, key: &[u8]) -> Result<bool, Error> {
+        if !matches!(self.subtype, b"Square" | b"Circle" | b"Polygon")
+            || !matches!(key, b"BS" | b"W" | b"S" | b"D" | b"Border")
+        {
+            return Ok(false);
+        }
+        Ok(match Self::look(reads, self.value, b"C")?.0 {
+            Key::Absent => true,
+            Key::Found(color) => {
+                matches!(color.object(), Some(Object::Array(items)) if items.is_empty())
             }
-            _ => false,
+            Key::Loop => false,
         })
     }
 

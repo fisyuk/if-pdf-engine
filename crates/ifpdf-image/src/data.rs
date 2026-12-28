@@ -34,8 +34,8 @@ enum CodecState {
     Dct(Option<u8>),
     Jpx(Box<Plan>),
     Jbig2 {
-        scan: Scan,
-        globals: Option<Vec<u8>>,
+        scan: Box<Scan>,
+        globals: Option<Box<jbig2::Globals>>,
         /// The `/JBIG2Globals` stream has its data in an external file (`/F`).
         outside: bool,
     },
@@ -174,24 +174,41 @@ impl Opened<'_> {
     /// The room of the next decode: `used`, the caller's live bytes with this image's output held,
     /// and `limit`, its memory limit. A DCT or JPX codec then takes at most min(`codec_memory`,
     /// the room) of working memory, every allocation checked; DCT checks its working memory W by
-    /// the frame before it starts. A stop by the room is `Limit memory` (`need` above `limit`,
-    /// `limit`); a stop by `codec_memory` is as without a room. Without a room the codecs keep
-    /// their `Limits`.
+    /// the frame before it starts, JBIG2 with symbols the budget of each step before the step. A
+    /// stop by the room is `Limit memory` (`need` above `limit`, `limit`); a stop by
+    /// `codec_memory` is as without a room. Without a room the codecs keep their `Limits`.
+    ///
     pub fn set_room(&mut self, used: u64, limit: u64) {
         self.room = Some(Room { used, limit });
     }
 
-    /// The codec's working memory W of the last decode by its header: DCT's by the frame (0 before
-    /// a decode with a room), JPX's [`Layout::codec_memory`] part beyond the planes is in the layout.
+    /// The codec's working memory W of the last decode: DCT's by the frame (0 before a decode with a
+    /// room), JBIG2's symbol budget beside [`Layout::codec_memory`] (0 without symbols); JPX's
+    /// [`Layout::codec_memory`] part beyond the planes is in the layout.
     pub fn working(&self) -> u64 {
         self.ran.working
     }
 
-    /// What a record of the last decode's rows holds for [`Opened::served`]: one decoder's
-    /// working set, whether it decodes in bands and the charge of one decode; the thread count it
-    /// ran with where the charge of a decode on several threads is known for this count alone, 1
-    /// where it is not known; whether such a decode is charged once more than one on one thread.
-    /// All zero for a codec other than DCT.
+    /// Whether the decode reads the room ([`Opened::set_room`]): DCT, JPX, and JBIG2 with symbol
+    /// dictionaries or text regions, whose bitmaps' sizes only the coded data give.
+    ///
+    #[doc(hidden)]
+    pub fn reads_room(&self) -> bool {
+        match &self.codec {
+            CodecState::Dct(_) | CodecState::Jpx(_) => true,
+            CodecState::Jbig2 { scan, globals, .. } => {
+                scan.coded() || globals.as_ref().is_some_and(|g| g.scan.coded())
+            }
+            CodecState::None | CodecState::Ccitt(_) => false,
+        }
+    }
+
+    /// What a record of the last decode's rows holds for [`Opened::served`]: one decoder's working
+    /// set, whether it decodes in bands and the charge of one decode; the thread count it ran with
+    /// where the charge of a decode on several threads is known for this count alone, 1 where it is
+    /// not known; whether such a decode is charged once more than one on one thread. JBIG2 with
+    /// symbols: its W as the working set, no bands and no charge. All zero for another codec.
+    ///
     #[doc(hidden)]
     pub fn needs(&self) -> ((u64, bool, u64), Option<usize>, bool) {
         let crate::dct::Ran {
@@ -956,9 +973,6 @@ fn open_info<'a>(
                 doc, image.src, here, &links, predictor, limits, work, &mut notes,
             )
             .map_err(|error| external_limit(error, external.is_some()))?;
-            let mut scan = jbig2::scan(&bytes)?;
-            // The headers of `/JBIG2Globals` segments: `hayro-jbig2` parses them the same way.
-            let mut globals_headers = 0;
             let mut outside = false;
             let globals = match codec_parms.as_ref().and_then(|p| p.get(b"JBIG2Globals")) {
                 Some(object) => {
@@ -974,22 +988,22 @@ fn open_info<'a>(
                                     doc.decode(stream, budget, work, |b| out.extend_from_slice(b))
                                 },
                             )?;
-                            let globals_scan = jbig2::scan(&data)?;
-                            globals_headers = globals_scan.headers();
-                            // Its dictionaries: kept through the page, decoded once a
-                            // parse.
-                            scan = scan.with_globals(&globals_scan);
-                            if globals_scan.truncated {
+                            let shared = jbig2::scan_globals(&data)?;
+                            if shared.0.truncated {
                                 notes.warn("JBIG2: /JBIG2Globals truncated or garbage: skipped");
                             }
-                            Some(data)
+                            Some((data, shared))
                         }
                         None => None,
                     }
                 }
                 None => None,
             };
-            // The memory of `hayro-jbig2`: 3 page rasters, region rasters, the headers of data and
+            // The dictionaries of the globals: kept through the page, decoded once a pass.
+            //
+            let scan = jbig2::scan_page(&bytes, globals.as_ref().map(|(_, s)| s), Some(height))?;
+            let globals = globals.map(|(data, (scan, _))| Box::new(jbig2::Globals { data, scan }));
+            // The memory of `hayro-jbig2`: 2 page rasters, region rasters, the headers of data and
             // global segments, the global data. Without a page there is no decompression.
             //
             if scan.page.is_some() {
@@ -997,10 +1011,11 @@ fn open_info<'a>(
                 if page > limits.image_bytes {
                     return Err(limit_error("image_bytes", page, limits.image_bytes));
                 }
-                let need = scan
-                    .memory()
-                    .saturating_add(globals_headers)
-                    .saturating_add(globals.as_ref().map_or(0, |g| g.len() as u64));
+                let need = scan.memory().saturating_add(
+                    globals
+                        .as_ref()
+                        .map_or(0, |g| g.scan.headers() + g.data.len() as u64),
+                );
                 if need > limits.codec_memory {
                     return Err(limit_error("codec_memory", need, limits.codec_memory));
                 }
@@ -1008,7 +1023,7 @@ fn open_info<'a>(
             }
             input = Some(bytes);
             state = CodecState::Jbig2 {
-                scan,
+                scan: Box::new(scan),
                 globals,
                 outside,
             };
@@ -1406,7 +1421,7 @@ impl Opened<'_> {
         // for the codec input ([`codec_input_error`]).
         let external = self.inline.is_none() && self.external.is_some();
         let left = work.left();
-        let failure = match &self.codec {
+        let failure = match &mut self.codec {
             CodecState::None => {
                 // Data without a filter is not charged by `ifpdf-cos` (no decompression): it is
                 // charged here, as much as the image takes.
@@ -1563,9 +1578,9 @@ impl Opened<'_> {
                     )
                     .map_err(|error| external_limit(error, self.external.is_some()))?,
                 };
-                // Every codec charges its work before decompression: DCT output × scans itself,
-                // JBIG2 and CCITT pixels, JPX its output of the codestream size
-                // ([`jpx::Size::work`]).
+                // Every codec charges its work before decompression: DCT output × scans itself, JBIG2 its pixels
+                // at each pass, CCITT its pixels, JPX its output of the codestream size ([`jpx::Size::work`]).
+                //
                 let output = match codec {
                     CodecState::Jpx(plan) => {
                         charge_pixels(work, plan.size.work())?;
@@ -1579,8 +1594,32 @@ impl Opened<'_> {
                                 "JBIG2: page size is not as in the dictionary: a byte stream",
                             );
                         }
-                        charge_pixels(work, scan.work())?;
-                        jbig2::decode(&input, globals.as_deref(), scan, &mut notes)?
+                        let bounds = jbig2::Bounds {
+                            memory: self.layout.codec_memory,
+                            limits: &self.limits,
+                            room: self.room,
+                        };
+                        let mut working = 0;
+                        let rows = jbig2::decode(
+                            std::mem::take(&mut input),
+                            globals.as_deref_mut(),
+                            scan,
+                            &bounds,
+                            work,
+                            &mut working,
+                            &mut notes,
+                        );
+                        // One working set, whatever the threads and the charge.
+                        self.ran = crate::dct::Ran {
+                            needs: crate::dct::Needs {
+                                set: working,
+                                bands: false,
+                                charge: 0,
+                            },
+                            working,
+                            ..Default::default()
+                        };
+                        rows?
                     }
                     CodecState::Ccitt(params) => {
                         if params.columns != self.layout.width

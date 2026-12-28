@@ -170,14 +170,17 @@ pub struct Limits {
     pub work: u64,
     /// The data or codec output of one image, bytes: 1 GiB.
     pub image_bytes: u64,
-    /// The image codec memory: OpenJPEG, the libjpeg coefficient buffer, the JBIG2 raster,
-    /// the CCITT rows. 1 GiB. A JPX image is refused only when its decoded samples (4 bytes each),
+    /// The image codec memory: OpenJPEG, the libjpeg coefficient buffer, the JBIG2 rasters with
+    /// the budget of its symbol bitmaps (4 MiB, then ×8 while the data need more), the CCITT rows.
+    /// 1 GiB. A JPX image is refused only when its decoded samples (4 bytes each),
     /// or what the decoder holds beside them if above 512 KiB, pass this limit and all its decode
     /// holds, the output too, passes this limit and `image_bytes` together.
     pub codec_memory: u64,
     /// The bytes decompressed by images per page, with repeats. 2^35. The chain before an image codec
     /// (`/JBIG2Globals` too) counts the output of every filter and at least half of its input, also
-    /// where the image is then not drawn.
+    /// where the image is then not drawn. JBIG2 counts one for each pixel of its page,
+    /// regions and symbols, in each pass over the data: before a decode with symbols the bound its
+    /// budget gives, then what it decodes.
     pub image_work: u64,
     /// The colour value cache of one image (in the `memory` estimate). 256 MiB.
     pub image_cache: u64,

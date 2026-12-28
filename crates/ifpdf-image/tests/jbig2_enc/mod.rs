@@ -157,6 +157,23 @@ impl Mq {
         }
     }
 
+    /// `n` times the bit `d` in one context, the many alike at once: in the last state of Table E.1
+    /// (Qe 1) the more probable bit takes 1 of the interval and leaves the state.
+    pub fn run(&mut self, cx: &mut (u8, u8), d: u8, mut n: u64) {
+        while n > 0 {
+            let still = u64::from(self.a - 0x8000);
+            if *cx == (45, d) && still > 0 {
+                let k = n.min(still);
+                self.a -= k as u32;
+                self.c += k as u32;
+                n -= k;
+            } else {
+                self.encode(cx, d);
+                n -= 1;
+            }
+        }
+    }
+
     /// FLUSH (T.88 E.2.9) and the marker 0xFF 0xAC.
     pub fn finish(mut self) -> Vec<u8> {
         let temp = self.c + self.a;
@@ -358,6 +375,132 @@ pub fn segment(number: u32, kind: u8, refs: &[u32], data: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(data);
     out
+}
+
+/// A segment as [`segment`] with any count of references, the long form of it (T.88 7.2.4).
+pub fn segment_long(number: u32, kind: u8, refs: &[u8], data: &[u8]) -> Vec<u8> {
+    assert!(number > 256 && number <= 65_536);
+    let mut out = number.to_be_bytes().to_vec();
+    out.push(kind);
+    out.extend_from_slice(&(0xe000_0000 | refs.len() as u32).to_be_bytes());
+    out.resize(out.len() + (refs.len() + 1).div_ceil(8), 0);
+    out.extend(refs.iter().flat_map(|&r| [0, r]));
+    out.push(1);
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+/// The data of a symbol dictionary (T.88 7.4.2): template 0 and refinement template 1, nominal AT
+/// pixels; `flags` — bits 0 to 9 of the flags.
+pub fn dictionary(flags: u16, exported: u32, new: u32, coded: &[u8]) -> Vec<u8> {
+    let mut data = (flags | 1 << 12).to_be_bytes().to_vec();
+    for (dx, dy) in AT0 {
+        data.push(dx as i8 as u8);
+        data.push(dy as i8 as u8);
+    }
+    data.extend_from_slice(&exported.to_be_bytes());
+    data.extend_from_slice(&new.to_be_bytes());
+    data.extend_from_slice(coded);
+    data
+}
+
+/// The integer contexts of a symbol dictionary (T.88 6.5) and of a text region (6.4), by name.
+pub struct Coder {
+    pub mq: Mq,
+    pub generic: Contexts,
+    pub refined: Contexts,
+    integers: std::collections::BTreeMap<&'static str, Contexts>,
+}
+
+impl Default for Coder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Coder {
+    pub fn new() -> Self {
+        Coder {
+            mq: Mq::new(),
+            generic: contexts(1 << 16),
+            refined: contexts(1 << 10),
+            integers: Default::default(),
+        }
+    }
+
+    pub fn put(&mut self, name: &'static str, value: Option<i64>) {
+        let cx = self.integers.entry(name).or_insert_with(|| contexts(512));
+        integer(&mut self.mq, cx, value);
+    }
+
+    /// Symbol 0 by the IAID procedure of `length` bits (T.88 A.3).
+    pub fn first_symbol(&mut self, length: u32) {
+        let cx = self
+            .integers
+            .entry("IAID")
+            .or_insert_with(|| contexts(1 << length));
+        for bit in 0..length {
+            self.mq.encode(&mut cx[1 << bit], 0);
+        }
+    }
+
+    /// `count` white symbols of one height class, `w` × `h`, the first of `h` more than before.
+    pub fn white_class(&mut self, w: u32, h: u32, count: u32) {
+        self.put("IADH", Some(i64::from(h)));
+        for i in 0..count {
+            self.put("IADW", Some(if i == 0 { i64::from(w) } else { 0 }));
+            let pixels = u64::from(w) * u64::from(h);
+            self.mq.run(&mut self.generic[0], 0, pixels);
+        }
+        self.put("IADW", None);
+    }
+
+    /// The export flags: none, then `count` (T.88 6.5.10).
+    pub fn export(&mut self, hidden: u32, count: u32) {
+        self.put("IAEX", Some(i64::from(hidden)));
+        self.put("IAEX", Some(i64::from(count)));
+    }
+
+    /// `count` instances of symbol 0 of width `w`, all at (0, `t`), of `length` bits of symbol ID
+    /// (T.88 6.4.5); refined ones to a white symbol of `refined` pixels.
+    pub fn instances(&mut self, w: u32, t: i64, count: u32, length: u32, refined: Option<u64>) {
+        self.put("IADT", Some(0));
+        self.put("IADT", Some(t));
+        for i in 0..count {
+            if i == 0 {
+                self.put("IAFS", Some(0));
+            } else {
+                self.put("IADS", Some(1 - i64::from(w)));
+            }
+            self.first_symbol(length);
+            if let Some(pixels) = refined {
+                self.put("IARI", Some(1));
+                for name in ["IARDW", "IARDH", "IARDX", "IARDY"] {
+                    self.put(name, Some(0));
+                }
+                self.mq.run(&mut self.refined[0], 0, pixels);
+            }
+        }
+        self.put("IADS", None);
+    }
+
+    pub fn finish(self) -> Vec<u8> {
+        self.mq.finish()
+    }
+}
+
+/// The data of a text region of `w` × `h` at (0, 0) (T.88 7.4.3): the reference corner top left,
+/// strips of 1, refinement template 1; `flags` — bits 0 and 1.
+pub fn text_region(w: u32, h: u32, flags: u16, instances: u32, coded: &[u8]) -> Vec<u8> {
+    let mut data = region_info(w, h, 0, 0);
+    data.extend_from_slice(&(flags | 1 << 4 | 1 << 15).to_be_bytes());
+    if flags & 1 != 0 {
+        data.extend_from_slice(&[0, 0]);
+    }
+    data.extend_from_slice(&instances.to_be_bytes());
+    data.extend_from_slice(coded);
+    data
 }
 
 /// Page information (T.88 7.4.8): `w` × `h`, default pixel 0, no striping.

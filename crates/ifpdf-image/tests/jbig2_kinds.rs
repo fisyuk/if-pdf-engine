@@ -1,14 +1,15 @@
 //! A pattern dictionary with a halftone region, a refinement region, a table segment. Each
 //! fixture's decoded rows against the same bitmap coded as one generic region (the twin); gs
 //! beside once. A kind refused again fails its test. The fixtures are built by the coder of
-//! `jbig2_enc`.
+//! `jbig2_enc`. Symbol dictionaries and text regions.
+//!
 //!
 
 mod common;
 #[path = "jbig2_enc/mod.rs"]
 mod enc;
 
-use common::{Got, stream, xobject, xobject_with};
+use common::{Got, fixtures, images, open, pdf, stream, xobject, xobject_with};
 use enc::{
     AT0, Bitmap, Mq, contexts, generic, generic_data, generic_page, page_info, page_info_flags,
     refine, region_info, segment,
@@ -191,17 +192,17 @@ fn mask(
     xobject_with(dict.as_bytes(), data, &objects, limits)
 }
 
-/// `codec_memory` of 256 MiB: half of what the dictionary of [`shifted_patterns`] takes.
-fn quarter_gib() -> Limits {
+/// `codec_memory` of 32 MiB: half of what the dictionary of [`tall_patterns`] takes.
+fn half_dictionary() -> Limits {
     Limits {
-        codec_memory: 256 << 20,
+        codec_memory: 32 << 20,
         ..Limits::default()
     }
 }
 
-/// A pattern dictionary of 65 535 patterns 1 × 32 without data: 512 MiB of shifted copies.
-fn shifted_patterns(number: u32) -> Vec<u8> {
-    segment(number, 16, &[], &[0, 1, 32, 0, 0, 0xff, 0xfe])
+/// A pattern dictionary of 65 535 patterns 1 × 255 without data: 68 MiB of patterns.
+fn tall_patterns(number: u32) -> Vec<u8> {
+    segment(number, 16, &[], &[0, 1, 255, 0, 0, 0xff, 0xfe])
 }
 
 fn is_codec_limit(got: &Result<Got, Error>) -> bool {
@@ -213,8 +214,8 @@ fn is_codec_limit(got: &Result<Got, Error>) -> bool {
 #[test]
 fn segments_after_a_short_halftone_are_counted() {
     let short = segment(1, 22, &[], &[0; 7]);
-    let data = [page_info(0, 1, 1), short, shifted_patterns(2)].concat();
-    let got = mask(1, 1, &data, None, &quarter_gib());
+    let data = [page_info(0, 1, 1), short, tall_patterns(2)].concat();
+    let got = mask(1, 1, &data, None, &half_dictionary());
     assert!(is_codec_limit(&got), "{:?}", got.err());
 }
 
@@ -223,7 +224,7 @@ fn segments_after_a_short_halftone_are_counted() {
 #[test]
 fn dictionaries_of_the_globals() {
     let page = page_info(0, 1, 1);
-    let got = mask(1, 1, &page, Some(&shifted_patterns(1)), &quarter_gib());
+    let got = mask(1, 1, &page, Some(&tall_patterns(1)), &half_dictionary());
     assert!(is_codec_limit(&got), "{:?}", got.err());
 
     let (data, expected) = halftone();
@@ -242,26 +243,42 @@ fn dictionaries_of_the_globals() {
     assert_eq!(got.rows, white_rows(&expected));
 }
 
-/// The decoder draws noise for an arithmetic pattern dictionary of patterns wider than 128 and
-/// overflows at 128, so the image is left out; an MMR one and one of 127 are not refused.
-///
+/// Arithmetic patterns wider than 127 pixels: the adaptive pixel lies at −HDPW (T.88 Table 27),
+/// past the range of an AT field byte.
 #[test]
-fn arithmetic_patterns_wider_than_127_are_refused() {
-    let get = |flags: u8, width: u8| {
-        let dict = segment(1, 16, &[], &[flags, width, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
-        let data = [page_info(0, W as u32, H as u32), dict].concat();
-        mask(W, H, &data, None, &Limits::default()).err()
-    };
-    for width in [128, 129] {
-        let error = get(0, width);
-        assert!(
-            matches!(&error, Some(Error::NotReady(t)) if t.contains("wider than 127")),
-            "{width}: {error:?}"
-        );
-    }
-    for (flags, width) in [(0, 127), (1, 129)] {
-        let error = get(flags, width);
-        assert!(!matches!(error, Some(Error::NotReady(_))), "{error:?}");
+fn arithmetic_patterns_wider_than_127_are_their_twin() {
+    for width in [127usize, 128, 129] {
+        let cell = |x: usize, y: usize| (x + y).is_multiple_of(3);
+        // Pattern 0 is white, pattern 1 the cell; the grid paints 1 and 0.
+        let collective = Bitmap::from_fn(2 * width, 4, |x, y| x >= width && cell(x - width, y));
+        let mut dict = vec![0u8, width as u8, 4];
+        dict.extend_from_slice(&1u32.to_be_bytes());
+        let mut mq = Mq::new();
+        let at = [(-(width as i64), 0), AT0[1], AT0[2], AT0[3]];
+        generic(&mut mq, &mut contexts(1 << 16), &collective, at);
+        dict.extend(mq.finish());
+        let (w, h) = (2 * width, 4);
+        let mut region = region_info(w as u32, h as u32, 0, 0);
+        region.push(0);
+        for v in [2u32, 1, 0, 0] {
+            region.extend_from_slice(&v.to_be_bytes());
+        }
+        region.extend_from_slice(&((width * 256) as u16).to_be_bytes());
+        region.extend_from_slice(&0u16.to_be_bytes());
+        let mut mq = Mq::new();
+        let plane = Bitmap::from_fn(2, 1, |x, _| x == 0);
+        generic(&mut mq, &mut contexts(1 << 16), &plane, AT0);
+        region.extend(mq.finish());
+        let data = [
+            page_info(0, w as u32, h as u32),
+            segment(1, 16, &[], &dict),
+            segment(2, 22, &[1], &region),
+        ]
+        .concat();
+        let expected = Bitmap::from_fn(w, h, |x, y| x < width && cell(x, y));
+        let got = mask(w, h, &data, None, &Limits::default()).expect("drawn");
+        let twin = mask(w, h, &generic_page(&expected), None, &Limits::default()).expect("drawn");
+        assert!(got.rows == twin.rows, "{width}");
     }
 }
 
@@ -297,6 +314,188 @@ fn region_over_page_is_clipped() {
     .concat();
     let clipped = Bitmap::from_fn(W, H, |x, y| big.at(x as i64, y as i64) != 0);
     check_twin(&data, &clipped);
+}
+
+/// The nine streams of the PDFium set that code one bitmap, each by a path of the scan that it
+/// alone takes; the notes are exact. The strict raster is the lax one: the premise of a lax pass
+/// only for violations.
+#[test]
+fn symbol_streams_give_their_bitmap() {
+    let file = |name: &str| std::fs::read(fixtures().join(name)).ok();
+    let cases: [(&str, &[&str]); 9] = [
+        // A generic region: the bitmap of all, coded without symbols.
+        ("initially-unknown-size", &[]),
+        ("stripe-initially-unknown-height", &[]),
+        ("symbol", &[]),
+        ("symbol-global", &[]),
+        ("symbol-symhuffcustom-texthuffcustom", &[]),
+        ("symbol-symbolrefine-textrefine-export", &[]),
+        ("symbol-context-reuse-refagg", &["7.4.2.2"]),
+        ("symbol-manyrefs", &["7.2.4"]),
+        ("symbol-symhuffrefine-textrefine", &["6.5.8.2", "6.4.11"]),
+    ];
+    let mut bitmap = None;
+    for (name, clauses) in cases {
+        let data = file(&format!("sym_{name}.jb2")).expect("the fixture");
+        let globals = file(&format!("sym_{name}.globals"));
+        let got = mask(399, 400, &data, globals.as_deref(), &Limits::default())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let notes = &got.notes;
+        assert!(
+            notes.warnings.is_empty() && notes.repairs.is_empty() && notes.not_ready.is_empty(),
+            "{name}: {notes:?}"
+        );
+        assert_eq!(notes.standard.len(), clauses.len(), "{name}: {notes:?}");
+        for (note, clause) in notes.standard.iter().zip(clauses) {
+            assert!(note.contains(clause), "{name}: {note}");
+        }
+        let first = bitmap.get_or_insert_with(|| got.rows.clone());
+        assert!(got.rows == *first, "{name}: another bitmap");
+        // 399 pixels a row: `hayro-jbig2` leaves the bits past the width undefined, a row has 0.
+        assert!(
+            got.rows
+                .iter()
+                .all(|row| row.last().is_some_and(|b| b & 1 == 0)),
+            "{name}: bits past the width"
+        );
+        // The dictionary in the globals or in the data: one memory, but for the bytes of the globals.
+        if let Some(globals) = &globals {
+            let whole = [globals.as_slice(), &data].concat();
+            let whole = mask(399, 400, &whole, None, &Limits::default()).expect("one stream");
+            assert_eq!(
+                got.layout.codec_memory,
+                whole.layout.codec_memory + globals.len() as u64,
+                "{name}: the memory by the headers"
+            );
+        }
+
+        let decoded = |strict: bool| {
+            let settings = hayro_jbig2::DecodeSettings {
+                strict,
+                memory_limit: None,
+                cancel: None,
+            };
+            let globals = globals
+                .as_ref()
+                .map(|g| hayro_jbig2::Globals::new(g, &settings).expect("the globals"));
+            let page = hayro_jbig2::Page::new_embedded(&data, globals.as_ref(), &settings)
+                .expect("the page");
+            let bitmap = page.decode().expect("the bitmap");
+            bitmap.rows().map(<[u32]>::to_vec).collect::<Vec<_>>()
+        };
+        assert!(decoded(true) == decoded(false), "{name}: strict is not lax");
+    }
+}
+
+/// The JBIG2 stencil `data` of W × `h`, and the working memory of its decode with a room.
+fn with_working(h: usize, data: &[u8]) -> (Result<Got, Error>, u64) {
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /Width {W} /Height {h} /ImageMask true /Filter /JBIG2Decode"
+    );
+    let bytes = pdf(
+        b"q 10 0 0 10 0 0 cm /Im1 Do Q",
+        b"<</XObject <</Im1 11 0 R>>>>",
+        &[(11, stream(dict.as_bytes(), data))],
+    );
+    let doc = open(&bytes);
+    let image = images(&doc).remove(0);
+    let mut work = ifpdf_model::filter::Work::new(usize::MAX);
+    let mut opened = match ifpdf_image::open(&doc, &image, None, &Limits::default(), &mut work) {
+        Ok(opened) => opened,
+        Err(error) => return (Err(error), 0),
+    };
+    let layout = opened.layout();
+    let mut rows = Vec::new();
+    let notes = opened.rows(&mut work, |_, row| {
+        rows.push(row.to_vec());
+        ifpdf_content::Flow::Continue
+    });
+    let working = opened.working();
+    let got = notes.map(|notes| Got {
+        layout,
+        rows,
+        notes,
+    });
+    (got, working)
+}
+
+/// The repaired and the refused shapes, each as gs draws it (measures `i1_sets`, `i1_shapes`):
+/// the raster, the note and W of the image, the largest of its passes.
+#[test]
+fn broken_shapes_are_repaired() {
+    let b = sample();
+    let region = |number: u32, b: &Bitmap| segment(number, 38, &[], &generic_data(b, 0, 0));
+    let page = page_info(0, W as u32, H as u32);
+    let unknown = page_info(0, W as u32, u32::MAX);
+    let stripe = |number: u32, row: u32| segment(number, 50, &[], &row.to_be_bytes());
+    let negative = Bitmap::from_fn(W, H, |x, y| b.at(x as i64, y as i64) == 0);
+    // Arithmetic, template 0, one exported symbol of no new ones (T.88 6.5.10: not possible).
+    let mut dictionary = vec![0u8, 0, 3, 0xff, 0xfd, 0xff, 2, 0xfe, 0xfe, 0xfe];
+    dictionary.extend_from_slice(&1u32.to_be_bytes());
+    dictionary.extend_from_slice(&0u32.to_be_bytes());
+    dictionary.extend_from_slice(&[0; 8]);
+    let cases = [
+        (
+            "a second page information",
+            [
+                page.clone(),
+                region(1, &b),
+                page.clone(),
+                region(3, &negative),
+            ]
+            .concat(),
+            H,
+            "second page information",
+            0,
+        ),
+        (
+            "a reserved kind",
+            [page.clone(), segment(1, 30, &[], &[]), region(2, &b)].concat(),
+            H,
+            "unknown kind",
+            0,
+        ),
+        (
+            "no height, no stripes",
+            [unknown.clone(), region(1, &b)].concat(),
+            H,
+            "without stripes",
+            0,
+        ),
+        (
+            "end rows 499, 399",
+            [unknown, region(1, &b), stripe(2, 499), stripe(3, 399)].concat(),
+            500,
+            "do not grow",
+            0,
+        ),
+        (
+            "a broken dictionary",
+            [page.clone(), segment(1, 0, &[], &dictionary), region(2, &b)].concat(),
+            H,
+            "the text left out",
+            4 << 20,
+        ),
+    ];
+    for (name, data, h, note, w) in cases {
+        let (got, working) = with_working(h, &data);
+        let got = got.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let expected = white_rows(&Bitmap::from_fn(W, h, |x, y| b.at(x as i64, y as i64) != 0));
+        assert!(got.rows == expected, "{name}: another raster");
+        assert_eq!(got.notes.repairs.len(), 1, "{name}: {:?}", got.notes);
+        assert!(
+            got.notes.repairs[0].contains(note),
+            "{name}: {:?}",
+            got.notes
+        );
+        assert_eq!(working, w, "{name}: W");
+    }
+    let palette = [page, segment(1, 54, &[], &[]), region(2, &b)].concat();
+    let error = with_working(H, &palette).0.err();
+    assert!(
+        matches!(&error, Some(Error::NotReady(t)) if t.starts_with("JBIG2: colour")),
+        "{error:?}"
+    );
 }
 
 /// A stream without page information is broken data: gs draws no image (measure `i4_jbig2`,

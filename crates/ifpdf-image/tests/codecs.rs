@@ -291,14 +291,15 @@ fn jbig2_generic_matches_ghostscript() {
         let (w, h): (usize, usize) = (w.parse().unwrap(), h.parse().unwrap());
         let data = std::fs::read(fixtures().join(format!("{name}.jb2"))).unwrap();
         let dict = format!("/Width {w} /Height {h} /ImageMask true /Filter /JBIG2Decode");
-        let got = match xobject(dict.as_bytes(), &data) {
-            Ok(got) => got,
-            // An extended template: hayro-jbig2 ≠ gs on all three streams — R7+.
-            Err(Error::NotReady(text)) if name.starts_with("generic_template0_ext") => {
-                assert!(text.contains("EXTTEMPLATE"), "{text}");
-                continue;
-            }
-            Err(error) => panic!("{name}: {error}"),
+        let got = xobject(dict.as_bytes(), &data).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // The extended template (T.88 6.2.5.3) is drawn by the standard, gs draws another picture:
+        // the raster is that of the stream with the same picture and the normal template.
+        let extended = name.starts_with("generic_template0_ext");
+        assert_eq!(got.notes.standard.len(), usize::from(extended), "{name}");
+        let normal = name.replace("_ext", "");
+        let expected = match table.iter().find(|f| f[0] == normal) {
+            Some(fields) if extended => &fields[3],
+            _ => expected,
         };
         let ours = digest(&got.rows, w, h);
         if &ours != expected {
@@ -357,7 +358,7 @@ fn jbig2_sides(data: &[u8]) -> Vec<(u8, u64, u64)> {
     out
 }
 
-/// The JBIG2 `codec_memory` — three page rasters, the largest immediate region, 192 bytes per
+/// The JBIG2 `codec_memory` — two page rasters, the largest immediate region, 192 bytes per
 /// segment and `/JBIG2Globals`; the raster — 4·⌈w/32⌉·h by the headers (a row is `hayro-jbig2`'s
 /// u32 words).
 #[test]
@@ -376,7 +377,7 @@ fn jbig2_codec_memory_counts_page_regions_and_globals() {
             .unwrap();
         // Segments without references (`jbig2_sides`); `K26.globals` has no segments: the
         // reference-count field of the first one is 6, invalid (T.88 §7.2.4).
-        let need = 3 * bytes(pw, ph)
+        let need = 2 * bytes(pw, ph)
             + region
             + 192 * sides.len() as u64
             + globals.as_ref().map_or(0, |g| g.len() as u64);
@@ -442,10 +443,12 @@ fn jbig2_regions_over_four_pages_are_r7_plus() {
     }
 }
 
+/// A length of 0xFFFFFFFF belongs to an immediate generic region alone (T.88 7.2.7): the refusal
+/// names the kind.
 #[test]
 fn jbig2_segments_beyond_generic_are_r7_plus() {
     // The symbol dictionary (kind 0) before the page.
-    let mut data = vec![0, 0, 0, 0, 0x00, 0x00, 1, 0, 0, 0, 2, 0, 0];
+    let mut data = vec![0, 0, 0, 0, 0x00, 0x00, 1, 0xff, 0xff, 0xff, 0xff, 0, 0];
     data.extend_from_slice(&std::fs::read(fixtures().join("K22.jb2")).unwrap());
     let error = xobject(
         b"/Width 32 /Height 8 /ImageMask true /Filter /JBIG2Decode",
@@ -454,7 +457,7 @@ fn jbig2_segments_beyond_generic_are_r7_plus() {
     .err()
     .unwrap();
     assert!(
-        matches!(&error, Error::NotReady(t) if t.contains("segment of kind 0")),
+        matches!(&error, Error::NotReady(t) if t.contains("segment of kind 0 of unknown length")),
         "{error}"
     );
 }
@@ -1503,8 +1506,9 @@ fn codec_input_charges_every_filter() {
 /// `image_work` charges the codec input (the output of the filters before it, including what was
 /// read at open), `/JBIG2Globals` and the data without a filter (as much as the image will take),
 /// on top of the codec output, which equals the rows; for CCITT and JBIG2 the pixels stand instead
-/// of the output: W·H rows for CCITT, for JBIG2 the page and the regions of the segment scan over
-/// two passes.
+/// of the output: W·H rows for CCITT, for JBIG2 the page and the regions of the segment scan a
+/// pass: the strict and the lax one stop at the garbage of `/JBIG2Globals`, a third reads the data
+/// without it.
 #[test]
 fn image_work_counts_codec_input_globals_and_raw_data() {
     let xobject_page = |dict: &[u8], data: &[u8], extra: &[(u32, Vec<u8>)]| {
@@ -1573,8 +1577,9 @@ fn image_work_counts_codec_input_globals_and_raw_data() {
     );
     let scan = ifpdf_image::scan(&jbig2).unwrap();
     let (w, h, _) = scan.page.unwrap();
-    let pixels = 2 * (u64::from(w) * u64::from(h) + scan.regions_area);
-    assert!(pixels >= 2 * 32 * 8, "{pixels}");
+    let passes = 3;
+    let pixels = passes * (u64::from(w) * u64::from(h) + scan.regions_area);
+    assert!(pixels >= passes * 32 * 8, "{pixels}");
     assert_eq!(
         (rows, (spent - jbig2.len() - globals.len()) as u64),
         (32, pixels),

@@ -5,6 +5,8 @@
 mod common;
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
+#[path = "jbig2_enc/mod.rs"]
+mod enc;
 
 use std::alloc::{GlobalAlloc, Layout as AllocLayout, System};
 use std::cell::Cell;
@@ -448,9 +450,10 @@ fn jbig2_refusal(
     refusal(&dict, data, objects, &limits, usize::MAX)
 }
 
-/// JBIG2 bypassing `codec_memory`: `hayro-jbig2` allocates the region raster by its sides and
-/// takes the page with the smallest segment number. Both bombs are R7+ by the segment scan,
-/// before `hayro-jbig2`. The peak and the time go to stderr.
+/// JBIG2 bypassing `codec_memory`: `hayro-jbig2` allocates the region raster by its sides and takes
+/// the page with the smallest segment number. The first bomb is R7+ by the segment scan, before
+/// `hayro-jbig2`; of the second the page before the second page information segment is drawn,
+/// nothing after it is read. The peak and the time go to stderr.
 ///
 #[test]
 #[ignore]
@@ -460,12 +463,12 @@ fn jbig2_region_and_page_bombs_are_r7_plus() {
         // Page 1 × 1 and region 65 535²: refused by the sum of region areas since a region larger
         // than the page is drawn clipped, as gs draws it.
         (
-            "sum of region areas",
+            Some("sum of region areas"),
             [jbig2_page(0, 1, 1), jbig2_segment(1, 39, &region)].concat(),
         ),
         // Two pages: no. 5 1 × 1 first, no. 2 65 535² second; region 65 535².
         (
-            "more than one",
+            None,
             [
                 jbig2_page(5, 1, 1),
                 jbig2_page(2, 65_535, 65_535),
@@ -487,13 +490,14 @@ fn jbig2_region_and_page_bombs_are_r7_plus() {
         });
         let elapsed = start.elapsed();
         eprintln!(
-            "JBIG2 '{expected}': input {} B, peak {used} B, {elapsed:?}",
+            "JBIG2 {expected:?}: input {} B, peak {used} B, {elapsed:?}",
             data.len()
         );
-        assert!(
-            matches!(&result, Some(Error::NotReady(t)) if t.contains(expected)),
-            "{result:?}"
-        );
+        match (&result, expected) {
+            (None, None) => {}
+            (Some(Error::NotReady(text)), Some(expected)) if text.contains(expected) => {}
+            _ => panic!("{result:?}"),
+        }
         assert!(used < 16 << 20, "peak {used}");
     }
 }
@@ -778,4 +782,485 @@ fn dct_many_scans_are_image_work() {
     );
     assert!(elapsed.as_secs_f64() < 0.1, "{elapsed:?}");
     assert!(used < 1 << 20, "peak {used}");
+}
+
+/// A decode of a JBIG2 stencil: its error, M of the layout, W, the charge, the heap peak, the time.
+struct Symbols {
+    error: Option<Error>,
+    memory: u64,
+    working: u64,
+    work: u64,
+    peak: u64,
+    time: std::time::Duration,
+}
+
+/// Opens and decodes `data` (`w` × `h`) with `/JBIG2Globals` `globals`, `codec_memory` and
+/// `image_work`; one line of numbers goes to stderr: the calibration of k₁, k₂ and w reads
+/// it from a release build.
+fn symbols(
+    name: &str,
+    (w, h): (u32, u32),
+    data: &[u8],
+    globals: Option<&[u8]>,
+    codec_memory: u64,
+    image_work: u64,
+) -> Symbols {
+    let mut dict = format!(
+        "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ImageMask true /Filter /JBIG2Decode"
+    );
+    let mut objects = Vec::new();
+    if let Some(globals) = globals {
+        dict.push_str(" /DecodeParms <</JBIG2Globals 12 0 R>>");
+        objects.push((12, stream(b"", globals)));
+    }
+    objects.push((11, stream(dict.as_bytes(), data)));
+    let bytes = pdf(
+        b"q 10 0 0 10 0 0 cm /Im1 Do Q",
+        b"<</XObject <</Im1 11 0 R>>>>",
+        &objects,
+    );
+    let doc = open(&bytes);
+    let image = images(&doc).remove(0);
+    let limits = Limits {
+        image_bytes: 256 * MIB,
+        codec_memory,
+    };
+    let (time, (got, peak)) = cpu_time::spent(|| {
+        peak_of(|| {
+            let mut work = ifpdf_model::filter::Work::new(image_work as usize);
+            let mut opened = match ifpdf_image::open(&doc, &image, None, &limits, &mut work) {
+                Ok(opened) => opened,
+                Err(error) => return (Some(error), 0, 0, 0),
+            };
+            let error = opened
+                .rows(&mut work, |_, _| ifpdf_content::Flow::Continue)
+                .err();
+            let charge = image_work - work.left() as u64;
+            (
+                error,
+                opened.layout().codec_memory,
+                opened.working(),
+                charge,
+            )
+        })
+    });
+    let (error, memory, working, mut work) = got;
+    if matches!(
+        &error,
+        Some(Error::Limit {
+            what: "image_work",
+            ..
+        })
+    ) {
+        work = image_work;
+    }
+    eprintln!(
+        "{name}: M {memory}, W {working}, peak {peak}, {:.2} of M + W, work {work}, {time:?}, \
+         {:.2} ns a unit; {}",
+        peak as f64 / (memory + working).max(1) as f64,
+        time.as_nanos() as f64 / work.max(1) as f64,
+        error.as_ref().map_or("drawn".into(), ToString::to_string),
+    );
+    Symbols {
+        error,
+        memory,
+        working,
+        work,
+        peak: peak as u64,
+        time,
+    }
+}
+
+const WORK: u64 = 1 << 35;
+
+/// The bomb refused by the limit `what`, its peak within the limit + 16 MiB.
+fn refused_symbols(
+    name: &str,
+    data: &[u8],
+    globals: Option<&[u8]>,
+    (codec_memory, image_work): (u64, u64),
+    what: &str,
+) {
+    let got = symbols(name, (32, 32), data, globals, codec_memory, image_work);
+    assert!(
+        matches!(&got.error, Some(Error::Limit { what: found, .. }) if *found == what),
+        "{name}: {:?}",
+        got.error
+    );
+    assert!(got.peak < codec_memory + 16 * MIB, "{name}: {}", got.peak);
+    assert!(
+        got.memory == 0 || got.peak <= got.memory + got.working,
+        "{name}: {}",
+        got.peak
+    );
+}
+
+/// One symbol of 65 535 × 65 535: 512 MiB in a dozen bytes of coded data.
+fn huge_symbol(number: u32) -> Vec<u8> {
+    let mut coder = enc::Coder::new();
+    coder.put("IADH", Some(65_535));
+    coder.put("IADW", Some(65_535));
+    enc::segment(number, 0, &[], &enc::dictionary(0, 1, 1, &coder.finish()))
+}
+
+/// The symbol budget grows up to `codec_memory` and no further, for the page and for the
+/// globals.
+#[test]
+fn jbig2_huge_symbols_are_codec_memory() {
+    let page = enc::page_info(0, 32, 32);
+    let own = [page.clone(), huge_symbol(1)].concat();
+    refused_symbols("huge symbol", &own, None, (256 * MIB, WORK), "codec_memory");
+    refused_symbols(
+        "huge symbol of the globals",
+        &page,
+        Some(&huge_symbol(1)),
+        (256 * MIB, WORK),
+        "codec_memory",
+    );
+}
+
+/// 2^20 − 16 symbols of 1 × 1: the crate charges 52 bytes a symbol and holds 28 more and its place
+/// in the exported list (T2, row 3).
+#[test]
+fn jbig2_many_symbols_are_codec_memory() {
+    let count = (1 << 20) - 16;
+    let mut coder = enc::Coder::new();
+    coder.white_class(1, 1, count);
+    coder.export(0, count);
+    let data = [
+        enc::page_info(0, 32, 32),
+        enc::segment(
+            1,
+            0,
+            &[],
+            &enc::dictionary(0, count, count, &coder.finish()),
+        ),
+    ]
+    .concat();
+    refused_symbols(
+        "1 × 1 symbols",
+        &data,
+        None,
+        (64 * MIB, WORK),
+        "codec_memory",
+    );
+    let got = symbols("1 × 1 symbols", (32, 32), &data, None, 256 * MIB, WORK);
+    assert!(got.error.is_none(), "{:?}", got.error);
+    assert!(got.peak <= got.memory + got.working, "{}", got.peak);
+}
+
+/// 40 dictionaries that export the 2^20 symbols of another again, 8 MiB each: refused before a
+/// decode (T2, row 4).
+#[test]
+fn jbig2_exported_lists_are_codec_memory() {
+    let count = 1 << 20;
+    let mut data = enc::page_info(0, 32, 32);
+    data.extend(enc::segment(
+        1,
+        0,
+        &[],
+        &enc::dictionary(0, count, count, &[]),
+    ));
+    let mut coder = enc::Coder::new();
+    coder.export(0, count);
+    let again = enc::dictionary(0, count, 0, &coder.finish());
+    for number in 2..42 {
+        data.extend(enc::segment(number, 0, &[1], &again));
+    }
+    let limits = (256 * MIB, WORK);
+    refused_symbols("exported lists", &data, None, limits, "codec_memory");
+}
+
+/// 1 200 dictionaries of a symbol 2^22 × 1: a row is one question of the crate to `cancel`, so its
+/// pixels are charged by the budget before an attempt (T2, row 5).
+#[test]
+fn jbig2_long_symbol_rows_are_image_work() {
+    let mut coder = enc::Coder::new();
+    coder.white_class(1 << 22, 1, 1);
+    coder.export(0, 1);
+    let body = enc::dictionary(0, 1, 1, &coder.finish());
+    let mut data = enc::page_info(0, 32, 32);
+    for number in 1..=1200u32 {
+        data.extend_from_slice(&jbig2_segment_any(number, 0, &body));
+    }
+    let limits = (256 * MIB, WORK);
+    refused_symbols("rows of 2^22 pixels", &data, None, limits, "image_work");
+}
+
+/// A segment without references of any number.
+fn jbig2_segment_any(number: u32, kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut out = enc::segment(0, kind, &[], data);
+    out[..4].copy_from_slice(&number.to_be_bytes());
+    out
+}
+
+/// One symbol of 2048 × 2048 placed 2^16 times in a line of coded data (T2, row 6).
+#[test]
+fn jbig2_one_symbol_many_times_is_image_work() {
+    let side = 2048;
+    let mut coder = enc::Coder::new();
+    coder.white_class(side, side, 1);
+    coder.export(0, 1);
+    let dictionary = enc::dictionary(0, 1, 1, &coder.finish());
+    let mut coder = enc::Coder::new();
+    let count = 1 << 16;
+    coder.instances(side, 0, count, 0, None);
+    let data = [
+        enc::page_info(0, 32, 32),
+        enc::segment(1, 0, &[], &dictionary),
+        enc::segment(
+            2,
+            6,
+            &[1],
+            &enc::text_region(32, 32, 0, count, &coder.finish()),
+        ),
+    ]
+    .concat();
+    let limits = (256 * MIB, 1 << 30);
+    refused_symbols("one symbol 2^16 times", &data, None, limits, "image_work");
+}
+
+/// Refined instances of a symbol of 2^22 × 32, outside the region: a question for a row of 2^22
+/// pixels (T2, row 7).
+#[test]
+fn jbig2_wide_refined_instances_are_image_work() {
+    let (w, h) = (1 << 22, 32);
+    let mut coder = enc::Coder::new();
+    coder.white_class(w, h, 1);
+    coder.export(0, 1);
+    let dictionary = enc::dictionary(0, 1, 1, &coder.finish());
+    let mut coder = enc::Coder::new();
+    coder.instances(w, 1000, 4, 0, Some(u64::from(w * h)));
+    let data = [
+        enc::page_info(0, 32, 32),
+        enc::segment(1, 0, &[], &dictionary),
+        enc::segment(2, 6, &[1], &enc::text_region(32, 32, 2, 4, &coder.finish())),
+    ]
+    .concat();
+    let limits = (256 * MIB, 3 << 28);
+    refused_symbols("wide refined instances", &data, None, limits, "image_work");
+}
+
+/// `count` symbols of 1 × 1, each of 7 refined instances of a symbol of 512 × 127.
+fn aggregated(count: u32) -> Vec<u8> {
+    let (w, h) = (512, 127);
+    let mut coder = enc::Coder::new();
+    coder.white_class(w, h, 1);
+    coder.export(0, 1);
+    let dictionary = enc::dictionary(0, 1, 1, &coder.finish());
+    let mut coder = enc::Coder::new();
+    coder.put("IADH", Some(1));
+    // The IDs of 1 imported and `count` new symbols (T.88 6.5.8.2.4).
+    let length = 32 - count.leading_zeros();
+    for i in 0..count {
+        coder.put("IADW", Some(i64::from(i == 0)));
+        coder.put("IAAI", Some(7));
+        coder.instances(w, 0, 7, length, Some(u64::from(w * h)));
+    }
+    coder.put("IADW", None);
+    coder.export(1, count);
+    [
+        enc::page_info(0, 32, 32),
+        enc::segment(1, 0, &[], &dictionary),
+        enc::segment(
+            2,
+            0,
+            &[1],
+            &enc::dictionary(2, count, count, &coder.finish()),
+        ),
+    ]
+    .concat()
+}
+
+/// 512 aggregated symbols: the crate drops the rest of its counter, under 2^16 units, at the end of
+/// each, so each is charged before an attempt (T2, row 8).
+#[test]
+fn jbig2_aggregated_symbols_are_image_work() {
+    let limits = (256 * MIB, 1 << 27);
+    let data = aggregated(512);
+    refused_symbols("aggregated symbols", &data, None, limits, "image_work");
+    let data = aggregated(8);
+    let got = symbols("aggregated", (32, 32), &data, None, 256 * MIB, WORK);
+    assert!(got.error.is_none(), "{:?}", got.error);
+}
+
+/// 1 024 text regions without instances, each referring 256 times to a dictionary of 4 096 symbols:
+/// the crate makes the list of 2^20 symbols for each (T2, row 9).
+#[test]
+fn jbig2_repeated_references_are_image_work() {
+    let count = 4096;
+    let mut coder = enc::Coder::new();
+    coder.white_class(1, 1, count);
+    coder.export(0, count);
+    let mut data = enc::page_info(0, 32, 32);
+    let dictionary = enc::dictionary(0, count, count, &coder.finish());
+    data.extend(enc::segment(1, 0, &[], &dictionary));
+    let mut empty = enc::Coder::new();
+    empty.put("IADT", Some(0));
+    let region = enc::text_region(1, 1, 0, 0, &empty.finish());
+    for number in 0..1024 {
+        data.extend(enc::segment_long(257 + number, 6, &[1; 256], &region));
+    }
+    let limits = (256 * MIB, 1 << 29);
+    refused_symbols("repeated references", &data, None, limits, "image_work");
+}
+
+/// A text region that refers to one table segment many times: the crate lists it each time. 2^25
+/// references are refused; 2^20 + 1, just past a power of two, where the list holds most, draw
+/// within M + W.
+#[test]
+fn jbig2_repeated_tables_are_codec_memory() {
+    // HTPS 2, HTRS 2, from 0 to 8, one line 0..7 (T.88 B.2), as the table of `jbig2_kinds.rs`.
+    let table = [0x12, 0, 0, 0, 0, 0, 0, 0, 8, 0b0111_1010];
+    let mut empty = enc::Coder::new();
+    empty.put("IADT", Some(0));
+    let region = enc::text_region(1, 1, 0, 0, &empty.finish());
+    let data = |count: usize| {
+        [
+            enc::page_info(0, 32, 32),
+            enc::segment(1, 53, &[], &table),
+            enc::segment_long(257, 6, &vec![1; count], &region),
+        ]
+        .concat()
+    };
+    let limits = (256 * MIB, WORK);
+    refused_symbols(
+        "repeated tables",
+        &data(1 << 25),
+        None,
+        limits,
+        "codec_memory",
+    );
+    let data = data((1 << 20) + 1);
+    let got = symbols("repeated tables", (32, 32), &data, None, 256 * MIB, WORK);
+    assert!(got.error.is_none(), "{:?}", got.error);
+    assert!(got.peak <= got.memory + got.working, "{}", got.peak);
+}
+
+/// Globals of a dictionary that breaks off and an extension segment of 32 MiB: the third pass cuts
+/// the dictionary out without a copy of them.
+#[test]
+fn jbig2_broken_globals_are_held_once() {
+    let globals = [
+        enc::segment(1, 0, &[], &enc::dictionary(0, 1, 0, &[0; 8])),
+        enc::segment(2, 62, &[], &vec![0; 32 << 20]),
+    ]
+    .concat();
+    let b = enc::Bitmap::from_fn(32, 32, |x, y| (x + y) % 3 == 0);
+    let data = enc::generic_page(&b);
+    let got = symbols(
+        "broken globals",
+        (32, 32),
+        &data,
+        Some(&globals),
+        256 * MIB,
+        WORK,
+    );
+    assert!(got.error.is_none(), "{:?}", got.error);
+    // The dictionary was tried: a budget, then a pass without it.
+    assert_eq!(got.working, 4 * MIB);
+    assert!(got.peak <= got.memory + got.working, "{}", got.peak);
+}
+
+/// A Huffman text region that refers 64 times to a dictionary of 4 096 symbols and once to one of
+/// 16: 2^18 + 16 lines of its symbol ID code table, just past a power of two, where the vectors
+/// that grow by doubling hold most. It draws, the peak within M + W (T2; k₂).
+#[test]
+fn jbig2_huffman_symbol_ids_are_in_the_memory() {
+    let black = |count: u32| {
+        let mut coder = enc::Coder::new();
+        coder.put("IADH", Some(1));
+        for i in 0..count {
+            coder.put("IADW", Some(i64::from(i == 0)));
+            coder.mq.run(&mut coder.generic[0], 1, 1);
+        }
+        coder.put("IADW", None);
+        coder.export(0, count);
+        enc::dictionary(0, count, count, &coder.finish())
+    };
+    // The run codes (T.88 7.4.3.1.7): RUNCODE19 and RUNCODE32 of one bit; every symbol gets a code
+    // of 19 bits, the first by itself, the others as repeats of 3 to 6.
+    let mut bits = enc::Bits::default();
+    for code in 0..35 {
+        bits.put(u64::from(code == 19 || code == 32), 4);
+    }
+    bits.put(0, 1);
+    let mut left = (1 << 18) + 16 - 1;
+    while left > 0 {
+        let run = if left > 8 || left <= 6 {
+            left.min(6)
+        } else {
+            left - 3
+        };
+        bits.put(1, 1);
+        bits.put(run - 3, 2);
+        left -= run;
+    }
+    bits.align();
+    // One instance at (0, 0): Table B.11 for the strips (1 is `0`), B.6 for the first S (0 is `00`
+    // and 7 bits), the first symbol, B.8 for the end of the strip (`01`).
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 9);
+    bits.put(0, 19);
+    bits.put(1, 2);
+    let mut refs = vec![1u8; 64];
+    refs.push(2);
+    let region = enc::text_region(32, 32, 1, 1, &bits.out);
+    let data = [
+        enc::page_info(0, 32, 32),
+        enc::segment(1, 0, &[], &black(4096)),
+        enc::segment(2, 0, &[], &black(16)),
+        enc::segment_long(257, 6, &refs, &region),
+    ]
+    .concat();
+    let got = symbols("Huffman IDs", (32, 32), &data, None, 256 * MIB, WORK);
+    assert!(got.error.is_none(), "{:?}", got.error);
+    assert_eq!(got.working, 4 * MIB);
+    assert!(got.peak <= got.memory + got.working, "{}", got.peak);
+    let dict = b"/Width 32 /Height 32 /ImageMask true /Filter /JBIG2Decode";
+    let drawn = xobject(dict, &data).expect("drawn");
+    let twin = enc::Bitmap::from_fn(32, 32, |x, y| x == 0 && y == 0);
+    let twin = xobject(dict, &enc::generic_page(&twin)).expect("drawn");
+    assert!(drawn.rows == twin.rows && drawn.notes.warnings.is_empty());
+}
+
+/// The contexts a dictionary retains are in M with and without refinement (T.88 7.4.2.2, step 7):
+/// 2^16 of the generic template 0 and 2^10 of the refinement template 1.
+#[test]
+fn jbig2_retained_contexts_are_in_the_memory() {
+    for refined in [0, 2] {
+        let memory = |flags: u16| {
+            let body = enc::dictionary(flags | refined, 0, 0, &[]);
+            let data = [enc::page_info(0, 32, 32), enc::segment(1, 0, &[], &body)].concat();
+            ifpdf_image::scan(&data).expect("scanned").memory()
+        };
+        assert_eq!(memory(0x200) - memory(0), (1 << 16) + (1 << 10));
+    }
+}
+
+/// The time of a unit of `image_work` (a bomb at most twice the plain region): a plain generic
+/// region of 2^28 pixels with structure (a white one decodes by a shortcut of the crate), then 512
+/// aggregated symbols that nothing stops. In a release build: `cargo test --release -p ifpdf-image
+/// --test bombs -- --ignored --nocapture unit_time`.
+#[test]
+#[ignore]
+fn jbig2_unit_time() {
+    let side = 1 << 14;
+    let b = enc::Bitmap::from_fn(side, side, |x, y| (x * 3 + y * 5 + x * y) % 7 < 3);
+    let data = enc::generic_page(&b);
+    let side = side as u32;
+    let got = symbols("plain region", (side, side), &data, None, 256 * MIB, WORK);
+    assert!(got.error.is_none(), "{:?}", got.error);
+    assert!(got.work >= 2 << 28, "{}", got.work);
+    let unit = |got: &Symbols| got.time.as_secs_f64() / got.work as f64;
+    let plain = unit(&got);
+    let data = aggregated(512);
+    let got = symbols("aggregated", (32, 32), &data, None, 256 * MIB, WORK);
+    assert!(got.error.is_none(), "{:?}", got.error);
+    assert!(
+        unit(&got) <= 2.0 * plain,
+        "{:.2} times the plain region",
+        unit(&got) / plain
+    );
 }

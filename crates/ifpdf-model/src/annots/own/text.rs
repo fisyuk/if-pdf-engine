@@ -5,9 +5,9 @@ use ifpdf_cos::{Error, Object};
 
 use super::{
     BorderNote, Da, Fill, Key, OWN_FREETEXT_DA, OWN_FREETEXT_FONT, OWN_FREETEXT_IC,
-    OWN_FREETEXT_LE, OWN_POPUP_PAGE, OWN_STAMP, OWN_TEXT_TZ_MAX_SIZE, OWN_WIDGET_FONT, Opacities,
-    OwnDrawing, OwnFont, OwnKind, OwnLayout, OwnPiece, OwnText, OwnTextFont, Paint, Reader,
-    Resolve, Text, da_scan, ending, ending_split, numbers_of, own_text_size_drawn,
+    OWN_FREETEXT_LE, OWN_POPUP_PAGE, OWN_STAMP, OWN_WIDGET_FONT, Opacities, OwnDrawing, OwnFont,
+    OwnKind, OwnLayout, OwnPiece, OwnText, OwnTextFont, Paint, Reader, Resolve, Text, da_scan,
+    ending, ending_split, numbers_of,
 };
 use crate::value::Value;
 
@@ -61,9 +61,9 @@ impl OwnField {
     /// The text piece of the field with `da`, `q`, `ff` completed, its bytes the whole value: the
     /// run makes them the codes of the font where they are characters. `None`: not drawn here (`/Q`
     /// other than 0, 1 or 2, a `/DA` operator outside `Tf`, `g`, `rg`, `k`, `G`, `RG`, `K`, `Tz`,
-    /// `Tc`, `Tw`, more than one `Tf`, a font operand that is not a name, a size 0 but `0`, which is
-    /// 0.75 · the height, a size the model's limits do not draw ([`own_text_size_drawn`]) or a `Tz`
-    /// other than 100 above [`OWN_TEXT_TZ_MAX_SIZE`]).
+    /// `Tc`, `Tw`, more than one `Tf`, a font operand that is not a name, or a size that is not
+    /// finite). A size of zero is 0.75 · the height (ISO 32000-2 12.7.4.3), noted where it is not
+    /// written `0`.
     pub fn text(&self, da: &[u8], q: i64, ff: i64) -> Option<OwnText> {
         // A comb field is one line (`wd_comb`); a multi-line one the `FreeText` layout in
         // `/Rect` minus 2 (`wd_ml`).
@@ -82,15 +82,9 @@ impl OwnField {
             None => (OwnTextFont::Named("Helvetica"), (12.0, false)),
         };
         let [l, b, r, t] = self.rect;
-        let size = if zero { 0.75 * (t - b) } else { size };
-        if size == 0.0 || !own_text_size_drawn(size) {
-            return None;
-        }
-        let scaled = da
-            .state
-            .iter()
-            .any(|&(value, op)| op == "Tz" && value != 100.0);
-        if scaled && size.abs() > OWN_TEXT_TZ_MAX_SIZE {
+        let auto = size == 0.0;
+        let size = if auto { 0.75 * (t - b) } else { size };
+        if size == 0.0 || !size.is_finite() {
             return None;
         }
         Some(OwnText {
@@ -115,6 +109,9 @@ impl OwnField {
                 }
             },
             bytes: self.value.clone(),
+            auto_size: auto && !zero,
+            last_gray: da.last_gray,
+            short_color: da.short_color,
         })
     }
 }
@@ -288,6 +285,8 @@ impl Reader<'_> {
         if da.other || (contents.is_some() && da.line_other) {
             return Ok(None);
         }
+        self.marks.last_gray.set(da.last_gray);
+        self.marks.short_color.set(da.short_color);
         //
         //
         let mut rotate_real = false;
@@ -475,14 +474,7 @@ impl Reader<'_> {
                 (Some(_), None) => return Ok(None),
                 (None, _) => (OwnTextFont::Named("Helvetica"), 12.0),
             };
-            if !own_text_size_drawn(size) {
-                return Ok(None);
-            }
-            let scaled = da
-                .state
-                .iter()
-                .any(|&(value, op)| op == "Tz" && value != 100.0);
-            if scaled && size.abs() > OWN_TEXT_TZ_MAX_SIZE {
+            if !size.is_finite() {
                 return Ok(None);
             }
             let (prefix, field) = match rotate.unwrap_or(0) {
@@ -491,7 +483,15 @@ impl Reader<'_> {
                 270 => ("0 -1 1 0 0 0 cm ", [-t, l, -b, r]),
                 _ => ("", [l + 2.0, b + 2.0, r - 2.0, t - 2.0]),
             };
-            // A size 0 shows no text (A53).
+            // ISO 32000-2 12.7.4.3, to which Table 177 sends the `/DA`: a size of zero is the
+            // reader's; gs shows no text (A53).
+            let auto = size == 0.0;
+            let size = if auto {
+                let [_, bottom, _, top] = self.rect;
+                f64::min(12.0, 0.75 * (top - bottom))
+            } else {
+                size
+            };
             if size != 0.0 {
                 let shown = OwnText {
                     font,
@@ -502,6 +502,9 @@ impl Reader<'_> {
                     prefix: format!("{cm}{prefix}"),
                     layout: OwnLayout::Formatted { field },
                     bytes,
+                    auto_size: auto,
+                    last_gray: false,
+                    short_color: false,
                 };
                 differs(opacities.fill != opacities.gs);
                 pieces.push(piece(shown, opacities.fill));
@@ -789,6 +792,9 @@ impl Reader<'_> {
             prefix: String::new(),
             layout,
             bytes,
+            auto_size: false,
+            last_gray: false,
+            short_color: false,
         };
         if let Some(bytes) = contents {
             let shown = named(
@@ -904,6 +910,9 @@ impl Reader<'_> {
                     prefix: prefix.clone(),
                     layout: OwnLayout::Caption { y },
                     bytes: caption.to_vec(),
+                    auto_size: false,
+                    last_gray: false,
+                    short_color: false,
                 },
                 fill,
             ));

@@ -12,7 +12,9 @@ use crate::{Error, Kind, Options, unready};
 /// How far own text may stand from its place in the render for the height or the width it is placed
 /// by, in pixels of [`ifpdf_content::MARK_PPI`]: the device measures the pixels of a glyph,
 /// [`Walk::marks`] its outline. Measured on 12 fonts, 4 to 97 pt: the height differs by under 4
-/// pixels, the width by under 6, and a caption moves by half of it.
+/// pixels, the width by under 6, and a caption moves by half of it. Above
+/// [`ifpdf_content::MARK_SIZE`] the height is that of this size scaled, and its error with it.
+///
 pub(crate) const MARK_ERROR: f64 = 6.0;
 
 /// The answer of [`markup_on_screen`].
@@ -199,7 +201,8 @@ impl Sink for Comments<'_, '_> {
             open.shows = open.shows.saturating_add(1);
             let [a, b, c, d, ..] = paint.state.ctm.exact;
             let scale = libm::hypot(a, b).max(libm::hypot(c, d));
-            let error = MARK_ERROR * 72.0 / ifpdf_content::MARK_PPI;
+            let grown = (paint.state.text.size.abs() / ifpdf_content::MARK_SIZE).max(1.0);
+            let error = MARK_ERROR * grown * 72.0 / ifpdf_content::MARK_PPI;
             open.reach = open.reach.max(f64::from(open.shows) * error * scale);
         }
         Sink::paint(&mut self.walk, paint)

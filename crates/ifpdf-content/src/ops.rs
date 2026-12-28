@@ -820,9 +820,9 @@ fn normal_blend() -> Arc<Object> {
 /// A resource pattern.
 #[derive(Clone, Debug)]
 pub(crate) struct PatternInfo {
-    value: Value,
+    pub(crate) value: Value,
     tiling: bool,
-    uncolored: bool,
+    pub(crate) uncolored: bool,
     /// The space and the shading type of PatternType 2.
     shading: Option<(Arc<ColorSpace>, u8)>,
     /// The `pdf.by_standard` note of a chained key: gs paints nothing with it.
@@ -3605,45 +3605,11 @@ impl<'i, 'd> Run<'i, 'd> {
             };
             match named {
                 Some(Ok(info)) => {
-                    if let Some(text) = &info.chain {
-                        self.chain_note(text.clone(), at.from);
-                    }
-                    if let Some(note) = &info.nested {
-                        let site = format!("{}: shading pattern", quoted(name));
-                        self.nested_note(&site, note, at.from);
-                    }
-                    let mut shading = info.shading.clone();
-                    gs_differs = false;
-                    if let Some((space, kind)) = &info.shading {
-                        // The space of a pattern's shading is the `/Default*` of the stream where
-                        // the pattern is set (ISO 32000-2 §8.6.5.6).
-                        //
-                        let selected = self.select(space, true, at.from)?;
-                        gs_differs = selected.differs;
-                        // A shading pattern sets the space at once, also in a hidden one (R: V1).
-                        self.register(&selected.space, at.from)?;
-                        shading = Some((selected.space, *kind));
-                    }
-                    let depth = self.frames.len();
-                    let (context, base, start) = match self.frame() {
-                        Some(frame) => (frame.context, frame.state.base, Arc::clone(&frame.origin)),
-                        None => return Ok(()),
-                    };
-                    let Some(resources) = self.memo.resources(context).cloned() else {
+                    let Some((set, differs)) = self.pattern_ref(&info, name, at.from)? else {
                         return Ok(());
                     };
-                    pattern = Some(Arc::new(PatternRef {
-                        pattern: info.value.clone(),
-                        resources,
-                        base,
-                        tiling: info.tiling,
-                        uncolored: info.uncolored,
-                        id: info.value.id(),
-                        context,
-                        shading,
-                        start,
-                        depth,
-                    }));
+                    gs_differs = differs;
+                    pattern = Some(set);
                 }
                 // gs skips the operator of a shading pattern whose shading has a colour space of
                 // an unknown family; the colour, its space and its pattern stay; never a stop,
@@ -3863,6 +3829,56 @@ impl<'i, 'd> Run<'i, 'd> {
         Ok(())
     }
 
+    /// The pattern `info` as the colour operator `name` of the current frame sets it, for page
+    /// content and for the `/DA` of an own appearance text, and whether gs has another space for
+    /// its shading. `None`: no frame.
+    pub(crate) fn pattern_ref(
+        &mut self,
+        info: &PatternInfo,
+        name: &[u8],
+        at: usize,
+    ) -> Result<Option<(Arc<PatternRef<'d>>, bool)>, Error> {
+        if let Some(text) = &info.chain {
+            self.chain_note(text.clone(), at);
+        }
+        if let Some(note) = &info.nested {
+            let site = format!("{}: shading pattern", quoted(name));
+            self.nested_note(&site, note, at);
+        }
+        let mut shading = info.shading.clone();
+        let mut differs = false;
+        if let Some((space, kind)) = &info.shading {
+            // The space of a pattern's shading is the `/Default*` of the stream where the pattern is
+            // set (ISO 32000-2 §8.6.5.6).
+            let selected = self.select(space, true, at)?;
+            differs = selected.differs;
+            // A shading pattern sets the space at once, also in a hidden one (R: V1).
+            self.register(&selected.space, at)?;
+            shading = Some((selected.space, *kind));
+        }
+        let depth = self.frames.len();
+        let (context, base, start) = match self.frame() {
+            Some(frame) => (frame.context, frame.state.base, Arc::clone(&frame.origin)),
+            None => return Ok(None),
+        };
+        let Some(resources) = self.memo.resources(context).cloned() else {
+            return Ok(None);
+        };
+        let pattern = Arc::new(PatternRef {
+            pattern: info.value.clone(),
+            resources,
+            base,
+            tiling: info.tiling,
+            uncolored: info.uncolored,
+            id: info.value.id(),
+            context,
+            shading,
+            start,
+            depth,
+        });
+        Ok(Some((pattern, differs)))
+    }
+
     /// A resource pattern; `None`: the resources do not hold the name.
     fn pattern_named(&mut self, name: &Name) -> Result<Option<PatternFound>, Error> {
         let name = self.operand_name(name);
@@ -3870,13 +3886,18 @@ impl<'i, 'd> Run<'i, 'd> {
         else {
             return Ok(None);
         };
+        self.pattern_at(value, place).map(Some)
+    }
+
+    /// The pattern `value` at `place`, read once for the names it depends on.
+    pub(crate) fn pattern_at(&mut self, value: Value, place: Place) -> Result<PatternFound, Error> {
         let nested = self.pattern_nested(&value)?;
         let key = (place, nested.as_ref().and_then(Nested::place));
         // Only the growth over a replaced entry is retained.
         let mut replaced = 0;
         if let Some((found, names)) = self.cache.patterns.get(&key).cloned() {
             if self.holds(&names)? {
-                return Ok(Some(found));
+                return Ok(found);
             }
             replaced = 4 * ENTRY + names_weight(&names);
         }
@@ -3890,7 +3911,7 @@ impl<'i, 'd> Run<'i, 'd> {
         self.cache
             .patterns
             .insert(key, (found.clone(), names.into()));
-        Ok(Some(found))
+        Ok(found)
     }
 
     //
@@ -8749,7 +8770,7 @@ pub(crate) fn annotation(
                         }
                     }
                     if run.kept.is_some() {
-                        let kept = if own.lost {
+                        let kept = if own.lost || own.of_the_page() {
                             crate::own_run::Kept::Synth
                         } else if pieces.is_empty() && stop.is_none() {
                             // A text dropped after a hidden sequence, the value of a password field.
@@ -9765,8 +9786,11 @@ fn own_view_read(run: &mut Run<'_, '_>, annotation: &Annotation) -> Result<OwnVi
                     .any(|(_, text)| stop == Some(*text)),
                 field.as_ref(),
             )?
+            // Two stops are not measured.
+            && (stop.is_none() || own.stop.is_none())
         {
             own.notes.extend(beside);
+            let stop = stop.or(own.stop);
             return Ok(OwnView::Drawing(own, stop));
         }
     }

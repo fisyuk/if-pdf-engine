@@ -1769,13 +1769,12 @@ fn forms(doc: &Document) -> Vec<(ifpdf_model::Dict, String)> {
 
 /// The flattening writes what the render draws. A `FreeText` whose `/DA` font is a Type 0 one
 /// refers to that same font object and shows byte by byte; the same with an embedded font named as
-/// one of the engine's font map, above the size its gauge is measured to, is refused. A `Widget`
-/// whose field value is on its parent alone is written with that text; one whose value there is no
-/// string, or has a character the font has no code for (D9), is refused: the page has a record for
-/// it. A password field is written as one without a value, with a note that does not hold it. A
-/// filled `Square` whose `/CA` refers to itself is written opaque, with the note the page has.
-/// Catches the font dropped or replaced, a text the page does not show, a value lost, a drawing of
-/// the page refused.
+/// one of the engine's font map at 60 pt. A `Widget` whose field value is on its parent alone is
+/// written with that text; one whose value there is no string, or has a character the font has no
+/// code for (D9), is refused: the page has a record for it. A password field is written as one
+/// without a value, with a note that does not hold it. A filled `Square` whose `/CA` refers to
+/// itself is written opaque, with the note the page has. Catches the font dropped or replaced, a
+/// text the page does not show, a value lost, a drawing of the page refused.
 ///
 /// The notes at the annotations written are those of the page, each once: of the run for an
 /// underlined `Link`, for a looping `/CA` in a PDF 2.0 file and for two direct dictionaries, of
@@ -1829,8 +1828,8 @@ fn own_drawings_are_written_as_the_page_shows_them() {
     assert_eq!(font, Some(Object::Ref(ObjId::new(6, 0))), "{dict:?}");
 
     let (_, report) = flattened("1.7", &text(60), &type0("/ArialMT", "/FontFile2 9 0 R"));
-    let refusal = report.expect_err("above the measured size").message;
-    assert!(refusal.starts_with("annots.own_view: "), "{refusal}");
+    let report = report.expect("an embedded font at 60");
+    assert_eq!(report.stamped.values().sum::<usize>(), 1, "{report:?}");
 
     let of_field = |field: &str| {
         flattened(
@@ -1854,7 +1853,7 @@ fn own_drawings_are_written_as_the_page_shows_them() {
         written.iter().any(|(_, text)| text.contains("<416263> Tj")),
         "{written:?}"
     );
-    for value in ["[(Abc)]", "<FEFF00410142>"] {
+    for value in ["[(Abc)]", "<FEFF0041BDC1>"] {
         let (_, report) = of_parent(value);
         let refusal = report.expect_err(value).message;
         assert!(refusal.starts_with("annots.own_view: "), "{refusal}");
@@ -1886,13 +1885,33 @@ fn own_drawings_are_written_as_the_page_shows_them() {
     let spaces: Vec<_> = spaces.iter().map(|(_, space)| space.clone()).collect();
     assert_eq!(spaces, [Object::Ref(ObjId::new(6, 0))]);
 
-    // A character the font has no code for would be lost, U+00A0 is a blank (D9).
+    // A text in a pattern of the page stays the page's.
+    let (_, report) = flattened(
+        "1.7",
+        "/Subtype /FreeText /Border [0 0 0] /Contents (H) /DA (/Pattern cs /P1 scn) \
+         /DR << /Pattern << /P1 6 0 R >> >>",
+        &[
+            b"<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray \
+              /Coords [0 0 200 0] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >>"
+                .to_vec(),
+        ],
+    );
+    let refusal = report.expect_err("a pattern").message;
+    assert!(refusal.starts_with("annots.own_view: "), "{refusal}");
+
+    // A character the font has no code for would be lost, U+00A0 is a blank (D9); one the page
+    // shows in another face too.
     let free = |text: &str| {
         let keys = format!("/Subtype /FreeText /Border [0 0 0] /Contents {text} /DA (0 g)");
         flattened("1.7", &keys, &[]).1
     };
-    let refusal = free("<FEFF00410416>").expect_err("U+0416").message;
-    assert!(refusal.starts_with("annots.own_view: "), "{refusal}");
+    for text in [
+        "<FEFF0041BDC1>",
+        "<FEFF0048002004160020007900202713 0020 6F22>",
+    ] {
+        let refusal = free(text).expect_err(text).message;
+        assert!(refusal.starts_with("annots.own_view: "), "{refusal}");
+    }
     free("<FEFF004100A0>").expect("U+00A0");
 
     let square = "/Subtype /Square /IC [1 1 0] /C [1 0 0]";

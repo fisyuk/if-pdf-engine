@@ -136,6 +136,8 @@ fn r7_class(kind: &str) -> R7Class {
         ("odd /Decode", "ISO 32000-2 8.9.5.2"),
         ("inline image without data", "ISO 32000-2 8.9.7"),
         ("CCITT /Columns outside 1…2^32", "ISO 32000-2 7.4.6"),
+        // No colour palette segment, and no colour, whose extension 7.4.7 excludes with it.
+        ("JBIG2: colour", "ISO 32000-2 7.4.7"),
         (
             "filter /Crypt is not the first filter",
             "ISO 32000-2 7.4.10",
@@ -1041,13 +1043,12 @@ impl<'a> Reader<'a> {
     /// The reading is answered from its record `kept`: the charge of the pass that the put ran,
     /// none of it run here. False, nothing charged, where the pass runs as without the record: the
     /// charge is over the work left, or a codec that reads the memory limit inside its decode
-    /// ([`Opened::set_room`]: DCT, JPX) would decode, the store not holding the image or the
-    /// decode's W not fitting the room. The charge of such an image is that of the store's record
-    /// at the render's own thread count ([`Reader::serves`]).
+    /// ([`Opened::reads_room`]) would decode, the store not holding the image or the decode's W not
+    /// fitting the room. The charge of such an image is that of the store's record at the render's
+    /// own thread count ([`Reader::serves`]).
     fn recorded(&mut self, dev: &Device<'_>, work: &mut Data, kept: &KeptReading) -> bool {
-        let codec = self.opened.layout().codec;
-        let windowed = matches!(codec, ifpdf_image::Codec::Dct | ifpdf_image::Codec::Jpx);
-        // A DCT or JPX image the store misses would decode: the hook first.
+        let windowed = self.opened.reads_room();
+        // Such an image the store misses would decode: the hook first.
         if windowed {
             self.ask();
             self.room(dev);
@@ -2279,7 +2280,7 @@ fn dematted(
                 }
                 Flow::Continue
             });
-            release(dev, codec);
+            release_decode(dev, codec, &opened);
             read
         }
         Ok(None) => return Ok(None),
@@ -2331,7 +2332,7 @@ fn dematted(
                 }
                 Flow::Continue
             });
-            release(dev, codec);
+            release_decode(dev, codec, &opened);
             read
         }
         Err(error) => Err(error),
@@ -2343,11 +2344,22 @@ fn dematted(
     Ok(Some(image.with_samples(Arc::new(target), samples.into())))
 }
 
-/// Holds what the decode of a JPX image keeps and gives it the room left; the bytes to release after
-/// its rows, 0 for another codec.
+/// Gives back `held` of [`hold_jpx`] after the rows of `opened`, whose working memory W was beside it
+/// ([`Reader::spent`] of an image without a reader).
+fn release_decode(dev: &mut Device<'_>, held: u64, opened: &Opened<'_>) {
+    let working = opened.working();
+    if working > 0 {
+        let used = dev.memory_now().saturating_add(dev.images.held);
+        dev.spent.memory = dev.spent.memory.max(used.saturating_add(working));
+    }
+    release(dev, held);
+}
+
+/// Holds what the decode of a JPX image, or of a JBIG2 one with symbols, keeps and gives it the room
+/// left; the bytes to release after its rows, 0 for another image.
 fn hold_jpx(dev: &mut Device<'_>, opened: &mut Opened<'_>) -> Result<u64, Error> {
     let layout = opened.layout();
-    if layout.codec != ifpdf_image::Codec::Jpx {
+    if layout.codec == ifpdf_image::Codec::Dct || !opened.reads_room() {
         return Ok(0);
     }
     let need = codec_output(&layout);

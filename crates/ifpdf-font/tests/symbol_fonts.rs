@@ -2,9 +2,17 @@
 //! FreeType against the engine's D.5/D.6 tables and the Core 14 AFM beside them. Without
 //! `build.py`: the built-in encoding, width, non-empty outline, licence notices.
 //!
-use std::collections::HashMap;
+//!
+//! The coverage of the faces that show a character of an own text its font has no code for:
+//! [`own_faces_are_what_the_programs_hold`].
+mod common;
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
+use ifpdf_content::agl;
+use ifpdf_font::{Fonts, Library, Limits, cjk, fontmap};
 use ifpdf_freetype::{Face, Format, LoadFlags};
 
 const SYMBOL_PFA: &[u8] = include_bytes!("../fonts/symbol/PDFESymbol-Regular.pfa");
@@ -217,4 +225,157 @@ fn symbol_files_match_sums() {
     for (name, bytes) in ifpdf_font::fontmap::SYMBOLIC_FILES {
         assert!(sums.contains(&format!("{}  {name}", hex(bytes))), "{name}");
     }
+}
+
+/// The glyph names of the AFM, in its order.
+fn names_of(afm: &str) -> Vec<&str> {
+    (afm.lines().filter(|l| l.starts_with("C ")))
+        .filter_map(|l| {
+            l.split(';')
+                .map(str::trim)
+                .find_map(|f| f.strip_prefix("N "))
+        })
+        .collect()
+}
+
+/// Whether the glyph `gid` of `face` has an outline.
+fn drawn(face: &mut Face, gid: u32) -> bool {
+    gid != 0 && face.load(gid, LoadFlags::NO_SCALE).unwrap().contours > 0
+}
+
+/// The characters of the four sets of `own_faces.txt`: the code points in question, but for those
+/// that stand for no character of their own.
+fn characters() -> impl Iterator<Item = char> {
+    (0x21..=0x3_FFFF)
+        .filter(|c| !(0xE000..=0xF8FF).contains(c) && *c != 0xFFFD)
+        .filter_map(char::from_u32)
+}
+
+/// `head` and the items of `items` in lines of at most 100 bytes, each with the head.
+fn lines(out: &mut String, head: &str, items: &[String]) {
+    let mut line = head.to_string();
+    for item in items {
+        if line.len() + 1 + item.len() > 100 {
+            writeln!(out, "{line}").unwrap();
+            line = head.to_string();
+        }
+        write!(line, " {item}").unwrap();
+    }
+    writeln!(out, "{line}").unwrap();
+}
+
+/// The ranges of the ascending code points `codes`.
+fn ranges(codes: &[u32]) -> Vec<String> {
+    let mut out = Vec::new();
+    for run in codes.chunk_by(|a, b| a + 1 == *b) {
+        out.push(match run {
+            [one] => format!("{one:04X}"),
+            [first, .., last] => format!("{first:04X}-{last:04X}"),
+            [] => continue,
+        });
+    }
+    out
+}
+
+/// The text of `own_faces.txt` from the programs: a character is in the first set that shows it.
+fn own_faces() -> String {
+    let library = Library::new(&Limits::default().freetype).unwrap();
+    let mut text = "\
+# The faces that show a character of an own text its font has no code for.
+# Written by the test own_faces_are_what_the_programs_hold of ifpdf-font, never by hand.
+# L: all twelve Liberation faces. S, D: Symbol, ZapfDingbats, with the glyph name. J, G, C, K: PDFE
+# CJK Sans through UniJIS-UTF16-H, UniGB-UTF16-H, UniCNS-UTF16-H, UniKS-UTF16-H.
+"
+    .to_string();
+    let mut sans: Vec<Face> = (fontmap::FILES.iter())
+        .map(|(_, data)| Face::new(&library, Arc::from(*data)).unwrap())
+        .collect();
+    assert_eq!(sans.len(), 12);
+    let (liberation, mut left): (Vec<char>, Vec<char>) = characters().partition(|c| {
+        sans.iter_mut().all(|face| {
+            let gid = face.char_index(u32::from(*c)).unwrap();
+            drawn(face, gid)
+        })
+    });
+    let codes = |set: &[char]| set.iter().copied().map(u32::from).collect::<Vec<_>>();
+    lines(&mut text, "L", &ranges(&codes(&liberation)));
+    for (head, pfa, afm) in [
+        ("S", SYMBOL_PFA, SYMBOL_AFM),
+        ("D", DINGBATS_PFA, DINGBATS_AFM),
+    ] {
+        let mut face = Face::new(&library, Arc::from(pfa)).unwrap();
+        let mut found = BTreeMap::new();
+        for name in names_of(afm) {
+            let value = agl::dingbat(name.as_bytes())
+                .or_else(|| agl::unicode(name.as_bytes()).and_then(char::from_u32));
+            let gid = face.name_index(name).unwrap();
+            if let Some(c) = value.filter(|c| left.contains(c))
+                && drawn(&mut face, gid)
+            {
+                found.entry(c).or_insert(name);
+            }
+        }
+        left.retain(|c| !found.contains_key(c));
+        let items: Vec<String> = (found.iter())
+            .map(|(c, name)| format!("{:04X}={name}", u32::from(*c)))
+            .collect();
+        lines(&mut text, head, &items);
+    }
+    let mut face = Face::new(&library, cjk::bytes().unwrap()).unwrap();
+    for (head, cmap, ordering) in [
+        ("J", "UniJIS-UTF16-H", "Japan1"),
+        ("G", "UniGB-UTF16-H", "GB1"),
+        ("C", "UniCNS-UTF16-H", "CNS1"),
+        ("K", "UniKS-UTF16-H", "Korea1"),
+    ] {
+        let dict = format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /PDFECJKSans-Regular /Encoding /{cmap} \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /PDFECJKSans-Regular \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering ({ordering}) /Supplement 0 >> /DW 1000 \
+             >>] >>"
+        );
+        let doc = common::open(&common::pdf_fonts(&[dict], "<0041>", &[]));
+        let font = common::page_fonts(&doc).remove(0);
+        let mut fonts = Fonts::new(&doc, &library, &Limits::default()).unwrap();
+        let codes_of = ifpdf_content::cmap::load_predefined(cmap).unwrap().unwrap();
+        let (found, rest): (Vec<char>, Vec<char>) = left.iter().partition(|c| {
+            let mut pair = [0; 2];
+            let units = c.encode_utf16(&mut pair);
+            let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_be_bytes()).collect();
+            let Some(cid) = codes_of.mapped(&bytes).filter(|cid| *cid != 0) else {
+                return false;
+            };
+            let raw = bytes
+                .iter()
+                .fold(0, |raw, byte| raw << 8 | u64::from(*byte));
+            let len = u8::try_from(bytes.len()).unwrap();
+            if fonts.cid_code(&font, cid, raw, len).unwrap() {
+                return false;
+            }
+            let pick = fonts.pick_glyph(&font, cid).unwrap();
+            pick.draw && drawn(&mut face, pick.gid)
+        });
+        left = rest;
+        lines(&mut text, head, &ranges(&codes(&found)));
+    }
+    text
+}
+
+/// `ifpdf-content/data/own_faces.txt` is what the programs hold, the CJK face through the CMap, the
+/// CID and a glyph that is not empty. A character the table promises and the face has not would be
+/// a blank with the note "shown in another face", which `ifpdf-content` cannot see. With
+/// `IFPDF_WRITE_OWN_FACES` set the test writes the file.
+#[test]
+fn own_faces_are_what_the_programs_hold() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ifpdf-content/data/own_faces.txt");
+    let made = own_faces();
+    if std::env::var_os("IFPDF_WRITE_OWN_FACES").is_some() {
+        std::fs::write(&path, &made).unwrap();
+    }
+    let held = std::fs::read_to_string(&path).unwrap();
+    let differs = (made.lines().map(Some).chain([None]))
+        .zip(held.lines().map(Some).chain([None]))
+        .find(|(made, held)| made != held);
+    assert_eq!(differs, None, "the programs, the table");
 }

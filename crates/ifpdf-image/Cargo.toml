@@ -23,7 +23,7 @@ ifpdf-model = { workspace = true }
 ifpdf-content = { workspace = true }
 ifpdf-jpeg = { workspace = true }
 ifpdf-jpx = { workspace = true }
-hayro-jbig2 = { version = "0.4.0", default-features = false, features = ["std"] }
+hayro-jbig2 = { version = "0.5.0", default-features = false, features = ["std"] }
 hayro-ccitt = "0.5.0"
 ifpdf-raster = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

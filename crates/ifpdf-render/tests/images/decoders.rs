@@ -741,14 +741,26 @@ pub fn all() -> Vec<Case> {
         let f: Vec<&str> = line.split('\t').collect();
         let (name, w, h) = (f[0], f[1], f[2]);
         let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
-        out.push(full(
-            format!("Д-jbig2-{name}"),
-            w,
-            h,
-            &format!("/Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode"),
-            &fixture("../ifpdf-image/tests/fixtures", &format!("{name}.jb2")),
-            vec![72],
-        ));
+        let page = |stream: &str| {
+            full(
+                format!("Д-jbig2-{name}"),
+                w,
+                h,
+                &format!(
+                    "/Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 \
+                     /Filter /JBIG2Decode"
+                ),
+                &fixture("../ifpdf-image/tests/fixtures", &format!("{stream}.jb2")),
+                vec![72],
+            )
+        };
+        let mut drawn = page(name);
+        // The extended template (ISO/IEC 14492 6.2.5.3): gs draws another picture. The twin is the
+        // stream of the same picture with the normal template.
+        if name.contains("_ext") {
+            drawn.gs_pdf = Some(page(&name.replace("_ext", "")).pdf);
+        }
+        out.push(drawn);
     }
     for name in ["K22", "K23", "K24", "K25"] {
         out.push(full(
@@ -901,7 +913,7 @@ pub fn all() -> Vec<Case> {
         // 'recoverable image error'): G. A valid input — 'D-jpx-pclr_rgb12v-std'.
         "Д-jpx16-pclr_rgb12",
     ];
-    const LEFT_OUT: &[&str] = &["Д-ccitt-M6.damaged3-", "Д-jbig2-generic_template0_ext"];
+    const LEFT_OUT: &[&str] = &["Д-ccitt-M6.damaged3-"];
     // By the standard with a `pdf.by_standard` entry (ISO 32000-2 §7.4.9): a precision that gs does
     // not draw, `colr` 14 in the range of its box, `colr` 17 in its gray, `/Decode` of JPX without
     // `/ColorSpace`, and no supported `colr` box — with a twin.
@@ -935,6 +947,8 @@ pub fn all() -> Vec<Case> {
                 c.name
             );
             c.expect = Expect::StandardAs("§7.4.9");
+        } else if c.name.starts_with("Д-jbig2-generic_template0_ext") {
+            c.expect = Expect::StandardAs("§7.4.7");
         }
         // `colr` 14 against its twin: the twin's a*, b* round to 16 bits.
         c.close = matches!(c.name.as_str(), "Д-jpx12-rgb8_97_ict" | "Д-jpx22-enum14");

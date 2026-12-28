@@ -873,9 +873,13 @@ fn unknown_subtype_xobjects_as_gs() {
 
 /// The fonts of the text shows of a page run, in order.
 #[derive(Default)]
-struct Shown(Vec<Arc<Font>>);
+struct Shown(Vec<Arc<Font>>, bool);
 
 impl Sink for Shown {
+    /// Whether an unknown CMap has its stand-in, as in the render.
+    fn draws_broken_cmaps(&self) -> bool {
+        self.1
+    }
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
         if let PaintKind::Text { font, .. } = &paint.kind {
@@ -1404,7 +1408,7 @@ fn a_looping_value_of_an_annotation_leaves_the_page() {
     let (operators, synth, notes, _) = run("1.7", "/Subtype /Popup", "/Open 6 0 R", false);
     assert_eq!((operators.len(), synth), (0, false), "/Open: {notes:?}");
     assert!(notes.contains(&("pdf.gs_repair", own("Open", end))));
-    let (operators, synth, ..) = run("1.7", POLYGON, "/BS 6 0 R", false);
+    let (operators, synth, ..) = run("1.7", POLYGON, "/C [1 0 0] /BS 6 0 R", false);
     assert_eq!((operators.len(), synth), (0, true), "/BS of a Polygon");
     let (operators, synth, ..) = run("1.7", KID, "/Parent 8 0 R", false);
     assert_eq!((operators.len(), synth), (0, true), "/DA of the parent");
@@ -1675,7 +1679,7 @@ fn own_text_run_in(
         )
         .objs(more)
         .bytes();
-    let mut sink = Shown::default();
+    let mut sink = Shown(Vec::new(), true);
     let outcome = viewer_run(pdf, force, &mut sink);
     let names = sink
         .0
@@ -1812,6 +1816,18 @@ fn own_text_font_by_the_standard_first() {
             Force::default(),
             false,
         ),
+        // A Type 0 font of an unknown CMap.
+        (
+            "ft_text, Courier of an unknown CMap",
+            "/Subtype /FreeText /DA (/Courier 12 Tf) /Contents (Hy) /Border [0 0 0]",
+            back,
+            "<< /Font << /Courier << /Type /Font /Subtype /Type0 /BaseFont /Foo /Encoding /Nope \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Foo /CIDSystemInfo \
+             << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >> >> >>",
+            "",
+            Force::default(),
+            false,
+        ),
     ] {
         let more: &[(u32, Vec<u8>)] = if catalog.is_empty() { &[] } else { &ocg };
         let (outcome, names) = own_text_run(body, content, resources, catalog, more, force);
@@ -1827,7 +1843,12 @@ fn own_text_font_by_the_standard_first() {
                 "{case}: {names:?}"
             );
             assert!(
-                (outcome.repairs.iter()).any(|repair| font_notes.contains(&repair.text.as_str())),
+                (outcome.repairs.iter()).any(|repair| match resources.contains("/Nope") {
+                    true => repair
+                        .text
+                        .contains("drawn with the standard font of its name"),
+                    false => font_notes.contains(&repair.text.as_str()),
+                }),
                 "{case}: {:?}",
                 outcome.repairs
             );
@@ -1835,68 +1856,276 @@ fn own_text_font_by_the_standard_first() {
     }
 }
 
-/// Above 45 pt the run draws own appearance text only in a non-embedded font whose name the
-/// engine's font map holds (the outline gauges are measured on map faces only). A `0 Tf` widget of
-/// height 80 (size 60, a limit the `/Rect` gate does not lower, `w_tf60_low`) is drawn in the
-/// non-embedded `/Helvetica-Bold` of its `/DR`, and not drawn here in a non-embedded font of a
-/// name outside the map, or in `/Helvetica-Bold` embedded (the program
-/// `ifpdf-font/tests/fixtures/pdfetest-sans.ttf`). Catches the font class missing or inverted.
-///
-#[test]
-fn own_text_above_45_pt_only_in_a_map_font() {
-    let program = stream(
-        b"",
-        include_bytes!("../../ifpdf-font/tests/fixtures/pdfetest-sans.ttf"),
-    );
-    let descriptor = "<< /Type /FontDescriptor /FontName /Helvetica-Bold /Flags 32 /FontBBox \
-                      [-200 -300 1200 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight \
-                      700 /StemV 80 /FontFile2 8 0 R >>";
-    for (case, font, more, synth) in [
-        (
-            "Helvetica-Bold",
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
-            vec![],
-            false,
-        ),
-        (
-            "a name outside the map",
-            "<< /Type /Font /Subtype /Type1 /BaseFont /NoSuchSans /Encoding /WinAnsiEncoding >>",
-            vec![],
-            true,
-        ),
-        (
-            "Helvetica-Bold embedded",
-            "<< /Type /Font /Subtype /TrueType /BaseFont /Helvetica-Bold /Encoding \
-             /WinAnsiEncoding /FontDescriptor 7 0 R >>",
-            vec![(7, descriptor.as_bytes().to_vec()), (8, program.clone())],
-            true,
-        ),
-    ] {
-        let more: Vec<(u32, Vec<u8>)> = [(6, font.as_bytes().to_vec())]
-            .into_iter()
-            .chain(more)
-            .collect();
-        let (outcome, _) = own_text_run_in(
-            "40 40 160 120",
-            "/Subtype /Widget /FT /Tx /T (f) /V (Hy) /DA (/HB 0 Tf 0 g) /DR << /Font << /HB 6 0 R \
-             >> >>",
-            b"0.2 0 0 0 k 0 0 200 200 re f ",
-            "<< >>",
-            "",
-            &more,
-            Force::default(),
-        );
-        assert_eq!(
-            outcome.features.contains(&Feature::AnnotationSynth),
-            synth,
-            "{case}: {:?}",
-            outcome.features
-        );
+/// A gauge whose box is 0.9 of the size, and the text shows of a run: the size, the matrix of the
+/// first glyph.
+#[derive(Default)]
+struct Linear(Vec<(f64, [f64; 6])>);
+
+impl Sink for Linear {
+    fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+    fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+        if let PaintKind::Text { glyphs, .. } = &paint.kind {
+            let matrix = glyphs[0].matrix.expect("a place").exact;
+            self.0.push((paint.state.text.size, matrix));
+        }
+        Flow::Continue
+    }
+    fn marked(&mut self, _: &Arc<Font>, glyphs: &[ifpdf_content::Glyph]) -> Option<[f64; 4]> {
+        let size = f64::from(glyphs[0].gs.expect("a place").matrix[3]).abs();
+        assert!(size <= 970.0, "a gauge above 97 pt: {size}");
+        Some([0.0, -0.9 * size, size, 0.0])
     }
 }
 
-/// A sink whose glyph gauge answers the unbounded box the device answers for an outline frame it
-/// does not fill.
+/// A `FreeText` in a font outside the font map, under `Tz` 200, stands by h = 0.9 · |size| below
+/// the top line at 158 at every size, with one note above 97 pt; in a Type 3 font, which has no
+/// gauge, too (measure `s381_review`).
+#[test]
+fn own_text_stands_by_its_height_at_every_size() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /NoSuchSans /Encoding /WinAnsiEncoding >>";
+    let type3 = type3_font("0 0 750 900");
+    let sizes = [52.0, 97.0, 300.0, -300.0].map(|size| (font, size));
+    for (font, size) in sizes.into_iter().chain([(type3.as_str(), 98.0)]) {
+        let annot = format!(
+            "<< /Type /Annot /Subtype /FreeText /DA (200 Tz /F {size} Tf) /Contents (H\\rH) /Border \
+             [0 0 0] /Rect [40 40 160 160] /F 4 >>"
+        );
+        let pdf = Page::new(b"", format!("<< /Font << /F {font} >> >>").as_bytes())
+            .size(200)
+            .page_extra(b" /Annots [5 0 R]")
+            .obj(5, annot.as_bytes())
+            .obj(6, &stream(b"", b""))
+            .bytes();
+        let mut sink = Linear::default();
+        let outcome = viewer_run(pdf, Force::default(), &mut sink);
+        let notes: Vec<_> = (outcome.warnings.iter())
+            .filter(|note| note.code == "pdf.by_standard")
+            .map(|note| note.text.contains("text above 97 points"))
+            .collect();
+        assert_eq!(
+            notes,
+            vec![true; usize::from(size != 52.0 && size != 97.0)],
+            "{size}"
+        );
+        let h = 0.9 * f64::abs(size);
+        assert_eq!(sink.0.len(), 2, "{size}");
+        for ((shown, matrix), lines) in sink.0.iter().zip([1.0, 2.0]) {
+            assert_eq!(*shown, size);
+            let y = 158.0 - lines * h;
+            assert!(
+                (matrix[5] - y).abs() < 1e-3,
+                "{size}: {} and not {y}",
+                matrix[5]
+            );
+        }
+    }
+}
+
+/// The text of a `FreeText` whose `/DA` has a size of zero, beside an operator the engine does not
+/// know and an `sc` of three operands: 12 points, or 0.75 of the height of a low `/Rect`, and one
+/// note for each.
+#[test]
+fn a_size_of_zero_is_noted_beside_the_other_notes() {
+    for (rect, size) in [("40 40 160 160", 12.0), ("40 40 160 50", 7.5)] {
+        let annot = format!(
+            "<< /Type /Annot /Subtype /FreeText /DA (/Helv 0 Tf 1 0 0 sc foo) /Contents (Hy) \
+             /Border [0 0 0] /Rect [{rect}] /F 4 >>"
+        );
+        let pdf = Page::new(b"", format!("<< /Font << /Helv {P2_HELV} >> >>").as_bytes())
+            .size(200)
+            .page_extra(b" /Annots [5 0 R]")
+            .obj(5, annot.as_bytes())
+            .bytes();
+        let mut sink = Linear::default();
+        let outcome = viewer_run(pdf, Force::default(), &mut sink);
+        let sizes: Vec<f64> = sink.0.iter().map(|(size, _)| *size).collect();
+        assert_eq!(sizes, [size], "{rect}");
+        for text in [
+            "a font size of zero in /DA is auto-size",
+            ifpdf_model::ANNOT_OWN_DA_LAST_GRAY,
+            ifpdf_model::ANNOT_OWN_FREETEXT_DA,
+        ] {
+            let count = (outcome.warnings.iter().map(|note| note.text.as_str()))
+                .chain(outcome.repairs.iter().map(|repair| repair.text.as_str()))
+                .filter(|noted| noted.contains(text))
+                .count();
+            assert_eq!(
+                count, 1,
+                "{rect}: {text}: {:?} {:?}",
+                outcome.warnings, outcome.repairs
+            );
+        }
+    }
+}
+
+/// The font of a text show, the codes and the place of the first glyph.
+type Piece = (String, Vec<u32>, [f64; 2]);
+
+/// The text shows of a run; each font of the engine has another width, "Hy" of a Type 0 font marks
+/// nothing, else 0.9 of the size.
+#[derive(Default)]
+struct Pieces(Vec<Piece>);
+
+impl Pieces {
+    fn name(font: &Font) -> String {
+        match font.value.dict().and_then(|dict| dict.get(b"BaseFont")) {
+            Some(ifpdf_model::Object::Name(name)) => {
+                String::from_utf8_lossy(name.as_bytes()).into_owned()
+            }
+            _ => String::new(),
+        }
+    }
+}
+
+impl Sink for Pieces {
+    fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+    fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+        if let PaintKind::Text { font, glyphs, .. } = &paint.kind {
+            let at = glyphs[0].matrix.expect("a place").exact;
+            let codes = glyphs.iter().map(|glyph| glyph.code).collect();
+            self.0.push((Self::name(font), codes, [at[4], at[5]]));
+        }
+        Flow::Continue
+    }
+    fn width(&mut self, font: &Arc<Font>, code: u32, _: bool) -> Option<f64> {
+        Some(match Self::name(font).as_str() {
+            "ZapfDingbats" => 800.0,
+            _ if code >= 128 => 700.0,
+            _ => 500.0,
+        })
+    }
+    fn marked(&mut self, font: &Arc<Font>, glyphs: &[ifpdf_content::Glyph]) -> Option<[f64; 4]> {
+        let size = f64::from(glyphs[0].gs.expect("a place").matrix[3]).abs();
+        (Self::name(font) != "Sub").then_some([0.0, -0.9 * size, size, 0.0])
+    }
+}
+
+/// The run of the annotation `keys` with the font `font` as `/F` of the page, object 6 `map`.
+fn pieces(keys: &str, font: &str, map: &[u8]) -> (Vec<Piece>, Outcome) {
+    let resources = format!("<< /Font << /F {font} >> >>");
+    let pdf = Page::new(b"", resources.as_bytes())
+        .size(200)
+        .page_extra(b" /Annots [5 0 R]")
+        .obj(
+            5,
+            format!("<< /Type /Annot {keys} /Rect [40 40 160 160] /F 4 >>").as_bytes(),
+        )
+        .objs(&[(6, stream(b"", map))])
+        .bytes();
+    let mut sink = Pieces::default();
+    let outcome = viewer_run(pdf, Force::default(), &mut sink);
+    (sink.0, outcome)
+}
+
+/// A text in several fonts is one show for each run of one font, in reading order, each where the
+/// advances of the codes before it end. The starts are those of the widths of [`Pieces`] at 10
+/// points: H and y 5, a space of the font 5 and `3 Tw`, U+0416 7, U+2713 8, U+6F22 10 by `/DW`. A
+/// space the font has not is that of the Liberation face, and h is that of its "Hy" where the font
+/// marks nothing; under vertical writing neither.
+#[test]
+fn a_text_in_several_faces_goes_on_where_each_ends() {
+    let moved = |outcome: &Outcome| {
+        (outcome.warnings.iter())
+            .filter(|note| note.text.contains("is shown in another face"))
+            .count()
+    };
+    let synth = |outcome: &Outcome| outcome.features.contains(&Feature::AnnotationSynth);
+    let near = |found: &[Piece], wanted: &[(&str, Vec<u32>, [f64; 2])], name: &str| {
+        let shape = |(font, codes, _): &Piece| (font.clone(), codes.clone());
+        assert_eq!(
+            found.iter().map(shape).collect::<Vec<_>>(),
+            (wanted.iter())
+                .map(|(font, codes, _)| (font.to_string(), codes.clone()))
+                .collect::<Vec<_>>(),
+            "{name}"
+        );
+        for ((_, _, at), (font, _, to)) in found.iter().zip(wanted) {
+            let off = f64::max((at[0] - to[0]).abs(), (at[1] - to[1]).abs());
+            assert!(off < 1e-3, "{name}, {font}: {at:?} and not {to:?}");
+        }
+    };
+    let field = |more: &str| {
+        let keys = format!(
+            "/Subtype /Widget /FT /Tx /T (f) /Q 2 /DA (/F 10 Tf 3 Tw 0 g) \
+             /V <FEFF0048002004160020007900202713 0020 6F22{more}>"
+        );
+        pieces(&keys, P2_HELV, b"")
+    };
+    let cjk = ifpdf_content::cmap::load_predefined("UniJIS-UTF16-H")
+        .expect("the CMap")
+        .expect("reads")
+        .mapped(&[0x6F, 0x22])
+        .expect("a CID");
+    // The ends: 158 - (5 + 8 + 7 + 8 + 5 + 8 + 8 + 8 + 10); y 40 + (120 - 9) / 2 + (9 + 6) / 10.
+    let text = [
+        ("Helvetica", vec![0x48, 0x20], [91.0, 97.0]),
+        ("Helvetica", vec![128 + 0x16], [104.0, 97.0]),
+        ("Helvetica", vec![0x20, 0x79, 0x20], [111.0, 97.0]),
+        ("ZapfDingbats", vec![], [132.0, 97.0]),
+        ("Helvetica", vec![0x20], [140.0, 97.0]),
+        ("PDFECJKSans-Regular", vec![cjk], [148.0, 97.0]),
+    ];
+    let (mut found, outcome) = field("");
+    // The place of a sign in its font is that of the table.
+    let sign = std::mem::take(&mut found[3].1);
+    assert!(sign.len() == 1 && sign[0] >= 128, "{sign:?}");
+    near(&found, &text, "several faces");
+    assert_eq!((moved(&outcome), synth(&outcome)), (1, false));
+
+    // U+FFFD and a syllable the CJK face has only a CID for.
+    let (mut found, outcome) = field("FFFDBDC1");
+    found[3].1.clear();
+    near(&found, &text, "two characters no face has");
+    assert_eq!((moved(&outcome), synth(&outcome)), (1, true));
+
+    let type0 = |cmap: &str, unicode: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /Sub /Encoding /{cmap} {unicode} \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Sub /CIDSystemInfo \
+             << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 >>] >>"
+        )
+    };
+    let map = b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange \
+                <0001> <0003> <0041> endbfrange";
+    let note = "/Subtype /FreeText /Border [0 0 0] /DA (/F 10 Tf 0 g) \
+                /Contents <FEFF004100200042000D0043>";
+    let (found, outcome) = pieces(note, &type0("Identity-H", "/ToUnicode 6 0 R"), map);
+    let lines = [
+        ("Sub", vec![1], [42.0, 149.0]),
+        ("Helvetica", vec![160], [48.0, 149.0]),
+        ("Sub", vec![2], [55.0, 149.0]),
+        ("Sub", vec![3], [42.0, 140.0]),
+    ];
+    near(&found, &lines, "a space of another face");
+    assert_eq!((moved(&outcome), synth(&outcome)), (0, false));
+
+    let (found, outcome) = pieces(note, &type0("Identity-V", ""), map);
+    let own = found.iter().all(|(font, ..)| font == "Sub");
+    assert!(own, "vertical: {found:?}");
+    assert_eq!((moved(&outcome), synth(&outcome)), (0, true));
+}
+
+/// A text that changes the font at each character is a piece for each, which counts in the memory
+/// of the run before it is made. Catches the pieces outside the limits: the text of 40,000 bytes
+/// itself is far below them.
+#[test]
+fn the_pieces_of_a_text_in_two_faces_are_bounded() {
+    let run = |pairs: usize| {
+        let text = "00410416".repeat(pairs);
+        let widget = format!("/Subtype /Widget /FT /Tx /T (f) /DA (/F 12 Tf 0 g) /V <FEFF{text}>");
+        let catalog = format!(" /AcroForm << /Fields [] /DR << /Font << /F {P2_HELV} >> >> >>");
+        limited(annots_page(&[widget], &catalog, &[]), |limits| {
+            limits.held = 1 << 21;
+        })
+    };
+    let (shows, _) = run(10).expect("twenty pieces");
+    assert_eq!(shows, 20);
+    let error = run(10_000).expect_err("the pieces");
+    assert_eq!(error.kind, ifpdf_model::ErrorKind::Limit);
+}
+
+/// A sink whose glyph gauge answers the unbounded box of a gauge that failed (`ifpdf-render`
+/// `device/marked.rs` `REFUSED`).
 #[derive(Default)]
 struct Unbounded;
 
@@ -2132,7 +2361,7 @@ fn a_widget_is_drawn_by_the_keys_of_its_field() {
         ),
         (
             "a marked value with a character in no code",
-            own(&format!("/T (f) {DA} /V <FEFF00410142>")),
+            own(&format!("/T (f) {DA} /V <FEFF0041BDC1>")),
             None,
             false,
             with(shown, true),
@@ -2432,10 +2661,10 @@ fn the_glyph_of_a_type3_height_is_read_once_within_the_limits() {
     }
 }
 
-/// A text of 2,000 lines in a Type 3 font whose height is of 300 digits. Above what the gauge of
-/// the other fonts answers it is not drawn; far below 1 each line step has 300 decimals, and the
-/// content counts in the limit of memory before it is written. Catches a content of a size no limit
-/// knows.
+/// A text of 2,000 lines in a Type 3 font whose height is of 300 digits. Far below 1 each line step
+/// has 300 decimals, and the content counts in the limit of memory before it is written. Catches a
+/// content of a size no limit knows.
+///
 #[test]
 fn the_content_of_a_type3_text_is_bounded() {
     let zeros = "0".repeat(300);
@@ -2448,12 +2677,13 @@ fn the_content_of_a_type3_text_is_bounded() {
         annots_page(&[widget], catalog, &more)
     };
     let run = |bbox: &str, held: usize| limited(page(bbox), |limits| limits.held = held);
-    // A height of 12,000 points, and one no number of the content could be written for.
-    for tall in ["1000000".to_string(), format!("1{zeros}")] {
-        let (shows, outcome) = run(&format!("0 0 1 {tall}"), 1 << 21).expect("refused");
-        assert_eq!(shows, 0);
-        assert!(outcome.features.contains(&Feature::AnnotationSynth));
-    }
+    let (shows, outcome) = run("0 0 1 1000000", 1 << 21).expect("a height of 12,000 points");
+    assert_eq!(shows, 2_000);
+    assert!(!(outcome.warnings.iter()).any(|note| note.code == "pdf.by_standard"));
+    // A height that is not finite.
+    let (shows, outcome) = run(&format!("0 0 1 1{zeros}"), 1 << 21).expect("no height");
+    assert_eq!(shows, 0);
+    assert!(outcome.features.contains(&Feature::AnnotationSynth));
     let small = format!("0 0 1 0.{zeros}1");
     let (shows, _) = run(&small, 1 << 21).expect("a content of 700,000 bytes");
     assert_eq!(shows, 2_000);
@@ -2576,14 +2806,18 @@ fn a_named_space_of_a_da_colours_the_text_and_the_lines() {
     let free =
         |da: &str| format!("/Subtype /FreeText /Border [0 0 2] /Contents (H) /DA (/H 20 Tf {da})");
     let widget = |da: &str| format!("/Subtype /Widget /FT /Tx /T (f) /V (H) /DA (/H 20 Tf {da})");
-    let spaces = format!("/ColorSpace << /S {SEP} /P /Pattern >>");
+    let spaces = format!("/ColorSpace << /S {SEP} /P /Pattern >> /Pattern << /U 6 0 R >>");
+    let uncolored = stream(
+        b"/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 4 4] /XStep 4 /YStep 4 /Resources << >>",
+        b"0 0 2 4 re f",
+    );
     let form = format!(" /AcroForm << /Fields [] /DR << {spaces} >> >>");
     let own = format!(" /DR << {spaces} >>");
     let spot = |value: f64| ("Separation", vec![value]);
     let run = |keys: String, catalog: &str| {
         let mut sink = Colours::default();
         let outcome = viewer_run(
-            annots_page(&[keys], catalog, &[]),
+            annots_page(&[keys], catalog, &[(6, uncolored.clone())]),
             Force::default(),
             &mut sink,
         );
@@ -2625,6 +2859,9 @@ fn a_named_space_of_a_da_colours_the_text_and_the_lines() {
         ("no such name", "/Nope cs 1 scn"),
         ("the space /Pattern", "/P cs"),
         ("/Pattern", "/Pattern cs"),
+        // An uncoloured pattern without an underlying space (8.7.3.3), its space written both ways.
+        ("uncoloured, a named space", "/P cs /U scn"),
+        ("uncoloured, /Pattern", "/Pattern cs /U scn"),
         // `ft_da_devicen`: a family is no space by its name alone (ISO 32000-2 Table 73).
         ("/DeviceN", "/DeviceN cs 1 sc"),
         ("two components", "/S cs 1 1 scn"),

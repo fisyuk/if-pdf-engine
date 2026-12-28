@@ -6,6 +6,11 @@ use crate::font::{Glyph, GlyphGs};
 /// measured: 720 ppi with no page matrix.
 pub const MARK_PPI: f64 = 720.0;
 
+/// The largest size, in points, at which "Hy" is measured by a gauge (measure `s381_sizes`): to it
+/// the gauges of the engine are at most 0.1 pt from those of gs in every font and at every `Tz`;
+/// above it h is the one of this size times |size| / 97.
+pub const MARK_SIZE: f64 = 97.0;
+
 /// One code of a [`crate::Sink::marked`] query.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MarkCode {
@@ -133,6 +138,31 @@ pub(crate) enum OwnUnit {
     /// The code of one character, by the lengths listed, 0 a line break: a formatted text of
     /// characters.
     Codes(Vec<u8>),
+    /// A text of characters some of which are of stand-in fonts.
+    Faced(Faced),
+}
+
+/// The codes of a text in several fonts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Faced {
+    /// The length of the code of each character, 0 a line break.
+    pub(crate) lengths: Vec<u8>,
+    /// The font of each: 0, that of the text, or one more than the place in `faces`.
+    pub(crate) by: Vec<u8>,
+    pub(crate) faces: Vec<crate::own_faces::Face>,
+    /// The Liberation face for the font of the text, whose "Hy" is the height where that font marks
+    /// nothing.
+    pub(crate) name: &'static str,
+}
+
+/// The codes of `bytes` by their `lengths`.
+pub(crate) fn coded<'b>(bytes: &'b [u8], lengths: &[u8]) -> impl Iterator<Item = &'b [u8]> {
+    let mut rest = bytes;
+    lengths.iter().map(move |length| {
+        let (part, after) = rest.split_at(rest.len().min(usize::from(*length)));
+        rest = after;
+        part
+    })
 }
 
 impl OwnUnit {
@@ -141,15 +171,8 @@ impl OwnUnit {
         match self {
             OwnUnit::Whole => bytes.chunks(bytes.len().max(1)).collect(),
             OwnUnit::Byte => bytes.chunks(1).collect(),
-            OwnUnit::Codes(lengths) => {
-                let mut rest = bytes;
-                (lengths.iter())
-                    .map(|length| {
-                        let (part, after) = rest.split_at(rest.len().min(usize::from(*length)));
-                        rest = after;
-                        part
-                    })
-                    .collect()
+            OwnUnit::Codes(lengths) | OwnUnit::Faced(Faced { lengths, .. }) => {
+                coded(bytes, lengths).collect()
             }
         }
     }
@@ -205,6 +228,144 @@ pub(crate) fn formatted_lines<'b>(
 /// The longest number of [`own_number`]: the smallest `f64` has 329 decimals.
 const NUMBER_MAX: usize = 340;
 
+/// What [`opening`] writes at most.
+fn opening_bound(text: &ifpdf_model::OwnText) -> usize {
+    let numbers = (text.color.iter().flatten().copied())
+        .chain(text.state.iter().map(|(value, _)| *value))
+        .map(|value| own_number(value).len() + 4);
+    text.prefix.len() + numbers.sum::<usize>()
+}
+
+/// The colour operator of the text.
+fn colored(out: &mut String, color: &[f64]) {
+    for part in color {
+        out.push_str(&own_number(*part));
+        out.push(' ');
+    }
+    out.push_str(match color.len() {
+        1 => "g ",
+        3 => "rg ",
+        _ => "k ",
+    });
+}
+
+/// The content of a text piece of one, two or three positions up to its first `Td`.
+fn opening(text: &ifpdf_model::OwnText) -> String {
+    let mut out = format!("q {}", text.prefix);
+    if let Some(fill) = &text.color {
+        colored(&mut out, fill);
+    }
+    for (value, op) in &text.state {
+        out.push_str(&format!("{} {op} ", own_number(*value)));
+    }
+    out.push_str("BT ");
+    out
+}
+
+/// Where the first line of a text that is no caption starts: `h` the height of "Hy", `along` the
+/// advance of a text of one line.
+pub(crate) fn first_line(layout: &ifpdf_model::OwnLayout, h: f64, along: f64) -> [f64; 2] {
+    use ifpdf_model::OwnLayout;
+    let middle = |y0: f64, y1: f64| y0 + (y1 - y0 - h) / 2.0 + (h + 6.0) / 10.0;
+    match *layout {
+        OwnLayout::Line { field, centred } => {
+            let [x0, y0, x1, y1] = field;
+            let x = if centred {
+                x0 + (x1 - x0 - along) / 2.0
+            } else {
+                x0 + 2.0
+            };
+            [x, middle(y0, y1)]
+        }
+        OwnLayout::Right { field } => {
+            let [_, y0, x1, y1] = field;
+            [x1 - 2.0 - along, middle(y0, y1)]
+        }
+        OwnLayout::Title { x0, width, y } => [x0 + (width - along) / 2.0, y],
+        OwnLayout::Formatted { field } => {
+            let [x0, _, _, y1] = field;
+            [x0, y1 - h]
+        }
+        OwnLayout::Caption { y } => [0.0, y],
+    }
+}
+
+/// A run of codes of one font in a text of several fonts.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Segment {
+    /// The font, as in [`Faced::by`].
+    pub(crate) by: u8,
+    pub(crate) at: [f64; 2],
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl Segment {
+    /// A bound of the length of [`Segment::content`].
+    pub(crate) fn bound(&self, text: &ifpdf_model::OwnText) -> usize {
+        opening_bound(text) + 2 * NUMBER_MAX + 40 + 2 * self.bytes.len()
+    }
+
+    /// The content of the text piece of the segment of `text`.
+    pub(crate) fn content(&self, text: &ifpdf_model::OwnText) -> String {
+        let [x, y] = self.at.map(own_number);
+        format!("{}{x} {y} Td {} Tj ET Q", opening(text), hex(&self.bytes))
+    }
+}
+
+/// The segments of a text in several fonts, given to `take` in reading order: lines end as in
+/// [`formatted_lines`] and a line goes on by the `advance` of each code in its own font.
+pub(crate) fn segments<E>(
+    text: &ifpdf_model::OwnText,
+    faced: &Faced,
+    h: f64,
+    advance: &dyn Fn(u8, &[u8]) -> f64,
+    take: &mut dyn FnMut(Segment) -> Result<(), E>,
+) -> Result<(), E> {
+    let units = || (faced.by.iter().copied()).zip(coded(&text.bytes, &faced.lengths));
+    let width = match text.layout {
+        ifpdf_model::OwnLayout::Formatted { field } => field[2] - field[0],
+        _ => f64::INFINITY,
+    };
+    let along = match width.is_finite() {
+        true => 0.0,
+        false => units().map(|(by, part)| advance(by, part)).sum(),
+    };
+    let [left, top] = first_line(&text.layout, h, along);
+    let mut line = 0.0;
+    let mut x = 0.0;
+    let mut empty = true;
+    let mut segment: Option<Segment> = None;
+    for (by, part) in units() {
+        let step = advance(by, part);
+        if part.is_empty() || (x + step > width && !empty) {
+            if let Some(done) = segment.take() {
+                take(done)?;
+            }
+            line += 1.0;
+            x = 0.0;
+            empty = true;
+        }
+        if part.is_empty() {
+            continue;
+        }
+        if segment.as_ref().is_some_and(|open| open.by != by)
+            && let Some(done) = segment.take()
+        {
+            take(done)?;
+        }
+        (segment.get_or_insert_with(|| Segment {
+            by,
+            at: [left + x, top - line * h],
+            bytes: Vec::new(),
+        }))
+        .bytes
+        .extend_from_slice(part);
+        x += step;
+        empty = false;
+    }
+    segment.map_or(Ok(()), take)
+}
+
 /// A bound of the length of [`own_text_content`] of the same arguments: every unit of a formatted
 /// text on a line of its own.
 pub(crate) fn own_text_bound(
@@ -215,9 +376,6 @@ pub(crate) fn own_text_bound(
 ) -> usize {
     use ifpdf_model::OwnLayout;
     let number = |value: f64| own_number(value).len() + 1;
-    let numbers = (text.color.iter().flatten().copied())
-        .chain(text.state.iter().map(|(value, _)| *value))
-        .map(|value| number(value) + 3);
     let position = 2 * NUMBER_MAX + 40;
     let shown = 2 * text.bytes.len();
     let shows = match &text.layout {
@@ -236,7 +394,7 @@ pub(crate) fn own_text_bound(
         }
         _ => position + shown,
     };
-    text.prefix.len() + numbers.sum::<usize>() + shows
+    opening_bound(text) + shows
 }
 
 /// The content text of a text piece: `h` the height of "Hy" and `marked` the width W of the line's
@@ -255,75 +413,41 @@ pub(crate) fn own_text_content(
 ) -> String {
     use ifpdf_model::OwnLayout;
     let n = own_number;
-    let mut out = format!("q {}", text.prefix);
-    let color = |out: &mut String, color: &[f64]| {
-        for part in color {
-            out.push_str(&n(*part));
-            out.push(' ');
-        }
-        out.push_str(match color.len() {
-            1 => "g ",
-            3 => "rg ",
-            _ => "k ",
-        });
-    };
-    let font = "BT ";
     let width = |bytes: &[u8]| show(bytes).advance;
     if let OwnLayout::Caption { y } = text.layout {
+        let mut out = format!("q {}", text.prefix);
         let x = 95.0 - marked / 2.0;
         out.push_str("0.75 g ");
         out.push_str(&format!(
-            "{font}{} {} Td {} Tj ET ",
+            "BT {} {} Td {} Tj ET ",
             n(x + 1.0),
             n(y - 1.0),
             hex(&text.bytes)
         ));
         if let Some(fill) = &text.color {
-            color(&mut out, fill);
+            colored(&mut out, fill);
         }
         out.push_str(&format!(
-            "{font}{} {} Td {} Tj ET Q",
+            "BT {} {} Td {} Tj ET Q",
             n(x),
             n(y),
             hex(&text.bytes)
         ));
         return out;
     }
-    if let Some(fill) = &text.color {
-        color(&mut out, fill);
-    }
-    for (value, op) in &text.state {
-        out.push_str(&format!("{} {op} ", n(*value)));
-    }
-    out.push_str(font);
+    let mut out = opening(text);
+    let along = match text.layout {
+        OwnLayout::Formatted { .. } => 0.0,
+        _ => width(&text.bytes),
+    };
+    let [x, y] = first_line(&text.layout, h, along).map(n);
+    out.push_str(&format!("{x} {y} Td "));
     match &text.layout {
-        OwnLayout::Line { field, centred } => {
-            let [x0, y0, x1, y1] = *field;
-            let x = if *centred {
-                x0 + (x1 - x0 - width(&text.bytes)) / 2.0
-            } else {
-                x0 + 2.0
-            };
-            let y = y0 + (y1 - y0 - h) / 2.0 + (h + 6.0) / 10.0;
-            out.push_str(&format!("{} {} Td {} Tj ", n(x), n(y), hex(&text.bytes)));
-        }
-        OwnLayout::Right { field } => {
-            let [_, y0, x1, y1] = *field;
-            let x = x1 - 2.0 - width(&text.bytes);
-            let y = y0 + (y1 - y0 - h) / 2.0 + (h + 6.0) / 10.0;
-            out.push_str(&format!("{} {} Td {} Tj ", n(x), n(y), hex(&text.bytes)));
-        }
-        OwnLayout::Title { x0, width: full, y } => {
-            let x = x0 + (full - width(&text.bytes)) / 2.0;
-            out.push_str(&format!("{} {} Td {} Tj ", n(x), n(*y), hex(&text.bytes)));
-        }
         OwnLayout::Formatted { field } => {
-            let [x0, _, x1, y1] = *field;
+            let [x0, _, x1, _] = *field;
             let lines = formatted_lines(&text.bytes, unit, x1 - x0, &width);
             for (index, line) in lines.iter().enumerate() {
-                if index == 0 {
-                    out.push_str(&format!("{} {} Td ", n(x0), n(y1 - h)));
-                } else {
+                if index > 0 {
                     out.push_str(&format!("0 {} Td ", n(-h)));
                 }
                 if simple {
@@ -341,7 +465,7 @@ pub(crate) fn own_text_content(
                 }
             }
         }
-        OwnLayout::Caption { .. } => {}
+        _ => out.push_str(&format!("{} Tj ", hex(&text.bytes))),
     }
     out.push_str("ET Q");
     out
@@ -363,6 +487,9 @@ mod tests {
             prefix: String::new(),
             layout,
             bytes: bytes.to_vec(),
+            auto_size: false,
+            last_gray: false,
+            short_color: false,
         }
     }
 

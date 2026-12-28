@@ -51,6 +51,7 @@ mod matrix;
 mod memo;
 mod ops;
 mod own_codes;
+mod own_faces;
 mod own_run;
 mod own_text;
 mod read;
@@ -144,7 +145,7 @@ pub use image::{Image, Masks};
 pub use inks::{First, Further, colorant_entries};
 pub use matrix::Matrix;
 pub use ops::{BLACK_POINT_UNKNOWN, INTENT_UNKNOWN, black_point_read, intent_read};
-pub use own_text::{MARK_PPI, marking_glyphs, own_number};
+pub use own_text::{MARK_PPI, MARK_SIZE, marking_glyphs, own_number};
 pub use run::{DEFAULT_RGB_BY_STANDARD, ScopeKey};
 pub use space::DefaultKey;
 pub use state::{

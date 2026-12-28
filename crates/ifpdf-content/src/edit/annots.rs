@@ -2800,7 +2800,7 @@ fn choose<'d>(
                     }
                     Some(Kept::Synth | Kept::Placed { .. }) | None => refuse(
                         "annots.own_view",
-                        "without /AP, the page does not draw all of its own appearance",
+                        "without /AP, the page does not draw all of its own appearance, or shows a character of it in another face",
                     ),
                 }
             }
