@@ -12,6 +12,7 @@ mod cid;
 mod dict;
 mod scan;
 mod sfnt;
+mod type1;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -19,12 +20,14 @@ use std::io::Write as _;
 
 use ifpdf_content::{FontKind, Substitute};
 use ifpdf_freetype::Library;
-use ifpdf_model::{Batch, Bytes, Dict, Document, Name, ObjId, Object, Put, StreamData};
+use ifpdf_model::{Batch, Bytes, Dict, Document, Name, ObjId, Object, Put, Step, StreamData};
 use sha2::{Digest, Sha256};
 
 use crate::select::{SYMBOLIC_NAMES, Selector};
 use crate::{Fonts, Refusal, cjk, fontmap, key_of};
 
+use dict::Form;
+use scan::At;
 use sfnt::Slot;
 
 /// The substitution font is not available for embedding (a warning with `Keep`, an error with
@@ -68,11 +71,35 @@ pub struct Embed {
     /// The `BaseFont` values without a tag that are not embedded (T15).
     pub never: Vec<Vec<u8>>,
     pub unavailable: Unavailable,
+    /// Whole programs of simple fonts instead of subsets (`-dSubsetFonts=false`): all glyphs
+    /// under their numbers, no tag. A CID font stays a subset, as in gs. Over [`Limits::bytes`]
+    /// all are subsets ([`Report::whole`]).
+    pub whole: bool,
 }
 
 impl Embed {
+    /// Subsets: [`Embed::whole`] is false.
     pub fn new(never: Vec<Vec<u8>>, unavailable: Unavailable) -> Self {
-        Self { never, unavailable }
+        Self {
+            never,
+            unavailable,
+            whole: false,
+        }
+    }
+
+    pub fn with_whole(self, whole: bool) -> Self {
+        Self { whole, ..self }
+    }
+
+    /// The text of the warning [`LIMIT`] of a run with this order: whole programs were asked for,
+    /// subsets are written.
+    pub fn whole_refused(&self, report: &Report, limits: &Limits) -> Option<String> {
+        (self.whole && !report.whole).then(|| {
+            format!(
+                "whole font programs over {} bytes: subsets written",
+                limits.bytes
+            )
+        })
     }
 }
 
@@ -117,6 +144,8 @@ pub enum Class {
     Alias,
     Flags,
     Cjk,
+    /// Symbol or ZapfDingbats: a Type 1 program.
+    Symbolic,
 }
 
 /// Why the font was left non-embedded.
@@ -124,8 +153,7 @@ pub enum Class {
 pub enum Reason {
     /// In `never` (not a warning).
     Never,
-    /// Symbol, ZapfDingbats (`Substitute::Symbolic`) and `Substitute::Refused`.
-    ///
+    /// `Substitute::Refused`.
     Symbol,
     /// A non-embedded MMType1: there is no substitution.
     MmType1,
@@ -133,8 +161,6 @@ pub enum Reason {
     Cmap,
     /// CJK `Identity-V` without a substitution.
     Vertical,
-    /// The font dictionary is not indirect.
-    Direct,
     /// A `subsetter` or FreeType failure on the subset.
     Subset(String),
     /// Width fitting.
@@ -152,7 +178,6 @@ impl Reason {
             Reason::MmType1 => "mmtype1",
             Reason::Cmap => "cmap",
             Reason::Vertical => "vertical",
-            Reason::Direct => "direct",
             Reason::Subset(_) => "subset",
             Reason::Fit => "fit",
             Reason::Refusal(_) => "refusal",
@@ -163,8 +188,11 @@ impl Reason {
 /// An embedded font.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Embedded {
-    /// The font dictionary number.
-    pub font: ObjId,
+    /// The font dictionary number: `None` for a direct dictionary in [`Prepared::report`], the number
+    /// of its new object in the report of [`run`].
+    pub font: Option<ObjId>,
+    /// The `BaseFont` of the input for the text.
+    pub name: String,
     pub class: Class,
     /// A symbolic font under a Latin substitution by flags (T10).
     pub symbolic: bool,
@@ -172,6 +200,15 @@ pub struct Embedded {
     pub program: Option<ObjId>,
     pub glyphs: usize,
     pub bytes: usize,
+    /// The used codes that the render draws as a visible `.notdef` (T2): a violation from the
+    /// input.
+    pub notdef: Vec<u8>,
+    /// The used codes without a substitution glyph: an empty glyph (T2).
+    pub empty: Vec<u8>,
+    /// A CID font: the used CIDs without a substitution glyph: an empty glyph (T2).
+    pub empty_cids: Vec<u32>,
+    /// `/AcroForm /DR` refers to the font too, or holds it.
+    pub acroform: bool,
 }
 
 /// Left non-embedded.
@@ -189,18 +226,13 @@ pub struct Kept {
 pub struct Report {
     pub embedded: Vec<Embedded>,
     pub kept: Vec<Kept>,
+    /// The programs of simple fonts are whole ([`Embed::whole`]): false with this order when they
+    /// are over [`Limits::bytes`].
+    pub whole: bool,
     /// Programs after merging identical ones (T16).
     pub programs: usize,
-    /// The used codes that the render draws as a visible `.notdef` (T2): a violation from the
-    /// input.
-    pub notdef: Vec<(ObjId, Vec<u8>)>,
-    /// The used codes without a substitution glyph: an empty glyph (T2).
-    pub empty: Vec<(ObjId, Vec<u8>)>,
-    /// CID fonts: the used CIDs without a substitution glyph: an empty glyph (T2).
-    pub empty_cids: Vec<(ObjId, Vec<u32>)>,
-    /// Embedded fonts referenced by `/AcroForm /DR`.
-    pub acroform: Vec<ObjId>,
-    /// Indirect objects that became unreachable (T14).
+    /// Indirect objects that became unreachable (T14); the parts of a direct font dictionary that
+    /// nothing else refers to are not counted.
     pub unreachable: usize,
 }
 
@@ -239,9 +271,9 @@ fn model_error(e: &ifpdf_model::Error) -> Error {
     Error::new(code, e.to_string(), Vec::new())
 }
 
-fn refusal_error(r: &Refusal, font: ObjId) -> Option<Error> {
+fn refusal_error(r: &Refusal, font: Option<ObjId>) -> Option<Error> {
     match r {
-        Refusal::Limit { .. } => Some(Error::new(LIMIT, r.to_string(), vec![font])),
+        Refusal::Limit { .. } => Some(Error::new(LIMIT, r.to_string(), font.into_iter().collect())),
         Refusal::Pdf(e) => Some(model_error(e)),
         _ => None,
     }
@@ -269,56 +301,238 @@ enum Place {
     Copy,
 }
 
-/// The CID part of the plan: the descendant, `CIDToGIDMap`, `CIDSet` (compressed).
+/// The CID part of the plan: the descendant, `CIDToGIDMap`, `CIDSet` (numbers of `Streams`).
 #[derive(Clone, Debug)]
 struct CidPlan {
     place: Place,
     dict: Dict,
-    gid_map: Vec<u8>,
-    cid_set: Option<Vec<u8>>,
+    gid_map: usize,
+    cid_set: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
 struct Plan {
-    id: ObjId,
+    at: At,
     dict: Dict,
     desc: Desc,
-    tounicode: Option<Vec<u8>>,
+    tounicode: Option<usize>,
     program: usize,
     cid: Option<CidPlan>,
+    /// The content of the `/Widths` that the embedding made.
+    widths: Option<[u8; 32]>,
 }
 
-/// A descriptor edited in place: the dictionary, the program, `CIDSet` (compressed).
+/// The made `/Widths` that two or more dictionaries of the output hold: each is one object. Equal
+/// direct dictionaries become one, so they count once.
+fn shared_widths(plans: &[Plan]) -> BTreeSet<[u8; 32]> {
+    let mut first: BTreeMap<[u8; 32], (Option<ObjId>, [u8; 32])> = BTreeMap::new();
+    let mut shared = BTreeSet::new();
+    for plan in plans {
+        let Some(widths) = plan.widths else { continue };
+        let owner = (
+            plan.at.id(),
+            match plan.at {
+                At::Object(_) => widths,
+                At::Direct(..) => {
+                    let mut all = Vec::new();
+                    encode_dict(&plan.dict, &mut all);
+                    match &plan.desc {
+                        Desc::Inline(d) => encode_dict(d, &mut all),
+                        Desc::Shared(id) => encode(&Object::Ref(*id), &mut all),
+                        Desc::Own(d) => {
+                            all.push(b'o');
+                            encode_dict(d, &mut all);
+                        }
+                    }
+                    all.extend(format!("{} {:?}", plan.program, plan.tounicode).into_bytes());
+                    Sha256::digest(all).into()
+                }
+            },
+        );
+        if *first.entry(widths).or_insert(owner) != owner {
+            shared.insert(widths);
+        }
+    }
+    shared
+}
+
+/// A descriptor edited in place: the dictionary, the program, `CIDSet` (a number of `Streams`).
 #[derive(Clone, Debug)]
 struct Edit {
     dict: Dict,
     program: usize,
-    cid_set: Option<Vec<u8>>,
+    cid_set: Option<usize>,
+}
+
+/// The new streams beside the programs, each content once: the compressed bytes by number, the
+/// numbers by the SHA-256 of the bytes before the compression.
+#[derive(Clone, Debug, Default)]
+struct Streams {
+    data: Vec<Vec<u8>>,
+    by_digest: BTreeMap<[u8; 32], usize>,
+}
+
+impl Streams {
+    fn put(&mut self, bytes: &[u8]) -> Result<usize, Error> {
+        let digest = Sha256::digest(bytes).into();
+        if let Some(&number) = self.by_digest.get(&digest) {
+            return Ok(number);
+        }
+        self.data.push(flate(bytes)?);
+        self.by_digest.insert(digest, self.data.len() - 1);
+        Ok(self.data.len() - 1)
+    }
+}
+
+/// The objects `apply` has added, for the second user of an equal one.
+struct Added<'b, 'd> {
+    batch: &'b mut Batch<'d>,
+    streams: Vec<Vec<u8>>,
+    /// The objects of `streams`, added at the first use.
+    ids: BTreeMap<usize, ObjId>,
+    /// The other objects by the SHA-256 of their content.
+    objects: BTreeMap<[u8; 32], ObjId>,
+}
+
+impl Added<'_, '_> {
+    fn stream(&mut self, number: usize) -> Result<Object, ifpdf_model::Error> {
+        if let Some(id) = self.ids.get(&number) {
+            return Ok(Object::Ref(*id));
+        }
+        let data = self.streams.get_mut(number).map(std::mem::take);
+        let id = self
+            .batch
+            .add(stream(data.unwrap_or_default(), Vec::new())?)?;
+        self.ids.insert(number, id);
+        Ok(Object::Ref(id))
+    }
+
+    fn object(&mut self, object: Object) -> Result<ObjId, ifpdf_model::Error> {
+        let digest = content(&object);
+        if let Some(id) = self.objects.get(&digest) {
+            return Ok(*id);
+        }
+        let id = self.batch.add(Put::Object(object))?;
+        self.objects.insert(digest, id);
+        Ok(id)
+    }
+
+    /// A descriptor with the program and `CIDSet` — to the write.
+    fn filled(
+        &mut self,
+        mut d: Dict,
+        (key, file): (&'static [u8], ObjId),
+        cid_set: Option<usize>,
+    ) -> Result<Dict, ifpdf_model::Error> {
+        d.insert(Name::new(key.to_vec()), Object::Ref(file));
+        if let Some(set) = cid_set {
+            d.insert(Name::new(b"CIDSet".to_vec()), self.stream(set)?);
+        }
+        Ok(d)
+    }
+}
+
+/// The SHA-256 of an object's content, every name, string and number as written.
+fn content(object: &Object) -> [u8; 32] {
+    let mut all = Vec::new();
+    encode(object, &mut all);
+    Sha256::digest(all).into()
+}
+
+/// Bytes that two objects share only when they are equal: a letter of the kind, the length of what
+/// has one, the value. The `Debug` text would do, but takes a third of the time of 1,500 fonts.
+fn encode(object: &Object, all: &mut Vec<u8>) {
+    let mut sized = |kind: u8, bytes: &[u8]| {
+        all.push(kind);
+        all.extend(bytes.len().to_le_bytes());
+        all.extend(bytes);
+    };
+    match object {
+        Object::Null => all.push(b'0'),
+        Object::Bool(value) => all.extend([b'b', u8::from(*value)]),
+        Object::Int(value) => sized(b'i', &value.to_le_bytes()),
+        Object::Real(value) => sized(b'r', value.lexeme()),
+        Object::Str(bytes) => sized(b's', bytes),
+        Object::Name(name) => sized(b'n', name.as_bytes()),
+        Object::Array(items) => {
+            all.push(b'a');
+            all.extend(items.len().to_le_bytes());
+            items.iter().for_each(|item| encode(item, all));
+        }
+        Object::Dict(dict) => encode_dict(dict, all),
+        Object::Ref(id) => {
+            all.push(b'R');
+            all.extend(id.num.to_le_bytes());
+            all.extend(id.r#gen.to_le_bytes());
+        }
+    }
+}
+
+/// [`encode`] of a dictionary.
+fn encode_dict(dict: &Dict, all: &mut Vec<u8>) {
+    all.push(b'd');
+    all.extend(dict.len().to_le_bytes());
+    for (key, value) in dict.iter() {
+        all.extend(key.as_bytes().len().to_le_bytes());
+        all.extend(key.as_bytes());
+        encode(value, all);
+    }
+}
+
+/// Put a reference to `id` in the place `path` inside `object`; `None` — no such place.
+fn refer(object: &mut Object, path: &[Step], id: ObjId) -> Option<()> {
+    let Some((step, rest)) = path.split_first() else {
+        *object = Object::Ref(id);
+        return Some(());
+    };
+    match (step, object) {
+        (Step::Key(key), Object::Dict(dict)) => refer_in(dict, key.name(), rest, id),
+        (Step::Index(index), Object::Array(items)) => refer(items.get_mut(*index)?, rest, id),
+        _ => None,
+    }
+}
+
+/// [`refer`] under the key `key` of a dictionary. The value is taken out for the edit, so a holder
+/// of many direct fonts is not copied for each of them.
+fn refer_in(dict: &mut Dict, key: &Name, rest: &[Step], id: ObjId) -> Option<()> {
+    dict.get(key.as_bytes())?;
+    let mut value = dict.insert(key.clone(), Object::Null)?;
+    let done = refer(&mut value, rest, id);
+    dict.insert(key.clone(), value);
+    done
+}
+
+/// The reference to the new font dictionary `id` in its holder: an object or the dictionary of a
+/// stream.
+fn refer_from(put: &mut Put, path: &[Step], id: ObjId) -> Result<(), ifpdf_model::Error> {
+    match (put, path) {
+        (Put::Object(object), _) => refer(object, path, id),
+        (Put::Stream { dict, .. }, [Step::Key(key), rest @ ..]) => {
+            refer_in(dict, key.name(), rest, id)
+        }
+        _ => None,
+    }
+    .ok_or_else(|| ifpdf_model::Error::new(ifpdf_model::ErrorKind::Malformed, "no direct font"))
+}
+
+/// A program before the write: the compressed bytes, its key in the descriptor, `/Length1` and the
+/// other entries of its stream.
+#[derive(Clone, Debug)]
+struct Written {
+    data: Vec<u8>,
+    key: &'static [u8],
+    lengths: Vec<(Name, Object)>,
 }
 
 /// The embedding plan before the write.
 #[derive(Clone, Debug)]
 pub struct Prepared {
     report: Report,
-    /// The programs: the compressed bytes and `Length1`.
-    programs: Vec<(Vec<u8>, usize)>,
+    programs: Vec<Written>,
+    streams: Vec<Vec<u8>>,
     in_place: BTreeMap<ObjId, Edit>,
+    /// One for each font of `report.embedded`, in its order.
     plans: Vec<Plan>,
-}
-
-/// A descriptor with the program and `CIDSet` — to the write.
-fn filled(
-    batch: &mut Batch<'_>,
-    mut d: Dict,
-    file: Object,
-    cid_set: Option<Vec<u8>>,
-) -> Result<Dict, ifpdf_model::Error> {
-    d.insert(Name::new(b"FontFile2".to_vec()), file);
-    if let Some(set) = cid_set {
-        let id = batch.add(stream(set, Vec::new())?)?;
-        d.insert(Name::new(b"CIDSet".to_vec()), Object::Ref(id));
-    }
-    Ok(d)
 }
 
 fn flate(data: &[u8]) -> Result<Vec<u8>, Error> {
@@ -354,46 +568,53 @@ impl Prepared {
         let Prepared {
             mut report,
             programs,
+            streams,
             in_place,
             plans,
         } = self;
+        let shared = shared_widths(&plans);
         let mut ids = Vec::new();
-        for (data, length1) in programs {
-            let put = stream(
-                data,
-                vec![(Name::new(b"Length1".to_vec()), Object::Int(length1 as i64))],
-            )?;
-            ids.push(batch.add(put)?);
+        for program in programs {
+            let id = batch.add(stream(program.data, program.lengths)?)?;
+            ids.push((program.key, id));
         }
-        let file = |p: usize| -> Result<Object, ifpdf_model::Error> {
-            ids.get(p).map(|id| Object::Ref(*id)).ok_or_else(|| {
+        let mut added = Added {
+            batch,
+            streams,
+            ids: BTreeMap::new(),
+            objects: BTreeMap::new(),
+        };
+        let file = |p: usize| -> Result<(&'static [u8], ObjId), ifpdf_model::Error> {
+            ids.get(p).copied().ok_or_else(|| {
                 ifpdf_model::Error::new(ifpdf_model::ErrorKind::Malformed, "no program")
             })
         };
         let key = |k: &[u8]| Name::new(k.to_vec());
         for (id, edit) in in_place {
-            let d = filled(batch, edit.dict, file(edit.program)?, edit.cid_set)?;
-            batch.put(id, Put::Object(Object::Dict(d)))?;
+            let d = added.filled(edit.dict, file(edit.program)?, edit.cid_set)?;
+            added.batch.put(id, Put::Object(Object::Dict(d)))?;
         }
         // A shared descendant in place (T7) of targets with one key is one: the descendant, its
         // descriptor and `CIDToGIDMap` are written once.
         let mut written: BTreeSet<ObjId> = BTreeSet::new();
-        for plan in plans {
+        // The places of the direct fonts, by holder: each holder is edited once.
+        let mut direct: BTreeMap<ObjId, Vec<(Vec<Step>, ObjId)>> = BTreeMap::new();
+        for (plan, embedded) in plans.into_iter().zip(&mut report.embedded) {
             let mut dict = plan.dict;
             let repeat = match plan.cid.as_ref().map(|c| c.place) {
                 Some(Place::Same(id)) => !written.insert(id),
                 _ => false,
             };
             if !repeat {
-                let cid_set = plan.cid.as_ref().and_then(|c| c.cid_set.clone());
+                let cid_set = plan.cid.as_ref().and_then(|c| c.cid_set);
                 let desc = match plan.desc {
                     Desc::Inline(d) => {
-                        Object::Dict(filled(batch, d, file(plan.program)?, cid_set)?)
+                        Object::Dict(added.filled(d, file(plan.program)?, cid_set)?)
                     }
                     Desc::Shared(id) => Object::Ref(id),
                     Desc::Own(d) => {
-                        let d = filled(batch, d, file(plan.program)?, cid_set)?;
-                        Object::Ref(batch.add(Put::Object(Object::Dict(d)))?)
+                        let d = added.filled(d, file(plan.program)?, cid_set)?;
+                        Object::Ref(added.object(Object::Dict(d))?)
                     }
                 };
                 match plan.cid {
@@ -403,16 +624,15 @@ impl Prepared {
                     Some(c) => {
                         let mut child = c.dict;
                         child.insert(key(b"FontDescriptor"), desc);
-                        let map = batch.add(stream(c.gid_map, Vec::new())?)?;
-                        child.insert(key(b"CIDToGIDMap"), Object::Ref(map));
+                        child.insert(key(b"CIDToGIDMap"), added.stream(c.gid_map)?);
                         let child = Object::Dict(child);
                         match c.place {
-                            Place::Same(id) => batch.put(id, Put::Object(child))?,
+                            Place::Same(id) => added.batch.put(id, Put::Object(child))?,
                             Place::Inline => {
                                 dict.insert(key(b"DescendantFonts"), Object::Array(vec![child]));
                             }
                             Place::Copy => {
-                                let id = batch.add(Put::Object(child))?;
+                                let id = added.object(child)?;
                                 dict.insert(
                                     key(b"DescendantFonts"),
                                     Object::Array(vec![Object::Ref(id)]),
@@ -423,13 +643,36 @@ impl Prepared {
                 }
             }
             if let Some(cmap) = plan.tounicode {
-                let put = stream(cmap, Vec::new())?;
-                dict.insert(key(b"ToUnicode"), Object::Ref(batch.add(put)?));
+                dict.insert(key(b"ToUnicode"), added.stream(cmap)?);
             }
-            batch.put(plan.id, Put::Object(Object::Dict(dict)))?;
-            if let Some(e) = report.embedded.iter_mut().find(|e| e.font == plan.id) {
-                e.program = ids.get(plan.program).copied();
+            if plan.widths.is_some_and(|w| shared.contains(&w))
+                && let Some(widths) = dict.insert(key(b"Widths"), Object::Null)
+            {
+                let id = added.object(widths)?;
+                dict.insert(key(b"Widths"), Object::Ref(id));
             }
+            let dict = Object::Dict(dict);
+            let id = match &plan.at {
+                At::Object(id) => {
+                    added.batch.put(*id, Put::Object(dict))?;
+                    *id
+                }
+                // Equal finished dictionaries are one object.
+                At::Direct(holder, path) => {
+                    let id = added.object(dict)?;
+                    direct.entry(*holder).or_default().push((path.clone(), id));
+                    id
+                }
+            };
+            embedded.font = Some(id);
+            embedded.program = ids.get(plan.program).map(|(_, id)| *id);
+        }
+        for (holder, places) in direct {
+            added.batch.edit(holder, |put| {
+                places
+                    .iter()
+                    .try_for_each(|(path, id)| refer_from(put, path, *id))
+            })?;
         }
         Ok(report)
     }
@@ -440,6 +683,17 @@ pub fn run(doc: &mut Document, embed: &Embed, limits: &Limits) -> Result<Report,
     let prepared = prepare(doc, embed, limits)?;
     doc.batch(|b| prepared.apply(b))
         .map_err(|e| model_error(&e))
+}
+
+/// The character of a glyph name of Symbol or ZapfDingbats.
+fn character(name: &[u8]) -> Option<u32> {
+    let one = ifpdf_content::agl::dingbat(name).or_else(|| {
+        match ifpdf_content::agl::text(name)?.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        }
+    })?;
+    Some(u32::from(one))
 }
 
 /// The `BaseFont` of the dictionary.
@@ -491,7 +745,64 @@ struct Merged {
     bytes: Vec<u8>,
     glyphs: usize,
     postscript: Vec<u8>,
+    form: Form,
+    /// All glyphs of the substitute: no tag (ISO 32000-2 §9.9.2).
+    whole: bool,
     digest: [u8; 32],
+}
+
+impl Merged {
+    fn new(one: sfnt::Built, form: Form, postscript: Vec<u8>, whole: bool) -> Self {
+        Self {
+            whole,
+            digest: Sha256::digest(&one.bytes).into(),
+            bytes: one.bytes,
+            glyphs: one.glyphs,
+            postscript,
+            form,
+        }
+    }
+}
+
+/// The count of [`Limits::bytes`].
+struct Total {
+    bytes: u64,
+    limit: u64,
+    over: bool,
+}
+
+impl Total {
+    fn new(limits: &Limits) -> Self {
+        Self {
+            bytes: 0,
+            limit: limits.bytes,
+            over: false,
+        }
+    }
+
+    fn add(&mut self, bytes: Option<u64>, font: Option<ObjId>) -> Result<(), Error> {
+        self.bytes = self.bytes.saturating_add(bytes.unwrap_or(u64::MAX));
+        self.over = self.bytes > self.limit;
+        if self.over {
+            return Err(Error::new(
+                LIMIT,
+                format!("limit of bytes of new programs: {}", self.limit),
+                font.into_iter().collect(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The Type0 descendant of a target.
+#[derive(Clone, Debug)]
+enum Child {
+    /// Indirect: the number.
+    Object(ObjId),
+    /// Direct in the direct `DescendantFonts`.
+    Inline(Dict),
+    /// Direct in an indirect array, which others may refer to.
+    Loose(Dict),
 }
 
 /// What is edited in a target: a simple font or a Type0 with a descendant.
@@ -501,10 +812,9 @@ enum Kind {
         widths: Option<Box<[f64; 256]>>,
         tounicode: Option<BTreeMap<u8, u32>>,
     },
-    /// The descendant (`Some` — indirect, the number; `None` — direct in `DescendantFonts`), the
-    /// CID → program glyph map, `ToUnicode` (uncompressed) by T6.
+    /// The descendant, the CID → program glyph map, `ToUnicode` (uncompressed) by T6.
     Cid {
-        child: Option<ObjId>,
+        child: Child,
         map: BTreeMap<u32, u16>,
         tounicode: Option<Vec<u8>>,
     },
@@ -512,13 +822,18 @@ enum Kind {
 
 /// A target ready for embedding; the program is a number in the list of merged ones.
 struct Ready {
-    id: ObjId,
+    at: At,
+    source: Dict,
+    name: Vec<u8>,
     class: Class,
     symbolic: bool,
     file: &'static str,
     facts: sfnt::Facts,
     program: usize,
     kind: Kind,
+    notdef: Vec<u8>,
+    empty: Vec<u8>,
+    empty_cids: Vec<u32>,
 }
 
 /// A program into the list of merged ones (T16): identical bytes — one program; a new one — into
@@ -526,31 +841,16 @@ struct Ready {
 fn merge(
     built: &mut Vec<Merged>,
     by_digest: &mut BTreeMap<[u8; 32], usize>,
-    total: &mut u64,
-    limit: u64,
-    id: ObjId,
-    one: sfnt::Built,
-    postscript: Vec<u8>,
+    total: &mut Total,
+    id: Option<ObjId>,
+    one: Merged,
 ) -> Result<usize, Error> {
-    let digest: [u8; 32] = Sha256::digest(&one.bytes).into();
-    if let Some(&index) = by_digest.get(&digest) {
+    if let Some(&index) = by_digest.get(&one.digest) {
         return Ok(index);
     }
-    *total = total.saturating_add(one.bytes.len() as u64);
-    if *total > limit {
-        return Err(Error::new(
-            LIMIT,
-            format!("limit of bytes of new programs: {limit}"),
-            vec![id],
-        ));
-    }
-    built.push(Merged {
-        bytes: one.bytes,
-        glyphs: one.glyphs,
-        postscript,
-        digest,
-    });
-    by_digest.insert(digest, built.len() - 1);
+    total.add(Some(one.bytes.len() as u64), id)?;
+    by_digest.insert(one.digest, built.len());
+    built.push(one);
     Ok(built.len() - 1)
 }
 
@@ -570,12 +870,24 @@ fn dict_of(doc: &Document, id: ObjId) -> Result<Dict, Error> {
     }
 }
 
-/// The Type0 descendant (the first element of `DescendantFonts`): `Ok(Some(number))` — indirect,
-/// `Ok(None)` — direct in a direct array; direct in an indirect array — `direct` (an edit of a
-/// foreign array object), anything else — a refusal.
-fn descendant(doc: &Document, id: ObjId) -> Result<Result<Option<ObjId>, Reason>, Error> {
-    let type0 = dict_of(doc, id)?;
-    let bad = |why: &str| Ok(Err(Reason::Refusal(why.into())));
+/// The dictionary of the target at `at`, `seen` by the pass. A target without a dictionary of its
+/// own (a stream that the render reads as a stream dictionary) is an error: its dictionary cannot be
+/// edited.
+fn source_of(doc: &Document, at: &At, seen: &scan::Seen) -> Result<Dict, Error> {
+    match at {
+        At::Object(id) => dict_of(doc, *id),
+        At::Direct(..) => seen
+            .font
+            .value
+            .dict()
+            .cloned()
+            .ok_or_else(|| Error::new(PDF, "no font dictionary", Vec::new())),
+    }
+}
+
+/// The Type0 descendant (the first element of `DescendantFonts`), or a refusal.
+fn descendant(doc: &Document, type0: &Dict) -> Result<Child, Reason> {
+    let bad = |why: &str| Err(Reason::Refusal(why.into()));
     let (array, direct) = match type0.get(b"DescendantFonts") {
         Some(Object::Array(a)) => (a.clone(), true),
         Some(o @ Object::Ref(_)) => match scan::resolve(doc, o) {
@@ -585,40 +897,45 @@ fn descendant(doc: &Document, id: ObjId) -> Result<Result<Option<ObjId>, Reason>
         _ => return bad("no DescendantFonts"),
     };
     match array.first() {
-        Some(Object::Ref(c)) => Ok(Ok(Some(*c))),
-        Some(Object::Dict(_)) if direct => Ok(Ok(None)),
-        Some(Object::Dict(_)) => Ok(Err(Reason::Direct)),
+        Some(Object::Ref(c)) => Ok(Child::Object(*c)),
+        Some(Object::Dict(d)) if direct => Ok(Child::Inline(d.clone())),
+        Some(Object::Dict(d)) => Ok(Child::Loose(d.clone())),
         _ => bad("DescendantFonts without a CIDFont"),
     }
 }
 
-/// The dictionary of the target's descendant.
-fn child_dict(
-    doc: &Document,
-    type0: &Dict,
-    child: Option<ObjId>,
-    id: ObjId,
-) -> Result<Dict, Error> {
-    match child {
-        Some(c) => dict_of(doc, c),
-        None => match type0.get(b"DescendantFonts") {
-            Some(Object::Array(a)) => match a.first() {
-                Some(Object::Dict(d)) => Ok(d.clone()),
-                _ => Err(Error::new(PDF, "no CIDFont", vec![id])),
-            },
-            _ => Err(Error::new(PDF, "no CIDFont", vec![id])),
-        },
+/// The embedding plan on `&Document` (T8: the targets come from an interpreter pass).
+/// Whole programs over [`Limits::bytes`] give way to subsets for all fonts ([`Report::whole`]).
+pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepared, Error> {
+    let scans = (
+        scan::pass(doc, &limits.content)?,
+        scan::walk(doc)?,
+        scan::acroform(doc),
+    );
+    let mut total = Total::new(limits);
+    match plan(doc, &scans, embed, limits, &mut total) {
+        Err(_) if embed.whole && total.over => {
+            let subsets = embed.clone().with_whole(false);
+            plan(doc, &scans, &subsets, limits, &mut Total::new(limits))
+        }
+        other => other,
     }
 }
 
-/// The embedding plan on `&Document` (T8: the targets come from an interpreter pass).
-pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepared, Error> {
-    let pass = scan::pass(doc, &limits.content)?;
-    let graph = scan::walk(doc)?;
-    let acro = scan::acroform(doc);
+fn plan(
+    doc: &Document,
+    (pass, graph, acro): &(scan::Pass, scan::Graph, BTreeSet<At>),
+    embed: &Embed,
+    limits: &Limits,
+    total: &mut Total,
+) -> Result<Prepared, Error> {
+    let whole = embed.whole;
     let library = Library::new(&limits.font.freetype)
         .map_err(|e| Error::new(LIMIT, format!("font rasteriser: {e}"), Vec::new()))?;
-    let mut report = Report::default();
+    let mut report = Report {
+        whole,
+        ..Report::default()
+    };
     let never = |name: &[u8]| embed.never.iter().any(|n| n.as_slice() == untagged(name));
     let keep = |report: &mut Report, font: Option<ObjId>, name: &[u8], reason: Reason| {
         report.kept.push(Kept {
@@ -627,18 +944,6 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
             reason,
         });
     };
-    for font in &pass.direct {
-        if font.kind == FontKind::Type3 || font.embedded {
-            continue;
-        }
-        let name = base_font(font.value.dict());
-        let reason = if never(&name) {
-            Reason::Never
-        } else {
-            Reason::Direct
-        };
-        keep(&mut report, None, &name, reason);
-    }
     let mut ready: Vec<Ready> = Vec::new();
     // Merging before counting the limit (T16): the program is a function of the substitution file
     // and `slots` (`keep_hmtx` is one per call), the assembly — once per key; identical bytes of
@@ -646,15 +951,17 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
     let mut built: Vec<Merged> = Vec::new();
     let mut by_key: BTreeMap<(&'static str, [Slot; 256]), usize> = BTreeMap::new();
     let mut by_digest: BTreeMap<[u8; 32], usize> = BTreeMap::new();
-    let mut total: u64 = 0;
-    for (&id, seen) in &pass.fonts {
+    // The parsed files of `Class::Symbolic`.
+    let mut type1s: BTreeMap<&'static str, type1::Source> = BTreeMap::new();
+    for (at, seen) in &pass.fonts {
+        let id = at.id();
         let font = &seen.font;
         if font.kind == FontKind::Type3 || font.embedded {
             continue;
         }
         let name = base_font(font.value.dict());
         if never(&name) {
-            keep(&mut report, Some(id), &name, Reason::Never);
+            keep(&mut report, id, &name, Reason::Never);
             continue;
         }
         let class = match (font.kind, font.substitute) {
@@ -665,44 +972,46 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 } else {
                     Reason::Cmap
                 };
-                keep(&mut report, Some(id), &name, reason);
+                keep(&mut report, id, &name, reason);
                 continue;
             }
-            (_, Some(Substitute::Refused | Substitute::Symbolic(_))) => {
-                keep(&mut report, Some(id), &name, Reason::Symbol);
+            (_, Some(Substitute::Refused)) => {
+                keep(&mut report, id, &name, Reason::Symbol);
                 continue;
             }
             (FontKind::MMType1, None) => {
-                keep(&mut report, Some(id), &name, Reason::MmType1);
+                keep(&mut report, id, &name, Reason::MmType1);
                 continue;
             }
             (_, None) => {
-                keep(&mut report, Some(id), &name, Reason::Cmap);
+                keep(&mut report, id, &name, Reason::Cmap);
                 continue;
             }
+            (_, Some(Substitute::Symbolic(_))) => Class::Symbolic,
             (_, Some(Substitute::Named(_))) => Class::Named,
             (_, Some(Substitute::Alias(_))) => Class::Alias,
             (_, Some(Substitute::Flags(_))) => Class::Flags,
         };
         // CID (P2): a Type0 with a non-embedded descendant → CIDFontType2 + PDFE CJK Sans (T13).
         if class == Class::Cjk {
-            let child = match descendant(doc, id)? {
+            let source_dict = source_of(doc, at, seen)?;
+            let child = match descendant(doc, &source_dict) {
                 Ok(c) => c,
                 Err(reason) => {
-                    keep(&mut report, Some(id), &name, reason);
+                    keep(&mut report, id, &name, reason);
                     continue;
                 }
             };
             let source = match cjk::bytes() {
                 Ok(b) => b,
                 Err(why) => {
-                    keep(&mut report, Some(id), &name, Reason::Refusal(why));
+                    keep(&mut report, id, &name, Reason::Refusal(why));
                     continue;
                 }
             };
             let Some(facts) = sfnt::facts(&source) else {
                 let why = Reason::Subset("broken substitution file".into());
-                keep(&mut report, Some(id), &name, why);
+                keep(&mut report, id, &name, why);
                 continue;
             };
             let upem = f64::from(facts.upem);
@@ -710,7 +1019,7 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 match cid::glyphs(doc, &library, &limits.font, id, font, seen, &source, upem)? {
                     Ok(g) => g,
                     Err(reason) => {
-                        keep(&mut report, Some(id), &name, reason);
+                        keep(&mut report, id, &name, reason);
                         continue;
                     }
                 };
@@ -718,7 +1027,7 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 match sfnt::build_cid(&source, &glyphs.entries, limits.keep_hmtx, &library) {
                     Ok(b) => b,
                     Err(why) => {
-                        keep(&mut report, Some(id), &name, Reason::Subset(why));
+                        keep(&mut report, id, &name, Reason::Subset(why));
                         continue;
                     }
                 };
@@ -749,31 +1058,19 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
             let program = merge(
                 &mut built,
                 &mut by_digest,
-                &mut total,
-                limits.bytes,
+                total,
                 id,
-                one,
-                postscript,
+                Merged::new(one, Form::TrueType, postscript, false),
             )?;
             // The target's `CIDToGIDMap` and `CIDSet` — into the count of
             // `Limits::bytes`; the CID of the map is at most `dict::CID_MAX`.
             //
             let last = map.keys().next_back().copied().unwrap_or(0);
-            total = dict::cid_bytes(last)
-                .and_then(|n| total.checked_add(n))
-                .unwrap_or(u64::MAX);
-            if total > limits.bytes {
-                return Err(Error::new(
-                    LIMIT,
-                    format!("limit of bytes of new programs: {}", limits.bytes),
-                    vec![id],
-                ));
-            }
-            if !glyphs.empty.is_empty() {
-                report.empty_cids.push((id, glyphs.empty));
-            }
+            total.add(dict::cid_bytes(last), id)?;
             ready.push(Ready {
-                id,
+                at: at.clone(),
+                source: source_dict,
+                name,
                 class,
                 symbolic: false,
                 file: cjk::FILE,
@@ -784,12 +1081,16 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                     map,
                     tounicode: glyphs.tounicode,
                 },
+                notdef: Vec::new(),
+                empty: Vec::new(),
+                empty_cids: glyphs.empty,
             });
             continue;
         }
         // `Fonts` — per target: the target's `Arc<Font>` is alive while `Fonts` is alive.
         let mut fonts = Fonts::new(doc, &library, &limits.font).map_err(|r| {
-            refusal_error(&r, id).unwrap_or_else(|| Error::new(PDF, r.to_string(), vec![id]))
+            refusal_error(&r, id)
+                .unwrap_or_else(|| Error::new(PDF, r.to_string(), id.into_iter().collect()))
         })?;
         let program = match fonts.program(font) {
             Ok(p) => p,
@@ -797,33 +1098,49 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 if let Some(e) = refusal_error(&r, id) {
                     return Err(e);
                 }
-                keep(&mut report, Some(id), &name, Reason::Refusal(r.to_string()));
+                keep(&mut report, id, &name, Reason::Refusal(r.to_string()));
                 continue;
             }
         };
         if program.fit.is_some() {
-            keep(&mut report, Some(id), &name, Reason::Fit);
+            keep(&mut report, id, &name, Reason::Fit);
             continue;
         }
         let Some((file, source)) = program.substitute.and_then(fontmap::bytes) else {
             keep(
                 &mut report,
-                Some(id),
+                id,
                 &name,
                 Reason::Refusal("no substitution file".into()),
             );
             continue;
         };
-        let Some(facts) = sfnt::facts(source) else {
+        if class == Class::Symbolic && !type1s.contains_key(file) {
+            match type1::Source::parse(source) {
+                Ok(parsed) => type1s.insert(file, parsed),
+                Err(why) => {
+                    keep(&mut report, id, &name, Reason::Subset(why));
+                    continue;
+                }
+            };
+        }
+        let type1 = type1s.get(file);
+        let Some(facts) = type1.map_or_else(|| sfnt::facts(source), |t| Some(t.facts.clone()))
+        else {
             keep(
                 &mut report,
-                Some(id),
+                id,
                 &name,
                 Reason::Subset("broken substitution file".into()),
             );
             continue;
         };
         let upem = f64::from(facts.upem);
+        // The glyphs' own widths, which a whole program keeps.
+        let own = match type1 {
+            Some(type1) => type1.widths(),
+            None => sfnt::advances(source),
+        };
         let mut slots = [Slot::Notdef; 256];
         let mut widths = [0.0f64; 256];
         let mut failed = None;
@@ -835,7 +1152,7 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                     break;
                 }
             };
-            let w = if font.program_widths() {
+            let mut w = if font.program_widths() {
                 match fonts.metrics(font, code) {
                     Ok(m) => m.advance,
                     Err(r) => {
@@ -846,7 +1163,19 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
             } else {
                 font.width(code).unwrap_or(0.0) * 1000.0
             };
-            let aw = (w * upem / 1000.0).round().clamp(0.0, 65535.0) as u16;
+            // A whole program has another width only for a code that the pages show or whose entry
+            // in `/Widths` is there and not 0; any other code takes the glyph as it is.
+            let asked = !whole
+                || seen.codes.contains(&code)
+                || font.listed_width(code).is_some_and(|w| w != 0.0);
+            let aw = if asked {
+                (w * upem / 1000.0).round().clamp(0.0, 65535.0) as u16
+            } else if pick.draw {
+                own.get(pick.gid as usize).copied().unwrap_or(0)
+            } else {
+                w = 0.0;
+                0
+            };
             let slot = if !pick.draw {
                 Slot::Empty { aw }
             } else if pick.gid == 0 {
@@ -868,7 +1197,7 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
             if let Some(e) = refusal_error(&r, id) {
                 return Err(e);
             }
-            keep(&mut report, Some(id), &name, Reason::Refusal(r.to_string()));
+            keep(&mut report, id, &name, Reason::Refusal(r.to_string()));
             continue;
         }
         let used = |want: fn(&Slot) -> bool| -> Vec<u8> {
@@ -890,7 +1219,17 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
             .value
             .dict()
             .is_some_and(|d| d.contains_key(b"ToUnicode"));
-        let tounicode = if had_tounicode || (symbolic && !has_encoding) {
+        let tounicode = if had_tounicode {
+            None
+        } else if let Some(type1) = type1 {
+            // By the names of the program: the font keeps no name that a reader could take the
+            // characters from.
+            let map: BTreeMap<u8, u32> = (0u8..=255)
+                .zip(&slots)
+                .filter_map(|(code, slot)| Some((code, character(type1.name(slot)?)?)))
+                .collect();
+            (!map.is_empty()).then_some(map)
+        } else if symbolic && !has_encoding {
             None
         } else {
             match state.and_then(|s| s.selector.as_ref()) {
@@ -913,10 +1252,22 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
         let program = match by_key.get(&(file, slots)) {
             Some(&index) => index,
             None => {
-                let one = match sfnt::build(source, &slots, limits.keep_hmtx, &library) {
+                let one = match type1 {
+                    None => sfnt::build(source, &slots, limits.keep_hmtx, whole, &library)
+                        .map(|b| (b, Form::TrueType)),
+                    Some(type1) => type1.build(&slots, whole, &library).map(|b| {
+                        let form = Form::Type1 {
+                            lengths: b.lengths,
+                            charset: (!whole).then_some(b.charset),
+                        };
+                        let (bytes, glyphs) = (b.bytes, b.glyphs);
+                        (sfnt::Built { bytes, glyphs }, form)
+                    }),
+                };
+                let (one, form) = match one {
                     Ok(b) => b,
                     Err(why) => {
-                        keep(&mut report, Some(id), &name, Reason::Subset(why));
+                        keep(&mut report, id, &name, Reason::Subset(why));
                         continue;
                     }
                 };
@@ -927,24 +1278,18 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 let index = merge(
                     &mut built,
                     &mut by_digest,
-                    &mut total,
-                    limits.bytes,
+                    total,
                     id,
-                    one,
-                    postscript,
+                    Merged::new(one, form, postscript, whole),
                 )?;
                 by_key.insert((file, slots), index);
                 index
             }
         };
-        if !notdef.is_empty() {
-            report.notdef.push((id, notdef));
-        }
-        if !empty.is_empty() {
-            report.empty.push((id, empty));
-        }
         ready.push(Ready {
-            id,
+            at: at.clone(),
+            source: source_of(doc, at, seen)?,
+            name,
             class,
             symbolic: symbolic && class == Class::Flags,
             file,
@@ -954,6 +1299,9 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 widths: font.program_widths().then(|| Box::new(widths)),
                 tounicode,
             },
+            notdef,
+            empty,
+            empty_cids: Vec::new(),
         });
     }
     if embed.unavailable == Unavailable::Fail {
@@ -976,36 +1324,49 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
         }
     }
     // The tags (T5) of the merged programs (T16) — in the order of the first target.
-    let mut programs: Vec<(Vec<u8>, usize)> = Vec::new();
+    let mut programs: Vec<Written> = Vec::new();
     let mut bases: Vec<Vec<u8>> = Vec::new();
     let mut taken = graph.tags.clone();
     for program in &built {
-        let tag = tag_of(&program.digest, &taken);
-        taken.insert(tag);
-        let mut base = tag.to_vec();
-        base.push(b'+');
+        let mut base = Vec::new();
+        if !program.whole {
+            let tag = tag_of(&program.digest, &taken);
+            taken.insert(tag);
+            base.extend(tag);
+            base.push(b'+');
+        }
         base.extend(&program.postscript);
         bases.push(base);
-        programs.push((flate(&program.bytes)?, program.bytes.len()));
+        programs.push(Written {
+            data: flate(&program.bytes)?,
+            key: program.form.key(),
+            lengths: program.form.lengths(program.bytes.len()),
+        });
     }
     report.programs = programs.len();
     // The edit key: the program and, for CID, the SHA-256 of `CIDToGIDMap` (for one program the CID
     // maps of different targets may differ). A shared object is edited in place only if all that
     // reference it are targets with the same key (T7).
     type Key = (usize, Option<[u8; 32]>);
-    let mut keys: BTreeMap<ObjId, Key> = BTreeMap::new();
-    let mut gid_maps: BTreeMap<ObjId, Vec<u8>> = BTreeMap::new();
+    let mut streams = Streams::default();
+    let mut keys: Vec<Key> = Vec::new();
+    let mut gid_maps: Vec<usize> = Vec::new();
+    // The indirect targets by number: a direct one is no owner, so what it shares is copied.
+    let mut targets: BTreeMap<ObjId, Key> = BTreeMap::new();
     for r in &ready {
-        let digest = match &r.kind {
-            Kind::Simple { .. } => None,
+        let (digest, gid_map) = match &r.kind {
+            Kind::Simple { .. } => (None, 0),
             Kind::Cid { map, .. } => {
                 let bytes = dict::gid_map(map);
-                let digest: [u8; 32] = Sha256::digest(&bytes).into();
-                gid_maps.insert(r.id, bytes);
-                Some(digest)
+                (Some(Sha256::digest(&bytes).into()), streams.put(&bytes)?)
             }
         };
-        keys.insert(r.id, (r.program, digest));
+        let key = (r.program, digest);
+        keys.push(key);
+        gid_maps.push(gid_map);
+        if let Some(id) = r.at.id() {
+            targets.insert(id, key);
+        }
     }
     let only = |id: &ObjId, key: &Key, owners: &BTreeMap<ObjId, Key>| {
         graph
@@ -1016,53 +1377,48 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
     // The descendants (T13): in place, direct or copies; the descriptor holders are the
     // dictionaries where `/FontDescriptor` stands: for a simple font — the font itself, for CID —
     // the descendant in place or the Type0 with a direct one.
-    let mut places: BTreeMap<ObjId, Place> = BTreeMap::new();
+    let mut places: Vec<Option<Place>> = Vec::new();
     let mut holders: BTreeMap<ObjId, Key> = BTreeMap::new();
-    for r in &ready {
-        let Some(key) = keys.get(&r.id).copied() else {
-            continue;
+    for (r, key) in ready.iter().zip(&keys) {
+        let place = match &r.kind {
+            Kind::Simple { .. } => None,
+            Kind::Cid { child, .. } => Some(match child {
+                Child::Object(c) if only(c, key, &targets) => Place::Same(*c),
+                Child::Object(_) | Child::Loose(_) => Place::Copy,
+                Child::Inline(_) => Place::Inline,
+            }),
         };
-        match &r.kind {
-            Kind::Simple { .. } => {
-                holders.insert(r.id, key);
-            }
-            Kind::Cid { child, .. } => {
-                let place = match child {
-                    Some(c) if only(c, &key, &keys) => {
-                        holders.insert(*c, key);
-                        Place::Same(*c)
-                    }
-                    Some(_) => Place::Copy,
-                    None => {
-                        holders.insert(r.id, key);
-                        Place::Inline
-                    }
-                };
-                places.insert(r.id, place);
-            }
+        let holder = match place {
+            None | Some(Place::Inline) => r.at.id(),
+            Some(Place::Same(c)) => Some(c),
+            Some(Place::Copy) => None,
+        };
+        if let Some(id) = holder {
+            holders.insert(id, *key);
         }
+        places.push(place);
     }
     let mut in_place: BTreeMap<ObjId, Edit> = BTreeMap::new();
     let mut plans = Vec::new();
     let mut removed: BTreeSet<ObjId> = BTreeSet::new();
-    for r in &ready {
+    let parts = keys.iter().zip(&places).zip(&gid_maps);
+    for (r, ((&key, &place), &gid_map)) in ready.iter().zip(parts) {
         let p = r.program;
-        let key = keys.get(&r.id).copied().unwrap_or((p, None));
-        // A target without a dictionary (a stream that the render reads as a stream dictionary):
-        // editing the dictionary is impossible — a refusal, not a program without a target in
-        // `report.programs`.
-        let source = dict_of(doc, r.id)?;
+        let form = built.get(p).map_or(&Form::TrueType, |b| &b.form);
+        let source = &r.source;
         let base = bases.get(p).cloned().unwrap_or_default();
-        let place = places.get(&r.id).copied();
-        // The dictionary where `/FontDescriptor` stands and its number, if it is edited (the
-        // holder).
-        let (holder, holder_id) = match (&r.kind, place) {
-            (Kind::Simple { .. }, _) => (source.clone(), Some(r.id)),
-            (Kind::Cid { child, .. }, place) => {
-                let d = child_dict(doc, &source, *child, r.id)?;
+        // The dictionary where `/FontDescriptor` stands and its number, if it is edited in place
+        // (the holder); a direct font dictionary becomes a new object.
+        let (holder, holder_id) = match &r.kind {
+            Kind::Simple { .. } => (source.clone(), r.at.id()),
+            Kind::Cid { child, .. } => {
+                let d = match child {
+                    Child::Object(c) => dict_of(doc, *c)?,
+                    Child::Inline(d) | Child::Loose(d) => d.clone(),
+                };
                 let id = match place {
                     Some(Place::Same(c)) => Some(c),
-                    Some(Place::Inline) => Some(r.id),
+                    Some(Place::Inline) => r.at.id(),
                     _ => None,
                 };
                 (d, id)
@@ -1076,7 +1432,7 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
         // written.
         let cid_set = match &r.kind {
             Kind::Cid { map, .. } if old_desc.is_some_and(|d| d.contains_key(b"CIDSet")) => {
-                Some(flate(&dict::cid_set(map))?)
+                Some(streams.put(&dict::cid_set(map))?)
             }
             _ => None,
         };
@@ -1107,14 +1463,14 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
             });
         let desc = match holder.get(b"FontDescriptor") {
             Some(Object::Ref(d)) => {
-                let edited = dict::descriptor(old_desc, old_flags, &base, &r.facts, r.file);
+                let edited = dict::descriptor(old_desc, old_flags, &base, &r.facts, r.file, form);
                 if holder_id.is_some() && only(d, &key, &holders) {
                     in_place.insert(
                         *d,
                         Edit {
                             dict: edited,
                             program: p,
-                            cid_set: cid_set.clone(),
+                            cid_set,
                         },
                     );
                     Desc::Shared(*d)
@@ -1128,8 +1484,9 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 &base,
                 &r.facts,
                 r.file,
+                form,
             )),
-            _ => Desc::Own(dict::descriptor(None, None, &base, &r.facts, r.file)),
+            _ => Desc::Own(dict::descriptor(None, None, &base, &r.facts, r.file, form)),
         };
         // The removed references of the holder (for a copy of the descendant the previous one is
         // not edited).
@@ -1148,17 +1505,19 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 }
             }
         }
-        if acro.contains(&r.id) {
-            report.acroform.push(r.id);
-        }
         let (glyphs, bytes) = built.get(p).map_or((0, 0), |b| (b.glyphs, b.bytes.len()));
         report.embedded.push(Embedded {
-            font: r.id,
+            font: r.at.id(),
+            name: text(&r.name),
             class: r.class,
             symbolic: r.symbolic,
             program: None,
             glyphs,
             bytes,
+            notdef: r.notdef.clone(),
+            empty: r.empty.clone(),
+            empty_cids: r.empty_cids.clone(),
+            acroform: acro.contains(&r.at),
         });
         let (dict, tounicode, cid) = match &r.kind {
             Kind::Simple { widths, tounicode } => {
@@ -1169,10 +1528,10 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 }
                 let tounicode = tounicode
                     .as_ref()
-                    .map(|m| flate(&dict::to_unicode(m)))
+                    .map(|m| streams.put(&dict::to_unicode(m)))
                     .transpose()?;
                 (
-                    dict::font(&source, &base, widths.as_deref()),
+                    dict::font(source, &base, form, widths.as_deref()),
                     tounicode,
                     None,
                 )
@@ -1193,19 +1552,26 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
                 {
                     removed.insert(old);
                 }
-                let gid_map = gid_maps.get(&r.id).map(|m| flate(m)).transpose()?;
                 let cid = CidPlan {
                     place,
                     dict: dict::cid_font(&holder, &base),
-                    gid_map: gid_map.unwrap_or_default(),
+                    gid_map,
                     cid_set,
                 };
-                let tounicode = tounicode.as_ref().map(|t| flate(t)).transpose()?;
-                (dict::type0(&source, &base), tounicode, Some(cid))
+                let tounicode = tounicode.as_ref().map(|t| streams.put(t)).transpose()?;
+                (dict::type0(source, &base), tounicode, Some(cid))
             }
         };
+        let made = matches!(
+            &r.kind,
+            Kind::Simple {
+                widths: Some(_),
+                ..
+            }
+        );
         plans.push(Plan {
-            id: r.id,
+            at: r.at.clone(),
+            widths: dict.get(b"Widths").filter(|_| made).map(content),
             dict,
             desc,
             tounicode,
@@ -1217,8 +1583,8 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
     // descendants and descriptors in place.
     let edited: BTreeSet<ObjId> = ready
         .iter()
-        .map(|r| r.id)
-        .chain(places.values().filter_map(|p| match p {
+        .filter_map(|r| r.at.id())
+        .chain(places.iter().flatten().filter_map(|p| match p {
             Place::Same(c) => Some(*c),
             _ => None,
         }))
@@ -1252,6 +1618,7 @@ pub fn prepare(doc: &Document, embed: &Embed, limits: &Limits) -> Result<Prepare
     Ok(Prepared {
         report,
         programs,
+        streams: streams.data,
         in_place,
         plans,
     })

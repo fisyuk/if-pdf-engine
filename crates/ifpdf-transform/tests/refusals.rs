@@ -299,14 +299,22 @@ fn soft_mask_inheriting_translated_color_refused() {
     run(&mut own, &plan(), &Limits::default()).expect("own colour setting");
 }
 
-/// A bomb document: `roots` unused forms of the page (objects 6…), each — `/X Do` of one
+/// The page entry of an annotation whose `/D` is the form `num`.
+fn down(num: usize) -> String {
+    format!(
+        "/Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] /F 4 /AP << /D << /On {num} 0 R >> >> >>]"
+    )
+}
+
+/// A bomb document: `roots` appearances `/D` of an annotation (objects 6…), each — `/X Do` of one
 /// shared form 5 of `ops` operators with no colour.
 fn shared_form_bomb(roots: usize, ops: usize) -> Document {
-    let mut resources = String::from("/Resources << /XObject <<");
+    let mut page =
+        String::from("/Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] /F 4 /AP << /D <<");
     for i in 0..roots {
-        resources.push_str(&format!(" /U{i} {} 0 R", 6 + i));
+        page.push_str(&format!(" /U{i} {} 0 R", 6 + i));
     }
-    resources.push_str(" >> >>");
+    page.push_str(" >> >> >>]");
     let mut rest = vec![stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 1 1]",
         "0 0 1 1 re f ".repeat(ops / 2).as_bytes(),
@@ -317,7 +325,7 @@ fn shared_form_bomb(roots: usize, ops: usize) -> Document {
             b"/X Do",
         ));
     }
-    one("", &resources, FILL, rest)
+    one("", &page, FILL, rest)
 }
 
 /// A bomb: a shared form of 1 000 streams without calls is walked once — the result under a work
@@ -329,7 +337,7 @@ fn shared_form_of_uncalled_streams_walked_once() {
     let (roots, ops) = (1_000, 10_000);
     let mut doc = shared_form_bomb(roots, ops);
     let free = run(&mut doc, &plan(), &Limits::default()).expect("without a limit");
-    assert_eq!(free.uncalled.unused_forms, roots, "{free}");
+    assert_eq!(free.uncalled.down, roots, "{free}");
     let mut limits = Limits::default();
     limits.work = 10 * (roots + ops) as u64;
     assert!(limits.work < (roots * ops) as u64);
@@ -524,9 +532,8 @@ fn form(resources: &str, content: &[u8]) -> Vec<u8> {
 /// kind of the refusal.
 type UncalledCase<'a> = (&'a str, &'a [u8], String, Vec<u8>, &'a str);
 
-/// An unused form (object 5) with an image, `sh`, a pattern, a Type 3 font or `BI` with a named
-/// ICC-RGB — `transform.not_ready` with a place in the form, the document is the old one; a form
-/// in the resources of a called form, itself not called, is converted as unused.
+/// An appearance `/D` (object 5) with an image, `sh`, a pattern, a Type 3 font or `BI` with a named
+/// ICC-RGB — `transform.not_ready` with a place in the form, the document is the old one.
 ///
 #[test]
 fn uncalled_streams_refuse_what_they_cannot_translate() {
@@ -580,27 +587,9 @@ fn uncalled_streams_refuse_what_they_cannot_translate() {
         ),
     ];
     for (name, content, resources, extra, kind) in cases {
-        let doc = one(
-            "",
-            "/Resources << /XObject << /Fm0 5 0 R >> >>",
-            FILL,
-            vec![form(&resources, content), extra],
-        );
+        let doc = one("", &down(5), FILL, vec![form(&resources, content), extra]);
         refused(name, doc, &plan(), code::NOT_READY, kind, "obj 5 0");
     }
-    let mut nested = one(
-        "",
-        "/Resources << /XObject << /Fm0 5 0 R >> >>",
-        b"/Fm0 Do",
-        vec![
-            form("/XObject << /Fm1 6 0 R >>", FILL),
-            form("", b"1 0 0 rg 0 0 1 1 re f"),
-        ],
-    );
-    run(&mut nested, &plan(), &Limits::default()).expect("P1c");
-    let lines = stream_ops(&nested, 6);
-    assert!(lines.iter().any(|l| l.ends_with(" k")), "P1c: {lines:?}");
-    assert!(!lines.iter().any(|l| l.ends_with(" rg")), "P1c: {lines:?}");
 }
 
 /// P3: a form under a disabled `/OC` inherits the caller's space (T9, §8.6.8): DeviceRGB — its `sc`
@@ -1008,7 +997,7 @@ fn kept_unit_with_black_paint_refused() {
     run(&mut plain, &plan, &Limits::default()).expect("K6 without the DeviceN");
 }
 
-/// The repeats of the key share `Limits::work`. A form no page calls (8) paints K1's DeviceN
+/// The repeats of the key share `Limits::work`. An appearance `/D` (8) paints K1's DeviceN
 /// many times: the first repeat walks it and keeps it, the second skips it, so the second repeat
 /// alone fits in any limit the first fits in. At the smallest limit one pass fits in (the run
 /// without the key reaches its refusal), the key's two repeats together pass it.
@@ -1017,7 +1006,7 @@ fn repeats_share_the_work_limit() {
     let file = || {
         one(
             "",
-            "/Resources << /ColorSpace << /CS0 5 0 R >> /XObject << /Fx 8 0 R >> >>",
+            &format!("{} /Resources << /ColorSpace << /CS0 5 0 R >> >>", down(8)),
             K1_PAGE1_PLAIN,
             vec![
                 b"[/ICCBased 6 0 R]".to_vec(),

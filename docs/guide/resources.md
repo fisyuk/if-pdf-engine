@@ -29,7 +29,8 @@ The `info` report names the substitute file of each font that has one, in the fi
   character codes of CID fonts to CIDs when a file names a predefined CMap without
   embedding it.
 - The **Adobe Glyph List** (see [Data](../../THIRD-PARTY-LICENSES.md#data)) maps glyph
-  names to Unicode.
+  names to Unicode; its second list, for the names of ZapfDingbats, gives the `/ToUnicode`
+  of an embedded ZapfDingbats.
 
 ## Colour profiles
 

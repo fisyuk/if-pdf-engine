@@ -72,7 +72,8 @@ fn composed<'d>(
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// Work: operators and events of the walk over all streams.
+    /// Work: operators and events of the walk over all streams; a stream read outside the run of
+    /// the pages also counts one for each 64 encoded and one for each 64 decoded bytes.
     pub work: u64,
     /// New bytes (streams and objects) that `commit` writes. The streams edited in place do not count against it.
     pub memory: usize,
@@ -91,6 +92,9 @@ pub struct Limits {
     /// cell of the mesh into four; more needed: `transform.not_ready` 'mesh subdivision
     /// limit'.
     pub mesh_rounds: u32,
+    /// Threads of the conversion of tint functions and images. The output does not depend on
+    /// the number.
+    pub threads: usize,
 }
 
 impl Default for Limits {
@@ -103,6 +107,7 @@ impl Default for Limits {
             flatten: None,
             inks: None,
             mesh_rounds: 6,
+            threads: 1,
         }
     }
 }
@@ -111,6 +116,8 @@ impl Default for Limits {
 #[derive(Default)]
 struct Prepared {
     streams: edit::Prepared,
+    /// Entries of `/XObject` dictionaries whose object nothing paints: removed.
+    left: crate::calls::Left,
     /// `/ColorSpace` entries: `Some` — the new value, `None` — remove.
     resources: BTreeMap<ResEntry, Option<Object>>,
     /// Direct `/Pattern` and `/Shading` entries of converted shadings (step 2.1): new
@@ -209,6 +216,7 @@ impl Prepared {
     fn commit(self, doc: &mut Document, annotations: Option<Stage>) -> Result<Report, Error> {
         let Prepared {
             streams,
+            left,
             resources,
             patterns,
             shading_entries,
@@ -236,6 +244,7 @@ impl Prepared {
             flatten => flatten,
         };
         if streams.is_empty()
+            && left.is_empty()
             && resources.is_empty()
             && patterns.is_empty()
             && shading_entries.is_empty()
@@ -290,6 +299,15 @@ impl Prepared {
                             "new DeviceN number differs from the predicted one",
                         ));
                     }
+                }
+                // Before the copies: a copied dictionary loses the entries too.
+                for (holder, removal) in crate::calls::removals(&left) {
+                    page_edit.batch().edit(holder, |put| {
+                        if let Some(dict) = dict_mut(put) {
+                            *dict = removal.apply(dict, &mut 0);
+                        }
+                        Ok(())
+                    })?;
                 }
                 copies.write(page_edit)?;
                 write_resources(page_edit, b"ColorSpace", &resources)?;
@@ -636,6 +654,7 @@ fn prepare(
     }
     let mut colors = Colors::new(doc, target, converter);
     colors.color_limits = limits.color;
+    colors.threads = limits.threads;
     colors.inks = inks
         .as_deref()
         .map(|step| crate::pass::InksIndex::new(&step.plan));
@@ -658,6 +677,15 @@ fn prepare(
     // the last one ended (the conversion's and the black paint's apart, as in one pass), so the
     // repeats together end with `code::LIMIT` once they pass it.
     let (mut spent, mut black_spent) = (0u64, 0u64);
+    // The `/Default*` of each page, numbered.
+    let mut signatures = crate::calls::Signatures::default();
+    let mut pages = Vec::with_capacity(doc.page_count());
+    for number in 1..=doc.page_count() {
+        pages.push(match doc.page(number) {
+            Some(page) => signatures.of(page_defaults(&page?), number),
+            None => 0,
+        });
+    }
     let (mut out, mut prepared, mut report, mut black) = loop {
         let mut report = Report::default();
         // The `BlackPaint` step goes first: the conversion does not see the paintings of its class.
@@ -684,6 +712,7 @@ fn prepare(
                     .unwrap_or_default();
                 pass.start(number, unconverted.page(number, &contents));
                 pass.page_resources(page.resources());
+                pass.signature = pages.get(number - 1).copied().unwrap_or(0);
                 pass.composed = composed(doc, &page, &interpreter, target, &options)?;
                 match black.as_mut() {
                     Some(black) => {
@@ -719,10 +748,19 @@ fn prepare(
         if let Some(text) = colors.gray_error.take() {
             return Err(Error::new(code::NOT_READY, text));
         }
-        uncalled(doc, &mut colors, &mut out, &mut report, limits)?;
+        uncalled(
+            doc,
+            &interpreter,
+            &mut colors,
+            &mut out,
+            &mut report,
+            limits,
+            &signatures,
+            &pages,
+        )?;
         if let Some(black) = black.as_mut() {
             // Before the rule of the entries: its writes are uses of them too.
-            black.uncalled(limits)?;
+            black.uncalled(limits, Some(&out.extra))?;
             for (entry, value) in std::mem::take(&mut black.out.defaults) {
                 out.default_used(&mut colors, entry, &value);
             }
@@ -813,6 +851,19 @@ fn prepare(
                 units_text(&unconverted.units)
             ),
         ));
+    }
+    if !out.left.is_empty() {
+        let u = &report.uncalled;
+        report.warnings.push(Warning {
+            code: code::UNCALLED.to_string(),
+            message: format!(
+                "left out, as nothing paints them: forms {}, images {}",
+                u.left_forms, u.left_images
+            ),
+            places: std::mem::take(&mut out.left_places),
+        });
+        report.removed_refs += out.left.values().map(Vec::len).sum::<usize>();
+        prepared.left = std::mem::take(&mut out.left);
     }
     // Each lifted refusal is a warning with its own code.
     for ((code, kind), (units, places)) in lifted {
@@ -1236,7 +1287,7 @@ fn decide(
     report.device_n_spaces += rewrite.device_n;
     report.colorants += rewrite.colorants;
     for (_, sampled) in &rewrite.added {
-        *report.functions.entry(sampled.m).or_default() += 1;
+        *report.functions.entry(sampled.size.clone()).or_default() += 1;
         if sampled.ceiling {
             report.functions_ceiling += 1;
         }
@@ -1244,8 +1295,8 @@ fn decide(
     if !out.coarse.is_empty() {
         report.warnings.push(Warning {
             code: code::SAMPLED.to_string(),
-            message: "tint function sampled at the node ceiling: below 8 nodes per input or \
-                      midpoints over the threshold"
+            message: "tint function sampled at the node ceiling: its error can exceed half an \
+                      8-bit step"
                 .to_string(),
             places: out.coarse.iter().cloned().collect(),
         });
@@ -1574,13 +1625,18 @@ fn refusal(out: &Collected) -> Result<(), Error> {
     Ok(())
 }
 
-/// Streams without calls (T9) and annotation entries (item 9).
-fn uncalled(
-    doc: &Document,
-    colors: &mut Colors<'_>,
+/// Streams without calls (T9), annotation entries (item 9) and what nothing paints. `pages`: the
+/// signature of each page's `/Default*`.
+#[allow(clippy::too_many_arguments)]
+fn uncalled<'d>(
+    doc: &'d Document,
+    interpreter: &Interpreter<'d>,
+    colors: &mut Colors<'d>,
     out: &mut Collected,
     report: &mut Report,
     limits: &Limits,
+    signatures: &crate::calls::Signatures,
+    pages: &[usize],
 ) -> Result<(), Error> {
     let relative = Name::new(&b"RelativeColorimetric"[..]);
     let mut done: BTreeSet<ObjId> = BTreeSet::new();
@@ -1590,84 +1646,46 @@ fn uncalled(
     // Streams without calls by pages with a signature of the page's `/Default*`: a stream reachable
     // from two pages with different `/Default*` — `transform.context` (T9).
     let mut by_page: Vec<PageStreams> = Vec::new();
-    for number in 1..=doc.page_count() {
+    let mut unentered: BTreeSet<ObjId> = BTreeSet::new();
+    for (number, signature) in (1..=doc.page_count()).zip(pages) {
         let Some(page) = doc.page(number) else {
             continue;
         };
         let page = page?;
-        let defaults = page_defaults(&page);
-        let mut streams: Vec<(&'static str, ObjId)> = Vec::new();
-        let mut entered_views: Vec<ObjId> = Vec::new();
-        // An error of the list refuses the conversion with its code, as a skip would leave the
-        // `/D`, `/R` and other-state `/N` streams of the annotations beside it unconverted, in
-        // silence (the page run leaves out an entry without `/Subtype`).
-        //
-        let read = page.annotations()?;
-        for annotation in &read.value {
-            let dict = annotation.dict();
-            let a = &mut report.annotation_entries;
+        let a = &mut report.annotation_entries;
+        let views = crate::calls::views(doc, &page, &mut |dict| {
             a.da += usize::from(dict.get(b"DA").is_some());
             a.mk += usize::from(dict.get(b"MK").is_some());
             a.c += usize::from(dict.get(b"C").is_some());
             a.ic += usize::from(dict.get(b"IC").is_some());
-            let selected = match annotation.appearance() {
-                ifpdf_model::Appearance::Stream(value) => value.id(),
-                _ => None,
-            };
-            let printed = annotation.printed();
-            let Some(ap) = dict
-                .get(b"AP")
-                .and_then(|ap| resolve_dict(doc, ap).ok().flatten())
-            else {
-                continue;
-            };
-            for (key, kind) in [(&b"N"[..], "as"), (&b"D"[..], "down"), (&b"R"[..], "roll")] {
-                for id in appearance_streams(doc, &ap, key) {
-                    if printed && kind == "as" && Some(id) == selected {
-                        entered_views.push(id);
-                        continue;
-                    }
-                    streams.push((if printed { kind } else { "unp" }, id));
-                }
-            }
-        }
-        // Forms of the page resources and (along the chain) of forms that entered the pass, which
-        // themselves did not enter the pass and are not hidden, are unused.
-        let mut forms: Vec<ObjId> = Vec::new();
-        if let Ok(read) = page.resources().entries(Category::XObject) {
-            for (_, value) in &read.value {
-                if let Some(id) = value.id()
-                    && lexical::is_form(doc, id)
-                {
-                    forms.push(id);
-                }
-            }
-        }
-        forms.extend(
-            entered_views
-                .into_iter()
-                .filter(|id| out.entered.contains(id)),
+            crate::calls::icons(doc, dict, &mut unentered);
+        })?;
+        let current = views.iter().filter(|view| view.current);
+        unentered.extend(
+            current
+                .map(|view| view.id)
+                .filter(|id| !out.entered.contains(id)),
         );
-        let mut visited: BTreeSet<ObjId> = BTreeSet::new();
-        while let Some(id) = forms.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            if out.entered.contains(&id) {
-                forms.extend(lexical::resource_forms(doc, id));
-            } else if !out.hidden.iter().any(|(form, ..)| *form == id) {
-                streams.push(("unused", id));
-            }
-        }
-        by_page.push((number, defaults, streams));
+        let streams = views
+            .iter()
+            .filter(|view| !view.current)
+            .map(|view| (view.kind, view.id))
+            .collect();
+        by_page.push((
+            number,
+            *signature,
+            !page_defaults(&page).is_empty(),
+            streams,
+        ));
     }
-    let mut keys: BTreeMap<ObjId, BTreeSet<Vec<String>>> = BTreeMap::new();
-    for (_, defaults, streams) in &by_page {
+    let mut keys: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
+    for (_, signature, _, streams) in &by_page {
         for (_, id) in streams {
-            keys.entry(*id).or_default().insert(defaults.clone());
+            keys.entry(*id).or_default().insert(*signature);
         }
     }
-    for (number, defaults, streams) in by_page {
+    for (number, signature, defaults, streams) in by_page {
+        out.signature = signature;
         for (kind, id) in streams {
             if out.entered.contains(&id) || !done.insert(id) {
                 continue;
@@ -1686,8 +1704,7 @@ fn uncalled(
                 "unp" => u.non_printing += 1,
                 "down" => u.down += 1,
                 "roll" => u.rollover += 1,
-                "as" => u.unselected += 1,
-                _ => u.unused_forms += 1,
+                _ => u.unselected += 1,
             }
             lexical::walk(
                 doc,
@@ -1698,7 +1715,7 @@ fn uncalled(
                 lexical::Caller::default(),
                 // The T6 (a) chain — of the walk groups.
                 None,
-                !defaults.is_empty(),
+                defaults,
                 0,
                 limits,
                 &mut seen,
@@ -1723,18 +1740,30 @@ fn uncalled(
                 Name::new(intent),
                 caller,
                 None,
-                !defaults.is_empty(),
+                defaults,
                 0,
                 limits,
                 &mut seen,
             );
         }
     }
-    Ok(())
+    crate::calls::Calls {
+        doc,
+        interpreter,
+        colors,
+        out,
+        report,
+        limits,
+        seen: &mut seen,
+        signatures,
+        unentered,
+    }
+    .finish(pages)
 }
 
-/// The page number, the signature of its `/Default*` and streams without calls with their kind.
-type PageStreams = (usize, Vec<String>, Vec<(&'static str, ObjId)>);
+/// The page number, the signature of its `/Default*`, whether it has any, and streams without
+/// calls with their kind.
+type PageStreams = (usize, usize, bool, Vec<(&'static str, ObjId)>);
 
 /// The signature of the page resources' `/Default*` (name and value); empty — there are none.
 fn page_defaults(page: &Page<'_>) -> Vec<String> {
@@ -1748,28 +1777,6 @@ fn page_defaults(page: &Page<'_>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Streams of the `/AP` entry `key`: a stream or a dictionary of states.
-fn appearance_streams(doc: &Document, ap: &Dict, key: &[u8]) -> Vec<ObjId> {
-    let Some(entry) = ap.get(key) else {
-        return Vec::new();
-    };
-    if let Some(id) = entry.as_ref_id()
-        && doc
-            .get(id)
-            .ok()
-            .flatten()
-            .is_some_and(|p| matches!(p.body, Body::Stream(_)))
-    {
-        return vec![id];
-    }
-    let Some(states) = resolve_dict(doc, entry).ok().flatten() else {
-        return Vec::new();
-    };
-    let mut ids: Vec<ObjId> = states.iter().filter_map(|(_, v)| v.as_ref_id()).collect();
-    ids.sort();
-    ids
 }
 
 fn need_appearances(doc: &Document) -> bool {

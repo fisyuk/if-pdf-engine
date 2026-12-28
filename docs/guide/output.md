@@ -436,6 +436,10 @@ Every other 8-bit image goes as above.
   the input is written with the same bytes, and the PDF version of the input is kept.
 - When pages are left out or several inputs are joined, objects that nothing in the
   output refers to are not written.
+- A colour conversion (`-sColorConversionStrategy`, `/screen`, `/ebook`) converts the
+  tables of tint functions and large images on all cores of the machine, and the output does
+  not depend on their number. `-dNumRenderingThreads` has no action here, as in
+  Ghostscript.
 - `-dCompatibilityLevel` sets the version of the output, from 1.3 to 1.7, or 2. A
   version below that of the input is reached by changing the document:
   - below 1.4 transparency is flattened, to a CMYK output profile. In a file with no
@@ -578,9 +582,8 @@ against `/default`. `/default` is accepted and changes nothing.
 - Where the file cannot be lowered to 1.5 (`/UserUnit`, for example), `/screen` and
   `/ebook` keep its version and warn. An explicit `-dCompatibilityLevel=1.5`, and
   `-difPDFStrict`, stop the run with `version.lower` instead.
-- `/printer` and `/prepress` embed the standard 14 fonts too; a symbolic one
-  (ZapfDingbats) stays unembedded, with a warning. `-dEmbedSubstituteFonts=false` turns
-  embedding off.
+- `/printer` and `/prepress` embed the standard 14 fonts too, Symbol and ZapfDingbats
+  among them. `-dEmbedSubstituteFonts=false` turns embedding off.
 
 The file can come out larger than the input, above all under `/screen` and `/ebook` with
 spot inks: the conversion to RGB writes the tint functions of the inks as tables of

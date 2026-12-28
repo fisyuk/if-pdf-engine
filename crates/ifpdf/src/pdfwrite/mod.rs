@@ -368,11 +368,24 @@ fn pdfa(
     let fail = |e: ifpdf_conform::Error| CliError::new(e.code, format!("{label}: {}", e.message));
     let limits = ifpdf_conform::Limits::default();
     let converted = ifpdf_pdfa::convert(doc, &target, &limits).map_err(fail)?;
-    for note in &converted.warnings {
-        lines.push(format!("Warning: {}: {label}: {}", note.code, note.text));
-    }
+    lines.extend(note_lines(&converted.warnings, plan.strict, label)?);
     let written = ifpdf_pdfa::write_with(doc, &converted, &limits, keys.layout).map_err(fail)?;
     Ok(written.saved)
+}
+
+/// The warnings of a PDF/A or PDF/X conversion as lines. Under strict the one of whole font programs
+/// over the limit is an error, as in [`plan::embed`]; every other stays a warning.
+fn note_lines(
+    notes: &[ifpdf_conform::Note],
+    strict: bool,
+    label: &str,
+) -> Result<Vec<String>, CliError> {
+    let refused = |n: &ifpdf_conform::Note| n.code == ifpdf_font::embed::LIMIT;
+    if strict && notes.iter().any(refused) {
+        return Err(plan::whole_refused(label));
+    }
+    let line = |n: &ifpdf_conform::Note| format!("Warning: {}: {label}: {}", n.code, n.text);
+    Ok(notes.iter().map(line).collect())
 }
 
 /// An error of `ifpdf-version` as a CLI error with its code.
@@ -435,9 +448,7 @@ fn pdfx(
             ));
         }
     }
-    for note in &converted.warnings {
-        lines.push(format!("Warning: {}: {label}: {}", note.code, note.text));
-    }
+    lines.extend(note_lines(&converted.warnings, plan.strict, label)?);
     let written = ifpdf_pdfx::write(doc, &converted, &limits).map_err(fail)?;
     Ok(written.saved)
 }
@@ -1070,6 +1081,26 @@ fn layout(switches: &[Switch]) -> Layout {
 
 #[cfg(test)]
 mod tests {
+    /// Strict turns the note of whole programs over the limit into an error, and no other
+    /// note.
+    #[test]
+    fn strict_refuses_the_note_of_the_limit_only() {
+        let note = |code: &'static str| ifpdf_conform::Note {
+            code,
+            text: "text".to_owned(),
+        };
+        let kept = [note("pdfa.kept")];
+        let limit = [note("pdfa.kept"), note("transform.embed_limit")];
+        let lines = |notes: &[_], strict| super::note_lines(notes, strict, "a.pdf");
+        for strict in [false, true] {
+            let lines = lines(&kept, strict).expect("a warning");
+            assert_eq!(lines, ["Warning: pdfa.kept: a.pdf: text"]);
+        }
+        assert_eq!(lines(&limit, false).expect("warnings").len(), 2);
+        let error = lines(&limit, true).expect_err("an error");
+        assert_eq!(error.code, "transform.embed_limit");
+    }
+
     use super::*;
     use crate::gs::parse::{Item, parse};
 

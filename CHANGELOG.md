@@ -61,6 +61,37 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `/Configs`, the variants of a job in PDF/X-4) in the new key `alternate_configs`: name,
   order, radio-button groups and, for each layer, its `default` and `print` states, `locked`
   and `unchanged`. Ghostscript does not read `/Configs`; nothing is drawn by them.
+- The warning `transform.uncalled`: a colour conversion of `pdfwrite` left out forms and
+  images that nothing paints; it counts them and names the objects.
+- `-dSAFER` now acts: anywhere on the line, with any value but `false`, no input reads its own
+  folder unless a permit names it. With it a server can keep the uploads of all users in one
+  folder: an upload that names another one (`/F` of a stream, `file` of a pdfmark definition
+  file) does not read it. An input that names itself is refused too, where Ghostscript lets it
+  read itself with no permit. `ifpdf::run`, `GS_OPTIONS` and `ifpdf info -dSAFER` take the
+  switch; `ifpdf info` does not read `GS_OPTIONS`. The guide has a new section, "Untrusted
+  input".
+- `--permit-file-read` and `--permit-file-all` take the forms of Ghostscript: a list split at
+  ":" (on Windows ";"), a star as the last character for every path that begins so, at any
+  depth (`<folder>/*`), any other star for a run of characters without a separator, `*` alone
+  for every path. A symbolic link in a permitted folder that leads out of it stays refused,
+  where Ghostscript reads it. The other differences are in the guide, "Ghostscript
+  compatibility".
+- `-dDELAYSAFER` before the first input permits every local path, as `-dNOSAFER` does.
+- `-dSubsetFonts=false` on `pdfwrite` writes the whole programs of the simple fonts that
+  the run embeds; before, it was ignored with a `switch.ignored` warning (an error with
+  `-difPDFStrict`). CID fonts stay subsets, as in Ghostscript. Unlike Ghostscript, a whole TrueType program is written with
+  one symbolic `cmap` and the font has no `/Encoding`, and whole programs over 64 MiB in
+  one file give way to subsets, with the warning `transform.embed_limit` (an error with
+  `-difPDFStrict`). With `-dPDFA`, a file whose fonts have whole programs of more than
+  32 MiB in sum, a shared one counted once for each font, gets no PDF/A claim
+  (`pdfa.no_claim`): about 100 fonts for Liberation Sans or Serif, on all pages together;
+  see `docs/guide/compatibility.md`.
+- Symbol and ZapfDingbats are embedded where the standard 14 fonts are (`/printer`,
+  `/prepress`, PDF/A, PDF/X); before, they stayed unembedded with the warning
+  `transform.embed_unavailable`. They get a `/ToUnicode`, which Ghostscript does not write
+  for them.
+- Fonts whose dictionary is written directly in the resources are embedded; before, they
+  stayed unembedded with the warning `transform.embed_unavailable`.
 - `ifpdf info` prints `page_output_intents`: the pages that have output intents of their
   own, equal sets grouped.
 
@@ -92,6 +123,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   has read.
 - `cmap::tounicode_chain` and `cmap::Link` read a `/ToUnicode` CMap together with the bases
   of its `/UseCMap`.
+- `agl::dingbat` gives the character of a ZapfDingbats glyph name.
 
 #### ifpdf-cos
 
@@ -126,6 +158,16 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `open_type` and `OpenType` say what an OpenType font program holds.
 - `cidtable::text` gives the text of a CID of Adobe-GB1, -CNS1, -Japan1, -Korea1 and -KR,
   from Adobe's CID to Unicode maps, which the crate now ships (BSD-3-Clause).
+- `embed::Embed::whole` and `Embed::with_whole` ask for whole programs,
+  `embed::Report::whole` says whether they were written, and `Embed::whole_refused` gives
+  the text of the warning, which the PDF/A and PDF/X conversions add to their notes.
+- `embed::Class::Symbolic` is the class of an embedded Symbol or ZapfDingbats.
+
+#### ifpdf-host
+
+- `open_permitted` and `open_regular` open a file that an input names, under permits or with no
+  check of its path, with the error `AccessError`. `plain_path` takes `.` and `..` out of a
+  path as text, and `is_device_name` tells a Windows device name.
 
 #### ifpdf-image
 
@@ -176,6 +218,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - The type `Key`, the key of a path step, with `Key::name`.
 - `Document::page_value`: a page as `Document::page_dict` reads it, without a copy of its
   dictionary.
+- `Permit`, also in `ifpdf-cos` and `ifpdf-host`: the files an input may read, made by
+  `Permit::file`, `Permit::folder`, `Permit::below` or, from the text of a permit key,
+  `Permit::list`.
 
 #### ifpdf-pdfa
 
@@ -248,6 +293,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - The `KOnly` mode of `ColorTarget::keep_black` for gray works together with `Plan::black`
   and `Plan::inks`. At the RGB target a spot over a replaced gray is refused
   (`transform.not_ready`).
+- `Limits::threads` (default 1): the number of threads, the calling one among them, on which
+  `run` converts the tables of tint functions and the rows of large images. The output does
+  not depend on it.
+- `Uncalled::left_forms` and `Uncalled::left_images` in `Report::uncalled`, and the code
+  `code::UNCALLED`.
 
 #### ifpdf-version
 
@@ -373,6 +423,25 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `-dPreserveSeparation=false` and `-dPreserveDeviceN=false` can now stop with `pdf.limit`
   on a file that repeats colorant names kilobytes long many thousands of times: a name of
   128 bytes or more counts toward the fixed work bound of the ink conversion by its length.
+- `pdfwrite` with a colour conversion (`-sColorConversionStrategy=CMYK`, `=Gray`, `=RGB`,
+  `/screen`, `/ebook`) writes smaller tables for the tint functions of `Separation` and
+  `DeviceN` spaces: each input of a function with two or more inputs has its own number of
+  points, to the same target of half an 8-bit step where the table fits under its size
+  ceiling. The bytes of the output differ from those of earlier versions.
+- Such a conversion is faster: tint functions and large images are converted on all cores of
+  the machine. `-dNumRenderingThreads` has no action here, as in Ghostscript.
+- Such a conversion leaves out forms and images that nothing paints, as Ghostscript does.
+  Before, such a form could refuse the whole file, and such an image was written unconverted
+  without a message. Unlike Ghostscript, the engine keeps and converts the `/D`, `/R` and
+  other `/N` appearances of annotations and objects that something else refers to (a
+  structure element, `/PieceInfo`). A tiling pattern that nothing paints, or only in a layer
+  that is off, with what only it names, a Type 3 glyph that no text shows, or only in a layer
+  that is off, the current appearance of an annotation whose own `/OC` is off, button icons,
+  overlays of redactions, the appearances of `/Names /AP`, template pages and an image that
+  only `/Alternates` names stay unconverted, without a message. In a document with template
+  pages nothing is left out.
+- `transform.sampled` is given only for a tint table at the size ceiling, so fewer files
+  have it, and its text is new.
 - `-dPDFA=2` and `=3` remove the appearance (`/AP`) of a pop-up annotation. Under
   `-dPDFACompatibilityPolicy=1` and `=2` the run still stops when something else in the file
   uses that appearance and it has a fault that the conversion cannot fix, for example
@@ -386,6 +455,29 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   hold more strings and names than the size limit and the sizes of the inputs allow, or
   where what repeats in one transfer of pages passes 16777216 array items and dictionary
   pairs (`docs/guide/limits.md`).
+- `-dSAFER` had no action before. With it and no permit, a PDF whose data lie in files beside
+  it now loses these data, with a `pdf.external_file` warning. Permit the files by
+  `--permit-file-read` or leave the switch out.
+- `--permit-file-read=<folder>/` permits a definition file the files directly in the folder,
+  no longer those of its subfolders, as in Ghostscript; `<folder>/*` permits all.
+- A file asked for by another name than the permit gives (through a symbolic link, or on
+  macOS in another letter case) is no longer read, as in Ghostscript. The real path of the
+  permitted folder is permitted too.
+- A ":" in a permit (on Windows a ";") splits it into two; before, it was part of the path.
+- `-dNOSAFER` after the first input no longer acts on definition files, as it never did on
+  external stream files. There it and `-dDELAYSAFER` give a `switch.ignored` warning (an error
+  with `-difPDFStrict`).
+- `-dSAFER` beside `-dNOSAFER` or `-dDELAYSAFER` before the first input gives a
+  `switch.ignored` warning (an error with `-difPDFStrict`): they win, as before.
+- The `output.name` error for a name with two `*` in a row names the switches that lift the
+  refusal, `-dNOSAFER` and `-dDELAYSAFER`; before, it named `-dSAFER`.
+- Under a permit the message for an external file that no permit names is "outside the
+  permitted paths", the same whether the file exists or not.
+- `pdfwrite` writes what several embedded fonts have in common (`/ToUnicode`, `/Widths`,
+  descriptors, CID maps) once: a file with 1,500 dictionaries of one font took 6.8 MB and
+  now takes 0.4 MB.
+- A page with hundreds of CID fonts that are not embedded is drawn; before, it was refused
+  with `render.limit`.
 - `-dUseCropBox`, `-dUseTrimBox`, `-dUseBleedBox` and `-dUseArtBox` put the corners of an
   inverted box in order on the raster devices and in `pdfwrite`. Where such a box reaches beyond
   the MediaBox along an axis whose corners are inverted, the page has another size than in
@@ -480,6 +572,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   length with `/FlateDecode` after either. A page that decodes many such large fonts again
   and again meets the limit that much earlier
   ([Limits and protection](docs/guide/limits.md)).
+- `embed::Embedded::font` is an `Option`, `None` for a direct font dictionary in
+  `Prepared::report`; `Embedded` has the font's `name` and its `notdef`, `empty`,
+  `empty_cids` and `acroform`, which were lists of `embed::Report`. `embed::Reason::Direct`
+  is gone.
+- The `programs` limit of font loading counts the file of a substitute font in full once a
+  page and at most 128 KiB each further time.
 
 #### ifpdf-image
 
@@ -591,6 +689,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Transfer::pages` no longer refuses a source for the number of its annotations and field
   nodes counted with repeats ("annotations and field nodes of the source exceed the
   limit").
+- Breaking, also in `ifpdf-cos`: `ExternalFiles::Permitted` holds `permits: Vec<Permit>`, and
+  its `folder` only locates a relative name. To read the folder of the input as before, add
+  `Permit::below(folder)`.
 
 #### ifpdf-pdfa
 
@@ -706,6 +807,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   inline image with its colour space written in it paints is converted, or the run stops
   with `inks.convert_unsupported`. Very long colorant names repeated many thousands of
   times can stop it with `pdf.limit`, as in `ifpdf-inks`.
+- `run` with a colour conversion leaves out forms and images that nothing paints and removes
+  their `/XObject` entries.
+- Breaking: `Report::functions` counts the new functions by their `/Size` (a `Vec<u32>`), not
+  by one number of points per input (`u32`).
+- `Uncalled::unused_forms` no longer counts the forms that are left out of the output.
+- `Limits::work` also counts the bytes of a stream that is read outside the run of the pages,
+  one for each 64 encoded and one for each 64 decoded bytes.
 
 #### ifpdf-version
 
@@ -814,6 +922,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   the run with `pdf.malformed`.
 - `ifpdf info` no longer takes seconds on a file with thousands of ink definitions under a
   dictionary key of megabytes.
+- A colour conversion of `pdfwrite` now converts an image whose own `/OC` names a layer that
+  is off; before, it was written unconverted without a message. If a `/Default*` space
+  applies to its colour space, the run stops with `transform.not_ready`.
+- A colour conversion of `pdfwrite` no longer writes, unconverted and without a message, a
+  drawn image whose external file (`/F`) gives no data: the run stops with
+  `transform.not_ready`, which names the objects. Ghostscript writes the file without the
+  image. With `-difPDFKeepUnconverted=true` the image is left as written, with a warning.
 - `-dPDFA` no longer writes the claim over a fault in a hidden or non-printing annotation,
   or over a fault that only a later page's resources make in an appearance shared by
   annotations.
@@ -857,10 +972,26 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - A widget of the first input whose `/Subtype` stands behind a reference is treated as a
   widget: a page list that leaves its page out warns `edit.page_widgets`, and a page taken
   again after the list goes back no longer carries it (`transfer.widget_dropped`).
+- A pdfmark definition file of a few megabytes could hold the engine for minutes, or fill the
+  memory with warnings, by long names, strings and paths or by many `/PUT` into one object.
+  This work now counts towards the step limit of the file, and such a file ends with
+  `limitcheck`; the message about an undefined name holds at most its first 127 bytes.
+- On Windows a path that an input gives and that holds a device name (`COM1`, `nul.txt`) is
+  refused as not a file, so the device is not opened.
+- Text in a CID-keyed CFF font whose font matrix is in the FDArray and whose `/W` is
+  unusable is placed correctly: before, the glyphs after the first were drawn off the page,
+  and `txtwrite` gave wrong positions with `-dTextFormat=0` and `=1`.
+- `-dPDFA` and `-dPDFX` no longer report the widths of such a CFF font, with a correct `/W`
+  too, falsely (`pdfa2:6.2.11.5-1`, `pdfx.font.widths`).
 - `ifpdf info` no longer fails a page that has an annotation without `/Subtype`.
 - `ifpdf info` gives `file.bytes` and `file.sha256` of the file as given, bytes before `%PDF-`
   included.
 - `ifpdf info` notes a repair of the document that a page repeats with the same text once.
+
+#### ifpdf-color
+
+- A sampled (type 0) function whose Flate data has a PNG predictor and more than 65,536
+  rows is read.
 
 #### ifpdf-content
 
@@ -882,6 +1013,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 
 - The total decompression budget (`Work`) also counts what a stream that breaks off or passes
   a limit had unpacked; before, it cost nothing.
+
+#### ifpdf-font
+
+- The advance widths of a CID-keyed CFF program whose font matrix is in the FDArray are no
+  longer 1,000 times too large. The PDF/X and PDF/A checks compare the widths of such fonts
+  again.
 
 #### ifpdf-info
 

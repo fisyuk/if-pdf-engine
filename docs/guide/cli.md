@@ -6,7 +6,7 @@ The engine ships as one program, `ifpdf`. It has two ways in:
   A command line written for Ghostscript to process PDF files runs here with the same
   switches, devices and environment variables (`GS_OPTIONS`, `GS_DEVICE`), within what
   the engine does. The input is PDF only.
-- **`info`**: `ifpdf info <file.pdf>` prints facts about the document as JSON:
+- **`info`**: `ifpdf info [--repair] [-dSAFER] <file.pdf>` prints facts about the document as JSON:
   pages and boxes, inks, colour spaces and their ICC profiles, fonts and more. It reads the file and never
   renders it. The JSON follows [`info-schema.json`](info-schema.json) (JSON Schema
   2020-12), and its field `schema` is the schema number, which grows with any change.
@@ -70,6 +70,31 @@ Ghostscript does not document are ignored with a warning.
 
 Warnings start with `Warning: <code>:`. Every code is listed, with what to do about
 it, in [Diagnostic codes](codes.md).
+
+## Untrusted input
+
+An input can name other files: a stream with `/F` keeps its data in one (ISO 32000-2,
+7.3.8.2), and `file` of a pdfmark definition file opens one. Without a switch a PDF reads
+the files of its own folder and below, so on a server that keeps all uploads in one folder
+one upload can read another. Whoever runs a server:
+
+- gives `-dSAFER`, anywhere on the line. Then no input reads its own folder, and one folder
+  for all uploads is safe for reading. `ifpdf::run` and `GS_OPTIONS` take the switch too.
+  `ifpdf info` does not read `GS_OPTIONS`: give it the word `-dSAFER`.
+- permits single files, for example a profile, with `--permit-file-read=<file>`, not folders.
+  A permit holds for every input after it, an upload included.
+- expects that an upload named `.pdf` can be a definition file: it follows the same permits,
+  and what it reads can go into the output.
+- never gives `-dNOSAFER` or `-dDELAYSAFER`: before the first input either one lets an input
+  read any local file and wins over `-dSAFER` (a `switch.ignored` warning), also when it comes
+  from `GS_OPTIONS`. In the library the setting for untrusted input is `ExternalFiles::Off`,
+  the default.
+- knows that `pdfwrite` copies a stream with `/F` as it is: the output still names the file,
+  and a program that opens the output may read it.
+- sets the limits on memory, time and pages: [Limits and protection](limits.md).
+
+The forms of a permit are in "Differs by decision" of
+[Ghostscript compatibility](compatibility.md#differs-by-decision).
 
 ## Objects a page leaves out
 

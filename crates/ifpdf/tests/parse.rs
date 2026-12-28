@@ -168,7 +168,7 @@ fn classes_by_row() {
         ("-sstdout=%stderr", Cmyk, Supported),
         ("-dNOPAUSE", Cmyk, NoAction),
         ("-dBATCH", Rgb, NoAction),
-        ("-dSAFER", Cmyk, NoAction),
+        ("-dSAFER", Cmyk, Supported),
         ("-dQUIET", Cmyk, NoAction),
         ("-dPDFSTOPONERROR", Cmyk, Supported),
         ("-dDeviceGrayToK=true", Cmyk, NoAction),
@@ -1678,7 +1678,9 @@ fn p6b_output_stars() {
             let (code, err, files) = run(pattern, "-dSAFER");
             assert_eq!(code, Some(1), "{device} {pattern}: {err}");
             assert!(
-                err.starts_with("Error: output.name: ") && err.contains(": refused with -dSAFER: "),
+                err.starts_with("Error: output.name: ")
+                    && err
+                        .contains(": refused without -dNOSAFER or -dDELAYSAFER before the first "),
                 "{device} {pattern}: {err}"
             );
             assert!(files.is_empty(), "{device} {pattern}: {files:?}");

@@ -1045,8 +1045,10 @@ fn uncalled_with_conversion_restores_converted() {
         coated(),
         Sources::new(gray(), srgb(), coated()),
     ));
-    let mut doc = doc(
-        "/XObject << /U 5 0 R >>",
+    let mut doc = doc_with(
+        "",
+        "/Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] /F 4 /AP << /D << /On 5 0 R >> >> >>]",
+        "",
         &[b"q Q"],
         vec![colored_form("0.8 0 0 rg")],
     );

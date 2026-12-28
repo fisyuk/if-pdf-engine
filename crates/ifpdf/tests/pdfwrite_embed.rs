@@ -156,6 +156,11 @@ fn helv() -> Vec<u8> {
 /// The library path (K1): opening as the CLI without repair keys, `embed::run` in gs mode
 /// (R2), version not below 1.2 (R5), a write with the copy parameters without keys.
 fn library(input: &[u8]) -> Vec<u8> {
+    library_with(input, false)
+}
+
+/// [`library`] with whole programs or subsets.
+fn library_with(input: &[u8], whole: bool) -> Vec<u8> {
     let mut doc = Document::open_with(
         Bytes::from(input.to_vec()),
         &Limits::default(),
@@ -165,7 +170,8 @@ fn library(input: &[u8]) -> Vec<u8> {
     let order = Embed::new(
         embed::STANDARD_14.iter().map(|n| n.to_vec()).collect(),
         Unavailable::Keep,
-    );
+    )
+    .with_whole(whole);
     embed::run(&mut doc, &order, &embed::Limits::default()).expect("embedding");
     doc.require_version(Version { major: 1, minor: 2 });
     let options = SaveOptions {
@@ -382,51 +388,35 @@ fn k4_selected_pages() {
     assert_eq!(programs, 2);
 }
 
-/// K5. `-dSubsetFonts=false` at embedding — 'not applied' (R4): the line
-/// `switch.ignored` once, the K1 bytes; with `-difPDFStrict` — an error, no file; without embedding
-/// or without targets — no action.
+/// K5. `-dSubsetFonts=false` at embedding writes whole programs (before: a line `switch.ignored`
+/// and subsets): the bytes of the library path, no tag in the names of the simple fonts, no line,
+/// `-difPDFStrict` passes; `true` after it gives the subsets again. The glyphs and the raster of a
+/// whole program: `ifpdf-font`, `whole_programs_are_shared`. Without embedding or without targets
+/// — no action.
 #[test]
 fn k5_subset_fonts_false() {
     let d = dir("pe-k5");
     let input = mix();
     write(&d, "mix.pdf", &input);
     write(&d, "helv.pdf", &helv());
-    const LINE: &str = "Warning: switch.ignored: -dSubsetFonts=false";
-    let r = pdfwrite(
-        &d,
-        &[
-            "-dEmbedAllFonts=true",
-            "-dSubsetFonts=false",
-            "-o",
-            "{d}/o.pdf",
-            "{d}/mix.pdf",
-        ],
-    );
-    assert_eq!(r.code, 0, "{}", r.err);
-    assert!(read(&d, "o.pdf") == library(&input), "bytes ≠ K1");
-    assert_eq!(r.err.lines().filter(|l| *l == LINE).count(), 1, "{}", r.err);
-    assert_eq!(count(&r.err, "Warning: switch.ignored"), 1, "{}", r.err);
-    // `-difPDFStrict` — an error before the write.
-    let _ = std::fs::remove_file(d.join("o.pdf"));
-    let r = pdfwrite(
-        &d,
-        &[
-            "-difPDFStrict",
-            "-dEmbedAllFonts=true",
-            "-dSubsetFonts=false",
-            "-o",
-            "{d}/o.pdf",
-            "{d}/mix.pdf",
-        ],
-    );
-    assert_eq!(r.code, 1, "{}", r.err);
-    assert!(
-        r.err
-            .starts_with("Error: switch.ignored: -dSubsetFonts=false: not applied"),
-        "{}",
-        r.err
-    );
-    assert!(!d.join("o.pdf").exists(), "file written");
+    for (keys, whole) in [
+        (vec!["-dSubsetFonts=false"], true),
+        (vec!["-difPDFStrict", "-dSubsetFonts=false"], true),
+        (vec!["-dSubsetFonts=false", "-dSubsetFonts=true"], false),
+    ] {
+        let mut all = vec!["-dEmbedAllFonts=true"];
+        all.extend(&keys);
+        all.extend(["-o", "{d}/o.pdf", "{d}/mix.pdf"]);
+        let r = pdfwrite(&d, &all);
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "{keys:?}");
+        let out = read(&d, "o.pdf");
+        assert!(out == library_with(&input, whole), "{keys:?}: other bytes");
+        for name in ["LiberationSans", "LiberationSerif"] {
+            let untagged =
+                has(&out, &format!("/BaseFont /{name}")) || has(&out, &format!("/BaseFont/{name}"));
+            assert_eq!(untagged, whole, "{keys:?}: {name}");
+        }
+    }
     // Without targets (only Helvetica) and without embedding — a copy, no line.
     for (args, file) in [
         (
@@ -465,10 +455,11 @@ fn k6_report_lines() {
     );
     let direct = page_pdf(
         "BT /F9 12 Tf 2 2 Td (Ham) Tj ET",
-        "/Font << /F9 << /Type /Font /Subtype /Type1 /BaseFont /Arial >> >>",
+        "/Font << /F9 << /Type /Font /Subtype /TrueType /BaseFont /Wingdings \
+         /FontDescriptor 5 0 R >> >>",
         "",
         "",
-        &[],
+        &[desc("Wingdings", 4)],
     );
     let acro = page_pdf(
         "BT /F1 12 Tf 2 2 Td (Ham) Tj ET",
@@ -505,7 +496,8 @@ fn k6_report_lines() {
             "direct.pdf",
             direct,
             Some(
-                "Warning: transform.embed_unavailable: {l}: font Arial: not embedded (direct)"
+                "Warning: transform.embed_symbolic: {l}: font Wingdings: symbolic font embedded \
+                 with a Latin substitute"
                     .to_owned(),
             ),
         ),

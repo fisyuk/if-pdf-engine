@@ -73,11 +73,12 @@ pub struct Limits {
     pub loads: u64,
     /// Changes of the (font, character matrix) pair per page.
     pub sizes: u64,
-    /// The bytes of programs decompressed and prepared per page, with repeats after a face is
-    /// evicted from the cache (a page where fonts in a cycle outnumber what the cache holds
-    /// would otherwise decompress them in a cycle without a limit), and the decompression work
-    /// of `CIDToGIDMap` and `/ToUnicode`: the data read and the output of every filter of a
-    /// chain, also of a stream that fails.
+    /// The bytes of programs decompressed and prepared per page (a substitute once), with repeats
+    /// after a face is evicted from the cache (a page where fonts in a cycle outnumber what the cache
+    /// holds would otherwise decompress them in a cycle without a limit), and the decompression work
+    /// of `CIDToGIDMap` and `/ToUnicode`: the data read and the output of every filter of a chain,
+    /// also of a stream that fails.
+    ///
     pub programs: u64,
     /// The bytes of font information outside the caches per page: names, `/Differences`,
     /// `CIDToGIDMap`, rules and the glyph selection memory.
@@ -196,6 +197,8 @@ pub struct Program {
     /// The width matrices `/W` of CIDFontType0 (CFF): `None` if it is not CFF or FDSelect is not
     /// readable.
     pub cid_widths: Option<Arc<CidMatrices>>,
+    /// The advance scales of a CID-keyed CFF with a FontMatrix in an FD.
+    advances: Option<Arc<cff::FdAdvances>>,
     /// The program holds Multiple Master data: CFF (12, 24) or Type 1 `/Blend`. Under `/MMType1`
     /// it is read as an ordinary Type 1 program, as gs does.
     pub masters: bool,
@@ -240,7 +243,8 @@ pub struct Metrics {
     /// `linearVertAdvance` in program units.
     pub vertical: i64,
     /// The width in 1/1000 em: TrueType is units·1000/upem; Type 1 and CFF are
-    /// units·hypot(FontMatrix·(1, 0))·1000.
+    /// units·hypot(FontMatrix·(1, 0))·1000, the FontMatrix of a CID-keyed CFF with a matrix in an
+    /// FD being FD × top dictionary for the FD of the glyph.
     pub advance: f64,
 }
 
@@ -401,6 +405,8 @@ pub struct Fonts<'d, 'l> {
     sizes: u64,
     meter: Meter,
     memo: info::Memo,
+    /// The substitutes opened on the page, by file.
+    substitutes: HashMap<&'static str, Shared>,
     last: Option<(usize, [i32; 4], [u64; 2])>,
     /// The peak of the program decompression buffer: the old and new capacity on growth (a Flate
     /// bomb, step 6 A8): `Spent::decode`.
@@ -415,6 +421,18 @@ pub struct Fonts<'d, 'l> {
     text: HashMap<usize, unicode::TextFont>,
     text_told: BTreeSet<(Option<ifpdf_model::ObjId>, String)>,
     text_notes: Vec<ifpdf_model::Warning>,
+}
+
+/// The charge to `programs` of one more opening of a substitute that the page holds already, where
+/// its length is not smaller: the program is not prepared again, an opening costs about 0.3 ms.
+///
+const REOPEN: usize = 128 << 10;
+
+/// A substitute ready for FreeType: one copy for all fonts of the page.
+#[derive(Clone)]
+struct Shared {
+    bytes: Arc<[u8]>,
+    matrix: [f64; 6],
 }
 
 /// The face opened while reading the program: into the cache without a second decompression.
@@ -500,6 +518,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                 programs_limit: limits.programs,
             },
             memo: info::Memo::default(),
+            substitutes: HashMap::new(),
             last: None,
             standard: BTreeSet::new(),
             raised: BTreeSet::new(),
@@ -570,9 +589,13 @@ impl<'d, 'l> Fonts<'d, 'l> {
             loaded.map_or((0, 0), |l| (l.linear_advance, l.linear_vert_advance));
         let advance = match program.format {
             Format::TrueType => units as f64 * 1000.0 / f64::from(slot.face.units_per_em().max(1)),
-            Format::Type1 | Format::Cff => {
-                units as f64 * libm::hypot(program.matrix[0], program.matrix[1]) * 1000.0
-            }
+            Format::Type1 | Format::Cff => match &program.advances {
+                Some(advances) => {
+                    let scale = advances.of_index(pick.gid).map_err(Refusal::from_fault)?;
+                    units as f64 * scale
+                }
+                None => units as f64 * libm::hypot(program.matrix[0], program.matrix[1]) * 1000.0,
+            },
         };
         Ok(Metrics {
             units,
@@ -1001,8 +1024,10 @@ impl<'d, 'l> Fonts<'d, 'l> {
             let unknown = ifpdf_content::substitute::choose(b"", 32);
             return self.unembedded(font, info, WEIGHT_VECTOR, Some(unknown));
         }
-        // The `/W` width matrices (up to 64 Ki CIDs) count into `held`, once per font.
-        let widths = program.cid_widths.as_ref().map_or(0, |w| w.weight());
+        // The `/W` width matrices and the FDs by glyph (up to 64 Ki each) count into `held`, once per
+        // font.
+        let widths = program.cid_widths.as_ref().map_or(0, |w| w.weight())
+            + program.advances.as_ref().map_or(0, |a| a.weight());
         if let Err(r) = self.meter.hold(widths) {
             return Err((Some(info), r));
         }
@@ -1119,9 +1144,22 @@ impl<'d, 'l> Fonts<'d, 'l> {
         }
     }
 
-    /// The count of the program bytes of a page (`Limits::programs`).
-    fn count_program(&mut self, bytes: usize) -> Result<(), Refusal> {
-        self.meter.work(bytes as u64)
+    /// The substitute `file` of `size` bytes, made by `prepare` at its first opening on the page:
+    /// that one counts the size into `programs`, a further one at most [`REOPEN`].
+    fn substitute(
+        &mut self,
+        file: &'static str,
+        size: usize,
+        prepare: impl FnOnce() -> Result<Shared, Refusal>,
+    ) -> Result<Shared, Refusal> {
+        if let Some(shared) = self.substitutes.get(file) {
+            self.meter.work(size.min(REOPEN) as u64)?;
+            return Ok(shared.clone());
+        }
+        self.meter.work(size as u64)?;
+        let shared = prepare()?;
+        self.substitutes.insert(file, shared.clone());
+        Ok(shared)
     }
 
     /// The program bytes for FreeType and its description (a substitution by the map). Each call is
@@ -1160,6 +1198,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                         fit: None,
                         mismatch: p.mismatch,
                         cid_widths: p.widths,
+                        advances: p.advances,
                         masters: p.masters,
                         unread: None,
                         weight_vector: p.weight_vector,
@@ -1172,9 +1211,14 @@ impl<'d, 'l> Fonts<'d, 'l> {
             // A non-embedded CID font — PDFE CJK Sans.
             None if info.cid.is_some() => {
                 let bytes = cjk::bytes().map_err(|_| Refusal::Broken("PDFE CJK Sans blob"))?;
-                self.count_program(bytes.len())?;
+                let shared = self.substitute(cjk::FILE, bytes.len(), || {
+                    Ok(Shared {
+                        bytes: Arc::clone(&bytes),
+                        matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    })
+                })?;
                 Ok((
-                    bytes,
+                    shared.bytes,
                     Program {
                         format: Format::TrueType,
                         matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
@@ -1186,6 +1230,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                         fit: None,
                         mismatch: false,
                         cid_widths: None,
+                        advances: None,
                         masters: false,
                         unread: None,
                         weight_vector: false,
@@ -1206,22 +1251,29 @@ impl<'d, 'l> Fonts<'d, 'l> {
                 .and_then(|chosen| Some((chosen.file().and_then(fontmap::bytes)?, chosen)))
             {
                 Some(((file, bytes), chosen)) => {
-                    self.count_program(bytes.len())?;
                     // Symbol, ZapfDingbats — a Type 1 program with the built-in encoding D.5, D.6,
                     // and for ZapfDingbats also AFM codes 128–141: the glyph is the PS programs
                     // branch; bytes and FontMatrix as for an embedded Type 1 (`program::prepare`,
                     // §4.1, §13).
-                    let (bytes, format, matrix) = match chosen {
-                        Substitute::Symbolic(_) => {
+                    let symbolic = matches!(chosen, Substitute::Symbolic(_));
+                    let Shared { bytes, matrix } = self.substitute(file, bytes.len(), || {
+                        if symbolic {
                             let p = program::prepare(bytes, Key::FontFile)
                                 .map_err(Refusal::from_fault)?;
-                            (p.bytes, p.format, p.matrix)
+                            return Ok(Shared {
+                                bytes: p.bytes,
+                                matrix: p.matrix,
+                            });
                         }
-                        _ => (
-                            Arc::from(bytes),
-                            Format::TrueType,
-                            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                        ),
+                        Ok(Shared {
+                            bytes: Arc::from(bytes),
+                            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                        })
+                    })?;
+                    let format = if symbolic {
+                        Format::Type1
+                    } else {
+                        Format::TrueType
                     };
                     Ok((
                         bytes,
@@ -1236,6 +1288,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                             fit: None,
                             mismatch: false,
                             cid_widths: None,
+                            advances: None,
                             masters: false,
                             unread: None,
                             weight_vector: false,
@@ -1387,7 +1440,13 @@ impl<'d, 'l> Fonts<'d, 'l> {
                 state.gs = gs;
             }
         }
-        let weight = bytes.len() + self.library.memory().saturating_sub(before);
+        // The bytes of a substitute lie once for all its faces (`Fonts::substitutes`).
+        let own = if program.substitute.is_some() {
+            0
+        } else {
+            bytes.len()
+        };
+        let weight = own + self.library.memory().saturating_sub(before);
         self.faces.insert(key, Slot { face, size: None }, weight);
         self.faces.shrink(self.limits.cache, Some(&key));
         let room = self.limits.cache.saturating_sub(self.faces.bytes());

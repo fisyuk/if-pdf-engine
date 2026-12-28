@@ -414,6 +414,109 @@ pub(crate) struct Normalized {
     /// The width matrices `/W` of a CIDFontType0; `None` — the FDSelect is not readable.
     ///
     pub widths: Option<CidMatrices>,
+    /// The advance scales of a CID-keyed CFF with a FontMatrix in an FD.
+    pub advances: Option<FdAdvances>,
+}
+
+/// The advance of a CID-keyed CFF with a FontMatrix in an FD: units × 1000 × the length of the
+/// first row of M, M = FD × top dictionary as in [`CidMatrices`] (no top matrix: M = FD), in `f64`.
+/// The FD is that of the glyph FreeType loads: it takes the index of a bare CID-keyed CFF for a CID
+/// and finds the GID through the charset, the lowest for a repeated CID (`src/cff/cffgload.c`,
+/// `src/cff/cffload.c` 2.15.0); a program with an unreadable charset does not open there.
+///
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FdAdvances {
+    /// 1000 × the length by FD, FD by glyph index in ascending order; an empty second list means one
+    /// scale for all glyphs.
+    Scales(Vec<f64>, Vec<(u16, u8)>),
+    /// The matrices differ and the FDSelect is not readable.
+    Unreadable,
+}
+
+impl FdAdvances {
+    /// The scale of the glyph loaded for `index`: glyph 0 where the charset has no such CID
+    /// ([`crate::glyph::load`]).
+    pub(crate) fn of_index(&self, index: u32) -> Result<f64, Fault> {
+        match self {
+            Self::Unreadable => Err(Fault::Broken("CFF: FDSelect not readable")),
+            Self::Scales(scales, fds) => {
+                let fd = u16::try_from(index)
+                    .ok()
+                    .and_then(|index| fds.binary_search_by_key(&index, |&(i, _)| i).ok())
+                    .and_then(|at| fds.get(at))
+                    .or(fds.first())
+                    .map_or(0, |&(_, fd)| usize::from(fd));
+                scales
+                    .get(fd)
+                    .copied()
+                    .ok_or(Fault::Broken("CFF: no FDArray"))
+            }
+        }
+    }
+
+    /// Bytes in memory (the `held` count).
+    pub(crate) fn weight(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                Self::Scales(scales, fds) => {
+                    std::mem::size_of_val(&scales[..]) + std::mem::size_of_val(&fds[..])
+                }
+                Self::Unreadable => 0,
+            }
+    }
+}
+
+/// The advance scales (see [`FdAdvances`]); `None` — no ROS or no FD with a FontMatrix: the scale is
+/// that of the program's FontMatrix.
+fn fd_advances(
+    data: &[u8],
+    entries: &[Entry],
+    fd_dicts: &[Vec<Entry>],
+    glyphs: usize,
+) -> Option<FdAdvances> {
+    let own: Vec<Option<[f64; 6]>> = fd_dicts.iter().map(|fd| matrix_of(fd).flatten()).collect();
+    if !entries.iter().any(|e| e.op == ROS) || own.iter().all(Option::is_none) {
+        return None;
+    }
+    let top = matrix_of(entries).flatten();
+    let rows: Vec<[f64; 2]> = own
+        .iter()
+        .map(|fd| match (fd, top) {
+            (Some(m), None) => [m[0], m[1]],
+            (Some(m), Some(t)) => [m[0] * t[0] + m[1] * t[2], m[0] * t[1] + m[1] * t[3]],
+            (None, t) => {
+                let t = t.unwrap_or(DEFAULT_MATRIX);
+                [t[0], t[1]]
+            }
+        })
+        .collect();
+    let scales: Vec<f64> = rows
+        .iter()
+        .map(|&[x, y]| libm::hypot(x, y) * 1000.0)
+        .collect();
+    if scales.iter().all(|s| Some(s) == scales.first()) {
+        return Some(FdAdvances::Scales(
+            scales.into_iter().take(1).collect(),
+            Vec::new(),
+        ));
+    }
+    let by_index = || {
+        let at = single(entries.iter().find(|e| e.op == FD_SELECT)?).ok()?;
+        let fds = fd_select(data, at, glyphs, scales.len())?;
+        let cids = charset_cids(data, entries, glyphs).ok()?;
+        let mut list: Vec<(u16, u8)> = std::iter::once(0)
+            .chain(cids)
+            .zip(fds)
+            .filter_map(|(cid, fd)| Some((u16::try_from(cid).ok()?, fd)))
+            .collect();
+        list.sort_by_key(|&(cid, _)| cid);
+        list.dedup_by_key(|&mut (cid, _)| cid);
+        Some(list)
+    };
+    Some(match by_index() {
+        Some(list) => FdAdvances::Scales(scales, list),
+        None => FdAdvances::Unreadable,
+    })
 }
 
 /// The width matrices `/W` of CIDFontType0: for a glyph gs carries the width back through M⁻¹ and
@@ -628,6 +731,7 @@ pub(crate) fn normalize(data: &[u8]) -> Result<Normalized, Fault> {
         out.extend_from_slice(&build_index(&items));
     }
     let widths = cid_matrices(data, entries, &fd_dicts, glyphs);
+    let advances = fd_advances(data, entries, &fd_dicts, glyphs);
     let matrix = match fd_scaled(entries, &fd_dicts)? {
         true => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         false => matrix,
@@ -637,6 +741,7 @@ pub(crate) fn normalize(data: &[u8]) -> Result<Normalized, Fault> {
         matrix,
         cid,
         widths,
+        advances,
     })
 }
 

@@ -1005,8 +1005,12 @@ fn lcms_indexed_and_spot_in_kept_group_refused() {
 ///
 #[test]
 fn lcms_image_and_shading_in_kept_group_refused() {
+    const IMAGE: &str = "q 10 0 0 10 0 0 cm /Im Do Q";
+    const SHADING: &str = "/Sh sh";
     // Object 5: a form with `group` drawing `content`; 6: `<CGATS>`; 7: a K-only image over it.
     let page = |res: &str, content: &str, group: &str, drawn: &str| {
+        // An image that nothing draws would be left out.
+        let image = if drawn == IMAGE { "/Im 7 0 R" } else { "" };
         doc(
             20,
             res,
@@ -1015,7 +1019,7 @@ fn lcms_image_and_shading_in_kept_group_refused() {
                 stream(
                     &format!(
                         "/Type /XObject /Subtype /Form /BBox [0 0 20 10] {group} \
-                         /Resources << /XObject << /Im 7 0 R >> /Shading << /Sh << \
+                         /Resources << /XObject << {image} >> /Shading << /Sh << \
                          /ShadingType 2 /ColorSpace [/ICCBased 6 0 R] /Coords [0 0 10 0] \
                          /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 1] \
                          /C1 [0.5 0 0 1] /N 1 >> >> >> >>"
@@ -1031,8 +1035,6 @@ fn lcms_image_and_shading_in_kept_group_refused() {
             ],
         )
     };
-    const IMAGE: &str = "q 10 0 0 10 0 0 cm /Im Do Q";
-    const SHADING: &str = "/Sh sh";
     let form = |group: &str, drawn: &str| page("/XObject << /F 5 0 R >>", "/F Do", group, drawn);
     let mask = |drawn: &str| {
         page(

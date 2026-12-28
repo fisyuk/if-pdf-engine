@@ -238,8 +238,10 @@ Every raster device of the command line draws pages with this renderer
     the content when it is printable and removed otherwise; a printable annotation without an
     appearance is stamped as the render draws it (a `Link` as its border, for example), and
     one whose drawing the render does not know whole is refused (`annots.own_view`);
-  - embedding fonts that are not embedded, simple and CID fonts (`ifpdf-font`); on the
-    command line `-dEmbedAllFonts` and `-dEmbedSubstituteFonts`;
+  - embedding fonts that are not embedded: simple fonts, Symbol and ZapfDingbats, as subsets
+    or whole, and CID fonts as subsets (`ifpdf-font`); what several fonts have in common is
+    written once; on the command line `-dEmbedAllFonts`, `-dEmbedSubstituteFonts` and
+    `-dSubsetFonts`;
   - text to outlines (`ifpdf-text-paths`); on the command line `-dNoOutputFonts` on
     `pdfwrite`;
   - repairing damaged input (`ifpdf-cos`): the command line repairs what Ghostscript

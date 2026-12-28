@@ -3154,29 +3154,36 @@ fn flatten_field_caps_part_one_channels() {
     assert!(error.message.contains("flatten.spots"), "{}", error.message);
 }
 
-/// The `fonts` field (K10 step 2): text in a non-embedded Helvetica, an indirect font (`ifpdf-font`
-/// does not embed a direct one: `transform.embed_unavailable`; rows of class `P:fonts`,
-/// 6.2.11.4.1-1; part 1 6.3.4-1) is refused under `Remove` without the field; with it the font is
-/// embedded, R1 has no font finding, the claim holds and veraPDF accepts.
+/// The `fonts` field (K10 step 2): text in a non-embedded Helvetica or Symbol, the TrueType and the
+/// Type 1 program of the embedding (rows of class `P:fonts`, 6.2.11.4.1-1; part 1 6.3.4-1), is
+/// refused under `Remove` without the field; with it the font is embedded, R1 has no font finding,
+/// the claim holds and veraPDF accepts.
 #[test]
 fn fonts_field_embeds_a_missing_font() {
     use common::verapdf::verapdf_utc;
     use ifpdf_conform::testing::verapdf::Flavour;
-    let input = common::content::catalogued(
-        "",
-        "",
-        "/Resources << /Font << /F1 5 0 R >> >>",
-        b"BT /F1 12 Tf 10 10 Td (Hello) Tj ET",
-        vec![b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()],
-    );
+    let input = |name: &str| {
+        common::content::catalogued(
+            "",
+            "",
+            "/Resources << /Font << /F1 5 0 R >> >>",
+            b"BT /F1 12 Tf 10 10 Td (Hello) Tj ET",
+            vec![format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} >>").into_bytes()],
+        )
+    };
+    let inputs = [input("Helvetica"), input("Symbol")];
     let root = std::env::temp_dir().join(format!("pdfe-pdfa-fonts-{}", std::process::id()));
     let vera = verapdf_utc(&root);
-    for (part, rule, flavour) in [
+    let parts = [
         (&A2B, "pdfa2:6.2.11.4.1-1", Flavour::A2b),
         (&A1B, "pdfa1:6.3.4-1", Flavour::A1b),
-    ] {
+    ];
+    let cases = inputs
+        .iter()
+        .flat_map(|input| parts.map(|part| (input, part)));
+    for (input, (part, rule, flavour)) in cases {
         let without = with_fields(part, Some(SRGB), None);
-        let refused = ifpdf_pdfa::convert(&mut open(&input), &without, &Limits::default())
+        let refused = ifpdf_pdfa::convert(&mut open(input), &without, &Limits::default())
             .expect_err("refuses");
         assert!(refused.message.contains(rule), "{}", refused.message);
         let target = PdfaTarget {
@@ -3186,7 +3193,7 @@ fn fonts_field_embeds_a_missing_font() {
             )),
             ..with_fields(part, Some(SRGB), None)
         };
-        let mut doc = open(&input);
+        let mut doc = open(input);
         let converted =
             ifpdf_pdfa::convert(&mut doc, &target, &Limits::default()).expect("converts");
         assert!(converted.before.findings.iter().any(|f| f.rule == rule));

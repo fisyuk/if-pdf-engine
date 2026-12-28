@@ -1052,6 +1052,12 @@ fn operands(doc: &Document, names: &[&str]) -> Vec<Object> {
 
 /// The tint function of the Separation or DeviceN `space` with `tone` in each input.
 fn tinted(doc: &Document, space: &[Object], tone: f32) -> Vec<f64> {
+    let function = tint_function(doc, space);
+    outputs_at(&function, &vec![tone; function.inputs()])
+}
+
+/// The tint function of a Separation or DeviceN array.
+fn tint_function(doc: &Document, space: &[Object]) -> ifpdf_color::function::Function {
     use ifpdf_color::function::{Function, Node, Reader};
     let limits = ifpdf_color::Limits::default();
     let mut work = ifpdf_model::filter::Work::new(1 << 24);
@@ -1068,14 +1074,14 @@ fn tinted(doc: &Document, space: &[Object], tone: f32) -> Vec<f64> {
     let Ok(Ok(function)) = Function::parse(&mut reader, node) else {
         panic!("function");
     };
+    function
+}
+
+fn outputs_at(function: &ifpdf_color::function::Function, place: &[f32]) -> Vec<f64> {
     let mut out = vec![0f32; function.outputs()];
     assert!(
         function
-            .eval(
-                &vec![tone; function.inputs()],
-                &mut out,
-                ifpdf_color::Reading::Gs
-            )
+            .eval(place, &mut out, ifpdf_color::Reading::Gs)
             .is_ok()
     );
     out.iter().map(|v| f64::from(*v)).collect()
@@ -1263,6 +1269,166 @@ fn large_tint_table_is_read_back() {
     let space = items_of(&entry(&after, b"CS0"));
     let want = numbers(&operands(&plain, &["g"]));
     close("7 inks", &tinted(&after, &space, 0.5), &want, 0.002);
+
+    // Six inks at CMYK. A row of the first input alone would make too many rows for a reader that
+    // allows 64 KiB over the samples.
+    let plan = crate::plan();
+    let mut plain = doc("", b"1 1 1 rg 0 0 8 8 re f", vec![]);
+    run(&mut plain, &plan, &Limits::default()).expect("plain, CMYK");
+    let page = format!("/Resources << /ColorSpace << /CS0 {} >> >>", device_n(6));
+    let content = b"/CS0 cs 1 1 1 1 1 1 sc 0 0 8 8 re f";
+    let tint = stream(
+        "/FunctionType 4 /Domain [0 1 0 1 0 1 0 1 0 1 0 1] /Range [0 1 0 1 0 1]",
+        b"{ mul 5 1 roll mul 3 1 roll mul }",
+    );
+    let mut after = doc(&page, content, vec![tint]);
+    let report = run(&mut after, &plan, &Limits::default()).expect("DeviceN of six");
+    let size = report.functions.keys().next().expect("a table");
+    let nodes: u32 = size.iter().product();
+    assert!(nodes / size[0] > 1 << 16, "too few rows to tell: {report}");
+    let space = items_of(&entry(&after, b"CS0"));
+    let want = numbers(&operands(&plain, &["k"]));
+    close("6 inks", &tinted(&after, &space, 1.0), &want, 0.002);
+    let Object::Ref(function) = &space[3] else {
+        panic!("not a reference: {space:?}");
+    };
+    let function = after.value(*function).expect("value").expect("function");
+    let parms = &function.stream().expect("stream").dict;
+    let columns = parms
+        .get(b"DecodeParms")
+        .and_then(Object::as_dict)
+        .and_then(|parms| parms.get(b"Columns"))
+        .and_then(Object::as_int)
+        .expect("Columns");
+    assert!(i64::from(nodes) <= columns << 16, "{columns}: {report}");
+}
+
+/// Each input has its own number of nodes and keeps its place. Three inks over DeviceCMYK, one
+/// strong, one with the factor 0.05, one curved; at 200 places the written table read by
+/// `ifpdf-color` gives the colour converted directly, within half an 8-bit step.
+#[test]
+fn tint_sizes_per_input() {
+    let tint = "{ dup mul 0.3 mul 3 1 roll 0.05 mul exch 0.7 mul 0 }";
+    let make = |content: &[u8]| {
+        doc(
+            "/Resources << /ColorSpace << /CS0 [/DeviceN [/Strong /Weak /Curved] /DeviceCMYK \
+             5 0 R] >> >>",
+            content,
+            vec![stream(
+                "/FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+                tint.as_bytes(),
+            )],
+        )
+    };
+    let plan = plan_for(Model::Rgb);
+    let mut after = make(b"/CS0 cs 1 1 1 sc 0 0 8 8 re f");
+    let report = run(&mut after, &plan, &Limits::default()).expect("run");
+    let size = report.functions.keys().next().expect("a table").clone();
+    assert!(size[0] != size[1] && size[1] != size[2], "{size:?}");
+    assert!(report.warnings.is_empty(), "{report}");
+    let written = tint_function(&after, &items_of(&entry(&after, b"CS0")));
+    let source = tint_function(&make(b""), &items_of(&entry(&make(b""), b"CS0")));
+    let places: Vec<[f32; 3]> = (0..200u32)
+        .map(|i| [i * 37 % 199, i * 53 % 197, i * 71 % 193].map(|v| v as f32 / 199.0))
+        .collect();
+    let content: String = places
+        .iter()
+        .map(|place| {
+            let c = outputs_at(&source, place);
+            format!("{} {} {} {} k 0 0 1 1 re f ", c[0], c[1], c[2], c[3])
+        })
+        .collect();
+    let mut direct = doc("", content.as_bytes(), vec![]);
+    run(&mut direct, &plan, &Limits::default()).expect("direct");
+    let page = direct.page(1).expect("page").expect("page");
+    let direct: Vec<f64> = operators(&direct, OpTarget::Page(&page))
+        .expect("operators")
+        .iter()
+        .filter(|r| &r.name[..] == b"rg")
+        .flat_map(|r| numbers(&r.operands))
+        .collect();
+    assert_eq!(direct.len(), 600);
+    for (place, want) in places.iter().zip(direct.chunks(3)) {
+        let what = format!("{size:?} at {place:?}");
+        // 128 of 65,535, and the five decimals of the operands.
+        close(&what, &outputs_at(&written, place), want, 0.001_97);
+    }
+}
+
+/// One thread and four give the same bytes, the same report and the same refusal. Two inks that 8
+/// nodes do not hold, over DeviceCMYK (workers convert) and over Lab (the calling thread alone), an
+/// RGB image of 300 × 300, and a function that fails in some places only.
+#[test]
+fn threads_do_not_change_the_output() {
+    let square = "/FunctionType 4 /Domain [0 1 0 1]";
+    let tint =
+        |range: &str, body: &str| stream(&format!("{square} /Range [{range}]"), body.as_bytes());
+    let pixels: Vec<u8> = (0..300u32 * 300)
+        .flat_map(|i| [i % 251, i / 300 % 241, i * 7 % 239].map(|v| v as u8))
+        .collect();
+    let make = |over: &str, function: Vec<u8>| {
+        doc(
+            &format!(
+                "/Resources << /ColorSpace << /CS0 [/DeviceN [/A /B] {over} 5 0 R] >> /XObject << \
+                 /Im 6 0 R >> >>"
+            ),
+            b"/CS0 cs 1 0.5 sc 0 0 8 8 re f /Im Do",
+            vec![
+                function,
+                stream(
+                    "/Type /XObject /Subtype /Image /Width 300 /Height 300 /BitsPerComponent 8 \
+                     /ColorSpace [/ICCBased 7 0 R]",
+                    &pixels,
+                ),
+                icc("ifpdf-color/src/group/WideGamutCompat-v4.icc", 3),
+            ],
+        )
+    };
+    let lab = "[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-100 100 -100 100] >>]";
+    let cmyk = "0 1 0 1 0 1 0 1";
+    let cases = [
+        (
+            "CMYK",
+            "/DeviceCMYK",
+            tint(cmyk, "{ dup mul exch dup mul 0.3 0 }"),
+        ),
+        (
+            "Lab",
+            lab,
+            tint(
+                "0 100 -100 100 -100 100",
+                "{ dup mul 90 mul 100 exch sub exch dup mul 80 mul dup neg }",
+            ),
+        ),
+        (
+            "fault",
+            "/DeviceCMYK",
+            tint(
+                cmyk,
+                "{ dup 0.9 gt { pop pop pop } if dup mul exch dup mul 0.3 0 }",
+            ),
+        ),
+    ];
+    let mut plan = plan_for(Model::Rgb);
+    plan.colors.as_mut().expect("colors").image_encode = Some(ifpdf_transform::ImageEncode::Flate);
+    let run_on = |make: &dyn Fn() -> Document, threads: usize| {
+        let mut limits = Limits::default();
+        limits.threads = threads;
+        let mut after = make();
+        let result = run(&mut after, &plan, &limits)
+            .map(|report| format!("{report}"))
+            .map_err(|error| error.to_string());
+        (result, saved(&after))
+    };
+    for (name, over, function) in cases {
+        let make = || make(over, function.clone());
+        let one = run_on(&make, 1);
+        assert_eq!(one.0.is_err(), name == "fault", "{name}: {:?}", one.0);
+        if let Ok(report) = &one.0 {
+            assert!(!report.contains("functions=[8x8"), "{name}: {report}");
+        }
+        assert!(one == run_on(&make, 4), "{name}: {:?}", run_on(&make, 4).0);
+    }
 }
 
 /// A `/Process` in DeviceCMYK is removed and the space is written as a DeviceN — over an alternate
@@ -1604,7 +1770,8 @@ fn tint_refusals() {
         ),
         (
             "поток без вызовов",
-            "/XObject << /Fm0 5 0 R >>".into(),
+            "/Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] /F 4 /AP << /D << /On 5 0 R >> >> >>]"
+                .into(),
             b"0 0 0 1 k 0 0 8 8 re f",
             vec![stream(
                 &format!(
@@ -1624,7 +1791,10 @@ fn tint_refusals() {
         ),
     ];
     for (name, resources, content, rest, kind) in cases {
-        let page = format!("/Resources << {resources} >>");
+        let page = match resources.starts_with("/Annots") {
+            true => resources,
+            false => format!("/Resources << {resources} >>"),
+        };
         let make = || doc(&page, content, rest.clone());
         if matches!(name, "шейдинг" | "узор типа 2") {
             // A Separation shading written in a resource entry changes only its space;
@@ -1662,9 +1832,8 @@ fn tint_refusals() {
     }
 }
 
-/// n = 7: the ceiling ⌊2^(20/7)⌋ = 7 < 8 — a sample m = 7 and `transform.sampled` with a
-/// place; n = 20 (2²⁰ nodes) under a small `Limits::work` and a function under a small
-/// `Limits::memory` — `pdf.limit` before the write (item 8).
+/// n = 7: no sizes under 2²⁰ nodes hold the bound — `transform.sampled` with a place; n = 20 (2²⁰
+/// nodes) under a small `Limits::work` and a function under a small `Limits::memory` — `pdf.limit` before the write (item 8).
 #[test]
 fn tint_sampled_and_limits() {
     let make = || {
@@ -1676,7 +1845,8 @@ fn tint_sampled_and_limits() {
     };
     let mut after = make();
     let report = run(&mut after, &plan(), &Limits::default()).expect("run");
-    assert_eq!(report.functions.get(&7), Some(&1), "{report}");
+    let sizes: Vec<_> = report.functions.keys().collect();
+    assert!(matches!(&sizes[..], [size] if size.len() == 7), "{report}");
     let warning = report
         .warnings
         .iter()
@@ -1707,9 +1877,9 @@ fn tint_sampled_and_limits() {
     refused("memory", &spot, &small, code::LIMIT, "");
 }
 
-/// `Limits::memory` — during the pass: 200 DeviceN n = 2 with a function whose midpoints converge
-/// at no m (a sample up to the ceiling 1 024² — 8 MiB), at a memory limit of 16 MiB stop by the
-/// memory limit ten functions earlier than by the work limit.
+/// `Limits::memory` — during the pass: 200 DeviceN n = 2 with a function that no sizes hold (a
+/// sample near the ceiling of 2²⁰ nodes — up to 8 MiB), at a memory limit of 16 MiB stop by the
+/// memory limit earlier than by the work limit of ten functions.
 #[test]
 fn tint_memory_in_pass() {
     let make = || {
@@ -1730,11 +1900,9 @@ fn tint_memory_in_pass() {
         resources.push_str(" >> >>");
         doc(&resources, content.as_bytes(), rest)
     };
-    // The work of one function up to the ceiling: Σ (m² + (m − 1)²) over m = 8, 16, …, 1 024.
-    let per: u64 = [8u64, 16, 32, 64, 128, 256, 512, 1024]
-        .iter()
-        .map(|m| m * m + (m - 1) * (m - 1))
-        .sum();
+    // The colours of one function at most: 48 lines of 385 for each input, 4,096 points, and the
+    // three grids of the ceiling.
+    let per: u64 = 2 * 48 * 385 + 4096 + (3 << 20);
     let mut limits = Limits::default();
     limits.memory = 16 << 20;
     limits.work = per * 10;

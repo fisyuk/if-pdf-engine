@@ -26,7 +26,7 @@ pub(crate) struct Glyphs {
 
 /// A render refusal: a limit and a model refusal — an error, anything else — the reason to leave it
 /// non-embedded.
-fn refused(r: &crate::Refusal, id: ObjId) -> Result<Reason, Error> {
+fn refused(r: &crate::Refusal, id: Option<ObjId>) -> Result<Reason, Error> {
     match refusal_error(r, id) {
         Some(e) => Err(e),
         None => Ok(Reason::Refusal(r.to_string())),
@@ -42,7 +42,7 @@ pub(crate) fn glyphs(
     doc: &Document,
     library: &Library,
     limits: &crate::Limits,
-    id: ObjId,
+    id: Option<ObjId>,
     font: &Arc<Font>,
     seen: &Seen,
     source: &Arc<[u8]>,
@@ -50,7 +50,8 @@ pub(crate) fn glyphs(
 ) -> Result<Result<Glyphs, Reason>, Error> {
     let new_fonts = || {
         Fonts::new(doc, library, limits).map_err(|r| {
-            refusal_error(&r, id).unwrap_or_else(|| Error::new(PDF, r.to_string(), vec![id]))
+            refusal_error(&r, id)
+                .unwrap_or_else(|| Error::new(PDF, r.to_string(), id.into_iter().collect()))
         })
     };
     // The CID limit (`dict::CID_MAX`): above it — not embedded, before choosing the glyphs and

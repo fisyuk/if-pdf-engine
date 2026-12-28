@@ -13,7 +13,7 @@ use subsetter::GlyphRemapper;
 /// `USE_MY_METRICS` of a composite glyph's component (OpenType `glyf`).
 const USE_MY_METRICS: u16 = 0x0200;
 /// The name of the empty glyph in `post`.
-const EMPTY_NAME: &[u8] = b"pdfe.empty";
+pub(crate) const EMPTY_NAME: &[u8] = b"pdfe.empty";
 
 /// What is written for a code (T2): a substitution glyph with its width in program units, an empty
 /// glyph (`draw == false`), or nothing (the render's visible `.notdef` — a code outside the
@@ -41,6 +41,8 @@ pub(crate) struct Facts {
     pub descent: i16,
     pub cap: Option<i16>,
     pub weight: Option<u16>,
+    /// `StemV`, where the program gives it (Type 1).
+    pub stem: Option<f64>,
     pub italic: f64,
     pub fixed: bool,
     /// The PostScript name (`name` ID 6).
@@ -220,6 +222,7 @@ pub(crate) fn facts(data: &[u8]) -> Option<Facts> {
         descent,
         cap,
         weight: os2.and_then(|os2| u16_at(os2, 4)),
+        stem: None,
         italic,
         fixed: post.and_then(|p| u32_at(p, 12)).is_some_and(|v| v != 0),
         postscript: t.get(b"name").and_then(|n| postscript(n)),
@@ -349,10 +352,18 @@ pub(crate) fn build(
     source: &[u8],
     slots: &[Slot; 256],
     keep_hmtx: bool,
+    whole: bool,
     library: &Library,
 ) -> Result<Built, String> {
     let entries: Vec<(u32, Slot)> = (0u32..).zip(slots.iter().copied()).collect();
-    build_with(source, &entries, keep_hmtx, library, true).map(|(built, _)| built)
+    build_with(
+        source,
+        &entries,
+        keep_hmtx,
+        library,
+        Shape::Simple { whole },
+    )
+    .map(|(built, _)| built)
 }
 
 /// The program of a CID font: a subset by the CID `entries` (ascending), no `cmap` — CIDFontType2
@@ -364,24 +375,48 @@ pub(crate) fn build_cid(
     keep_hmtx: bool,
     library: &Library,
 ) -> Result<(Built, BTreeMap<u32, u16>), String> {
-    build_with(source, entries, keep_hmtx, library, false)
+    build_with(source, entries, keep_hmtx, library, Shape::Cid)
 }
 
-/// The common assembly: `simple` — a `cmap` (3,0) by codes 0xF000 + c and an `OS/2` fix (T1, T17).
+/// What the common assembly makes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// A `cmap` (3,0) by codes 0xF000 + c and an `OS/2` fix (T1, T17); `whole` — all glyphs under
+    /// their numbers and widths, what a code needs beside them at the end.
+    Simple {
+        whole: bool,
+    },
+    Cid,
+}
+
+/// The widths of the glyphs of a program (`hmtx`); empty for a broken one.
+pub(crate) fn advances(source: &[u8]) -> Vec<u16> {
+    tables(source)
+        .and_then(|t| metrics(&t, glyphs(&t)?.len()))
+        .map(|list| list.iter().map(|m| m.0).collect())
+        .unwrap_or_default()
+}
+
+/// The common assembly.
 fn build_with(
     source: &[u8],
     entries: &[(u32, Slot)],
     keep_hmtx: bool,
     library: &Library,
-    simple: bool,
+    shape: Shape,
 ) -> Result<(Built, BTreeMap<u32, u16>), String> {
     let bad = || "broken substitution source".to_string();
+    let simple = shape != Shape::Cid;
+    let whole = shape == Shape::Simple { whole: true };
     let t = tables(source).ok_or_else(bad)?;
     let src_glyphs = glyphs(&t).ok_or_else(bad)?;
     let src_metrics = metrics(&t, src_glyphs.len()).ok_or_else(bad)?;
     // The closure over composites comes before `subsetter`, so that the numbers go in ascending
     // source order.
     let mut set: BTreeSet<u16> = BTreeSet::from([0]);
+    if whole {
+        set.extend((0u16..).take(src_glyphs.len()));
+    }
     let mut stack: Vec<u16> = entries
         .iter()
         .filter_map(|(_, s)| match s {
@@ -451,6 +486,10 @@ fn build_with(
                 };
                 let base = new_of(gid).ok_or("glyph outside the subset")?;
                 let list = owners.entry(base).or_default();
+                if whole && list.is_empty() {
+                    let own = out.get(usize::from(base)).ok_or("no glyph")?;
+                    list.push((own.aw, base));
+                }
                 match list.iter().find(|(w, _)| *w == aw) {
                     Some(&(_, g)) => g,
                     None if list.is_empty() => {

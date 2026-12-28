@@ -98,7 +98,35 @@ fn next_key(r: u16, c: u8) -> u16 {
         .wrapping_add(22719)
 }
 
-/// eexec decryption (r = 55665) with the 4 lead bytes.
+/// The keys of the encrypted part and of a charstring (Adobe Type 1 Font Format, 7.3).
+pub(crate) const EEXEC_KEY: u16 = 55665;
+pub(crate) const CHARSTRING_KEY: u16 = 4330;
+
+/// Decryption with the key `r`; the lead bytes stay.
+pub(crate) fn decrypt_with(cipher: &[u8], mut r: u16) -> Vec<u8> {
+    cipher
+        .iter()
+        .map(|&c| {
+            let p = c ^ (r >> 8) as u8;
+            r = next_key(r, c);
+            p
+        })
+        .collect()
+}
+
+/// Encryption with the key `r` of a text with its lead bytes.
+pub(crate) fn encrypt(plain: &[u8], mut r: u16) -> Vec<u8> {
+    plain
+        .iter()
+        .map(|&p| {
+            let c = p ^ (r >> 8) as u8;
+            r = next_key(r, c);
+            c
+        })
+        .collect()
+}
+
+/// eexec decryption with the 4 lead bytes.
 fn decrypt_all(cipher: &[u8]) -> Vec<u8> {
     let bytes: Vec<u8> = if is_hex(cipher) {
         let digits: Vec<u8> = cipher
@@ -110,15 +138,7 @@ fn decrypt_all(cipher: &[u8]) -> Vec<u8> {
     } else {
         cipher.to_vec()
     };
-    let mut r: u16 = 55665;
-    bytes
-        .iter()
-        .map(|&c| {
-            let p = c ^ (r >> 8) as u8;
-            r = next_key(r, c);
-            p
-        })
-        .collect()
+    decrypt_with(&bytes, EEXEC_KEY)
 }
 
 /// eexec decryption without the 4 lead bytes.
@@ -138,15 +158,7 @@ fn hide_keys(cipher: &[u8], keys: &[usize]) -> Vec<u8> {
             *letter = b'X';
         }
     }
-    let mut r: u16 = 55665;
-    let bytes: Vec<u8> = plain
-        .iter()
-        .map(|&p| {
-            let c = p ^ (r >> 8) as u8;
-            r = next_key(r, c);
-            c
-        })
-        .collect();
+    let bytes = encrypt(&plain, EEXEC_KEY);
     if !is_hex(cipher) {
         return bytes;
     }
@@ -201,7 +213,7 @@ fn matrix_value(data: &[u8], key_end: usize) -> Result<((usize, usize), [f64; 6]
 }
 
 /// The PostScript token that starts at or after `at` (white space skipped).
-fn token(data: &[u8], at: usize) -> (&[u8], usize) {
+pub(crate) fn token(data: &[u8], at: usize) -> (&[u8], usize) {
     let mut start = at;
     while byte(data, start).is_some_and(is_space) {
         start += 1;

@@ -875,7 +875,8 @@ fn external_streams_xfa_and_null_annotations_join() {
 }
 
 /// A stream of a later input that names an external file is not read by the first input's folder,
-/// however it names it; its own folder has no such file. Inputs of one folder are read.
+/// however it names it; its own folder has no such file. Inputs of one folder are read, but none
+/// with `-dSAFER`, also as the last word of the line.
 #[test]
 fn external_files_stay_with_their_input() {
     let d = dir("pw-join-folders");
@@ -923,11 +924,24 @@ fn external_files_stay_with_their_input() {
         images.iter().map(left).collect()
     };
     let cmyk = "-sColorConversionStrategy=CMYK";
-    let (o, err) = join(&d, &[cmyk, "a/first.pdf", "b/later.pdf"]);
-    assert_eq!(left(&o, 1), [false], "{err}");
-    assert_eq!(left(&o, 2), [true, true], "{err}");
+    // An image whose file is not read cannot be converted: the run names it.
+    let refused = |args: &[&str], objects: &str| {
+        let (code, err) = attempt(&d, args);
+        assert_eq!(code, 1, "{err}");
+        let named = format!("image data unreadable [{objects}]");
+        assert!(
+            err.contains("Error: transform.not_ready: ") && err.contains(&named),
+            "{err}"
+        );
+    };
+    refused(&[cmyk, "a/first.pdf", "b/later.pdf"], "obj 23 0, obj 24 0");
     let (o, err) = join(&d, &[cmyk, "a/first.pdf", "a/later.pdf"]);
+    assert_eq!(left(&o, 1), [false], "{err}");
     assert_eq!(left(&o, 2), [false, false], "{err}");
+    refused(
+        &[cmyk, "a/first.pdf", "a/later.pdf", "-dSAFER"],
+        "obj 11 0, obj 23 0, obj 24 0",
+    );
 }
 
 /// The content of the attachment `key`.

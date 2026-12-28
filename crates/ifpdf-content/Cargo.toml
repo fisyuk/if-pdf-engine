@@ -20,6 +20,7 @@ include = [
     "/cmaps/UPSTREAM",
     "/data/fontmap.txt",
     "/fonts/agl/glyphlist.txt",
+    "/fonts/agl/zapfdingbats.txt",
     "/fonts/agl/LICENSE.md",
     "/fonts/agl/SHA256SUMS",
     "/fonts/agl/UPSTREAM",

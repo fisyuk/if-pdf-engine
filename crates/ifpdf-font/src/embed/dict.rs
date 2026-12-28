@@ -20,11 +20,51 @@ pub(crate) fn number(v: f64) -> Object {
     }
 }
 
+/// The form of an embedded program.
+#[derive(Clone, Debug)]
+pub(crate) enum Form {
+    /// `FontFile2`.
+    TrueType,
+    /// `FontFile`: its `/Length1`–`/Length3` and, for a subset, its `/CharSet`.
+    Type1 {
+        lengths: [usize; 3],
+        charset: Option<Vec<u8>>,
+    },
+}
+
+impl Form {
+    /// The key of the program in the descriptor (ISO 32000-2, Table 124).
+    pub fn key(&self) -> &'static [u8] {
+        match self {
+            Form::TrueType => b"FontFile2",
+            Form::Type1 { .. } => b"FontFile",
+        }
+    }
+
+    /// The entries of the program stream of `len` bytes (Table 125).
+    pub fn lengths(&self, len: usize) -> Vec<(Name, Object)> {
+        let lengths = match self {
+            Form::TrueType => &[len][..],
+            Form::Type1 { lengths, .. } => lengths,
+        };
+        [b"Length1", b"Length2", b"Length3"]
+            .iter()
+            .zip(lengths)
+            .map(|(key, len)| (Name::new(key.to_vec()), Object::Int(*len as i64)))
+            .collect()
+    }
+}
+
 /// The font dictionary after embedding (without `/FontDescriptor` and `/ToUnicode` — the write sets
-/// them): `TrueType`, `BaseFont`, no `/Encoding`, `/Widths` by T3.
-pub(crate) fn font(source: &Dict, base: &[u8], widths: Option<&[f64; 256]>) -> Dict {
+/// them): `TrueType` or `Type1` by the program, `BaseFont`, no `/Encoding` (the program's own one
+/// counts, ISO 32000-2, Table 109), `/Widths` by T3.
+pub(crate) fn font(source: &Dict, base: &[u8], form: &Form, widths: Option<&[f64; 256]>) -> Dict {
+    let subtype: &[u8] = match form {
+        Form::TrueType => b"TrueType",
+        Form::Type1 { .. } => b"Type1",
+    };
     let mut d = source.clone();
-    d.insert(Name::new(b"Subtype".to_vec()), name(b"TrueType"));
+    d.insert(Name::new(b"Subtype".to_vec()), name(subtype));
     d.insert(Name::new(b"BaseFont".to_vec()), name(base));
     d.remove(b"Encoding");
     if let Some(widths) = widths {
@@ -45,14 +85,16 @@ pub(crate) fn flags(old: i64) -> i64 {
 
 /// The descriptor: an edit of `source` (in place or a copy) or a new one (`source` — `None`).
 /// `flags` — the previous `/Flags` (the value by reference, the integer part of a fraction); none —
-/// by the name of the substitution file (T7). `FontFile` and `FontFile3` are removed, `FontFile2`
-/// is set by the write.
+/// by the name of the substitution file (T7). The keys of programs are removed, the one of `form` is
+/// set by the write. In a Type 1 `/CharSet` has a meaning: the input's one goes, a subset gets its
+/// own (19005-1 §6.3.5, 19005-2 §6.2.11.4.2), a whole program none.
 pub(crate) fn descriptor(
     source: Option<&Dict>,
     flags_in: Option<i64>,
     base: &[u8],
     facts: &Facts,
     file: &str,
+    form: &Form,
 ) -> Dict {
     let scale = 1000.0 / f64::from(facts.upem);
     let mut d = source.cloned().unwrap_or_default();
@@ -62,9 +104,19 @@ pub(crate) fn descriptor(
         }
     };
     put_missing(&mut d, b"Type", name(b"FontDescriptor"));
-    // The program — only `FontFile2` (ISO 32000-2 §9.8.1: at most one of the three keys).
-    d.remove(b"FontFile");
-    d.remove(b"FontFile3");
+    // One program (ISO 32000-2 §9.8.1: at most one of the three keys).
+    for key in [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"] {
+        if key != form.key() {
+            d.remove(key);
+        }
+    }
+    if let Form::Type1 { charset, .. } = form {
+        d.remove(b"CharSet");
+        if let Some(names) = charset {
+            let names = Object::Str(names.clone());
+            d.insert(Name::new(b"CharSet".to_vec()), names);
+        }
+    }
     let base_flags = flags_in.unwrap_or_else(|| {
         let mut f = 0;
         if file.contains("Mono") || facts.fixed {
@@ -94,11 +146,16 @@ pub(crate) fn descriptor(
         b"Descent",
         number((f64::from(facts.descent) * scale).round()),
     );
-    let cap = facts.cap.map_or(ascent, |c| f64::from(c) * scale);
-    put_missing(&mut d, b"CapHeight", number(cap.round()));
-    let stem = facts
-        .weight
-        .map_or(80.0, |w| 10.0 + 0.244 * (f64::from(w) - 50.0));
+    // Table 120 asks for `CapHeight` in fonts with Latin characters: the two of Type 1 have none.
+    if matches!(form, Form::TrueType) {
+        let cap = facts.cap.map_or(ascent, |c| f64::from(c) * scale);
+        put_missing(&mut d, b"CapHeight", number(cap.round()));
+    }
+    let stem = facts.stem.unwrap_or_else(|| {
+        facts
+            .weight
+            .map_or(80.0, |w| 10.0 + 0.244 * (f64::from(w) - 50.0))
+    });
     put_missing(&mut d, b"StemV", number(stem.round()));
     d
 }

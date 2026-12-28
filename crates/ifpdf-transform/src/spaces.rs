@@ -16,6 +16,7 @@ use ifpdf_model::{Dict, Document, Name, ObjId, Object, Value};
 use crate::numbers;
 use crate::pass::{Colors, FunctionUse, Kind, TableUse, contains_ref};
 use crate::plan::Model;
+use crate::tint::{At, Colours};
 
 /// The Indexed table `space` (the base is converted) over the Device space of the target model at
 /// the intent `intent`: entry i — the render's plates (at gray and RGB the target group's values)
@@ -85,31 +86,28 @@ pub(crate) fn converted_table(
     Ok(Ok(table))
 }
 
-/// A new sample of an alternate in the target's Device space (§7.10.2): `/Size` — `m` for each of
-/// the `inputs` inputs, samples of 16 bits big-endian, the model's components each, the first
-/// input varies fastest.
+/// A new sample of an alternate in the target's Device space (§7.10.2): samples of 16 bits
+/// big-endian, the model's components each, the first input varies fastest.
 #[derive(Clone, Debug)]
 pub(crate) struct Sampled {
-    pub inputs: usize,
+    /// `/Size`: the nodes of each input.
+    pub size: Vec<u32>,
     /// Outputs: the model's components.
     pub outputs: usize,
     /// `/Domain` (2 numbers per input); empty: `[0 1]` per input.
     pub domain: Vec<f64>,
-    pub m: u32,
     /// Samples — in a shared `Arc`: the result from the pass cache is not copied at every painting.
     pub data: Arc<[u8]>,
-    /// The midpoint threshold is not met even at the ceiling.
+    /// The bound is not met at the node ceiling, or was not checked: `transform.sampled`.
     pub ceiling: bool,
-    /// The ceiling is below 8 (n ≥ 7): `transform.sampled`.
-    pub coarse: bool,
 }
 
-/// The order is by fields (inputs, m, samples, flags); a shared `Arc` of samples equals itself
+/// The order is by fields (sizes, outputs, domain, samples, flag); a shared `Arc` of samples equals itself
 /// without comparing bytes (a result from the pass cache is the same `Arc`).
 impl Ord for Sampled {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.inputs
-            .cmp(&other.inputs)
+        self.size
+            .cmp(&other.size)
             .then(self.outputs.cmp(&other.outputs))
             .then_with(|| {
                 self.domain.len().cmp(&other.domain.len()).then_with(|| {
@@ -121,7 +119,6 @@ impl Ord for Sampled {
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
             })
-            .then(self.m.cmp(&other.m))
             .then_with(|| {
                 if Arc::ptr_eq(&self.data, &other.data) {
                     std::cmp::Ordering::Equal
@@ -130,7 +127,6 @@ impl Ord for Sampled {
                 }
             })
             .then(self.ceiling.cmp(&other.ceiling))
-            .then(self.coarse.cmp(&other.coarse))
     }
 }
 
@@ -157,7 +153,7 @@ impl Sampled {
         let mut dict = Dict::default();
         dict.insert(Name::new(&b"FunctionType"[..]), int(0));
         let domain = if self.domain.is_empty() {
-            unit(self.inputs)
+            unit(self.size.len())
         } else {
             Object::Array(
                 self.domain
@@ -174,7 +170,7 @@ impl Sampled {
         dict.insert(Name::new(&b"Range"[..]), unit(self.outputs));
         dict.insert(
             Name::new(&b"Size"[..]),
-            Object::Array(vec![int(i64::from(self.m)); self.inputs]),
+            Object::Array(self.size.iter().map(|m| int(i64::from(*m))).collect()),
         );
         dict.insert(Name::new(&b"BitsPerSample"[..]), int(16));
         dict.insert(Name::new(&b"Order"[..]), int(1));
@@ -183,23 +179,26 @@ impl Sampled {
 
     /// The function stream for writing: a dictionary with `/Filter /FlateDecode` (§7.4.4) and
     /// compressed samples — Flate by a new compressor per stream, level 6, like the other new
-    /// streams of the engine. With [`PREDICTOR`] — PNG rows (§7.4.4.4) of `m` samples of the first
-    /// input (more in a large table, [`ROWS`]), `outputs` outputs of 16 bits. In `/DecodeParms` — for 4
-    /// outputs `/Colors 8 /BitsPerComponent 8`: the same 8 bytes per sample and the same row bytes as
-    /// `/Colors 4 /BitsPerComponent 16`, but 16 bits of the predictor — since PDF 1.5, and `Colors`
-    /// over 4 — since PDF 1.3 (ISO 32000-2, Table 8); transform does not change the header.
+    /// streams of the engine. With [`PREDICTOR`] — PNG rows (§7.4.4.4) of the samples of the first
+    /// input (of more leading inputs in a large table, [`ROWS`]), `outputs` outputs of 16 bits. In
+    /// `/DecodeParms` — for 4 outputs `/Colors 8 /BitsPerComponent 8`: the same 8 bytes per sample and
+    /// the same row bytes as `/Colors 4 /BitsPerComponent 16`, but 16 bits of the predictor — since PDF
+    /// 1.5, and `Colors` over 4 — since PDF 1.3 (ISO 32000-2, Table 8); transform does not change the
+    /// header.
     ///
     pub(crate) fn stream(&self) -> std::io::Result<(Dict, Vec<u8>)> {
         use std::io::Write as _;
         let mut dict = self.dict();
-        let mut row = self.m as usize * 2 * self.outputs;
-        let mut columns = i64::from(self.m);
-        // A row is as many whole powers of `m` as keep the rows in [`ROWS`]. The CMYK table
-        // keeps the row of one `m`.
-        while self.outputs != 4 && self.m > 1 && self.data.len() > row.saturating_mul(ROWS) {
-            row *= self.m as usize;
-            columns *= i64::from(self.m);
+        let sample = 2 * self.outputs;
+        // A row is as many leading inputs as keep the rows in [`ROWS`].
+        let mut columns = 1usize;
+        for (input, size) in self.size.iter().enumerate() {
+            if input > 0 && self.data.len() <= (columns * sample).saturating_mul(ROWS) {
+                break;
+            }
+            columns = columns.saturating_mul(*size as usize);
         }
+        let row = columns * sample;
         let filtered;
         let data: &[u8] = match PREDICTOR {
             Some(kind) if row > 0 && self.data.len().is_multiple_of(row) => {
@@ -209,7 +208,7 @@ impl Sampled {
                 parms.insert(Name::new(&b"Predictor"[..]), int(10 + i64::from(kind)));
                 parms.insert(Name::new(&b"Colors"[..]), int(2 * self.outputs as i64));
                 parms.insert(Name::new(&b"BitsPerComponent"[..]), int(8));
-                parms.insert(Name::new(&b"Columns"[..]), int(columns));
+                parms.insert(Name::new(&b"Columns"[..]), int(columns as i64));
                 dict.insert(Name::new(&b"DecodeParms"[..]), Object::Dict(parms));
                 &filtered
             }
@@ -232,9 +231,8 @@ impl Sampled {
 ///
 const PREDICTOR: Option<u8> = Some(4);
 
-/// The most PNG rows of a new gray or RGB function. A row begins with one byte of the filter type
-/// (§7.4.4.4), and the reader of functions (`ifpdf-color`, `DECODE_SLACK`) allows 64 KiB over the
-/// samples: a table of more rows would not be read back.
+/// The most PNG rows of a new function. A row begins with one byte of the filter type (§7.4.4.4):
+/// a reader that allows 64 KiB over the samples, as ours did, still reads the table.
 const ROWS: usize = 1 << 16;
 
 /// PNG rows of the filter `kind` (1 Sub, 2 Up, 4 Paeth) of `row` bytes, `bpp` bytes per sample
@@ -281,65 +279,167 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
 /// A sample refusal: `transform.not_ready` with a kind, or the work limit.
 #[derive(Debug)]
 pub(crate) enum Refused {
-    NotReady(&'static str),
+    NotReady(String),
     Limit,
 }
 
-/// The largest m with mⁿ ≤ 2²⁰ (⌊2^(20/n)⌋).
-pub(crate) fn ceiling(n: usize) -> u32 {
-    let fits = |m: u64| {
-        (0..n)
-            .try_fold(1u64, |acc, _| acc.checked_mul(m))
-            .is_some_and(|p| p <= 1 << 20)
-    };
-    let mut m = 1u64;
-    while fits(m + 1) {
-        m += 1;
+impl From<&str> for Refused {
+    fn from(kind: &str) -> Refused {
+        Refused::NotReady(kind.to_string())
     }
-    m as u32
 }
 
-/// The series of m: 1 input — 1 024; n ≥ 2 — 8, 16, 32, … below the ceiling, then the ceiling;
-/// ceiling < 8 — it alone.
-pub(crate) fn series(n: usize) -> Vec<u32> {
-    if n == 1 {
-        return vec![1024];
+/// The work left for a sample and the work it took, also when it is refused.
+pub(crate) struct Meter {
+    pub left: u64,
+    pub spent: u64,
+}
+
+impl Meter {
+    pub(crate) fn new(left: u64) -> Meter {
+        Meter { left, spent: 0 }
     }
-    let top = ceiling(n);
-    let mut out = Vec::new();
-    let mut m = 8;
-    while m < top {
-        out.push(m);
-        m *= 2;
+}
+
+/// The nodes of a function of one input.
+const ONE_INPUT: usize = 1024;
+
+/// Colours of one piece of work of a thread.
+const PIECE: usize = 4096;
+
+/// Operators of a tint function that cost as much as a conversion.
+const OPERATORS_PER_COLOUR: u64 = 64;
+
+/// The direct colours of a tint function: the old function (`ifpdf_color::function`, as the
+/// render) → the alternate → the written components.
+struct Direct<'a, 'd> {
+    colors: &'a mut Colors<'d>,
+    function: &'a Function,
+    alternate: Arc<ColorSpace>,
+    intent: Intent,
+    fork: Option<ifpdf_color::ImageFork>,
+    lab: Option<crate::mesh::Lab>,
+    /// What a colour is counted as: the work of long functions too.
+    weight: u64,
+    work: &'a mut Meter,
+}
+
+/// The written components of the values `plates`: DeviceCMYK plates, at gray and RGB the target
+/// group's values.
+fn written(model: Model, plates: [u16; 4]) -> [u16; 4] {
+    let mut out = match model {
+        Model::Cmyk => plates.map(numbers::sample),
+        _ => plates.map(numbers::unit_sample),
+    };
+    for slot in out.iter_mut().skip(model.components()) {
+        *slot = 0;
     }
-    out.push(top);
     out
 }
 
-/// Grid nodes of m for n inputs (the first input varies fastest): the point `index` — the
-/// coordinates `(digit + shift) / (m - 1)`.
-fn point(index: u64, n: usize, m: u32, cells: u64, shift: f64, out: &mut [f32]) {
-    let mut rest = index;
-    for slot in out.iter_mut().take(n) {
-        let digit = rest % cells;
-        rest /= cells;
-        *slot = ((digit as f64 + shift) / f64::from(m - 1)) as f32;
+impl Direct<'_, '_> {
+    /// The colours of `count` places. The workers convert by a fork of the converter; what a fork
+    /// cannot say with a value, a failed function and everything without a fork go to the
+    /// converter itself, in the order of the places.
+    fn colours(&mut self, count: usize, at: At<'_>) -> Result<Vec<[u16; 4]>, Refused> {
+        self.charge((count as u64).saturating_mul(self.weight))?;
+        let model = self.colors.target.model;
+        let (function, inputs) = (self.function, self.function.inputs());
+        let forked: Vec<Vec<Option<[u16; 4]>>> = match &self.fork {
+            None => Vec::new(),
+            Some(fork) => crate::workers::pieces(
+                self.colors.threads,
+                count,
+                PIECE,
+                || {
+                    let values = vec![0f32; function.outputs()];
+                    (fork.clone(), values, ifpdf_color::Ink::default())
+                },
+                |(fork, values, ink), range| {
+                    let mut input = vec![0f32; inputs];
+                    range
+                        .map(|index| {
+                            at(index, &mut input);
+                            function.eval(&input, values, Reading::Gs).ok()?;
+                            fork.image(values, ink).ok()?;
+                            let mut plates = [0u16; 4];
+                            for (slot, value) in plates.iter_mut().zip(&ink.values) {
+                                *slot = *value;
+                            }
+                            Some(written(model, plates))
+                        })
+                        .collect()
+                },
+            ),
+        };
+        let mut forked = forked.into_iter().flatten();
+        let mut input = vec![0f32; inputs];
+        let mut values = vec![0f32; function.outputs()];
+        let mut out = Vec::with_capacity(count);
+        for index in 0..count {
+            if let Some(Some(colour)) = forked.next() {
+                out.push(colour);
+                continue;
+            }
+            at(index, &mut input);
+            if function.eval(&input, &mut values, Reading::Gs).is_err() {
+                return Err("tint function evaluation fault".into());
+            }
+            let components: Vec<f64> = values.iter().map(|v| f64::from(*v)).collect();
+            let plates = self
+                .colors
+                .plates(&self.alternate, &components, self.intent)
+                .map_err(Refused::NotReady)?;
+            out.push(written(model, plates));
+        }
+        Ok(out)
+    }
+}
+
+impl Colours for Direct<'_, '_> {
+    fn colours(&mut self, count: usize, at: At<'_>) -> Result<Vec<[u16; 4]>, Refused> {
+        Direct::colours(self, count, at)
+    }
+
+    fn lab(&mut self, colour: [f64; 4]) -> Result<[f64; 3], Refused> {
+        let target = self.colors.target;
+        let plates = colour.map(|v| {
+            let c = (v / 65535.0) as f32;
+            match target.model {
+                Model::Cmyk => numbers::read_plate(c),
+                // A gray or RGB component is read as the target group's value.
+                _ => ifpdf_color::quant::unit(c),
+            }
+        });
+        let lab = match &mut self.lab {
+            Some(lab) => lab,
+            empty => empty.insert(crate::mesh::Lab::new(target).map_err(Refused::NotReady)?),
+        };
+        lab.of(plates).map_err(Refused::NotReady)
+    }
+
+    fn charge(&mut self, colours: u64) -> Result<(), Refused> {
+        self.work.spent = self.work.spent.saturating_add(colours);
+        match self.work.spent > self.work.left {
+            true => Err(Refused::Limit),
+            false => Ok(()),
+        }
+    }
+
+    fn threads(&self) -> usize {
+        self.colors.threads
     }
 }
 
 /// A sample of a Separation or DeviceN `space` over a convertible alternate at the intent
-/// `intent`: a node — the old function (`ifpdf_color::function`, as the render) → the alternate →
-/// plates (`Colors::plates`) → the sample [`numbers::sample`], at gray and RGB
-/// [`numbers::unit_sample`]; m — the smallest of [`series`] at which, at the midpoints of all
-/// cells, the render's reading of the new sample (the mean of the 2ⁿ corners, path C) differs from
-/// the direct conversion by ≤ 128 on every plate. `work` — the work left; the result — the sample
-/// and the work spent (nodes and midpoints).
+/// `intent`: [`ONE_INPUT`] nodes for one input, otherwise the sizes of [`crate::tint::choose`].
+/// `work` — the work left, and the work spent, also of a refusal.
 pub(crate) fn sampled(
     colors: &mut Colors<'_>,
     space: &ColorSpace,
     intent: Intent,
-    work: u64,
-) -> Result<Result<(Sampled, u64), Refused>, String> {
+    work: &mut Meter,
+) -> Result<Sampled, Refused> {
     let (alternate, tint, n) = match space {
         ColorSpace::Separation {
             alternate, tint, ..
@@ -350,7 +450,7 @@ pub(crate) fn sampled(
             names,
             ..
         } => (alternate, tint, names.len()),
-        _ => return Ok(Err(Refused::NotReady("not a Separation or DeviceN space"))),
+        _ => return Err("not a Separation or DeviceN space".into()),
     };
     sampled_parts(colors, alternate, tint, n, intent, work)
 }
@@ -364,17 +464,13 @@ pub(crate) fn sampled_parts(
     tint: &Src,
     n: usize,
     intent: Intent,
-    work: u64,
-) -> Result<Result<(Sampled, u64), Refused>, String> {
+    work: &mut Meter,
+) -> Result<Sampled, Refused> {
     if n > 20 {
-        return Ok(Err(Refused::NotReady(
-            "DeviceN with more than 20 components",
-        )));
+        return Err("DeviceN with more than 20 components".into());
     }
     if is_lab_icc(colors, alternate) {
-        return Ok(Err(Refused::NotReady(
-            "alternate ICCBased with Lab profile",
-        )));
+        return Err("alternate ICCBased with Lab profile".into());
     }
     let node = match tint {
         Src::Value(value) => Node::Value(value.clone()),
@@ -382,7 +478,7 @@ pub(crate) fn sampled_parts(
     };
     let limits = colors.color_limits;
     let mut decoded = Work::new(limits.decoded);
-    let function = match Function::parse(
+    let function = Function::parse(
         &mut Reader {
             doc: colors.doc,
             limits: &limits,
@@ -391,132 +487,56 @@ pub(crate) fn sampled_parts(
         },
         node,
     )
-    .map_err(|e| format!("{e:?}"))?
-    {
-        Ok(function) => function,
-        Err(_) => return Ok(Err(Refused::NotReady("tint function not readable"))),
-    };
+    .map_err(|e| Refused::NotReady(format!("{e:?}")))?
+    .map_err(|_| Refused::from("tint function not readable"))?;
     let outputs = alternate.components();
     if function.inputs() != n || function.outputs() != outputs {
-        return Ok(Err(Refused::NotReady("tint function inputs or outputs")));
+        return Err("tint function inputs or outputs".into());
     }
     let alternate = Arc::new(alternate.clone());
-    let direct =
-        |colors: &mut Colors<'_>, input: &[f32]| -> Result<Result<[u16; 4], Refused>, String> {
-            let mut out = vec![0f32; outputs];
-            if function.eval(input, &mut out, Reading::Gs).is_err() {
-                return Ok(Err(Refused::NotReady("tint function evaluation fault")));
-            }
-            let components: Vec<f64> = out.iter().map(|v| f64::from(*v)).collect();
-            colors.plates(&alternate, &components, intent).map(Ok)
-        };
-    // The written outputs: DeviceCMYK plates, at gray and RGB the target group's values of the
-    // model.
-    let model = colors.target.model;
-    let written = model.components();
-    let sample = |plates: [u16; 4]| match model {
-        Model::Cmyk => plates.map(numbers::sample),
-        _ => plates.map(numbers::unit_sample),
+    // The first evaluation of a function takes work of its own: [`Function::cost`] after it.
+    let mut values = vec![0f32; outputs];
+    let _ = function.eval(&vec![0f32; n], &mut values, Reading::Gs);
+    let weight = 1 + function.cost() / OPERATORS_PER_COLOUR;
+    let fork = colors.fork(&alternate, intent);
+    let written = colors.target.model.components();
+    let mut direct = Direct {
+        colors,
+        function: &function,
+        alternate,
+        intent,
+        fork,
+        lab: None,
+        weight,
+        work,
     };
-    let series = series(n);
-    let last = series.len() - 1;
-    let mut spent = 0u64;
-    let mut input = vec![0f32; n];
-    for (step, &m) in series.iter().enumerate() {
-        let nodes = u64::from(m).pow(n as u32);
-        let cells = u64::from(m - 1).pow(n as u32);
-        let check = n > 1 && m >= 8;
-        let cost = nodes + if check { cells } else { 0 };
-        spent += cost;
-        if spent > work {
-            return Ok(Err(Refused::Limit));
-        }
-        let mut samples: Vec<[u16; 4]> = Vec::with_capacity(nodes as usize);
-        for index in 0..nodes {
-            point(index, n, m, u64::from(m), 0.0, &mut input);
-            match direct(colors, &input)? {
-                Ok(plates) => samples.push(sample(plates)),
-                Err(refused) => return Ok(Err(refused)),
+    let table = if n == 1 {
+        let data = direct.colours(ONE_INPUT, &|index, out| {
+            for slot in out {
+                *slot = (index as f64 / (ONE_INPUT - 1) as f64) as f32;
             }
+        })?;
+        crate::tint::Table {
+            size: vec![ONE_INPUT as u32],
+            data,
+            ceiling: false,
         }
-        let mut pass = true;
-        if check {
-            'cells: for cell in 0..cells {
-                point(cell, n, m, u64::from(m - 1), 0.5, &mut input);
-                let want = match direct(colors, &input)? {
-                    Ok(plates) => plates,
-                    Err(refused) => return Ok(Err(refused)),
-                };
-                let read = midpoint(&samples, cell, n, m, model);
-                if read
-                    .iter()
-                    .zip(&want)
-                    .take(written)
-                    .any(|(a, b)| a.abs_diff(*b) > 128)
-                {
-                    pass = false;
-                    break 'cells;
-                }
-            }
-        }
-        if pass || step == last {
-            let data: Vec<u8> = samples
-                .iter()
-                .flat_map(|plates| plates.iter().take(written).flat_map(|s| s.to_be_bytes()))
-                .collect();
-            return Ok(Ok((
-                Sampled {
-                    inputs: n,
-                    outputs: written,
-                    domain: Vec::new(),
-                    m,
-                    data: data.into(),
-                    ceiling: !pass,
-                    coarse: m < 8 && n > 1,
-                },
-                spent,
-            )));
+    } else {
+        let lattice = crate::tint::lattice(outputs);
+        crate::tint::choose(&mut direct, n, lattice, crate::tint::CEILING)?
+    };
+    let mut data = Vec::with_capacity(table.data.len() * written * 2);
+    for colour in &table.data {
+        for sample in colour.iter().take(written) {
+            data.extend_from_slice(&sample.to_be_bytes());
         }
     }
-    Ok(Err(Refused::NotReady("empty sampling series")))
-}
-
-/// The render's reading of a new sample at the midpoint of the cell `cell`: multilinear
-/// interpolation (§7.10.2, `/Order 1`) at the midpoint — the mean of the 2ⁿ corners; a DeviceCMYK
-/// component → path C.
-fn midpoint(samples: &[[u16; 4]], cell: u64, n: usize, m: u32, model: Model) -> [u16; 4] {
-    let m = u64::from(m);
-    let mut base = 0u64;
-    let (mut rest, mut stride) = (cell, 1u64);
-    let mut strides = Vec::with_capacity(n);
-    for _ in 0..n {
-        base += (rest % (m - 1)) * stride;
-        rest /= m - 1;
-        strides.push(stride);
-        stride *= m;
-    }
-    let mut sum = [0f64; 4];
-    for corner in 0..(1u64 << n) {
-        let offset: u64 = strides
-            .iter()
-            .enumerate()
-            .filter(|(bit, _)| corner >> bit & 1 == 1)
-            .map(|(_, s)| s)
-            .sum();
-        if let Some(plates) = samples.get((base + offset) as usize) {
-            for (acc, s) in sum.iter_mut().zip(plates) {
-                *acc += f64::from(*s);
-            }
-        }
-    }
-    let corners = (1u64 << n) as f64;
-    sum.map(|acc| {
-        let c = (acc / corners / 65535.0) as f32;
-        match model {
-            Model::Cmyk => numbers::read_plate(c),
-            // A gray or RGB component is read as the target group's value.
-            _ => ifpdf_color::quant::unit(c),
-        }
+    Ok(Sampled {
+        size: table.size,
+        outputs: written,
+        domain: Vec::new(),
+        data: data.into(),
+        ceiling: table.ceiling,
     })
 }
 

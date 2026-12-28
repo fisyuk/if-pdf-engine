@@ -121,10 +121,10 @@ Font loading for text: the fonts of a page, embedded or substituted. A hit gives
 | Field | Default | Meaning |
 |---|---|---|
 | `freetype` | defaults of `ifpdf_freetype::Limits` | the limits of the font library |
-| `cache` | 67108864 (2^26) | bytes of the face and glyph caches |
+| `cache` | 67108864 (2^26) | bytes of the face and glyph caches; a face over a substitute font counts the memory of the font library only |
 | `loads` | 4194304 (2^22) | glyph requests per page |
 | `sizes` | 65536 (2^16) | changes of the pair (font, character matrix) per page |
-| `programs` | 1073741824 (2^30) | bytes of font work per page, repeats included: font programs prepared, and for each decoding of a font program, a `/ToUnicode` CMap or a `CIDToGIDMap` stream, a failed one too, the data read or the output of all its filters, whichever is larger |
+| `programs` | 1073741824 (2^30) | bytes of font work per page, repeats included: font programs prepared (a file of a substitute font counts its size once, and at most 128 KiB each further time), and for each decoding of a font program, a `/ToUnicode` CMap or a `CIDToGIDMap` stream, a failed one too, the data read or the output of all its filters, whichever is larger |
 | `held` | 134217728 (2^27) | bytes of font data outside the caches per page: names, encodings, CID maps |
 | `no_fit` | false | test switch, off: substitute width fitting stays on |
 | `no_cid_table` | false | test switch, off: the CID to Unicode table stays on |
@@ -137,7 +137,7 @@ Embedding of fonts that the file does not embed. A hit gives `transform.embed_li
 |---|---|---|
 | `font` | defaults of `ifpdf_font::Limits` | font loading for each target font |
 | `content` | defaults of `ifpdf_content::Limits` | the interpreter pass over the pages |
-| `bytes` | 67108864 (2^26) | bytes of new font programs and CID streams per document |
+| `bytes` | 67108864 (2^26) | bytes of new font programs and CID streams per document; whole programs (`Embed::whole`) over it give way to subsets for all fonts, and only subsets over it are the error |
 | `keep_hmtx` | false | test switch, off: horizontal metrics are rebuilt |
 | `whole_cid` | false | test switch, off: CID fonts are subset |
 
@@ -425,12 +425,13 @@ Document conversion (`pdfwrite` and its colour, ink and transparency steps). A h
 
 | Field | Default | Meaning |
 |---|---|---|
-| `work` | 4294967296 (2^32) | operators and events of the pass over all streams, per document |
+| `work` | 4294967296 (2^32) | operators and events of the pass over all streams, per document; a stream read outside the run of the pages also counts one for each 64 encoded and one for each 64 decoded bytes |
 | `memory` | 1073741824 (2^30) | bytes of new streams and objects written, per document |
 | `depth` | 64 | nesting depth of forms |
 | `color` | defaults of `ifpdf_color::Limits` | colour conversion |
 | `flatten` | none | transparency flattening; none: the values for the render resolution |
 | `inks` | none | spot-to-process conversion; none: its defaults |
 | `mesh_rounds` | 6 | split rounds of a mesh shading without a function; each splits every cell into four |
+| `threads` | 1 | threads of the conversion, the calling one among them; the output does not depend on it |
 
 <!-- limits: end -->

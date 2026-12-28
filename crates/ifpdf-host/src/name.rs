@@ -13,6 +13,23 @@ const RESERVED: [&str; 28] = [
     "LPT9", "LPT¹", "LPT²", "LPT³",
 ];
 
+/// The console names CreateFileW takes in place of a file ("Consoles",
+/// https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew).
+const CONSOLES: [&str; 2] = ["CONIN$", "CONOUT$"];
+
+/// Whether Windows takes the name `component` of a path as a device: the text before its first
+/// point, with any extension and in any letter case, is one of the reserved names or of
+/// the two console names. A colon ends the name as a point does, and spaces at its end do not
+/// count: a precaution, `TO MEASURE`.
+pub fn is_device_name(component: &str) -> bool {
+    let stem = component.split(['.', ':']).next().unwrap_or(component);
+    let stem = stem.trim_end_matches(' ');
+    RESERVED
+        .iter()
+        .chain(&CONSOLES)
+        .any(|reserved| reserved_eq(reserved, stem))
+}
+
 /// Check a file name of the output folder. A failure is `output.name` with a reason.
 ///
 /// - 1…255 bytes;

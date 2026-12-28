@@ -119,17 +119,6 @@ fn program(fonts: &mut Fonts<'_, '_>, text: &TextFont, cancel: &Cancel) -> Progr
             }
         }
     }
-    // `ifpdf-font` metrics of a CID-keyed CFF whose `FontMatrix` sits only in the FDArray scale the
-    // advance by 1000 (Ghent V50): a disagreement there is no answer (C1), an agreement stays
-    // checked.
-    let cid_cff = program.cid && program.format == Format::Cff;
-    if cid_cff && widths.as_ref().is_ok_and(|list| !list.is_empty()) {
-        widths = Err(
-            "CID-keyed CFF widths disagree, but the font program's widths may ignore a \
-                      FontMatrix of the FDArray"
-                .to_string(),
-        );
-    }
     Program { notdef, widths }
 }
 

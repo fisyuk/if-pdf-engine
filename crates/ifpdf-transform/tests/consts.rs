@@ -502,7 +502,14 @@ fn tint_constants_at(
     let old = tint_of(&doc, false, colorant);
     let outputs = old.outputs();
     let report = run(&mut doc, plan, &Limits::default()).unwrap_or_else(|e| panic!("{case}: {e}"));
-    let ms: Vec<u32> = report.functions.keys().copied().collect();
+    let ms: Vec<String> = report
+        .functions
+        .keys()
+        .map(|size| {
+            let size: Vec<String> = size.iter().map(u32::to_string).collect();
+            size.join("x")
+        })
+        .collect();
     assert_eq!(ms.len(), 1, "{case}: {report}");
     let ceiling = report.functions_ceiling > 0;
     assert_eq!(
@@ -575,11 +582,13 @@ fn tint_constants_at(
             stats.nodes += 1;
             stats.node_de_direct = stats.node_de_direct.max(de00(lab(cv), lab(want)));
             let best = cv.map(|c| nearest_reading(&levels, c));
-            if best
-                .iter()
-                .zip(plates)
-                .any(|(b, g)| level(*b).abs_diff(level(g)) > 1)
-            {
+            // A sample of a table of two and more inputs is rounded by up to 16.
+            let slack = if inputs == 1 { 0 } else { 16 };
+            if best.iter().zip(plates).any(|(b, g)| {
+                let low = level(b.saturating_sub(slack)).saturating_sub(1);
+                let high = level(b.saturating_add(slack)) + 1;
+                !(low..=high).contains(&level(g))
+            }) {
                 far.push(format!(
                     "node {input:?}: engine {plates:?}, direct {cv:?}, best {best:?}"
                 ));

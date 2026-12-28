@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use compact::{FoundBodies, History, Line, Places};
+use ifpdf_host::{AccessError, Permit, open_permitted, open_regular};
 
 use crate::bytes::Bytes;
 use crate::error::{
@@ -1264,10 +1265,10 @@ impl File {
 
     /// Set where the external files of streams with `/F` (ISO 32000-2, 7.3.8.2) are read from:
     /// [`ExternalFiles::Off`], the default, reads none; [`ExternalFiles::InFolder`] reads only
-    /// from inside the folder of the input; [`ExternalFiles::Permitted`] also at the paths the gs
-    /// file-access keys permit, and [`ExternalFiles::Anywhere`] any local file, as `-dNOSAFER`.
-    /// Neither of the last two is for untrusted input. Each call replaces the setting of the one
-    /// before.
+    /// from inside the folder of the input; [`ExternalFiles::Permitted`] only at the paths the
+    /// caller permits, and [`ExternalFiles::Anywhere`] any local file, as `-dNOSAFER`, which
+    /// is not for untrusted input. Each call replaces the setting of the one before.
+    ///
     pub fn set_external_files(&mut self, external_files: ExternalFiles) {
         self.external_files = external_files;
     }
@@ -1323,10 +1324,11 @@ impl File {
     /// [`ExternalFiles::Anywhere`] with no folder), "outside the folder of the input" (under
     /// [`ExternalFiles::InFolder`]: a `..` with no component before it to cancel, or a file whose
     /// real path, symbolic links resolved, lies outside the real path of the folder), "not a local
-    /// file" (another component that is not one plain name), "not a file", "outside the folder of
-    /// the input and the permitted paths" (under [`ExternalFiles::Permitted`]: a file whose real
-    /// path lies neither under the real path of the folder nor at a permitted path), "real path
-    /// unknown" (the system gives no real path of the opened file, of the folder under
+    /// file" (another component that is not one plain name), "outside the permitted paths" (under
+    /// [`ExternalFiles::Permitted`]: a path no permit names, refused by its text, so that the
+    /// answer does not tell whether it exists, or a link that leads out of a permitted folder),
+    /// "not a file" (on Windows also a path with a device name in it), "real path unknown" (the
+    /// system gives no real path of the opened file, of the folder under
     /// [`ExternalFiles::InFolder`], or of a folder holding `..` for a relative specification), a
     /// missing or unreadable file, one over `Limits::file_bytes` or over `budget`; first of all
     /// "not named: /F is not a file specification" (a name, an array, a number, a dictionary
@@ -1531,33 +1533,29 @@ pub enum ExternalFiles {
     /// file (symbolic links resolved) must lie under the real path of the folder ("outside the
     /// folder of the input"); see [`File::external_file`] for every reason.
     InFolder(PathBuf),
-    /// Read inside the folder of the input, as `InFolder`, and also at the permitted paths
-    /// (`--permit-file-read`, `--permit-file-all`): each a file (`false`), or a folder given with
-    /// a trailing solidus (`true`) whose files directly inside it are read, not its subfolders'.
+    /// Read only the files `permits` name: the mapping of the gs keys `--permit-file-read` and
+    /// `--permit-file-all`. A path no permit names is refused before any look at the file system,
+    /// and a link that leads out of a permitted folder after the open ("outside the permitted
+    /// paths", [`ifpdf_host::open_permitted`]).
     ///
-    /// The mapping of the gs file-access keys: whoever runs the engine permits these paths, as
-    /// Ghostscript 10.08 reads an external file at them. `folder` is the absolute folder of the
-    /// input, `None` for standard input or a document with no path: a relative specification is then
-    /// refused ("relative path with no folder of the input"). A specification is located as ISO
-    /// 32000-2, 7.11.2.2 says: a relative one from `folder`, its `..` cancelling the component
-    /// before it, also of `folder`, lexically, never above the root; a `folder` holding `..` is
-    /// taken by its real path; on Unix one that starts with a solidus from the root; on Windows one
-    /// that is absolute stays refused ("absolute path"). The file is read only when the real path of
-    /// its opened handle lies under the real path of `folder`, at any depth, or directly inside the
-    /// real path of a folder permit, or at the real path of a file permit (its parent's real path
-    /// joined with its name); else "outside the folder of the input and the permitted paths". A
-    /// permit that is itself a symbolic link matches nothing: give permits with their links
-    /// resolved, as the CLI does. Not for untrusted input.
+    /// `folder` only locates a relative specification: it is read where a permit says so,
+    /// [`Permit::below`] of it. It is the absolute folder of the input, `None` for standard input
+    /// or a document with no path: a relative specification is then refused ("relative path with no
+    /// folder of the input"). A specification is located as ISO 32000-2, 7.11.2.2 says: a relative
+    /// one from `folder`, its `..` cancelling the component before it, also of `folder`, lexically,
+    /// never above the root; a `folder` holding `..` is taken by its real path; on Unix one that
+    /// starts with a solidus from the root; on Windows one that is absolute stays refused
+    /// ("absolute path"). For untrusted input permit single files.
     Permitted {
         folder: Option<PathBuf>,
-        permits: Vec<(PathBuf, bool)>,
+        permits: Vec<Permit>,
     },
     /// Read any local file, as under `-dNOSAFER`.
     ///
-    /// The mapping of `-dNOSAFER` before the first input, with which Ghostscript 10.08 reads an
-    /// absolute external file at any path. `folder` and the location of a specification are as
-    /// under `Permitted`; no real-path check is made, but only a regular file is opened and read,
-    /// within the limits. Not for untrusted input.
+    /// The mapping of `-dNOSAFER` and `-dDELAYSAFER` before the first input, with which
+    /// Ghostscript 10.08 reads an absolute external file at any path. `folder` and the location
+    /// of a specification are as under `Permitted`; no real-path check is made, but only a
+    /// regular file is opened and read, within the limits. Not for untrusted input.
     Anywhere { folder: Option<PathBuf> },
 }
 
@@ -1705,35 +1703,31 @@ impl Externals<'_> {
         }
     }
 
-    /// The file at `path` opened once, checked on the handle to lie where the setting reads (the
-    /// folder of the input; also the permitted paths; no check for [`ExternalFiles::Anywhere`],
-    /// D4), as a regular file within `budget` and the file size limit. A path that is not a
-    /// regular file before the open (a FIFO, a device, a folder) is refused unopened, since
-    /// opening such a file may block or have side effects; the open does not block
-    /// (`ifpdf_host::open_read`), and the handle is checked again against a swap (ruling 5 (3)).
-    /// No byte is read before these checks.
+    /// The file at `path` opened once through the gate of the setting: for
+    /// [`ExternalFiles::Permitted`] [`ifpdf_host::open_permitted`]; else
+    /// [`ifpdf_host::open_regular`], and for [`ExternalFiles::InFolder`] the real path of the
+    /// handle in the folder of the input; then the size within `budget` and the file size limit.
+    /// What is not a regular file is refused unopened, and the handle is checked again against a
+    /// swap (ruling 5 (3)). No byte is read before these checks.
+    ///
     fn open(&self, path: &Path, budget: usize) -> Result<std::fs::File, String> {
         let shown = path.display();
-        let reason = |error: std::io::Error| format!("{shown}: {}", io_reason(&error));
-        if !std::fs::metadata(path).map_err(reason)?.is_file() {
-            return Err(format!("{shown}: not a file"));
-        }
-        let file = ifpdf_host::open_read(path).map_err(reason)?;
-        let gate = match self.setting {
-            ExternalFiles::Off => Err("external files are off"),
-            ExternalFiles::InFolder(folder) => in_folder(folder, &file),
-            ExternalFiles::Permitted { folder, permits } => {
-                permitted(folder.as_deref(), permits, &file)
+        let reason = |error: AccessError| format!("{shown}: {}", access_reason(error));
+        let file = match self.setting {
+            ExternalFiles::Off => return Err(format!("{shown}: external files are off")),
+            ExternalFiles::InFolder(folder) => {
+                let file = open_regular(path).map_err(reason)?;
+                in_folder(folder, &file).map_err(|why| format!("{shown}: {why}"))?;
+                file
             }
-            ExternalFiles::Anywhere { .. } => Ok(()),
+            ExternalFiles::Permitted { permits, .. } => {
+                open_permitted(path, permits).map_err(reason)?
+            }
+            ExternalFiles::Anywhere { .. } => open_regular(path).map_err(reason)?,
         };
-        gate.map_err(|why| format!("{shown}: {why}"))?;
-        let meta = file.metadata().map_err(reason)?;
-        if !meta.is_file() {
-            return Err(format!("{shown}: not a file"));
-        }
+        let len = file.metadata().map_err(|error| reason(error.into()))?.len();
         let (cap, over) = self.cap(budget);
-        if meta.len() > cap as u64 {
+        if len > cap as u64 {
             return Err(format!("{shown}: {over}"));
         }
         Ok(file)
@@ -1749,7 +1743,7 @@ impl Externals<'_> {
         let mut bytes = Vec::new();
         file.take(cap as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|error| format!("{shown}: {}", io_reason(&error)))?;
+            .map_err(|error| format!("{shown}: {}", access_reason(error.into())))?;
         if bytes.len() > cap {
             return Err(format!("{shown}: {over}"));
         }
@@ -1767,36 +1761,6 @@ fn in_folder(folder: &Path, file: &std::fs::File) -> Result<(), &'static str> {
     match real.starts_with(&folder) {
         true => Ok(()),
         false => Err("outside the folder of the input"),
-    }
-}
-
-/// The real path of the opened `file` lies under the real path of `folder` at any depth (compared
-/// by components), or has as its parent the real path of a folder permit, or equals the real path
-/// of a file permit (the real path of its parent joined with its name). Each real path is taken
-/// at this call by [`ifpdf_host::real_folder`], the call that gives the handle's; a folder or
-/// permit whose real path is unknown matches nothing, the handle's own unknown refuses.
-///
-fn permitted(
-    folder: Option<&Path>,
-    permits: &[(PathBuf, bool)],
-    file: &std::fs::File,
-) -> Result<(), &'static str> {
-    let real = ifpdf_host::real_path(file).ok_or("real path unknown")?;
-    let in_folder = folder
-        .and_then(ifpdf_host::real_folder)
-        .is_some_and(|folder| real.starts_with(folder));
-    let at_permit = |(permit, is_folder): &(PathBuf, bool)| match is_folder {
-        true => ifpdf_host::real_folder(permit)
-            .is_some_and(|permit| real.parent() == Some(permit.as_path())),
-        false => permit
-            .parent()
-            .and_then(ifpdf_host::real_folder)
-            .zip(permit.file_name())
-            .is_some_and(|(parent, name)| real == parent.join(name)),
-    };
-    match in_folder || permits.iter().any(at_permit) {
-        true => Ok(()),
-        false => Err("outside the folder of the input and the permitted paths"),
     }
 }
 
@@ -1832,11 +1796,14 @@ fn walk(mut path: PathBuf, names: &[String], plain: &dyn Fn(&str) -> bool) -> Op
     Some(path)
 }
 
-fn io_reason(error: &std::io::Error) -> &'static str {
-    match error.kind() {
-        std::io::ErrorKind::NotFound => "file not found",
-        std::io::ErrorKind::PermissionDenied => "permission denied",
-        _ => "unreadable file",
+fn access_reason(error: AccessError) -> &'static str {
+    match error {
+        AccessError::NotPermitted => "outside the permitted paths",
+        AccessError::Missing => "file not found",
+        AccessError::NoAccess(std::io::ErrorKind::PermissionDenied) => "permission denied",
+        AccessError::NoAccess(_) => "unreadable file",
+        AccessError::NotFile => "not a file",
+        AccessError::RealPathUnknown => "real path unknown",
     }
 }
 

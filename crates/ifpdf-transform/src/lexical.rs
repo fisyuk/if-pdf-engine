@@ -1,5 +1,5 @@
 //! Streams without calls (T9): kinds of non-printing annotations, `/D`, `/R`, unselected `/AS`,
-//! unused forms, forms under a disabled `/OC`. The traversal is lexical (`edit::each_operator`)
+//! forms under a disabled `/OC`, forms that the pass did not reach ([`crate::calls`]). The traversal is lexical (`edit::each_operator`)
 //! with its own accounting of `q`/`Q`, `ri`, `gs`, `cs`/`CS` and nested forms; the initial state is
 //! §8.4.1 (RelativeColorimetric), for a hidden form and a nested form — the caller's intent, spaces
 //! and overprint ([`Caller`]).
@@ -17,8 +17,11 @@ use ifpdf_content::edit::{OpTarget, each_operator, resolve, resolve_dict};
 use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object};
 
 use crate::Limits;
+use crate::calls::weight;
 use crate::code;
-use crate::pass::{Collected, Colors, Kind, Place, Unit, end_of, last, place_of, rule, zero_tone};
+use crate::pass::{
+    Collected, Colors, Kind, Place, Unit, decode_cost, end_of, last, place_of, rule, zero_tone,
+};
 use crate::plan::{Model, Overprint};
 
 /// The space of the lexical account.
@@ -58,9 +61,10 @@ struct State {
 pub(crate) type Seen = BTreeSet<(ObjId, Name, bool, Caller, Option<bool>)>;
 
 /// The traversal of the stream `id` with the intent `intent` and the caller state `caller`;
-/// `page_defaults` — the `/Default*` of the pages from which the stream is reachable. The work is
-/// counted in `out.work`: beyond `limits.work` the traversal ends with the refusal `pdf.limit` with
-/// a place — the stream where the limit was exceeded. `chain` — the nearest effective CIE group of
+/// `page_defaults` — the `/Default*` of the pages from which the stream is reachable. The work, the
+/// operators and the decoded bytes, is counted in `out.work`: beyond `limits.work` the traversal ends with the refusal `pdf.limit` with
+/// a place — the stream where the limit was exceeded. The forms and images that the stream only
+/// names are the matter of [`crate::calls`]. `chain` — the nearest effective CIE group of
 /// the traversal's model: `Some(profile P)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn walk(
@@ -96,6 +100,18 @@ pub(crate) fn walk(
     if !seen.insert((id, intent.clone(), page_defaults, caller, chain)) {
         return;
     }
+    let left = limits.work.saturating_sub(out.work);
+    out.work = out.work.saturating_add(decode_cost(doc, id, left));
+    if out.work > limits.work {
+        out.refuse(
+            code::LIMIT,
+            "work limit exceeded",
+            format!("obj {} {}", id.num, id.r#gen),
+            Unit::None,
+        );
+        return;
+    }
+    out.walked.push((id, out.signature));
     let resources = stream_resources(doc, id).unwrap_or_default();
     let sub = |category: &[u8]| {
         resources
@@ -109,7 +125,7 @@ pub(crate) fn walk(
         .iter()
         .any(|k| spaces.get(k).is_some());
     let defaults = own_defaults || page_defaults;
-    let chain = group(doc, colors, out, id, chain, defaults);
+    let chain = group(doc, colors, out, id, chain, defaults, limits);
     let keep_blend = colors.target.blend == Some(crate::Blend::Keep);
     let rgb = Arc::new(ColorSpace::DeviceRGB);
     let cmyk = Arc::new(ColorSpace::DeviceCMYK);
@@ -343,7 +359,7 @@ pub(crate) fn walk(
             }
             b"Do" => {
                 if let Some(n) = operand
-                    && let Some(xid) = xobjects.get(n).and_then(Object::as_ref_id)
+                    && let Some(xid) = xobjects.get(n).and_then(|value| end_of(doc, value))
                 {
                     if is_form(doc, xid) {
                         nested.push((xid, state.intent.clone(), state.g));
@@ -352,6 +368,7 @@ pub(crate) fn walk(
                             .and_then(Object::as_name)
                             .is_some_and(|s| s == b"Image")
                     {
+                        out.lexical_images.insert(xid);
                         // A stencil is painted with the current fill: its setting is converted
                         // or refuses itself.
                         let mask = d
@@ -392,7 +409,6 @@ pub(crate) fn walk(
             Unit::Stream(id),
         );
     }
-    let called: BTreeSet<ObjId> = nested.iter().map(|(form, ..)| *form).collect();
     for (form, intent, caller) in nested {
         walk(
             doc,
@@ -407,26 +423,6 @@ pub(crate) fn walk(
             limits,
             seen,
         );
-    }
-    // Forms of the stream's resources that it does not call and the pass did not execute — also
-    // without calls (unused, §8.4.1).
-    let relative = Name::new(&b"RelativeColorimetric"[..]);
-    for form in resource_forms(doc, id) {
-        if !called.contains(&form) && !out.entered.contains(&form) {
-            walk(
-                doc,
-                colors,
-                out,
-                form,
-                relative.clone(),
-                Caller::default(),
-                None,
-                defaults,
-                depth + 1,
-                limits,
-                seen,
-            );
-        }
     }
 }
 
@@ -443,10 +439,17 @@ fn group(
     id: ObjId,
     chain: Option<bool>,
     defaults: bool,
+    limits: &Limits,
 ) -> Option<bool> {
     let Some(raw) = stream_dict(doc, id).and_then(|d| d.get(b"Group").cloned()) else {
         return chain;
     };
+    // The group is read again for each stream that names it.
+    let left = limits.work.saturating_sub(out.work);
+    out.work = out.work.saturating_add(weight(doc, &raw, left));
+    if out.work > limits.work {
+        return chain;
+    }
     let Some(Object::Dict(dict)) = last(doc, &raw) else {
         return chain;
     };
@@ -535,7 +538,7 @@ pub(crate) fn resource_forms(doc: &Document, id: ObjId) -> Vec<ObjId> {
         })
         .map(|x| {
             x.iter()
-                .filter_map(|(_, v)| v.as_ref_id())
+                .filter_map(|(_, v)| end_of(doc, v))
                 .filter(|f| is_form(doc, *f))
                 .collect()
         })
@@ -622,7 +625,12 @@ pub(crate) fn is_form(doc: &Document, id: ObjId) -> bool {
 }
 
 /// The space by a resource value is convertible (or contains a convertible one).
-fn translatable(doc: &Document, colors: &mut Colors<'_>, value: &Object, depth: usize) -> bool {
+pub(crate) fn translatable(
+    doc: &Document,
+    colors: &mut Colors<'_>,
+    value: &Object,
+    depth: usize,
+) -> bool {
     if depth > 8 {
         return true;
     }

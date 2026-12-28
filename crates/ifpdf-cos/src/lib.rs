@@ -42,6 +42,7 @@ pub mod testing;
 pub use bytes::{Bytes, Slice};
 pub use error::{Error, ErrorKind, Limits, Warning, quote};
 pub use file::{Decoded, Entry, ExternalFiles, File, ImageFilter, Index, Revision, SectionKind};
+pub use ifpdf_host::Permit;
 pub use object::{Body, Dict, Name, ObjId, Object, Parsed, Real, Stream, Version, operand};
 pub use repair::{REPAIRED_COPY, Repair, RepairKind};
 pub use store::{Put, Store, StreamData, Touched, Txn};

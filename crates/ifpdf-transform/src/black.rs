@@ -14,7 +14,7 @@ use ifpdf_content::{
     Color, ColorSpace, Flow, Lookup, Operator, Paint, PaintKind, Pos, Scope, Sink, Span, Src,
     StreamRef,
 };
-use ifpdf_model::{Body, Category, Dict, Document, ObjId, Object, Resources};
+use ifpdf_model::{Category, Document, ObjId, Object, Resources};
 
 use crate::Limits;
 use crate::error::{Error, code};
@@ -460,6 +460,8 @@ pub(crate) struct Black<'d> {
     device: [Arc<ColorSpace>; 4],
     /// Forms that the interpreter entered (not streams without calls).
     entered: BTreeSet<ObjId>,
+    /// The walk enters the forms that a stream without calls only names.
+    named: bool,
     /// The page number of the pass (by `start`).
     page: usize,
     /// The form of the last `XObject` lookup in the current frame.
@@ -499,6 +501,7 @@ impl<'d> Black<'d> {
                 Arc::new(ColorSpace::Pattern { base: None }),
             ],
             entered: BTreeSet::new(),
+            named: true,
             page: 0,
             pending_form: None,
             after_do: None,
@@ -1329,9 +1332,23 @@ impl<'d> Black<'d> {
 
     /// Streams without calls (T11) after the pass of the pages: kinds of non-printing annotations,
     /// `/D`, `/R`, unselected `/N`, unused forms of the resources — with the initial state; hidden
-    /// forms — with the caller's state. The roots are as for the conversion.
-    pub(crate) fn uncalled(&mut self, limits: &Limits) -> Result<(), Error> {
+    /// forms — with the caller's state. The roots are as for the conversion. `extra`: with a
+    /// conversion, the forms it walks besides them, by pages ([`crate::calls`]); the others that no
+    /// content calls are left out of the output.
+    pub(crate) fn uncalled(
+        &mut self,
+        limits: &Limits,
+        extra: Option<&[(usize, ObjId)]>,
+    ) -> Result<(), Error> {
         self.settle();
+        self.named = extra.is_none();
+        let extra = extra.map(|extra| {
+            let mut by: BTreeMap<usize, Vec<ObjId>> = BTreeMap::new();
+            for (page, id) in extra {
+                by.entry(*page).or_default().push(*id);
+            }
+            by
+        });
         let doc = self.doc;
         let hidden = std::mem::take(&mut self.hidden);
         let mut index = 0;
@@ -1342,58 +1359,44 @@ impl<'d> Black<'d> {
             let page = page?;
             index += 1;
             let resources = page.resources().clone();
-            let mut roots: Vec<ObjId> = Vec::new();
-            let mut views: Vec<ObjId> = Vec::new();
-            // An error of the list refuses the step with its code, as a skip would leave the `/D`,
-            // `/R` and other-state `/N` streams of the annotations beside it unwalked, in silence
-            // (the page run leaves out an entry without `/Subtype`).
-            //
-            let read = page.annotations()?;
-            for annotation in &read.value {
-                let selected = match annotation.appearance() {
-                    ifpdf_model::Appearance::Stream(value) => value.id(),
-                    _ => None,
-                };
-                let printed = annotation.printed();
-                let Some(ap) = annotation
-                    .dict()
-                    .get(b"AP")
-                    .and_then(|ap| resolve_dict(doc, ap).ok().flatten())
-                else {
-                    continue;
-                };
-                for key in [&b"N"[..], b"D", b"R"] {
-                    for id in appearance_streams(doc, &ap, key) {
-                        if printed && key == b"N" && Some(id) == selected {
-                            views.push(id);
-                        } else {
+            let views = crate::calls::views(doc, &page, &mut |_| {})?;
+            let mut roots: Vec<ObjId> = views
+                .iter()
+                .filter(|view| !view.current)
+                .map(|view| view.id)
+                .collect();
+            match &extra {
+                Some(extra) => roots.extend(extra.get(&number).into_iter().flatten()),
+                // Forms of the page resources and of the entered forms that were neither entered
+                // themselves nor hidden.
+                None => {
+                    let mut forms: Vec<ObjId> = resources
+                        .entries(Category::XObject)
+                        .map(|read| {
+                            read.value
+                                .iter()
+                                .filter_map(|(_, v)| v.id())
+                                .filter(|id| crate::lexical::is_form(doc, *id))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    forms.extend(
+                        views
+                            .iter()
+                            .filter(|view| view.current && self.entered.contains(&view.id))
+                            .map(|view| view.id),
+                    );
+                    let mut visited: BTreeSet<ObjId> = BTreeSet::new();
+                    while let Some(id) = forms.pop() {
+                        if !visited.insert(id) {
+                            continue;
+                        }
+                        if self.entered.contains(&id) {
+                            forms.extend(crate::lexical::resource_forms(doc, id));
+                        } else if !hidden.iter().any(|c| c.form == id) {
                             roots.push(id);
                         }
                     }
-                }
-            }
-            // Forms of the page resources and of the entered forms that were neither entered
-            // themselves nor hidden.
-            let mut forms: Vec<ObjId> = resources
-                .entries(Category::XObject)
-                .map(|read| {
-                    read.value
-                        .iter()
-                        .filter_map(|(_, v)| v.id())
-                        .filter(|id| crate::lexical::is_form(doc, *id))
-                        .collect()
-                })
-                .unwrap_or_default();
-            forms.extend(views.into_iter().filter(|id| self.entered.contains(id)));
-            let mut visited: BTreeSet<ObjId> = BTreeSet::new();
-            while let Some(id) = forms.pop() {
-                if !visited.insert(id) {
-                    continue;
-                }
-                if self.entered.contains(&id) {
-                    forms.extend(crate::lexical::resource_forms(doc, id));
-                } else if !hidden.iter().any(|c| c.form == id) {
-                    roots.push(id);
                 }
             }
             for id in roots {
@@ -1710,6 +1713,9 @@ impl<'d> Black<'d> {
             }
         }
         self.frames.pop();
+        if !self.named {
+            return Ok(());
+        }
         for form in crate::lexical::resource_forms(doc, id) {
             if !called.contains(&form) && !self.entered.contains(&form) {
                 self.root(form, resources, depth + 1, limits)?;
@@ -1717,28 +1723,6 @@ impl<'d> Black<'d> {
         }
         Ok(())
     }
-}
-
-/// The streams of an `/AP` entry `key`: a stream or a dictionary of states.
-fn appearance_streams(doc: &Document, ap: &Dict, key: &[u8]) -> Vec<ObjId> {
-    let Some(entry) = ap.get(key) else {
-        return Vec::new();
-    };
-    if let Some(id) = entry.as_ref_id()
-        && doc
-            .get(id)
-            .ok()
-            .flatten()
-            .is_some_and(|p| matches!(p.body, Body::Stream(_)))
-    {
-        return vec![id];
-    }
-    let Some(states) = resolve_dict(doc, entry).ok().flatten() else {
-        return Vec::new();
-    };
-    let mut ids: Vec<ObjId> = states.iter().filter_map(|(_, v)| v.as_ref_id()).collect();
-    ids.sort();
-    ids
 }
 
 /// The step's pass without conversion (P is the output profile of `sources`).
@@ -1768,7 +1752,7 @@ pub(crate) fn pass_alone(
             return Err(Error::new(code::LIMIT, "work limit exceeded"));
         }
     }
-    black.uncalled(limits)?;
+    black.uncalled(limits, None)?;
     Ok(black.out)
 }
 

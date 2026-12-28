@@ -2,7 +2,7 @@ ifPDF Engine 0.6.0
 
 Usage:
   ifpdf [switches] [file.pdf ...]  gs-style command line
-  ifpdf info [--repair] <file.pdf> document facts as JSON, no rendering
+  ifpdf info [--repair] [-dSAFER] <file.pdf> document facts as JSON, no rendering
   ifpdf --version                  engine version
   ifpdf -h                         this help (also -? and --help)
 
@@ -93,7 +93,9 @@ Switches (class on CMYK / RGB and gray devices; on nullpage, and on txtwrite exc
   -dJPEGQ on jpeg, jpeggray, jpegcmyk: refused (exit 1); JPEG quality: an integer 0 to 100
   -dJPEGQ (value: an integer): no action / supported; JPEG quality
   -sstdout (value: %stderr): supported; interpreter messages to stderr
-  -dNOPAUSE -dBATCH -dNOPROMPT -dNOPAGEPROMPT -dSAFER -dNOSAFER -dDELAYSAFER -dQUIET: no action; service switch
+  -dNOPAUSE -dBATCH -dNOPROMPT -dNOPAGEPROMPT -dQUIET: no action; service switch
+  -dSAFER: supported; any value but false, anywhere on the line: every input reads only the files that --permit-file-read and --permit-file-all name, not its own folder
+  -dNOSAFER -dDELAYSAFER: supported; any value, before the first input: the files an input names are read at any local path; wins over -dSAFER
   -dPDFSTOPONERROR: supported; any value: inputs after it are repaired only by the repair kinds this switch keeps
   -dDeviceGrayToK (value: true): no action; gray is K = 1 - gray by the standard
   -dDeviceGrayToK (value: false): refused (exit 1); without -difPDFProof: no action (RGB and gray devices without the print proof have no K); gray is K = 1 - gray by the standard
@@ -138,7 +140,7 @@ Switches (class on CMYK / RGB and gray devices; on nullpage, and on txtwrite exc
   --repair: supported; also repair the kinds with several candidates (bodies, trailers, catalogs), unreadable bodies at a correct entry and object streams with an unknown filter or broken Flate data that loses an object (every device and info)
   --memory=<size>: supported; memory limit of page rendering (4GiB, 512MiB); by default 3/4 of physical memory, or of the cgroup memory limit on Linux when it is lower; output does not depend on it
   other documented gs switches: refused (not classified yet); undocumented: ignored with a warning
-  --permit-file-read=<path> --permit-file-all=<path>: the paths a pdfmark definition file input and the external stream files (/F) of the inputs after it may read: the file, or a folder given with a trailing /; -dNOSAFER: any path
+  --permit-file-read=<path> --permit-file-all=<path>: the files the inputs after it may read, by file in a pdfmark definition file and by /F of an external stream: <d>/f the file, <d>/ the files directly in the folder, a * as the last character every path that begins so, any other * a run of characters without /, * alone every path; a list is split at : (on Windows ;)
   -P -I -K -M -N -u -Z -T other --permit-* --debug: no action; -p --saved-pages: refused
 
 pdfwrite switches (base: done by the pdfwrite pipeline):
@@ -165,7 +167,9 @@ pdfwrite switches (base: done by the pdfwrite pipeline):
   -dDOINTERPOLATE (value: true): refused (exit 1); setting /Interpolate on images; not supported
   -dDOINTERPOLATE (value: false): no action; gs default false; /Interpolate kept
   -sPDFPassword: ignored with a warning; encrypted input is not read
-  -dNOPAUSE -dBATCH -dNOPROMPT -dNOPAGEPROMPT -dSAFER -dNOSAFER -dDELAYSAFER -dQUIET: no action; service switch
+  -dNOPAUSE -dBATCH -dNOPROMPT -dNOPAGEPROMPT -dQUIET: no action; service switch
+  -dSAFER: base; any value but false, anywhere on the line: every input reads only the files that --permit-file-read and --permit-file-all name, not its own folder
+  -dNOSAFER -dDELAYSAFER: base; any value, before the first input: the files an input names are read at any local path; wins over -dSAFER
   -sFONTPATH -sFONTMAP -dNOFONTMAP -dNONATIVEFONTMAP -sCIDFSubstPath -sCIDFSubstFont: by file; substitute fonts: refused if a selected page has a font that is not embedded
   -dPDFINFO: refused (exit 1); use ifpdf info
   -dTrapX -dTrapY: refused (exit 1); trapping is not part of the engine
@@ -239,7 +243,8 @@ pdfwrite switches (base: done by the pdfwrite pipeline):
   -dEmbedAllFonts (value: true, false): base; embeds the substitutes the engine draws with, except the base 14; warnings for fonts left unembedded
   -dEmbedSubstituteFonts (value: true): base; embeds the substitutes the engine draws with, except the base 14; warnings for fonts left unembedded
   -dEmbedSubstituteFonts (value: false): base; substitutes not embedded; cancels -dEmbedAllFonts
-  -dSubsetFonts (value: true, false): no action; with font embedding, false is ignored: subsets written
+  -dSubsetFonts (value: true): no action; embedded simple fonts are subsets
+  -dSubsetFonts (value: false): base; whole programs of embedded simple fonts
   -dCompressFonts -dToUnicodeForStdEnc (value: true, false): no action; write structure: embedded fonts kept
   -dMaxSubsetPct (value: an integer): no action; write structure: embedded fonts kept
   -dCannotEmbedFontPolicy: no action; gs default /Warning; no effect

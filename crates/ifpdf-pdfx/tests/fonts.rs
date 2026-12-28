@@ -3,10 +3,12 @@
 //!
 use std::collections::BTreeSet;
 
-use ifpdf_conform::{Cause, Level, Report};
+use ifpdf_conform::{Level, Report};
 use ifpdf_pdfx::X4;
 
 mod common;
+#[path = "../../ifpdf-font/tests/common/fd_matrix.rs"]
+mod fd_matrix;
 use common::{Base, PAINTED, VeraCase, hex_stream, paint, painted, stream, swap, verapdf_agrees};
 
 const EMBEDDED: &str = "pdfx.font.embedded";
@@ -201,8 +203,13 @@ fn name_keyed_notdef() {
 }
 
 /// `A` of Liberation Sans as the CID-keyed CFF `cid-fdarray.cff` (no `FontMatrix` in the Top
-/// DICT, FDArray of two dicts; CID = GID of Liberation Sans) in a Type0 font, `/W` `width`.
-fn cid_cff(width: f64) -> Base {
+/// DICT, FDArray of two dicts; CID = GID of Liberation Sans) in a Type0 font, `/W` `width`; with
+/// `fd` that `FontMatrix` scale in both Font DICTs.
+fn cid_cff(width: f64, fd: Option<f64>) -> Base {
+    let mut program = font_fixture("cid-fdarray.cff");
+    if let Some(k) = fd {
+        program = fd_matrix::with_matrices(&program, None, [k; 2]);
+    }
     let cid = glyph_of(&liberation(), 0x41);
     with_font(
         "<< /Type /Font /Subtype /Type0 /BaseFont /PdfeTestCid /Encoding /Identity-H \
@@ -217,28 +224,26 @@ fn cid_cff(width: f64) -> Base {
              /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 \
              /CapHeight 700 /StemV 80 /FontFile3 18 0 R >>"
                 .to_string(),
-            hex_stream("/Subtype /CIDFontType0C", &font_fixture("cid-fdarray.cff")),
+            hex_stream("/Subtype /CIDFontType0C", &program),
         ],
         &format!("<{cid:04X}> Tj"),
     )
 }
 
+/// The widths of a CID-keyed CFF are judged as any other, with a `FontMatrix` in the Font DICTs
+/// alone too: 2/1000 em apart is an error, the true `/W` leaves nothing.
 #[test]
-fn cid_cff_disagreement_is_unchecked() {
-    // `ifpdf-font` metrics of a CID-keyed CFF are not trusted on a disagreement (Ghent V50 false
-    // finding), so 2/1000 em apart is `unchecked` `Engine`, not an error (C1: no answer).
-    //
-    let report = cid_cff(width_a() + 2.0).report(Some(&X4));
-    assert!(
-        !errors(&report).contains(WIDTHS)
-            && report
-                .unchecked
-                .iter()
-                .any(|u| u.rule == WIDTHS && u.cause == Cause::Engine),
-        "{:#?}\n{:#?}",
-        report.findings,
-        report.unchecked
-    );
+fn cid_cff_widths_are_judged() {
+    for (more, fd, found) in [(2.0, None, true), (0.0, Some(0.001), false)] {
+        let report = cid_cff(width_a() + more, fd).report(Some(&X4));
+        assert!(
+            errors(&report).contains(WIDTHS) == found
+                && report.unchecked.iter().all(|u| u.rule != WIDTHS),
+            "{more} {fd:?}: {:#?}\n{:#?}",
+            report.findings,
+            report.unchecked
+        );
+    }
 }
 
 /// Liberation Sans Regular (SIL OFL, `ifpdf-font/fonts`).

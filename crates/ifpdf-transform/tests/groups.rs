@@ -804,18 +804,15 @@ fn replace_reports_grpopm_and_grpdev() {
     assert!(report.groups.opm_places.is_empty() && report.groups.dev_places.is_empty());
 }
 
+/// The page entry of an annotation whose `/D` is the form 5: a stream that the pass does not reach.
+const DOWN: &str = "/Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] /F 4 /AP << /D << /On 5 0 R >> >> >>]";
+
 /// A form without a call (`lexical.rs`) with `/Group` — by the value of `blend`, as in the pass:
 /// `None` — a refusal, `Replace` — `/CS`, `Keep` — T6 (a) along the chain of walk groups.
 ///
 #[test]
 fn uncalled_form_group_by_blend() {
-    let unused = |group: &str| {
-        one(
-            "/Resources << /XObject << /F 5 0 R >> >>",
-            b"",
-            vec![form(group, RGB_FILL), icc(PSO, 4)],
-        )
-    };
+    let unused = |group: &str| one(DOWN, b"", vec![form(group, RGB_FILL), icc(PSO, 4)]);
     let rgb = "/I true /CS /DeviceRGB";
     refused(
         "uncalled None",
@@ -860,7 +857,7 @@ fn uncalled_form_group_behind_a_chain() {
     let unused = |group: &str| {
         let head = format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group {group}");
         one(
-            "/Resources << /XObject << /F 5 0 R >> >>",
+            DOWN,
             b"",
             vec![
                 stream(&head, RGB_FILL),
@@ -923,16 +920,16 @@ fn annotation_appearance_under_cie_page_group() {
 }
 
 /// `n` forms with the group `/CS /DeviceRGB`, one inside another (5, 6, …), the last holds
-/// `RGB_FILL`; `called` — the page and the forms call the next one, otherwise the forms are only in
-/// resources (streams without calls).
+/// `RGB_FILL`; `called` — the page calls the first one, otherwise it is an appearance `/D` (streams without
+/// calls); each calls the next.
 fn nested(n: usize, called: bool) -> Document {
-    let call: &[u8] = if called { b"/F Do" } else { b"" };
+    let call = b"/F Do";
     let rest = (0..n)
         .map(|i| {
             let (resources, content) = if i + 1 < n {
                 (
                     format!("/Resources << /XObject << /F {} 0 R >> >>", 6 + i),
-                    call,
+                    &call[..],
                 )
             } else {
                 (String::new(), RGB_FILL)
@@ -946,7 +943,11 @@ fn nested(n: usize, called: bool) -> Document {
             )
         })
         .collect();
-    one("/Resources << /XObject << /F 5 0 R >> >>", call, rest)
+    if called {
+        one("/Resources << /XObject << /F 5 0 R >> >>", call, rest)
+    } else {
+        one(DOWN, b"", rest)
+    }
 }
 
 /// A nesting bomb: at `depth` 8 seven forms with a group one inside another — no refusal, ten —

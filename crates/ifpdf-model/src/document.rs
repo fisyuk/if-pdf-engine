@@ -482,15 +482,15 @@ impl Document {
         self.store.resume(stream, index, from, row)
     }
 
-    /// Set where the external files of streams with `/F` (ISO 32000-2, 7.3.8.2) are read
-    /// from. A document opened through the API reads none ([`ExternalFiles::Off`], the
-    /// default): only the caller knows the folder of the input. [`ExternalFiles::InFolder`]
-    /// names that folder, and only files inside it are read. [`ExternalFiles::Permitted`]
-    /// also reads at the paths it permits and [`ExternalFiles::Anywhere`] any local file, as
-    /// the gs file-access keys (`--permit-file-read`, `--permit-file-all`, `-dNOSAFER`) of
-    /// whoever runs the engine; a server that takes untrusted files uses neither and leaves
-    /// it `Off`. The reasons a file gives no data are those of [`ExternalFiles`] and
-    /// `File::external_file` of `ifpdf-cos`.
+    /// Set where the external files of streams with `/F` (ISO 32000-2, 7.3.8.2) are read from. A
+    /// document opened through the API reads none ([`ExternalFiles::Off`], the default): only the
+    /// caller knows the folder of the input. [`ExternalFiles::InFolder`] names that folder, and only
+    /// files inside it are read. [`ExternalFiles::Permitted`] reads only the files its permits
+    /// ([`crate::Permit`]) name and [`ExternalFiles::Anywhere`] any local file, as the gs file-access
+    /// keys (`--permit-file-read`, `--permit-file-all`, `-dNOSAFER`) of whoever runs the engine. A
+    /// server that takes untrusted files leaves it `Off`, or permits single files. The reasons a file
+    /// gives no data are those of [`ExternalFiles`] and `File::external_file` of `ifpdf-cos`.
+    ///
     pub fn set_external_files(&mut self, external_files: ExternalFiles) {
         self.store.set_external_files(external_files);
     }

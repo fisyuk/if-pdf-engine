@@ -90,6 +90,11 @@ pub fn pdf_with(
     ];
     objects.extend(fonts.iter().cloned());
     objects.extend(extra.iter().cloned());
+    file(&objects)
+}
+
+/// A PDF of `objects` from number 1, the catalogue first.
+pub fn file(objects: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objects.iter().enumerate() {
@@ -433,13 +438,18 @@ pub fn check_py(name: &str, bytes: &[u8], args: &[String]) -> (bool, String) {
     (out.status.success(), text)
 }
 
+/// The font dictionary number of an embedded font after the write.
+pub fn num(e: &embed::Embedded) -> u32 {
+    e.font.expect("written").num
+}
+
 /// The (d) arguments from the report: the object and the substitution file of each embedded font.
 pub fn check_args(report: &Report, source: &str) -> Vec<String> {
     let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts/liberation-2.1.5");
     report
         .embedded
         .iter()
-        .map(|e| format!("--font={}:{}", e.font.num, lib.join(source).display()))
+        .map(|e| format!("--font={}:{}", num(e), lib.join(source).display()))
         .collect()
 }
 
@@ -532,35 +542,31 @@ pub fn base_font(bytes: &[u8], num: u32) -> String {
 
 /// The embedded program of the output's font `num`: the unpacked `FontFile2` of its descriptor.
 pub fn program(bytes: &[u8], num: u32) -> Vec<u8> {
+    stream_of(bytes, num, true, b"FontFile2")
+}
+
+/// The unpacked stream `key` of the output's dictionary `num`; `desc` — first go into
+/// `/FontDescriptor`.
+pub fn stream_of(bytes: &[u8], num: u32, desc: bool, key: &[u8]) -> Vec<u8> {
     use std::io::Read as _;
     let doc = open(bytes);
-    let dict = |id: ifpdf_model::ObjId| -> ifpdf_model::Dict {
-        match &doc
-            .get(id)
-            .expect("object")
-            .expect("the object exists")
-            .body
-        {
-            ifpdf_model::Body::Object(o) => o.as_dict().expect("dictionary").clone(),
-            ifpdf_model::Body::Stream(s) => s.dict.clone(),
-        }
-    };
-    let font = dict(ifpdf_model::ObjId::new(num, 0));
-    let desc = font
-        .get(b"FontDescriptor")
+    let value = |id: ifpdf_model::ObjId| doc.value(id).expect("object").expect("present");
+    let mut d = value(ifpdf_model::ObjId::new(num, 0));
+    if desc {
+        let at = d
+            .dict()
+            .and_then(|d| d.get(b"FontDescriptor"))
+            .and_then(|o| o.as_ref_id())
+            .expect("FontDescriptor");
+        d = value(at);
+    }
+    let at = d
+        .dict()
+        .and_then(|d| d.get(key))
         .and_then(|o| o.as_ref_id())
-        .expect("FontDescriptor");
-    let file = dict(desc)
-        .get(b"FontFile2")
-        .and_then(|o| o.as_ref_id())
-        .expect("FontFile2");
-    let ifpdf_model::Body::Stream(s) = &doc
-        .get(file)
-        .expect("stream")
-        .expect("the stream exists")
-        .body
-    else {
-        panic!("FontFile2 is not a stream");
+        .expect("reference to a stream");
+    let ifpdf_model::Body::Stream(s) = &doc.get(at).expect("stream").expect("present").body else {
+        panic!("not a stream");
     };
     let mut out = Vec::new();
     flate2::read::ZlibDecoder::new(&*s.data)
@@ -570,7 +576,7 @@ pub fn program(bytes: &[u8], num: u32) -> Vec<u8> {
 }
 
 /// The sfnt table `tag` (OpenType: the table directory).
-fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
+pub fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
     let be16 = |at: usize| u16::from_be_bytes([font[at], font[at + 1]]) as usize;
     let be32 = |at: usize| u32::from_be_bytes(font[at..at + 4].try_into().unwrap()) as usize;
     (0..be16(4))

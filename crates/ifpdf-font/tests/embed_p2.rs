@@ -141,36 +141,6 @@ fn twins() -> (u32, u32) {
     panic!("no twins")
 }
 
-/// The unpacked stream `key` of the output's dictionary `num`; `desc` — first go into
-/// `/FontDescriptor`.
-fn stream_of(bytes: &[u8], num: u32, desc: bool, key: &[u8]) -> Vec<u8> {
-    use std::io::Read as _;
-    let doc = open(bytes);
-    let value = |id: ifpdf_model::ObjId| doc.value(id).expect("object").expect("present");
-    let mut d = value(ifpdf_model::ObjId::new(num, 0));
-    if desc {
-        let at = d
-            .dict()
-            .and_then(|d| d.get(b"FontDescriptor"))
-            .and_then(|o| o.as_ref_id())
-            .expect("FontDescriptor");
-        d = value(at);
-    }
-    let at = d
-        .dict()
-        .and_then(|d| d.get(key))
-        .and_then(|o| o.as_ref_id())
-        .expect("reference to a stream");
-    let ifpdf_model::Body::Stream(s) = &doc.get(at).expect("stream").expect("present").body else {
-        panic!("not a stream");
-    };
-    let mut out = Vec::new();
-    flate2::read::ZlibDecoder::new(&*s.data)
-        .read_to_end(&mut out)
-        .expect("FlateDecode");
-    out
-}
-
 /// The glyph of CID `cid` by the `CIDToGIDMap` of the output's descendant `num`.
 fn gid_in(map: &[u8], cid: u32) -> u16 {
     let at = 2 * cid as usize;
@@ -355,13 +325,9 @@ fn check(name: &str, input: &[u8], pages: usize, used: &[u32], empty: &[u32]) ->
     let (output, report) = embed(input, &all(Unavailable::Fail));
     assert_eq!(report.embedded.len(), 1, "{name}: {report:?}");
     assert_eq!(report.embedded[0].class, Class::Cjk, "{name}");
-    let mut got: Vec<u32> = report
-        .empty_cids
-        .iter()
-        .flat_map(|(_, c)| c.clone())
-        .collect();
+    let mut got = report.embedded[0].empty_cids.clone();
     got.sort_unstable();
-    assert_eq!(got, empty, "{name}: Report.empty_cids");
+    assert_eq!(got, empty, "{name}: Embedded.empty_cids");
     // (g) through the engine's info.
     let info = ifpdf_info::info(&open(&output), &ifpdf_info::Limits::default()).expect("info");
     let font = info

@@ -1064,6 +1064,53 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A table of 70,000 PNG rows of one sample each is read whole: the filter byte of each row (ISO
+/// 32000-2, 7.4.4.4) is no sample and does not count as an excess over the table.
+#[test]
+fn predictor_rows_of_one_sample() {
+    const ROWS: usize = 70_000;
+    let sample = |row: usize| (row % 251) as u8;
+    // PNG None for each row: a zero, then the sample. Stored Flate blocks hold 65,535 bytes.
+    let rows: Vec<u8> = (0..ROWS).flat_map(|row| [0, sample(row)]).collect();
+    let mut data = vec![0x78, 0x01];
+    let blocks = rows.chunks(65_535).count();
+    for (index, block) in rows.chunks(65_535).enumerate() {
+        let stored = zlib_stored(block);
+        data.push(u8::from(index + 1 == blocks));
+        data.extend_from_slice(&stored[3..stored.len() - 4]);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &rows {
+        a = (a + u32::from(*byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    data.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let parms = "<< /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns 1 >>";
+    for (filter, parms) in [
+        ("/FlateDecode", parms.to_string()),
+        ("[/FlateDecode]", format!("[{parms}]")),
+    ] {
+        let doc = with_object(stream(
+            &format!(
+                "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [{ROWS}] /BitsPerSample 8 \
+                 /Filter {filter} /DecodeParms {parms}"
+            ),
+            &data,
+        ));
+        let function = parse_in(&doc, &Limits::default(), Reading::Gs)
+            .expect("no limit")
+            .expect("function");
+        for row in [0, 1, 34_567, 65_535, 65_600, ROWS - 1] {
+            let mut out = [0f32];
+            let x = row as f32 / (ROWS - 1) as f32;
+            function.eval(&[x], &mut out, Reading::Gs).expect("value");
+            // The place of a row of 70,000 in f32 is off by up to 0.01 of a row.
+            let want = f32::from(sample(row)) / 255.0;
+            assert!((out[0] - want).abs() < 0.02, "{row}: {} {want}", out[0]);
+        }
+    }
+}
+
 /// Whether page 1 of `bytes`, opened with the stop variant of the gs reading and run with the
 /// tint check of `target`, stops on the tint of its fill: `Some(true)` a stop, `Some(false)`
 /// no note of the kind, `None` anything else.

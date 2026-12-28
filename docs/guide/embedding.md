@@ -618,9 +618,13 @@ A document opened through the API reads no external stream file (a stream with `
 ISO 32000-2, 7.3.8.2) until `Document::set_external_files` names the folder of the input
 with `ExternalFiles::InFolder`; then only files inside that folder are read. A server that
 takes untrusted files leaves it `ExternalFiles::Off`, the default. `ExternalFiles::Permitted`
-also reads at the paths it permits and `ExternalFiles::Anywhere` any local file, as the
-command-line keys `--permit-file-read`, `--permit-file-all` and `-dNOSAFER`; neither is for
-untrusted input.
+reads only the files its list of `Permit` names, as the command-line keys
+`--permit-file-read` and `--permit-file-all`: `Permit::file` one file, `Permit::folder` the
+files directly in a folder, `Permit::below` every file below it, `Permit::list` the text of
+such a key. Its field `folder` only locates a relative name; the folder itself is read when
+`Permit::below` names it. `ExternalFiles::Anywhere` reads any local file, as `-dNOSAFER`, and
+is not for untrusted input. What a server has to know is in
+[Untrusted input](cli.md#untrusted-input).
 
 ## Determinism
 
@@ -670,6 +674,11 @@ thread counts.
 `preview_plates_max_k` also averages its k × k blocks on up to `threads` threads, with the
 same plates as one thread. Where it renders in several passes, it may keep up to 32 MiB of
 rows, not charged to `limits.memory`, while the next pass renders.
+
+`ifpdf_transform::Limits::threads` (default 1) is the number of threads, the calling one among
+them, on which `ifpdf_transform::run` converts the tables of tint functions and the rows of
+images of 32,768 pixels or more. Tint functions over Lab, and images in Lab or with a `/Matte`,
+are converted on the calling thread. The bytes, warnings and errors do not depend on the number.
 
 `ScreenLink::compose` runs on up to the `threads` given to `ScreenLink::new`, the calling one
 among them, with the same bytes at any number; every thread may share one `ScreenLink`.

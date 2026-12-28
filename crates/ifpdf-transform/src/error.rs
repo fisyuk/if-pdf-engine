@@ -34,8 +34,10 @@ pub mod code {
     /// `output_intent: Drop` with a PDF/X or PDF/A claim: without `claims_guarded`, a refusal;
     /// with it, a warning with the claims that the guard removes.
     pub const CLAIM: &str = "transform.claim";
-    /// Warning: the sampling grid is coarser than 8.
+    /// Warning: a tint function sampled at the node ceiling.
     pub const SAMPLED: &str = "transform.sampled";
+    /// Warning: forms and images that nothing paints are left out of the output.
+    pub const UNCALLED: &str = "transform.uncalled";
 }
 
 /// Refusal of `run`: the document is unchanged (T14).

@@ -332,13 +332,17 @@ pub fn convert(
     if plan.fonts
         && let Some(embed) = &target.fonts
     {
-        let report = ifpdf_font::embed::run(doc, embed, &ifpdf_font::embed::Limits::default())
-            .map_err(|error| {
-                Error::new(
-                    fields::FIELD,
-                    format!("fonts: {}: {}", error.code, error.text),
-                )
-            })?;
+        let limits = ifpdf_font::embed::Limits::default();
+        let report = ifpdf_font::embed::run(doc, embed, &limits).map_err(|error| {
+            Error::new(
+                fields::FIELD,
+                format!("fonts: {}: {}", error.code, error.text),
+            )
+        })?;
+        warnings.extend(embed.whole_refused(&report, &limits).map(|text| Note {
+            code: ifpdf_font::embed::LIMIT,
+            text,
+        }));
         fixed.push(Step {
             kind: "fonts",
             objects: report.embedded.len(),

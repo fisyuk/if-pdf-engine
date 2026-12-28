@@ -896,6 +896,7 @@ dependencies = [
  "ifpdf-content",
  "ifpdf-cos",
  "ifpdf-flatten",
+ "ifpdf-host",
  "ifpdf-icc",
  "ifpdf-image",
  "ifpdf-inks",

@@ -47,6 +47,7 @@
 mod annots;
 mod attributes;
 mod black;
+mod calls;
 mod copies;
 mod entries;
 mod error;
@@ -58,9 +59,12 @@ mod numbers;
 mod pass;
 mod plan;
 mod report;
+mod rows;
 mod run;
 mod shadings;
 mod spaces;
+mod tint;
+mod workers;
 
 pub use annots::GlyphGauge;
 pub use black::{BlackPaint, BlackReport};

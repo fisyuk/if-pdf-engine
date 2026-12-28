@@ -403,15 +403,15 @@ impl Reader<'_> {
 
     /// Unpacking a function or table stream with a budget of `need` bytes: `need` greater than the
     /// remainder of `decoded` — the limit before unpacking; a stream longer than `need` — the first
-    /// `need` bytes, the excess has no effect (as in gs, measurement V5). `ifpdf-cos` stops
-    /// unpacking only with a budget error and gives the output in portions: the budget is `need` +
-    /// [`DECODE_SLACK`] (not more than the remainder of `decoded`), beyond `need` nothing is
-    /// copied. Portions before the error total less than `need` (a predictor row longer than the
-    /// slack) — an error, not truncated data. A stream without a filter chain ([`raw`]) is not
-    /// unpacked — the beginning of the data is copied. The debit is by fact ([`owe`]): from
-    /// `decoded` goes not less than the copied amount, including for a chain that `ifpdf-cos`
-    /// allowed to be empty (`/Filter null` through a reference), and what was given out before a
-    /// budget error (`ifpdf-cos` does not debit it) — as with images.
+    /// `need` bytes, the excess has no effect (as in gs, measurement V5). `ifpdf-cos` stops unpacking
+    /// only with a budget error and gives the output in portions: the budget is `need` +
+    /// [`DECODE_SLACK`] + [`Reader::filter_bytes`] (not more than the remainder of `decoded`), beyond
+    /// `need` nothing is copied. Portions before the error total less than `need` (a predictor row
+    /// longer than the slack) — an error, not truncated data. A stream without a filter chain ([`raw`])
+    /// is not unpacked — the beginning of the data is copied. The debit is by fact ([`owe`]): from
+    /// `decoded` goes not less than the copied amount, including for a chain that `ifpdf-cos` allowed
+    /// to be empty (`/Filter null` through a reference), and what was given out before a budget error
+    /// (`ifpdf-cos` does not debit it) — as with images.
     ///
     pub(crate) fn decode(
         &mut self,
@@ -420,6 +420,34 @@ impl Reader<'_> {
         what: &'static str,
     ) -> Result<Vec<u8>, Error> {
         self.decode_measured(node, need, what).map(|(data, _)| data)
+    }
+
+    /// The filter bytes of the PNG rows of `need` bytes: `ifpdf-cos` counts them in the budget, one
+    /// before each row (ISO 32000-2, 7.4.4.4), so a table of many short rows gives out more than its
+    /// samples. At most `need` for each predictor of the chain, of [`FILTERS`] at most.
+    ///
+    fn filter_bytes(&mut self, node: &Node, need: usize) -> Result<usize, Error> {
+        let Some(parms) = self.key(node, b"DecodeParms")? else {
+            return Ok(0);
+        };
+        let mut rows = 0usize;
+        match parms.object() {
+            Some(Object::Array(items)) => {
+                for index in 0..items.len().min(FILTERS) {
+                    if let Some(item) = self.item(&parms, index)?
+                        && let Some(row) = predictor_row(self, &item)?
+                    {
+                        rows = rows.saturating_add(need.div_ceil(row));
+                    }
+                }
+            }
+            _ => {
+                if let Some(row) = predictor_row(self, &parms)? {
+                    rows = need.div_ceil(row);
+                }
+            }
+        }
+        Ok(rows)
     }
 
     /// [`Reader::decode`] and how many bytes the unpacking gave out until the end of the stream or
@@ -445,13 +473,19 @@ impl Reader<'_> {
             });
         }
         let raw = raw(stream);
-        // The budget is cut by the remainder of `decoded`: a budget error before `need` bytes is
-        // the `decoded` limit of the page, not a corrupted stream.
-        let clipped = !raw && need.saturating_add(DECODE_SLACK) > self.work.left();
-        let budget = if raw {
+        let whole = if raw {
             stream.data.len()
         } else {
-            need.saturating_add(DECODE_SLACK).min(self.work.left())
+            need.saturating_add(DECODE_SLACK)
+                .saturating_add(self.filter_bytes(node, need)?)
+        };
+        // The budget is cut by the remainder of `decoded`: a budget error before `need` bytes is
+        // the `decoded` limit of the page, not a corrupted stream.
+        let clipped = !raw && whole > self.work.left();
+        let budget = if raw {
+            whole
+        } else {
+            whole.min(self.work.left())
         };
         let before = self.work.left();
         let mut data = Vec::with_capacity(need.min(1 << 20));
@@ -488,6 +522,25 @@ impl Reader<'_> {
     }
 }
 
+/// Bytes of a predictor row without its filter byte (ISO 32000-2, Table 8), when `parms` name a
+/// PNG predictor.
+fn predictor_row(reader: &mut Reader<'_>, parms: &Node) -> Result<Option<usize>, Error> {
+    let predictor = reader.integer(parms, b"Predictor")?.flatten();
+    if predictor.is_none_or(|predictor| predictor < 10) {
+        return Ok(None);
+    }
+    let mut bits = 1usize;
+    for (key, default) in [
+        (&b"Colors"[..], 1),
+        (b"BitsPerComponent", 8),
+        (b"Columns", 1),
+    ] {
+        let value = reader.integer(parms, key)?.flatten().unwrap_or(default);
+        bits = bits.saturating_mul(usize::try_from(value).unwrap_or(1).max(1));
+    }
+    Ok(Some(bits.div_ceil(8)))
+}
+
 /// A stream without a filter chain: there is no `/Filter` key, it is `null` or `[]` (directly). A
 /// value by reference is not resolved: such a stream is counted as filtered, and the debit by fact
 /// ([`owe`]) covers it too.
@@ -507,6 +560,9 @@ pub(crate) fn owe(work: &mut Work, before: usize, bytes: usize) {
     let owed = bytes.saturating_sub(charged);
     *work = Work::new(work.left().saturating_sub(owed));
 }
+
+/// Entries of `/DecodeParms` read for [`Reader::filter_bytes`].
+const FILTERS: usize = 8;
 
 /// The slack of the unpacking budget beyond the needed: a portion of the `ifpdf-cos` output is up
 /// to 8 KiB (the buffer of FlateDecode and of the stages, `crates/ifpdf-cos/src/filter.rs`,

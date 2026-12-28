@@ -348,23 +348,25 @@ fn unreached(
         };
         let left = limits.work.saturating_sub(out.work);
         let intent = ifpdf_color::Intent::RelativeColorimetric;
-        match crate::spaces::sampled_parts(colors, &space, &src, inputs, intent, left) {
-            Ok(Ok((sampled, spent))) => {
-                out.work = out.work.saturating_add(spent);
+        let mut work = crate::spaces::Meter::new(left);
+        let sampled = crate::spaces::sampled_parts(colors, &space, &src, inputs, intent, &mut work);
+        out.work = out.work.saturating_add(work.spent);
+        match sampled {
+            Ok(sampled) => {
                 *bytes = bytes.saturating_add(sampled.data.len());
                 if *bytes > limits.memory {
                     return Err(Error::new(code::LIMIT, "memory limit exceeded"));
                 }
-                if sampled.coarse || sampled.ceiling {
+                if sampled.ceiling {
                     out.coarse.insert(place_text(&replaced.place));
                 }
                 add(alternates, key, &sampled, model)?;
                 grew = true;
             }
-            Ok(Err(crate::spaces::Refused::Limit)) => {
+            Err(crate::spaces::Refused::Limit) => {
                 return Err(Error::new(code::LIMIT, "work limit exceeded"));
             }
-            Ok(Err(crate::spaces::Refused::NotReady(_))) | Err(_) => {}
+            Err(crate::spaces::Refused::NotReady(_)) => {}
         }
     }
     Ok(grew)

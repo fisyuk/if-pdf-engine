@@ -1111,9 +1111,9 @@ what the engine did; what Ghostscript does is listed on this page.
 - A stream with `/F` reads its data from the external file it names, decoded by
   `/FFilter` and `/FDecodeParms` (ISO 32000-2, 7.3.8.2), with `pdf.by_standard`; a
   relative path resolves against the folder of the input (7.11.2.2), only local files
-  inside that folder are read (see "Differs by decision"), and a file that gives no data
-  skips the stream with `pdf.external_file`. Ghostscript reads none by default, also in
-  the input's own folder (measured), and never resolves a relative
+  inside that folder are read, and with `-dSAFER` none (see "Differs by decision"), and a file
+  that gives no data skips the stream with `pdf.external_file`. Ghostscript reads none by default,
+  also in the input's own folder (measured), and never resolves a relative
   specification against the input's folder (measured: "Failed to
   open file" with the file beside the input, where the engine draws the square it holds);
   it draws a page content stream it does not read as an empty page and no such form or
@@ -1479,18 +1479,57 @@ what the engine did; what Ghostscript does is listed on this page.
   several inputs, a name that a stream of a later input gives is read for no stream of the
   output, those of the first input included, if that input has another folder or other
   file-access keys than the first ("named by a stream of another document"): one input
-  does not read a file next to another. The three gs file-access
-  keys widen reading as in Ghostscript (decision of 2026-12-12, measured): `--permit-file-read` and `--permit-file-all` also read at
-  the paths they name, a folder given with a trailing solidus for the files directly
-  inside it, not those of its subfolders, and act on the inputs after them; `-dNOSAFER`
-  reads any local path, only before the first input. On Windows an absolute
-  specification stays refused. `-dDELAYSAFER`, with which Ghostscript reads any path too
-  (measured), is not mapped, and a permit `<folder>/*`, which the
-  Ghostscript documentation gives for a folder and its subfolders, is not mapped and
-  permits nothing (`TO MEASURE` against Ghostscript 10.08). A permit value that lists
-  several paths, joined by the platform's list separator (":" on Unix, ";" on Windows) as
-  that documentation allows, is taken as one path, so it permits none of the paths it
-  lists; give one key per path (`TO MEASURE` against Ghostscript 10.08).
+  does not read a file next to another. The gs file-access keys act as in
+  Ghostscript 10.08, by one rule for `/F` and for `file` of a pdfmark definition file
+  (measured), but for what is named here:
+  - `-dSAFER`, with any value but `false` and anywhere on the line: no input reads its own
+    folder, as in Ghostscript, whose default this is. An input itself is then refused too,
+    where Ghostscript lets it read itself with no permit. A server gives this key:
+    [Untrusted input](cli.md#untrusted-input).
+  - `--permit-file-read` and `--permit-file-all`, for the inputs after them, add paths; without
+    `-dSAFER` a PDF also reads below its own folder, a definition file does not. A value is a
+    list split at ":" (on Windows at ";"). `<d>/f` is the file, `<d>/` the files directly in the
+    folder, not those of its subfolders; a star as the last character is every path that begins
+    with the text before it, at any depth (`<d>/*`, `<d>/s*`); any other star is a run of
+    characters without a solidus; `*` alone is every path. Other characters stand for
+    themselves, and the letter case counts, as in Ghostscript (measured on macOS); on Windows it
+    does not (Ghostscript there: `TO MEASURE`).
+  - A symbolic link in a permitted folder that leads out of it is refused, where Ghostscript
+    reads it; under `/srv/*/icc/` a link in `/srv/u1/icc` does not open the files below
+    `/srv/u2/icc` that the permit does not name itself. A permit of the one file, or `*`, reads it.
+  - A file asked for by another name of the permitted folder, through a link to it, is refused,
+    as in Ghostscript; its real path is permitted too.
+  - A relative permit is taken from the current folder, so `icc/` and `/job/icc/` name one
+    folder there; Ghostscript compares the two texts as given, and a relative permit answers a
+    relative name only.
+  - `-dNOSAFER` and `-dDELAYSAFER` read any local path, only before the first input, and win over
+    `-dSAFER`, with a `switch.ignored` warning. Ghostscript is measured with `-dDELAYSAFER` for
+    `/F`; for a definition file: `TO MEASURE`.
+
+  On Windows an absolute specification in `/F` stays refused, and a path with a device name
+  (`COM1`, `nul.txt`) is not a file.
+- A form or an image that a resource dictionary names and nothing paints stays in the output of
+  `pdfwrite` without a colour conversion (change only what was asked), where Ghostscript
+  leaves it out (measured, 10.08.0). With `-sColorConversionStrategy`, `/screen` or
+  `/ebook` the engine leaves it out too, with `transform.uncalled`, but keeps and converts
+  one that something else refers to (a structure element, `/PieceInfo`) and the `/D`, `/R`
+  and other `/N` appearances of annotations, which Ghostscript does not write for a widget and
+  writes unconverted for a stamp with `/N` states (measured, 10.08.0). A
+  tiling pattern that nothing paints, or only in a layer that is off, with the forms and images
+  that only its resources name, and a Type 3 glyph that no text shows, or only in a layer that
+  is off, stay as written, unconverted and without a message; Ghostscript leaves out those that
+  nothing paints (measured, 10.08.0). The current appearance of an annotation whose own `/OC` is
+  off also stays as written, unconverted and without a message; Ghostscript converts it, but
+  not where `/N` is a dictionary of states (measured on a stamp, 10.08.0). So do a button icon
+  (`/MK`), the overlay of a redaction (`/RO`), the appearances of `/Names /AP`, the template
+  pages of `/Names /Templates` and an image that only `/Alternates` of a painted image names;
+  Ghostscript writes none of these (measured, 10.08.0). In a document with template pages the
+  engine leaves nothing out, as a template can paint whatever its resources name.
+- An image that the content draws and whose external file (`/F`) gives no data cannot be
+  converted: where a colour conversion of `pdfwrite` would change it, the run stops with
+  `transform.not_ready`, which names the objects, and Ghostscript writes the file without the
+  image (measured, 10.08.0). With `-difPDFKeepUnconverted=true` the image is left as written,
+  with a warning.
 - Without an annotation key (`-dPreserveAnnots`, `-dShowAnnots`, `-dPrinted`,
   `-dShowAcroForm`) `pdfwrite` copies every annotation as it is (change only what was
   asked), where Ghostscript `pdfwrite` writes the types outside its kept set into the page
@@ -1824,11 +1863,31 @@ what the engine did; what Ghostscript does is listed on this page.
   - `/printer` keeps transfer functions (`/TR`); Ghostscript removes them, and the engine
     has no separate warning for it;
   - a file that cannot be lowered to 1.5 for its `/UserUnit` keeps its version and the
-    key; Ghostscript writes 1.5 without `/UserUnit`;
-  - `/screen` and `/ebook` convert a form that the resources name and no content calls
-    too, so a file can be refused for it; Ghostscript leaves such a form out;
-  - under `/printer` and `/prepress` a font whose dictionary is written directly in the
-    resources, and ZapfDingbats, are not embedded; Ghostscript embeds them.
+    key; Ghostscript writes 1.5 without `/UserUnit`.
+- `pdfwrite`, embedding of fonts that the file does not embed (`-dEmbedAllFonts`, the sets
+  of `-dPDFSETTINGS`, `-dPDFA`, `-dPDFX`), each measured:
+  - with `-dSubsetFonts=false` a TrueType program is written whole with one symbolic `cmap`,
+    and the font is symbolic without `/Encoding`: ISO 19005-1 6.3.7 and ISO 15930-7 6.5.4 ask
+    for one encoding in the program of a symbolic font. Ghostscript writes three subtables
+    and `/WinAnsiEncoding`. A CID font stays a subset in both;
+  - a width of 0 in `/Widths` for a code that no page shows is not carried into a whole
+    program, so that fonts which differ only there share one, as in Ghostscript. The rule
+    that the widths of the dictionary and of the program agree speaks of a font used for
+    rendering (ISO 19005-1 6.3.6, ISO 19005-2 6.2.11.5, ISO 15930-7 6.5.3); the engine reads
+    it by the glyphs shown;
+  - whole programs of more than 64 MiB in one file are not written: all fonts get subsets,
+    with the warning `transform.embed_limit`, an error with `-difPDFStrict`;
+  - with `-dPDFA` and `-dSubsetFonts=false` a file is written without the PDF/A claim, with
+    the warning `pdfa.no_claim`, when the programs of its fonts come to more than 32 MiB:
+    the check of the written file adds up the whole program of every font (font dictionary)
+    that the pages of the file show, a program shared by several fonts once for each, and
+    stops at that sum. It is reached at about 100 fonts in the file for Liberation Sans or
+    Serif, on one page or on several, over one program or over different ones. Without
+    `-dSubsetFonts=false` such a file gets its claim;
+  - embedded Symbol and ZapfDingbats get a `/ToUnicode` with the characters of their glyphs,
+    so the text taken from a written file is those characters (U+2701 for the code 0x21 of
+    ZapfDingbats), while the text of the input is read as Ghostscript reads it. Ghostscript
+    writes no `/ToUnicode` for these two fonts.
 
 ## CPU requirements
 

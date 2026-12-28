@@ -2,6 +2,9 @@
 //! `ifpdf-content` interpreter, fixtures.
 #![allow(dead_code)]
 
+#[allow(dead_code)]
+pub mod fd_matrix;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -6,6 +6,7 @@ mod common;
 
 use std::sync::Arc;
 
+use common::fd_matrix::with_matrices;
 use common::{
     Embed, FontSpec, cid_descendant, double_run_length, first_font, fixture, liberation, open,
     page_fonts, pdf, pdf_fonts, pdf_with, post3, shared_program, type0_with,
@@ -802,6 +803,53 @@ fn widths_from_program() {
     assert_eq!(tt.units, cff.units);
     assert_eq!(tt.advance, cff.advance);
     assert!(tt.advance > 600.0 && tt.advance < 700.0, "{tt:?}");
+}
+
+/// The advance of a CID-keyed CFF is units × 1000 × (FD × top FontMatrix), the FD by the FDSelect
+/// of the glyph: the twin without a matrix (0.001 by default) gives the widths, 0.0005 in one FD
+/// half of them. An FDSelect that names no FD of the array refuses.
+///
+#[test]
+fn widths_by_the_matrix_of_the_fd() {
+    let source = fixture("cid-fdarray.cff");
+    // `space`, `A` (CID = GID of Liberation Sans) and the glyphs of the FDSelect ranges 0, 1, 34,
+    // 60, 66 and 92 (format 3 at 347; GID g has CID g + 2): FD 0 but for 1…33 and 60…65, 92…100.
+    let gids = [0u32, 1, 33, 34, 59, 60, 65, 66, 91];
+    let second = |gid: u32| matches!(gid, 1..=33 | 60..=65);
+    let advances = |program: Vec<u8>| {
+        let spec = FontSpec::type0(
+            "PdfeTestCid",
+            "/Subtype /CIDFontType0 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) \
+             /Supplement 0 >>",
+            Some(Embed::new("FontFile3", "/Subtype /CIDFontType0C", program)),
+        );
+        let doc = open(&pdf(&spec, "BT /F1 12 Tf <0003> Tj ET", 200, 100));
+        let font = first_font(&doc);
+        let lib = Library::new(&Limits::default().freetype).unwrap();
+        let mut fonts = Fonts::new(&doc, &lib, &Limits::default()).unwrap();
+        gids.map(|gid| {
+            let cid = if gid == 0 { 0 } else { gid + 2 };
+            fonts.metrics(&font, cid).map(|m| m.advance)
+        })
+    };
+    let twin = advances(source.clone()).map(Result::unwrap);
+    assert!(twin.iter().all(|w| (100.0..1100.0).contains(w)), "{twin:?}");
+    let scaled = |program: Vec<u8>, scale: fn(bool) -> f64| {
+        for ((got, want), gid) in advances(program).into_iter().zip(twin).zip(gids) {
+            let (got, want) = (got.unwrap(), want * scale(second(gid)));
+            assert!((got - want).abs() < 1e-9, "GID {gid}: {got}, {want}");
+        }
+    };
+    scaled(with_matrices(&source, None, [0.001; 2]), |_| 1.0);
+    scaled(with_matrices(&source, Some(1.0), [0.001; 2]), |_| 1.0);
+    let half = |second: bool| if second { 0.5 } else { 1.0 };
+    scaled(with_matrices(&source, None, [0.001, 0.0005]), half);
+    // The FD of the first range beyond the FDArray.
+    let mut broken = source.clone();
+    broken[347 + 5] = 7;
+    for width in advances(with_matrices(&broken, None, [0.001, 0.0005])) {
+        assert!(matches!(width, Err(Refusal::Broken(_))), "{width:?}");
+    }
 }
 
 /// Substitution of Symbol and ZapfDingbats: without `/Widths` the width is from the Type 1

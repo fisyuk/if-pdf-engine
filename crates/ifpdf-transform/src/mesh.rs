@@ -330,7 +330,7 @@ struct Check<'a, 'd> {
     colors: &'a mut Colors<'d>,
     space: &'a Arc<ColorSpace>,
     intent: Intent,
-    lab: ifpdf_icc::Transform,
+    lab: Lab,
     outputs: usize,
     memo: BTreeMap<Vec<u64>, [u16; 4]>,
 }
@@ -344,21 +344,6 @@ impl Check<'_, '_> {
         let p = self.colors.plates(self.space, c, self.intent)?;
         self.memo.insert(key, p);
         Ok(p)
-    }
-
-    fn lab(&self, plates: [u16; 4]) -> Result<[f64; 3], String> {
-        let mut out = [0u16; 3];
-        let input = plates.get(..self.outputs).unwrap_or(&plates[..]);
-        self.lab
-            .apply(input, &mut out)
-            .map_err(|e| format!("{e:?}"))?;
-        // Lab 16 bits of ICC v4 (ICC.1:2022 §6.3.4.2, Table 12).
-        let [l, a, b] = out.map(f64::from);
-        Ok([
-            l * 100.0 / 65535.0,
-            a * 255.0 / 65535.0 - 128.0,
-            b * 255.0 / 65535.0 - 128.0,
-        ])
     }
 
     /// Whether some control point of a cell with corner colours `corners` (weights of the
@@ -389,7 +374,7 @@ impl Check<'_, '_> {
                     .sum();
                 *slot = v.round().clamp(0.0, 65535.0) as u16;
             }
-            if de00(self.lab(exact)?, self.lab(mixed)?) > THRESHOLD {
+            if de00(self.lab.of(exact)?, self.lab.of(mixed)?) > THRESHOLD {
                 return Ok(true);
             }
         }
@@ -432,6 +417,57 @@ impl Check<'_, '_> {
             w.put(u64::from(sample), 16);
         }
         Ok(())
+    }
+}
+
+/// Values of the target model → Lab D50 through P, relative colorimetric without BPC.
+pub(crate) struct Lab {
+    link: ifpdf_icc::Transform,
+    outputs: usize,
+}
+
+impl Lab {
+    pub(crate) fn new(target: &crate::plan::ColorTarget) -> Result<Lab, String> {
+        let limits = ifpdf_icc::Limits::default();
+        let options = ifpdf_icc::Options {
+            black_point_compensation: false,
+            ..ifpdf_icc::Options::default()
+        };
+        let p = ifpdf_icc::Profile::from_bytes(&target.destination, &limits)
+            .map_err(|e| format!("destination profile: {e:?}"))?;
+        let from = match target.model {
+            Model::Cmyk => ifpdf_icc::Model::Cmyk,
+            Model::Gray => ifpdf_icc::Model::Gray,
+            Model::Rgb => ifpdf_icc::Model::Rgb,
+        };
+        let link = ifpdf_icc::Transform::new(
+            &p,
+            from,
+            &ifpdf_icc::Profile::lab_d50(),
+            ifpdf_icc::Model::Lab,
+            &options,
+            &limits,
+        )
+        .map_err(|e| format!("destination to Lab: {e:?}"))?;
+        Ok(Lab {
+            link,
+            outputs: target.model.components(),
+        })
+    }
+
+    pub(crate) fn of(&self, plates: [u16; 4]) -> Result<[f64; 3], String> {
+        let mut out = [0u16; 3];
+        let input = plates.get(..self.outputs).unwrap_or(&plates[..]);
+        self.link
+            .apply(input, &mut out)
+            .map_err(|e| format!("{e:?}"))?;
+        // Lab 16 bits of ICC v4 (ICC.1:2022 §6.3.4.2, Table 12).
+        let [l, a, b] = out.map(f64::from);
+        Ok([
+            l * 100.0 / 65535.0,
+            a * 255.0 / 65535.0 - 128.0,
+            b * 255.0 / 65535.0 - 128.0,
+        ])
     }
 }
 
@@ -667,29 +703,7 @@ pub(crate) fn convert(
     };
     let model = colors.target.model;
     let outputs = model.components();
-    let lab = {
-        let limits = ifpdf_icc::Limits::default();
-        let options = ifpdf_icc::Options {
-            black_point_compensation: false,
-            ..ifpdf_icc::Options::default()
-        };
-        let p = ifpdf_icc::Profile::from_bytes(&colors.target.destination, &limits)
-            .map_err(|e| Error::new(code::NOT_READY, format!("destination profile: {e:?}")))?;
-        let from = match model {
-            Model::Cmyk => ifpdf_icc::Model::Cmyk,
-            Model::Gray => ifpdf_icc::Model::Gray,
-            Model::Rgb => ifpdf_icc::Model::Rgb,
-        };
-        ifpdf_icc::Transform::new(
-            &p,
-            from,
-            &ifpdf_icc::Profile::lab_d50(),
-            ifpdf_icc::Model::Lab,
-            &options,
-            &limits,
-        )
-        .map_err(|e| Error::new(code::NOT_READY, format!("destination to Lab: {e:?}")))?
-    };
+    let lab = Lab::new(colors.target).map_err(|e| Error::new(code::NOT_READY, e))?;
     let mut check = Check {
         colors,
         space,

@@ -631,13 +631,11 @@ fn convert_function(
             bounds: Vec::new(),
             grid: true,
             pieces: vec![Sampled {
-                inputs: 2,
+                size: vec![GRID; 2],
                 outputs,
-                m: GRID,
                 domain: domain.clone(),
                 data: data.into(),
                 ceiling: false,
-                coarse: false,
             }],
         }));
     }
@@ -671,13 +669,11 @@ fn convert_function(
             }
         }
         pieces.push(Sampled {
-            inputs: 1,
+            size: vec![PIECE],
             outputs,
-            m: PIECE,
             domain: Vec::new(),
             data: data.into(),
             ceiling: false,
-            coarse: false,
         });
     }
     Ok(Ok(NewFunction {

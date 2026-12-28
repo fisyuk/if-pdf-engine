@@ -11,8 +11,10 @@ use super::*;
 pub struct Event;
 
 /// A copy of what the conversions of one image's samples read ([`Converter::image_fork`]). Public
-/// only for `ifpdf-render`, which converts the rows of an image on its workers; not an interface
-/// for other callers.
+/// only for `ifpdf-render`, which converts the rows of an image on its workers, and for
+/// `ifpdf-transform`, which converts the colours of a tint function and the rows of an image on
+/// its own (a fork made with `flag` false, `mode` 0, `marked` false and `exact` false gives the
+/// values of [`Converter::convert`]); not an interface for other callers.
 pub struct ImageFork {
     converter: Converter<'static>,
     slot: Slot,

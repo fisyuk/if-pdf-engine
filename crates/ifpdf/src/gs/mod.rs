@@ -340,7 +340,7 @@ pub fn help() -> String {
         "{}\n\n\
          Usage:\n  \
          {BIN} [switches] [file.pdf ...]  gs-style command line\n  \
-         {BIN} info [--repair] <file.pdf> document facts as JSON, no rendering\n  \
+         {BIN} info [--repair] [-dSAFER] <file.pdf> document facts as JSON, no rendering\n  \
          {BIN} --version                  engine version\n  \
          {BIN} -h                         this help (also -? and --help)\n\n\
          Command lines written for Ghostscript {GS_COMPAT} to work on PDF run here with the\n\
@@ -473,7 +473,7 @@ pub fn help() -> String {
     s.push_str(
         "  other documented gs switches: refused (not classified yet); \
          undocumented: ignored with a warning\n  \
-         --permit-file-read=<path> --permit-file-all=<path>: the paths a pdfmark definition file input and the external stream files (/F) of the inputs after it may read: the file, or a folder given with a trailing /; -dNOSAFER: any path\n  \
+         --permit-file-read=<path> --permit-file-all=<path>: the files the inputs after it may read, by file in a pdfmark definition file and by /F of an external stream: <d>/f the file, <d>/ the files directly in the folder, a * as the last character every path that begins so, any other * a run of characters without /, * alone every path; a list is split at : (on Windows ;)\n  \
          -P -I -K -M -N -u -Z -T other --permit-* --debug: no action; -p --saved-pages: refused\n\n",
     );
     s.push_str(&pdfwrite_help());

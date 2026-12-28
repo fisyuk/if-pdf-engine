@@ -41,7 +41,7 @@ granted under that license.
 |---|---|---|---|
 | Adobe CMap resources (cmap-resources, release 20171205), compressed | BSD-3-Clause | Copyright 1990-2015 Adobe Systems Incorporated; Copyright 1990-2017 Adobe Systems Incorporated (as stated in each CMap file) | `crates/ifpdf-content/cmaps/` |
 | Adobe CID to Unicode maps (mapping-resources-pdf, commit 2dd5e53fb74a01718b9dfd448a0d1cce6fff2aa5), merged into one table with the values of the CMaps above, compressed | BSD-3-Clause | Copyright 1990-2019 Adobe (license file); Copyright 1990-2019 Adobe, Copyright 1990-2020 Adobe, Copyright 1990-2023 Adobe (as stated in the map files) | `crates/ifpdf-font/fonts/cid2text/` |
-| Adobe Glyph List: `glyphlist.txt`, and `zapfdingbats.txt` used to build PDFE Dingbats | BSD-3-Clause | Copyright 2002-2019 Adobe (http://www.adobe.com/) | `crates/ifpdf-content/fonts/agl/`; `crates/ifpdf-pdfa/data/glyphlist.txt` (a byte copy of `glyphlist.txt`) |
+| Adobe Glyph List: `glyphlist.txt`, and `zapfdingbats.txt` (the names of ZapfDingbats), also used to build PDFE Dingbats | BSD-3-Clause | Copyright 2002-2019 Adobe (http://www.adobe.com/) | `crates/ifpdf-content/fonts/agl/`; `crates/ifpdf-pdfa/data/glyphlist.txt` (a byte copy of `glyphlist.txt`) |
 | ICC profile `ISOcoated_v2_bas.ICC` (FOGRA39) | zlib/libpng | Copyright (c) 2007-2010, basICColor GmbH | `crates/ifpdf-color/profiles/`, from Debian icc-profiles-free 2.4 |
 | ICC profile `sRGB.icc` (OpenICC base profiles) | zlib/libpng | Copyright (c) 2008 Kai-Uwe Behrmann (license file); the profile's copyright tag says "no copyright, use freely" | same |
 | ICC profile `sGrey-v4.icc` (Compact-ICC-Profiles) | CC0 1.0 | none claimed | same |

@@ -12,7 +12,7 @@
 //! - 'open' — not done: the refusal `switch.unsupported`.
 
 use crate::gs::parse::{Switch, Value};
-use crate::gs::switches::{Class, Cond, Decision, When};
+use crate::gs::switches::{Class, Cond, Decision, NOSAFER_HINT, SAFER_HINT, When};
 
 /// The state of a row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -400,21 +400,14 @@ pub const KEYS: &[Key] = &[
         "encrypted input is not read",
     ),
     key(
-        &[
-            "NOPAUSE",
-            "BATCH",
-            "NOPROMPT",
-            "NOPAGEPROMPT",
-            "SAFER",
-            "NOSAFER",
-            "DELAYSAFER",
-            "QUIET",
-        ],
+        &["NOPAUSE", "BATCH", "NOPROMPT", "NOPAGEPROMPT", "QUIET"],
         ANY,
         NoAction,
         S147,
         "service switch",
     ),
+    key(&["SAFER"], ANY, Base, S147, SAFER_HINT),
+    key(&["NOSAFER", "DELAYSAFER"], ANY, Base, S147, NOSAFER_HINT),
     key(
         &[
             "FONTPATH",
@@ -999,13 +992,21 @@ pub const KEYS: &[Key] = &[
         S158,
         "substitutes not embedded; cancels -dEmbedAllFonts",
     ),
-    // Not `Ignored`: the `switch.ignored` line only at embedding.
     key(
         &["SubsetFonts"],
-        When::Boolean,
+        When::Bool(true),
         NoAction,
         S158,
-        "with font embedding, false is ignored: subsets written",
+        "embedded simple fonts are subsets",
+    ),
+    // `Base`, as `-dEmbedSubstituteFonts=false`: after the first input gs writes subsets, here
+    // `switch.ignored`.
+    key(
+        &["SubsetFonts"],
+        When::Bool(false),
+        Base,
+        S158,
+        "whole programs of embedded simple fonts",
     ),
     key(
         &["CompressFonts", "ToUnicodeForStdEnc"],

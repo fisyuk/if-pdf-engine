@@ -289,9 +289,8 @@ impl Store {
     }
 
     /// Set where the external stream files of the source file are read from, see
-    /// [`File::set_external_files`]: [`crate::ExternalFiles::Permitted`] and
-    /// [`crate::ExternalFiles::Anywhere`] are not for untrusted input. A store with no source file
-    /// reads none.
+    /// [`File::set_external_files`]: [`crate::ExternalFiles::Anywhere`] is not for untrusted input.
+    /// A store with no source file reads none.
     pub fn set_external_files(&mut self, external_files: crate::ExternalFiles) {
         if let Some(file) = self.file.as_mut() {
             file.set_external_files(external_files);

@@ -668,3 +668,75 @@ fn cid_without_glyph_notdef() {
     );
     assert_eq!(fonts.by_standard().len(), 1);
 }
+
+/// A page prepares a substitute once: the first opening counts its length into `programs`,
+/// each further one 128 KiB, or its length where that is smaller; the faces of one substitute
+/// stay in the cache together.
+#[test]
+fn a_substitute_is_charged_once() {
+    const REOPEN: u64 = 128 << 10;
+    let size = cjk::bytes().unwrap().len() as u64;
+    // Each call of `page_fonts` makes a font of its own: for `Fonts` they are different.
+    let run = |font: &str, code: u32, n: usize, rounds: usize, programs: u64| {
+        let doc = open(&pdf_fonts(
+            &[font.to_string()],
+            "<0022>",
+            &[
+                (8, cid_descendant(None)),
+                (
+                    6,
+                    b"<</Type /FontDescriptor /FontName /X /Flags 4>>".to_vec(),
+                ),
+            ],
+        ));
+        let list: Vec<_> = (0..n).map(|_| page_fonts(&doc).remove(0)).collect();
+        let lib = Library::new(&Limits::default().freetype).unwrap();
+        let limits = Limits {
+            programs,
+            ..Limits::default()
+        };
+        let mut fonts = Fonts::new(&doc, &lib, &limits).unwrap();
+        let mut spent = Vec::new();
+        for _ in 0..rounds {
+            for font in &list {
+                if let Err(refusal) = fonts.metrics(font, code) {
+                    return Err((spent.len(), refusal));
+                }
+                spent.push(fonts.spent().programs);
+            }
+        }
+        Ok(spent)
+    };
+    let all = Limits::default().programs;
+    let cid = type0_with(8);
+    let limit = size + REOPEN;
+    assert_eq!(
+        run(&cid, 34, 3, 1, limit),
+        Err((
+            2,
+            Refusal::Limit {
+                what: "programs",
+                limit
+            }
+        ))
+    );
+    let twenty = run(&cid, 34, 20, 2, all).unwrap();
+    assert_eq!(twenty[19], size + 19 * REOPEN);
+    assert_eq!(twenty[39], twenty[19], "every face is still in the cache");
+    // The file of Symbol is smaller than 128 KiB.
+    let symbol = std::fs::metadata(format!(
+        "{}/fonts/symbol/PDFESymbol-Regular.pfa",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+    .len();
+    let two = run(
+        "<</Type /Font /Subtype /Type1 /BaseFont /Symbol>>",
+        0x61,
+        2,
+        1,
+        all,
+    )
+    .unwrap();
+    assert_eq!(two, [symbol, 2 * symbol]);
+}

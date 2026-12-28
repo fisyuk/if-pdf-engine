@@ -368,7 +368,8 @@ fn untouched_without_defaults() {
     let rgb = "0.2 0.6 0.9 rg 0 0 1 1 re f /DeviceRGB CS 0.1 0.2 0.3 SC 0 0 m 5 5 l S \
         0.5 g 1 0 1 1 re f /DeviceGray cs 0.3 sc 2 0 1 1 re f";
     for (model, content) in [(Model::Gray, gray), (Model::Rgb, rgb)] {
-        let mut d = doc(model, "", content, vec![]);
+        // The form of the fixture is called: it would be left out otherwise.
+        let mut d = doc(model, "", &format!("{content} /TG Do"), vec![]);
         let before = saved(&d);
         run(&mut d, &plan(model, |_| {}), &Limits::default()).expect("run");
         assert_eq!(saved(&d), before, "{model:?}");

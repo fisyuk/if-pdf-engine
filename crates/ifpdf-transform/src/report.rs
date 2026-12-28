@@ -12,10 +12,15 @@ pub struct Uncalled {
     pub rollover: usize,
     /// Unselected `/N` states.
     pub unselected: usize,
-    /// Forms without a call.
+    /// Forms that the pass did not enter, but a `Do` names, or an object other than a resource
+    /// dictionary refers to.
     pub unused_forms: usize,
     /// Forms under `Do` with `/OC` switched off (the content takes the state of the caller).
     pub hidden: usize,
+    /// Forms that nothing paints, left out of the output (`transform.uncalled`).
+    pub left_forms: usize,
+    /// Images that nothing paints, left out of the output (`transform.uncalled`).
+    pub left_images: usize,
 }
 
 /// Annotation entries found on page annotations; the conversion leaves them
@@ -100,8 +105,8 @@ pub struct Report {
     /// `stream`, `shading`, `pattern`, `color space`, `dictionary`, `resources`,
     /// `object`.
     pub copy_kinds: std::collections::BTreeMap<String, usize>,
-    /// New alternate functions (sampled, type 0) by m: `/Size` at input.
-    pub functions: std::collections::BTreeMap<u32, usize>,
+    /// New alternate functions (sampled, type 0) by `/Size`.
+    pub functions: std::collections::BTreeMap<Vec<u32>, usize>,
     /// Of these, those that failed the midpoint threshold and those at the cap.
     pub functions_ceiling: usize,
     pub uncalled: Uncalled,
@@ -177,8 +182,15 @@ impl fmt::Display for Report {
         )?;
         writeln!(
             f,
-            "uncalled non_printing={} down={} rollover={} unselected={} unused_forms={} hidden={}",
-            u.non_printing, u.down, u.rollover, u.unselected, u.unused_forms, u.hidden
+            "uncalled non_printing={} down={} rollover={} unselected={} unused_forms={} hidden={} left_forms={} left_images={}",
+            u.non_printing,
+            u.down,
+            u.rollover,
+            u.unselected,
+            u.unused_forms,
+            u.hidden,
+            u.left_forms,
+            u.left_images
         )?;
         writeln!(
             f,
@@ -191,7 +203,10 @@ impl fmt::Display for Report {
             let functions: Vec<String> = self
                 .functions
                 .iter()
-                .map(|(m, count)| format!("{m}:{count}"))
+                .map(|(size, count)| {
+                    let size: Vec<String> = size.iter().map(u32::to_string).collect();
+                    format!("{}:{count}", size.join("x"))
+                })
                 .collect();
             writeln!(
                 f,

@@ -19,6 +19,9 @@
 //! The real path of an opened file and of a folder: [`open_read`], [`real_path`],
 //! [`real_folder`]; the calls per platform are in their documentation.
 //!
+//! The files an input may read: the permits of whoever runs the engine ([`Permit`]) and the
+//! gate a file is opened through ([`open_permitted`], [`open_regular`]).
+//!
 //! The cancel of a run: the flag [`Cancel`] in [`Resources::cancel`], and for the command line
 //! on Unix the handler of SIGINT and SIGTERM ([`cancel_on_signals`], [`end_by_signal`]).
 //!
@@ -41,6 +44,7 @@
 
 use std::path::{Path, PathBuf};
 
+mod access;
 mod cancel;
 #[cfg(any(target_os = "linux", test))]
 mod cgroup;
@@ -58,9 +62,10 @@ use unix as sys;
 #[cfg(windows)]
 use windows as sys;
 
+pub use access::{AccessError, Permit, open_permitted, open_regular, plain_path};
 pub use cancel::{Cancel, Interrupts, cancel_on_signals, end_by_signal};
 pub use class::ThreadClass;
-pub use name::{NAME_MAX_BYTES, check_output_name};
+pub use name::{NAME_MAX_BYTES, check_output_name, is_device_name};
 pub use output::{CommitError, Error, HostFile, MemorySink, OutputSink, SinkKind, commit_all};
 pub use resources::{LIBRARY_MEMORY, MACHINE_SHARE, MAX_THREADS, Resources};
 

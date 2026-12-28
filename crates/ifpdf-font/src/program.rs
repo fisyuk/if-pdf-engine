@@ -91,6 +91,8 @@ pub(crate) struct Prepared {
     pub mismatch: bool,
     /// The `/W` width matrices of CIDFontType0 (CFF only).
     pub widths: Option<Arc<cff::CidMatrices>>,
+    /// The advance scales by FD (CID-keyed CFF only).
+    pub advances: Option<Arc<cff::FdAdvances>>,
     /// Multiple Master data: for CFF — the Top DICT operator (12, 24) MultipleMaster, for Type 1
     /// — `/Blend` in the clear-text part. BaseFontName (12, 22) and BaseFontBlend (12, 23) are
     /// signs of an instance, not of masters.
@@ -147,6 +149,7 @@ pub(crate) fn prepare(data: &[u8], key: Key) -> Result<Prepared, Fault> {
             cff2: false,
             mismatch,
             widths: None,
+            advances: None,
             masters: false,
             weight_vector: false,
             repaired: None,
@@ -163,6 +166,7 @@ pub(crate) fn prepare(data: &[u8], key: Key) -> Result<Prepared, Fault> {
             cff2: false,
             mismatch,
             widths: n.widths.map(Arc::new),
+            advances: n.advances.map(Arc::new),
             masters: cff_masters(data),
             weight_vector: false,
             repaired: None,
@@ -184,6 +188,7 @@ pub(crate) fn prepare(data: &[u8], key: Key) -> Result<Prepared, Fault> {
                     cff2: true,
                     mismatch,
                     widths: None,
+                    advances: None,
                     masters: false,
                     weight_vector: false,
                     repaired: None,
@@ -207,6 +212,7 @@ pub(crate) fn prepare(data: &[u8], key: Key) -> Result<Prepared, Fault> {
                 cff2: false,
                 mismatch,
                 widths: None,
+                advances: None,
                 masters: type1_masters(data),
                 weight_vector: type1_clear_key(data, b"/WeightVector"),
                 repaired: n.repaired,

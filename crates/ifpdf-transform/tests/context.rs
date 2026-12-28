@@ -134,7 +134,7 @@ fn callers_with_different_default_rgb() {
     refused("default", doc, &plan(|_| {}), code::CONTEXT);
 }
 
-/// A form reachable without calls from two pages with different `/DefaultRGB` —
+/// An appearance `/D` reachable from two pages with different `/DefaultRGB` —
 /// `transform.context`.
 #[test]
 fn uncalled_form_with_different_default_rgb() {
@@ -142,12 +142,16 @@ fn uncalled_form_with_different_default_rgb() {
         "",
         &[
             (
-                "/Resources << /XObject << /Fm0 7 0 R >> /ColorSpace << /DefaultRGB [/ICCBased 8 0 R] >> >>",
+                "/Annots [9 0 R] /Resources << /ColorSpace << /DefaultRGB [/ICCBased 8 0 R] >> >>",
                 b"",
             ),
-            ("/Resources << /XObject << /Fm0 7 0 R >> >>", b""),
+            ("/Annots [9 0 R]", b""),
         ],
-        vec![stream(FORM, b"1 0 0 rg 0 0 5 5 re f"), icc(WIDE, 3)],
+        vec![
+            stream(FORM, b"1 0 0 rg 0 0 5 5 re f"),
+            icc(WIDE, 3),
+            b"<< /Type /Annot /Subtype /Square /Rect [0 0 5 5] /F 4 /AP << /D << /On 7 0 R >> >> >>".to_vec(),
+        ],
     );
     refused("uncalled", doc, &plan(|_| {}), code::CONTEXT);
 }

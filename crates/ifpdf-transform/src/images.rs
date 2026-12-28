@@ -27,6 +27,7 @@ use crate::error::{Error, code};
 use crate::numbers;
 use crate::pass::{Collected, Colors, InlineUse, Kind, Unit, contains_ref, name_token};
 use crate::plan::{ImageEncode, Model};
+use crate::rows::{Pixels, Rows};
 use crate::spaces::Rewrite;
 
 /// New dictionary of an image stream; `data`: new encoded data (`None`: kept).
@@ -85,6 +86,9 @@ pub(crate) type Refusal = (&'static str, String);
 
 /// Cache entries of one image before it is cleared.
 const CACHE: usize = 1 << 20;
+
+/// From how many pixels the rows of an image go to several threads.
+const PIXELS: u64 = 32_768;
 
 /// Images of [`Collected::images`] in number order: refusals into `out`, edits out.
 pub(crate) fn decide(
@@ -851,6 +855,25 @@ fn convert(
     let key = opened.color_key().cloned();
     let mask_row = usize::try_from(width.div_ceil(8)).unwrap_or(0);
     let mut mask: Vec<u8> = Vec::new();
+    // The pixel of an image with `/Matte` depends on its alpha too: not there. Nor where a
+    // batch beside the written data is over the memory limit.
+    let held = Rows::held(layout.row_bytes, layout.height);
+    let mut threaded = match matte_out {
+        None if u64::from(width) * u64::from(layout.height) >= PIXELS
+            && need.saturating_add(held as u64) <= limit =>
+        {
+            let pixels = Pixels {
+                decode: decode.clone(),
+                model,
+                bits,
+                bytes: pixel,
+                components: n,
+                width,
+            };
+            Rows::new(colors, pixels, space, intent, CACHE, held)
+        }
+        _ => None,
+    };
     let rows = opened.rows(&mut work, |y, row| {
         if let Some(key) = &key {
             let start = mask.len();
@@ -862,6 +885,10 @@ fn convert(
                     *byte |= 0x80 >> (x % 8);
                 }
             }
+        }
+        if let Some(threaded) = &mut threaded {
+            failure = threaded.push(colors, row, &mut data).is_err();
+            return if failure { Flow::Stop } else { Flow::Continue };
         }
         for x in 0..width {
             decode.numbers(row, x, &mut values);
@@ -931,6 +958,12 @@ fn convert(
         }
         Flow::Continue
     });
+    // The rows before an error of the data too: a colour that fails comes first.
+    if let Some(threaded) = &mut threaded
+        && !failure
+    {
+        failure = threaded.flush(colors, &mut data).is_err();
+    }
     if failure {
         return Ok(Err((
             code::NOT_READY,
@@ -974,7 +1007,7 @@ fn convert(
 
 /// Samples of one pixel for plates (CMYK) or group values (Gray, RGB) `plates`: the
 /// smallest of the nearest by the renderer's reading, 16 bits big-endian.
-fn sample_bytes(model: Model, bits: u8, plates: &[u16; 4]) -> [u8; 8] {
+pub(crate) fn sample_bytes(model: Model, bits: u8, plates: &[u16; 4]) -> [u8; 8] {
     let mut out = [0u8; 8];
     let mut at = 0;
     for &v in plates.iter().take(model.components()) {

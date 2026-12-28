@@ -11,8 +11,8 @@ use ifpdf_cos::filter::Work;
 use ifpdf_cos::testing::broken::{cases, dup_with_zero, inks};
 use ifpdf_cos::testing::{zlib, zlib_unfinished};
 use ifpdf_cos::{
-    Body, Bytes, Error, ErrorKind, ExternalFiles, File, Limits, ObjId, Object, Repair, RepairKind,
-    SaveOptions, Store,
+    Body, Bytes, Error, ErrorKind, ExternalFiles, File, Limits, ObjId, Object, Permit, Repair,
+    RepairKind, SaveOptions, Store,
 };
 
 const X: &str = "pdf.repair_xref";
@@ -1855,24 +1855,30 @@ fn external_files_stay_in_the_input_folder() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// Under the gs file-access keys an external file is read inside the folder of the input and also
-/// at the permitted paths (`Permitted`), or anywhere (`Anywhere`); a `..` is walked lexically
-/// from the folder (7.11.2.2), and the gate is the real path of the opened handle. Layout under
-/// `R`: `R/in` is the folder; `R/in/d.bin`, `R/out.bin` and `R/px/x.bin` hold the data; `R/p` and
-/// `R/in/sub` are empty folders; on Unix `R/in/out.lnk` links to `../out.bin`, `R/in/up` to `..`
-/// and `R/in/pxl` to `../px`. Each message names its row.
-///
+/// Under the gs file-access keys an external file is read at the permitted paths (`Permitted`), the
+/// folder of the input among them where a permit says so, or anywhere (`Anywhere`); a `..` is
+/// walked lexically from the folder (7.11.2.2), and the gate is the text of the path, then the real
+/// path of the opened handle. Layout under `R`, a real path: `R/in` is the folder; `R/in/d.bin`,
+/// `R/out.bin` and `R/px/x.bin` hold the data; `R/p` and `R/in/sub` are empty folders; on Unix
+/// `R/in/out.lnk` links to `../out.bin`, `R/in/up` to `..` and `R/in/pxl` to `../px`. Each message
+/// names its row.
 #[test]
 fn external_files_under_the_gs_file_access_keys() {
     let root = std::env::temp_dir().join(format!(
         "external_files_under_the_gs_file_access_keys-{}",
         std::process::id()
     ));
+    std::fs::create_dir_all(&root).unwrap();
+    let _cleanup = Cleanup(root.clone());
+    // On Windows the plain form: a specification holds no verbatim prefix.
+    let root = match cfg!(windows) {
+        true => root,
+        false => std::fs::canonicalize(&root).unwrap(),
+    };
     let folder = root.join("in");
     for at in [folder.join("sub"), root.join("p"), root.join("px")] {
         std::fs::create_dir_all(at).unwrap();
     }
-    let _cleanup = Cleanup(root.clone());
     for at in [
         folder.join("d.bin"),
         root.join("out.bin"),
@@ -1920,18 +1926,20 @@ fn external_files_under_the_gs_file_access_keys() {
         assert!(matches!(helper, Some(Ok(_))), "{row}: {helper:?}");
     };
     let permitted = |folder: Option<std::path::PathBuf>, permits: &[(&std::path::Path, bool)]| {
+        let own = folder.as_deref().map(Permit::below);
+        let permits = permits.iter().map(|&(path, is_folder)| match is_folder {
+            true => Permit::folder(path),
+            false => Permit::file(path),
+        });
         ExternalFiles::Permitted {
+            permits: permits.chain(own).collect(),
             folder,
-            permits: permits
-                .iter()
-                .map(|&(path, is_folder)| (path.to_path_buf(), is_folder))
-                .collect(),
         }
     };
     let f = || Some(folder.clone());
     let anywhere = || ExternalFiles::Anywhere { folder: f() };
     let shown = |path: std::path::PathBuf| path.display().to_string();
-    let outside = "outside the folder of the input and the permitted paths";
+    let outside = "outside the permitted paths";
     let up = "../out.bin";
     #[cfg(unix)]
     let absolute = shown(root.join("out.bin"));
@@ -1985,6 +1993,22 @@ fn external_files_under_the_gs_file_access_keys() {
         "r",
         &opened(up, permitted(f(), &[(&root, false)])),
         format!("{}: {outside}", shown(root.join("out.bin"))),
+    );
+    // r2: a file that does not exist, outside every permit: the answer does not tell it.
+    refused(
+        "r2",
+        &opened("../none.bin", permitted(f(), &[(&p, true)])),
+        format!("{}: {outside}", shown(root.join("none.bin"))),
+    );
+    // r3: the folder of the input is not read where no permit names it.
+    let alone = ExternalFiles::Permitted {
+        folder: f(),
+        permits: vec![Permit::file(&out)],
+    };
+    refused(
+        "r3",
+        &opened("d.bin", alone),
+        format!("{}: {outside}", shown(folder.join("d.bin"))),
     );
     // s: a relative specification with no folder of the input; t (Unix): an absolute one.
     refused(

@@ -951,10 +951,10 @@ fn stream_bytes(cx: &mut Ctx<'_>, object: &Object, cap: usize, rule: &str) -> Op
 }
 
 /// A CID-keyed CFF program decoded once per object: its CIDs (`ifpdf_font::probe::cids`,
-/// in ascending order) and its `FontMatrix` facts.
+/// in ascending order) and whether it is CID-keyed.
 struct Cff {
     cids: Vec<u32>,
-    facts: Option<cff::Facts>,
+    cid: bool,
 }
 
 /// Outcome of a CFF program read, kept so that every rule asking again learns a failure.
@@ -977,11 +977,11 @@ fn cff_of(cx: &mut Ctx<'_>, id: ObjId, programs: &mut Programs, rule: &str) -> O
             Ok(Some(parsed)) => match &parsed.body {
                 Body::Stream(stream) => match cx.unpack(id, stream, PROGRAM_BUDGET) {
                     Ok(data) => {
-                        let facts = cff::read(&data);
-                        if cx.spend(facts.as_ref().map_or(0, |facts| facts.fds)) {
+                        if cx.spend(1) {
                             let mut cids = ifpdf_font::probe::cids(&data);
                             cids.sort_unstable();
-                            CffRead::Read(Arc::new(Cff { cids, facts }))
+                            let cid = cff::cid_keyed(&data);
+                            CffRead::Read(Arc::new(Cff { cids, cid }))
                         } else {
                             CffRead::Failed(
                                 format!(
@@ -1045,48 +1045,6 @@ fn cff_cids(
         return None;
     }
     Some(cff.cids.clone())
-}
-
-/// Whether the widths `ifpdf_font` gives for the program are judged: a CID-keyed CFF
-/// without a Top DICT `FontMatrix` and with a Font DICT `FontMatrix` other than the
-/// default is the case `ifpdf_font` scales wrongly; its width rule is `unchecked`
-/// (`Engine`) for that font, as rollback 2 says for a program `ifpdf_font` cannot read.
-fn widths_judged(
-    cx: &mut Ctx<'_>,
-    program: &(&'static [u8], Object),
-    programs: &mut Programs,
-    rule: &str,
-    what: &Site<'_>,
-) -> bool {
-    let (key, Object::Ref(id)) = program else {
-        return true;
-    };
-    if *key != b"FontFile3".as_slice() {
-        return true;
-    }
-    let cid = cx.load(*id, &[rule]).is_some_and(|got| {
-        cx.name_of(
-            got.stream().and_then(|stream| stream.dict.get(b"Subtype")),
-            &[rule],
-        )
-        .is_some_and(|kind| kind == b"CIDFontType0C")
-    });
-    if !cid {
-        return true;
-    }
-    let scaled = cff_of(cx, *id, programs, rule)
-        .is_some_and(|cff| cff.facts.as_ref().is_some_and(cff::Facts::fd_matrix_alone));
-    if scaled {
-        cx.unchecked(
-            rule,
-            format!(
-                "{what}: CID-keyed CFF without a Top DICT FontMatrix and with a Font DICT \
-                 FontMatrix other than 0.001: the font program's widths not trusted"
-            ),
-            Cause::Engine,
-        );
-    }
-    !scaled
 }
 
 /// Glyph names of `/Differences` of a simple font's encoding dictionary, code → name
@@ -1646,9 +1604,7 @@ fn shown(
             }
             continue;
         };
-        let widths = program
-            .as_ref()
-            .is_some_and(|program| widths_judged(cx, program, programs, rules.width, &what));
+        let widths = program.is_some();
         let charset = program
             .as_ref()
             .filter(|_| shown.font.kind == FontKind::Type0)
@@ -1692,7 +1648,7 @@ fn charset_of(
     if !bare {
         return None;
     }
-    cff_of(cx, *id, programs, rule).filter(|cff| cff.facts.as_ref().is_some_and(|facts| facts.cid))
+    cff_of(cx, *id, programs, rule).filter(|cff| cff.cid)
 }
 
 /// Glyph present and widths (codes shown in a mode other than 3) and `.notdef` (every

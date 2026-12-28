@@ -129,8 +129,8 @@ pub use value::{Key, Step, Value};
 
 pub use ifpdf_cos::{
     Body, Bytes, Decoded, Dict, Error, ErrorKind, ExternalFiles, Layout, Limits, Name, ObjId,
-    Object, Parsed, Put, REPAIRED_COPY, Real, Repair, RepairKind, SaveOptions, Saved, Store,
-    Stream, StreamData, Version, Warning,
+    Object, Parsed, Permit, Put, REPAIRED_COPY, Real, Repair, RepairKind, SaveOptions, Saved,
+    Store, Stream, StreamData, Version, Warning,
 };
 
 /// A re-export of `ifpdf_cos::filter`: the decompression work counter.

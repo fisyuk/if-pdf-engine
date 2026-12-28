@@ -42,6 +42,24 @@ fn tables() -> &'static Tables {
     })
 }
 
+/// The character of a glyph name of ZapfDingbats: `fonts/agl/zapfdingbats.txt` of the same
+/// commit, one code in each line; the AGL has none of these names.
+pub fn dingbat(name: &[u8]) -> Option<char> {
+    static ALL: OnceLock<HashMap<&'static str, char>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        include_str!("../fonts/agl/zapfdingbats.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| {
+                let (name, code) = line.split_once(';')?;
+                let code = u32::from_str_radix(code, 16).ok()?;
+                Some((name, char::from_u32(code)?))
+            })
+            .collect()
+    });
+    all.get(std::str::from_utf8(name).ok()?).copied()
+}
+
 /// The Unicode of a name: an AGL line with one code or `uniXXXX` of exactly 7 characters.
 pub fn unicode(name: &[u8]) -> Option<u32> {
     let text = std::str::from_utf8(name).ok()?;

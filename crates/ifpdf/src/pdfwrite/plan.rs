@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use ifpdf_content::edit::annots::Annotations;
 use ifpdf_font::embed::{self, Embed, Reason, Report, Unavailable};
-use ifpdf_model::{Body, Document, ErrorKind, ObjId, Object, Version, Warning};
+use ifpdf_model::{Document, ErrorKind, ObjId, Version, Warning};
 use ifpdf_text_paths::{Invisible, TextPaths, Unembedded};
 // The `Intent` of the field `ColorTarget::intent` is the `ifpdf_color` type (it is not at the root
 // of `ifpdf_transform`).
@@ -29,11 +29,11 @@ use super::preset;
 
 #[path = "images.rs"]
 pub mod images;
+use crate::CliError;
 use crate::gs::exec;
 use crate::gs::parse::{Switch, Value};
 use crate::gs::plan::Plan;
 use crate::gs::switches::Kind;
-use crate::{CliError, PREFIX};
 
 /// The first key 'not ready' in order — code 1 before the write, no file; the text is by the
 /// owner of the row.
@@ -101,10 +101,12 @@ pub fn apply(
                 .map(Gauge),
             None => None,
         };
+        let mut limits = Limits::default();
+        limits.threads = threads();
         // `Report::black` is not printed, as in gs.
         let report = match &gauge {
-            Some(gauge) => ifpdf_transform::run_gauged(doc, &plan, &Limits::default(), gauge),
-            None => ifpdf_transform::run(doc, &plan, &Limits::default()),
+            Some(gauge) => ifpdf_transform::run_gauged(doc, &plan, &limits, gauge),
+            None => ifpdf_transform::run(doc, &plan, &limits),
         }
         .map_err(|e| transform_error(&e, label))?;
         steps.strip = report.strip_unreachable();
@@ -212,6 +214,13 @@ fn text_paths(doc: &mut Document, label: &str) -> Result<Vec<Warning>, CliError>
             Err(CliError::new(e.code, format!("{label}: {rest}")))
         }
     }
+}
+
+/// The threads of the conversion: the cores of the machine. `-dNumRenderingThreads` has no action
+/// here, as in gs; the output does not depend on the number.
+fn threads() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+    ifpdf_host::Resources::for_machine(cores, None).0.threads
 }
 
 /// The last key named `name`: the last value in the line applies.
@@ -587,30 +596,23 @@ pub fn embed(doc: &mut Document, plan: &Plan, label: &str) -> Result<Vec<String>
     } else {
         embed::STANDARD_14.iter().map(|n| n.to_vec()).collect()
     };
-    let order = Embed::new(never, Unavailable::Keep);
-    let prepared = embed::prepare(doc, &order, &embed::Limits::default())
+    let order = Embed::new(never, Unavailable::Keep).with_whole(whole(&plan.switches));
+    let limits = embed::Limits::default();
+    let prepared = embed::prepare(doc, &order, &limits)
         .map_err(|e| CliError::new(e.code, format!("{label}: {}", e.text)))?;
     let report = prepared.report();
-    let mut lines = report_lines(doc, report, label);
+    let mut lines = report_lines(report, label);
     if report.embedded.is_empty() {
         return Ok(lines);
     }
     if all.is_some_and(|s| s.value == Value::Bool(false)) {
         lines.push(EMBED_ALL_FALSE.to_owned());
     }
-    // `-dSubsetFonts=false` at embedding — 'not applied' (R4): a subset is written.
-    if let Some(subset) = last("SubsetFonts").filter(|s| s.value == Value::Bool(false)) {
-        let hint = match keys::find(subset) {
-            keys::Found::Row(key) => key.hint,
-            keys::Found::Value | keys::Found::Absent => "",
-        };
+    if let Some(text) = order.whole_refused(report, &limits) {
         if plan.strict {
-            return Err(CliError::new(
-                "switch.ignored",
-                format!("{}: not applied ({hint}; -d{PREFIX}Strict)", subset.raw),
-            ));
+            return Err(whole_refused(label));
         }
-        lines.push(format!("Warning: switch.ignored: {}", subset.raw));
+        lines.push(format!("Warning: {}: {label}: {text}", embed::LIMIT));
     }
     doc.batch(|b| prepared.apply(b)).map_err(|e| {
         let code = if e.kind == ErrorKind::Limit {
@@ -625,22 +627,32 @@ pub fn embed(doc: &mut Document, plan: &Plan, label: &str) -> Result<Vec<String>
     Ok(lines)
 }
 
+/// The error of strict where the warning of [`Embed::whole_refused`] stands without it: no file is
+/// written, so its text does not speak of subsets written.
+pub(super) fn whole_refused(label: &str) -> CliError {
+    let text = "the whole font programs of -dSubsetFonts=false go beyond the limit of bytes; \
+         without that key or without -difPDFStrict subsets are written";
+    CliError::new(embed::LIMIT, format!("{label}: {text}"))
+}
+
+/// Whole programs instead of subsets: the last `-dSubsetFonts` is false.
+fn whole(switches: &[Switch]) -> bool {
+    let last = switches.iter().rev().find(|s| s.name == "SubsetFonts");
+    last.is_some_and(|s| s.value == Value::Bool(false))
+}
+
 /// The R6 line at the last `-dEmbedAllFonts=false`.
 const EMBED_ALL_FALSE: &str = "Warning: pdfwrite.embed_all_fonts: -dEmbedAllFonts=false: on PDF \
      input substitutes are embedded as with true; -dEmbedSubstituteFonts=false \
      keeps them unembedded";
 
 /// Embedding report lines (R6) in table row order; the names of embedded ones are `/BaseFont`
-/// before the write (after it — with the subset tag).
-fn report_lines(doc: &Document, report: &Report, label: &str) -> Vec<String> {
-    let font = |id: ObjId| base_font(doc, id);
+/// before the write (after it — with the subset tag), no name — `?`.
+fn report_lines(report: &Report, label: &str) -> Vec<String> {
+    let shown = |name: &str| if name.is_empty() { "?" } else { name }.to_owned();
     let mut lines = Vec::new();
     for kept in report.kept.iter().filter(|k| k.reason != Reason::Never) {
-        let name = if kept.name.is_empty() {
-            "?"
-        } else {
-            kept.name.as_str()
-        };
+        let name = shown(&kept.name);
         let reason = match &kept.reason {
             Reason::Subset(text) | Reason::Refusal(text) => {
                 format!("{}: {text}", kept.reason.code())
@@ -656,48 +668,23 @@ fn report_lines(doc: &Document, report: &Report, label: &str) -> Vec<String> {
         lines.push(format!(
             "Warning: transform.embed_symbolic: {label}: font {}: symbolic font embedded with \
              a Latin substitute",
-            font(e.font)
+            shown(&e.name)
         ));
     }
-    for &id in &report.acroform {
+    for e in report.embedded.iter().filter(|e| e.acroform) {
         lines.push(format!(
             "Warning: transform.embed_acroform: {label}: font {}: also used by /AcroForm /DR",
-            font(id)
+            shown(&e.name)
         ));
     }
-    for (id, codes) in &report.notdef {
-        let hex: String = codes.iter().map(|c| format!("{c:02X}")).collect();
+    for e in report.embedded.iter().filter(|e| !e.notdef.is_empty()) {
+        let hex: String = e.notdef.iter().map(|c| format!("{c:02X}")).collect();
         lines.push(format!(
             "Warning: transform.embed_notdef: {label}: font {}: codes drawn as .notdef: <{hex}>",
-            font(*id)
+            shown(&e.name)
         ));
     }
     lines
-}
-
-/// `/BaseFont` of a font dictionary for the text: printable ASCII except `#` as is, other
-/// bytes `#xx` (as `Kept::name`); no name — `?`.
-fn base_font(doc: &Document, id: ObjId) -> String {
-    let parsed = doc.get(id).ok().flatten();
-    let dict = parsed.as_deref().and_then(|p| match &p.body {
-        Body::Object(o) => o.as_dict(),
-        Body::Stream(s) => Some(&s.dict),
-    });
-    let Some(name) = dict
-        .and_then(|d| d.get(b"BaseFont"))
-        .and_then(Object::as_name)
-    else {
-        return "?".to_owned();
-    };
-    name.iter()
-        .map(|&b| {
-            if b.is_ascii_graphic() && b != b'#' {
-                char::from(b).to_string()
-            } else {
-                format!("#{b:02x}")
-            }
-        })
-        .collect()
 }
 
 /// PDF/A switches of a run.
@@ -816,7 +803,7 @@ pub fn pdfa_fonts(switches: &[Switch], policy: ifpdf_pdfa::Policy) -> Option<Emb
         ifpdf_pdfa::Policy::Keep => Unavailable::Keep,
         ifpdf_pdfa::Policy::Remove | ifpdf_pdfa::Policy::Fail => Unavailable::Fail,
     };
-    Some(Embed::new(Vec::new(), unavailable))
+    Some(Embed::new(Vec::new(), unavailable).with_whole(whole(switches)))
 }
 
 /// Decoding budget of an output intent profile, as `ifpdf-info` (64 MiB).

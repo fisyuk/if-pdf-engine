@@ -4,6 +4,7 @@
 //!
 
 use super::devices::{self, Device, Family};
+use super::exec::{is_safer, lifts_safer};
 use super::output::{self, Output};
 use super::parse::{Form, Input, Item, Switch, Value};
 use super::ps;
@@ -57,8 +58,11 @@ pub struct Plan {
     pub output: Option<Output>,
     pub inputs: Vec<Source>,
     /// By input: the switches before it, in command-line order; a definition file reads
-    /// its `systemdict` defines and permitted paths from them.
+    /// its `systemdict` defines from them, every input its permitted paths.
     pub before: Vec<Vec<Switch>>,
+    /// `-dSAFER` with any value but `false` stands anywhere on the line: no input reads its
+    /// own folder.
+    pub safer: bool,
     pub checks: Vec<Check>,
     /// `-r` as an integer; without the key — by the device.
     pub ppi: u32,
@@ -147,6 +151,9 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
         output: None,
         inputs: Vec::new(),
         before: Vec::new(),
+        safer: items
+            .iter()
+            .any(|i| matches!(i, Item::Switch(s) if is_safer(s))),
         checks: Vec::new(),
         ppi: device.ppi,
         resolution: None,
@@ -189,10 +196,9 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
     // `-dNOSAFER` or `-dDELAYSAFER` with any value before the first input lift the refusal of `**`
     // in the output name, after an input they do not, `-dSAFER` does not bring it back (measurement
     // D3).
-    let safer = !before.iter().any(|i| {
-        matches!(i, Item::Switch(s) if s.form == Form::D
-            && matches!(s.name.as_str(), "NOSAFER" | "DELAYSAFER"))
-    });
+    let safer = !before
+        .iter()
+        .any(|i| matches!(i, Item::Switch(s) if lifts_safer(s)));
     // `PageOffset` of `-c`, found before the switches, which it may follow; a `-c` refusal stays
     // in line order (below).
     let offsets: Vec<(usize, [f64; 2])> = items
@@ -238,8 +244,11 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
         let input_key = INPUT_KEYS.contains(&switch.name.as_str());
         let acts =
             matches!(decision.class, Class::Supported | Class::Refused) || decision.cond.is_some();
-        // `--repair` applies to all inputs, wherever it stands.
-        let anywhere = input_key || switch.form == Form::Repair;
+        // `--repair` applies to all inputs, wherever it stands, and so does `-dSAFER`.
+        //
+        let anywhere = input_key
+            || switch.form == Form::Repair
+            || (switch.form == Form::D && switch.name == "SAFER");
         // Own keys as before, except `-d<PREFIX>Proof`: the proof device is not turned on after an
         // input, like `-sDEVICE`.
         let own = switch
@@ -271,6 +280,24 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
             continue;
         }
         plan.switches.push(switch.clone());
+        // A key that lifts the file access control wins over `-dSAFER`, never in silence.
+        if !safer && is_safer(switch) {
+            if plan.strict {
+                return Err(CliError::new(
+                    "switch.ignored",
+                    format!(
+                        "{}: not applied (-dNOSAFER or -dDELAYSAFER before the first input; \
+                         -d{PREFIX}Strict)",
+                        switch.raw
+                    ),
+                ));
+            }
+            if !ignored.contains(&switch.name) {
+                ignored.push(switch.name.clone());
+                plan.warnings
+                    .push(format!("Warning: switch.ignored: {}", switch.raw));
+            }
+        }
         match decision.class {
             Class::Refused => {
                 return Err(CliError::new(
@@ -544,8 +571,8 @@ impl Canvas {
     }
 }
 
-/// Output by name: template (`output::parse`), stdout of a rewinding device and `**` at
-/// `-dSAFER` (`output::stars`).
+/// Output by name: template (`output::parse`), stdout of a rewinding device and `**` unless
+/// `-dNOSAFER` or `-dDELAYSAFER` lifts its refusal (`output::stars`).
 fn output_of(raw: &str, device: &Device, kind: Kind, safer: bool) -> Result<Output, CliError> {
     let out = output::parse(raw)?;
     if let Output::File(t) = &out
@@ -555,7 +582,8 @@ fn output_of(raw: &str, device: &Device, kind: Kind, safer: bool) -> Result<Outp
         return Err(CliError::new(
             "output.name",
             format!(
-                "{raw}: refused with -dSAFER: two * in a row once the page number is replaced by *"
+                "{raw}: refused without -dNOSAFER or -dDELAYSAFER before the first input: two * in \
+                 a row once the page number is replaced by *"
             ),
         ));
     }

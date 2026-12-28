@@ -5,12 +5,37 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ifpdf_content::{Flow, Font, Interpreter, Options, Paint, PaintKind, Sink};
-use ifpdf_model::{Body, Document, ObjId, Object};
+use ifpdf_model::{Body, Document, ObjId, Object, Step, Value};
 
 use super::Error;
 
 /// A Type0 string code before the CMap: the value and the length in bytes.
 pub(crate) type Raw = (u64, u8);
+
+/// Where a font dictionary lies: an object of its own, or a direct dictionary by its holder and the
+/// path in it. The order is that of the targets: the objects first.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum At {
+    Object(ObjId),
+    Direct(ObjId, Vec<Step>),
+}
+
+impl At {
+    pub(crate) fn of(value: &Value) -> Self {
+        match value.id() {
+            Some(id) => At::Object(id),
+            None => At::Direct(value.holder(), value.path().to_vec()),
+        }
+    }
+
+    /// The number of the font dictionary; a direct one has none.
+    pub(crate) fn id(&self) -> Option<ObjId> {
+        match self {
+            At::Object(id) => Some(*id),
+            At::Direct(..) => None,
+        }
+    }
+}
 
 /// A font met by the pass: its dictionary and the codes used (for Type0, the CID).
 pub(crate) struct Seen {
@@ -24,11 +49,10 @@ pub(crate) struct Seen {
     pub raws: BTreeMap<u32, BTreeSet<Raw>>,
 }
 
-/// Result of the pass: indirect font dictionaries by number, and direct dictionaries.
+/// Result of the pass: the font dictionaries by place.
 #[derive(Default)]
 pub(crate) struct Pass {
-    pub fonts: BTreeMap<ObjId, Seen>,
-    pub direct: Vec<Arc<Font>>,
+    pub fonts: BTreeMap<At, Seen>,
 }
 
 struct Collect<'a> {
@@ -46,30 +70,25 @@ impl Sink for Collect<'_> {
         if let PaintKind::Text { font, glyphs } = &paint.kind
             && !font.stands_in()
         {
-            match font.value.id() {
-                Some(id) => {
-                    let seen = self.pass.fonts.entry(id).or_insert_with(|| Seen {
-                        font: Arc::clone(font),
-                        codes: BTreeSet::new(),
-                        firsts: BTreeMap::new(),
-                        raws: BTreeMap::new(),
-                    });
-                    seen.codes.extend(glyphs.iter().map(|g| g.code));
-                    if !font.single_byte() {
-                        let key = Arc::as_ptr(font) as *const () as usize;
-                        for g in glyphs.iter() {
-                            let raw = (g.raw, g.len);
-                            if self.page.insert((key, g.code)) {
-                                seen.firsts.entry(g.code).or_default().insert(raw);
-                            }
-                            seen.raws.entry(g.code).or_default().insert(raw);
-                        }
+            let seen = self
+                .pass
+                .fonts
+                .entry(At::of(&font.value))
+                .or_insert_with(|| Seen {
+                    font: Arc::clone(font),
+                    codes: BTreeSet::new(),
+                    firsts: BTreeMap::new(),
+                    raws: BTreeMap::new(),
+                });
+            seen.codes.extend(glyphs.iter().map(|g| g.code));
+            if !font.single_byte() {
+                let key = Arc::as_ptr(font) as *const () as usize;
+                for g in glyphs.iter() {
+                    let raw = (g.raw, g.len);
+                    if self.page.insert((key, g.code)) {
+                        seen.firsts.entry(g.code).or_default().insert(raw);
                     }
-                }
-                None => {
-                    if !self.pass.direct.iter().any(|f| Arc::ptr_eq(f, font)) {
-                        self.pass.direct.push(Arc::clone(font));
-                    }
+                    seen.raws.entry(g.code).or_default().insert(raw);
                 }
             }
         }
@@ -194,18 +213,24 @@ pub(crate) fn resolve(doc: &Document, object: &Object) -> Option<Object> {
 }
 
 /// Font dictionaries of `/AcroForm /DR /Font`.
-pub(crate) fn acroform(doc: &Document) -> BTreeSet<ObjId> {
-    let font = || -> Option<BTreeSet<ObjId>> {
-        let form = resolve(doc, doc.catalog().get(b"AcroForm")?)?;
-        let dr = resolve(doc, form.as_dict()?.get(b"DR")?)?;
-        let fonts = resolve(doc, dr.as_dict()?.get(b"Font")?)?;
+pub(crate) fn acroform(doc: &Document) -> BTreeSet<At> {
+    let next = |value: &Value, key: &[u8]| -> Option<Value> {
+        let value = value.key(key)?;
+        match value.object().and_then(Object::as_ref_id) {
+            Some(id) => doc.value(id).ok()?,
+            None => Some(value),
+        }
+    };
+    let fonts = || -> Option<BTreeSet<At>> {
+        let root = doc.store().trailer().get(b"Root")?.as_ref_id()?;
+        let form = next(&doc.value(root).ok()??, b"AcroForm")?;
+        let fonts = next(&next(&form, b"DR")?, b"Font")?;
+        let keys = fonts.dict()?.iter().map(|(key, _)| key);
         Some(
-            fonts
-                .as_dict()?
-                .iter()
-                .filter_map(|(_, v)| v.as_ref_id())
+            keys.filter_map(|key| next(&fonts, key.as_bytes()))
+                .map(|value| At::of(&value))
                 .collect(),
         )
     };
-    font().unwrap_or_default()
+    fonts().unwrap_or_default()
 }

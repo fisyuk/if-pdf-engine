@@ -11,7 +11,9 @@ use ifpdf_content::{
     Sink, Span, Src, StreamRef,
 };
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Body, Category, Chain, Dict, Document, Name, ObjId, Object, Resources, Value};
+use ifpdf_model::{
+    Body, Category, Chain, Dict, Document, ErrorKind, Name, ObjId, Object, Resources, Value,
+};
 
 use crate::numbers;
 use crate::plan::{ColorTarget, Model};
@@ -316,6 +318,22 @@ pub(crate) struct Grp {
 /// indirect object' (otherwise the holder is a page or a form with a direct `/Group`).
 pub(crate) type GroupAt = (ObjId, bool);
 
+/// What gives an image its intent: the state of its paint, or the intent alone.
+#[derive(Clone, Copy)]
+enum Painted<'a, 'r> {
+    State(&'a GState<'r>),
+    Intent(&'a Name),
+}
+
+impl<'a> Painted<'a, '_> {
+    fn intent(self) -> &'a Name {
+        match self {
+            Painted::State(state) => &state.intent,
+            Painted::Intent(intent) => intent,
+        }
+    }
+}
+
 /// The object at the end of the references of a value (ISO 32000-2 §7.3.10); `None`: the value
 /// is no reference, or its chain loops.
 pub(crate) fn end_of(doc: &Document, value: &Object) -> Option<ObjId> {
@@ -327,10 +345,50 @@ pub(crate) fn end_of(doc: &Document, value: &Object) -> Option<ObjId> {
 
 /// The value itself or at the end of its references ([`end_of`]); `None` for a stream too.
 pub(crate) fn last(doc: &Document, value: &Object) -> Option<Object> {
+    at_end(doc, value, |object| Some(object.clone()))
+}
+
+/// What `read` finds in the object that [`last`] gives, which is not copied: many objects can lead
+/// to one large value.
+pub(crate) fn at_end<T>(
+    doc: &Document,
+    value: &Object,
+    read: impl FnOnce(&Object) -> Option<T>,
+) -> Option<T> {
     match value {
-        Object::Ref(_) => doc.value(end_of(doc, value)?).ok()??.object().cloned(),
-        value => Some(value.clone()),
+        Object::Ref(_) => match &doc.get(end_of(doc, value)?).ok()??.body {
+            Body::Object(object) => read(object),
+            Body::Stream(_) => None,
+        },
+        value => read(value),
     }
+}
+
+/// The work of decoding the stream `id`, in units of 64 bytes: its encoded data, as a filter can
+/// give nothing for it, and what its filters give, also before an error. Past `left` the decoding
+/// stops, or does not start: the sum is over it then.
+pub(crate) fn decode_cost(doc: &Document, id: ObjId, left: u64) -> u64 {
+    let Ok(Some(parsed)) = doc.get(id) else {
+        return 1;
+    };
+    let Body::Stream(stream) = &parsed.body else {
+        return 1;
+    };
+    let encoded = 1 + stream.data.len() as u64 / 64;
+    if encoded > left {
+        return encoded;
+    }
+    let left = left - encoded;
+    let cap = usize::try_from(left.saturating_add(1).saturating_mul(64))
+        .unwrap_or(usize::MAX)
+        .min(ifpdf_content::Limits::default().decoded);
+    let (mut work, mut given) = (Work::new(cap), 0usize);
+    // The error itself is the matter of the reading that follows.
+    let spent = match doc.decode(stream, cap, &mut work, |chunk| given += chunk.len()) {
+        Err(error) if error.kind == ErrorKind::Limit => cap,
+        _ => (cap - work.left()).max(given),
+    };
+    encoded + spent as u64 / 64
 }
 
 /// The `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` entries of the content resources: the
@@ -501,8 +559,7 @@ pub(crate) struct Collected {
     pub inks_functions: Vec<FunctionUse>,
     /// The definition of each use of `inks_functions`: its map key → the use's index.
     pub inks_definitions: BTreeMap<ifpdf_inks::DefinitionKey, usize>,
-    /// Sampled places with a ceiling below 8 or that failed the midpoint threshold at the ceiling
-    /// (`transform.sampled`).
+    /// Places of functions sampled at the node ceiling (`transform.sampled`).
     pub coarse: BTreeSet<String>,
     /// Device alternates of `/Colorants` entries and a kept Device `/Process`: the family and the
     /// place (the scope's `/Default*` are not substituted for them — a refusal if the document has
@@ -574,6 +631,27 @@ pub(crate) struct Collected {
     /// references of colour space arrays).
     pub region_streams: BTreeSet<ObjId>,
     pub region_objs: BTreeSet<ObjId>,
+    //
+    //
+    //
+    pub scopes: BTreeSet<(ObjId, bool, bool, usize)>,
+    /// The holders of painted Type 3 fonts that are no objects → all of them stay as written.
+    pub direct_fonts: BTreeMap<ObjId, bool>,
+    /// Image XObjects that the pass got, in any frame.
+    pub seen_images: BTreeSet<ObjId>,
+    /// The intent at the first `Do` of an image outside masks.
+    pub do_intents: BTreeMap<ObjId, Name>,
+    /// Streams that the lexical walk read, with the signature of the walk; images that a `Do` names
+    /// there.
+    pub walked: Vec<(ObjId, usize)>,
+    pub lexical_images: BTreeSet<ObjId>,
+    /// The signature of the running walk.
+    pub signature: usize,
+    /// Forms that the pass did not enter and that are walked: the page and the form.
+    pub extra: Vec<(usize, ObjId)>,
+    /// Entries of `/XObject` dictionaries that go, and the places of their objects.
+    pub left: crate::calls::Left,
+    pub left_places: Vec<String>,
     pub work: u64,
 }
 
@@ -700,6 +778,8 @@ pub(crate) struct Colors<'d> {
     /// places and intent they were made for; the next repeat reuses one whose places are the
     /// same (no caller of the image became kept).
     pub converted: crate::images::Reused,
+    /// Threads of the conversion ([`crate::Limits::threads`]).
+    pub threads: usize,
 }
 
 /// The refusal of a space whose `gray: KOnly` predicate failed (its text in
@@ -829,6 +909,7 @@ impl<'d> Colors<'d> {
             gray_replaced: BTreeMap::new(),
             gray_error: None,
             converted: BTreeMap::new(),
+            threads: 1,
         }
     }
 
@@ -1306,6 +1387,39 @@ impl<'d> Colors<'d> {
         }
     }
 
+    /// The space the converter converts for `space`: with `override_embedded` the Device space of
+    /// an ICCBased one; `None` — a link of its own ([`Colors::link`]).
+    fn leaf<'a>(&'a self, space: &'a Arc<ColorSpace>) -> Option<&'a Arc<ColorSpace>> {
+        match space.as_ref() {
+            ColorSpace::IccBased { n, .. } if self.target.override_embedded => {
+                match (self.target.model, n) {
+                    (Model::Cmyk | Model::Gray, 1) | (Model::Rgb, 3) => None,
+                    (_, 1) => Some(&self.device_gray),
+                    (_, 3) => Some(&self.device_rgb),
+                    _ => Some(&self.device_cmyk),
+                }
+            }
+            _ => Some(space),
+        }
+    }
+
+    /// A converter of its own for a worker with the values of [`Colors::plates`] in
+    /// `space`; `None` — only the calling thread converts them.
+    pub(crate) fn fork(
+        &mut self,
+        space: &Arc<ColorSpace>,
+        intent: Intent,
+    ) -> Option<ifpdf_color::ImageFork> {
+        let leaf = self.leaf(space)?.clone();
+        let probe = vec![0f32; leaf.components()];
+        // A fork copies what the converter keeps of a space it has converted a colour of.
+        self.converter
+            .convert(&leaf, &probe, intent, &mut [0u16; 4])
+            .ok()?;
+        self.converter
+            .image_fork(&leaf, &probe, intent, false, 0, false, false)
+    }
+
     fn plates_with(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -1317,20 +1431,21 @@ impl<'d> Colors<'d> {
         let mut out = [0u16; 4];
         let model = self.target.model;
         let space = match space.as_ref() {
-            ColorSpace::IccBased { n, .. } if self.target.override_embedded => match (model, n) {
-                (Model::Cmyk, 1) => return self.override_gray(&values, intent, paint),
-                (Model::Gray, 1) | (Model::Rgb, 3) => return self.override_own(&values, intent),
-                (_, 1) => &self.device_gray,
-                (_, 3) => &self.device_rgb,
-                _ => &self.device_cmyk,
+            ColorSpace::IccBased { n: 1, .. }
+                if self.target.override_embedded && model == Model::Cmyk =>
+            {
+                return self.override_gray(&values, intent, paint);
+            }
+            _ => match self.leaf(space) {
+                Some(leaf) => leaf.clone(),
+                None => return self.override_own(&values, intent),
             },
-            _ => space,
         };
         let converted = if paint {
             self.converter
-                .convert_paint(space, &values, intent, &mut out)
+                .convert_paint(&space, &values, intent, &mut out)
         } else {
-            self.converter.convert(space, &values, intent, &mut out)
+            self.converter.convert(&space, &values, intent, &mut out)
         };
         converted.map_err(|e| format!("{e:?}"))?;
         Ok(out)
@@ -1785,6 +1900,12 @@ pub(crate) struct Pass<'c, 'd> {
     pending_inks: Option<(Vec<u8>, Option<ifpdf_inks::DefinitionKey>)>,
     /// Lookup of an `XObject` before `Do`: the form and whether it was entered.
     pending_form: Option<(ObjId, bool)>,
+    /// The image that the last lookup of an `XObject` found.
+    pending_image: Option<ObjId>,
+    /// The signature of the page's `/Default*`.
+    pub signature: usize,
+    /// The place of an image read without a paint ([`Pass::unpainted`]).
+    unpainted: Option<String>,
     /// The form after the `Do` event: the event comes before entering the form, so 'not entered' is
     /// only when the next event is not entry into it (a disabled `/OC`, a cycle, a limit).
     after_do: Option<Hidden>,
@@ -1834,6 +1955,9 @@ impl<'c, 'd> Pass<'c, 'd> {
             held_spaces: BTreeSet::new(),
             pending_inks: None,
             pending_form: None,
+            pending_image: None,
+            signature: 0,
+            unpainted: None,
             after_do: None,
             wrap: None,
             last: [None, None],
@@ -1861,6 +1985,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         self.pending_cs = None;
         self.pending_inks = None;
         self.pending_form = None;
+        self.pending_image = None;
         self.last = [None, None];
         self.last_stack.clear();
         self.last_marks.clear();
@@ -1897,6 +2022,51 @@ impl<'c, 'd> Pass<'c, 'd> {
                 *last = Some(op.span);
             }
             _ => {}
+        }
+    }
+
+    /// The stream or the Type 3 font whose resource dictionary is in force in `scope`; `kept`: it
+    /// stays as written.
+    fn note_scope(&mut self, scope: &Scope<'_>, kept: bool) {
+        let id = match scope {
+            Scope::Form { form, .. } => form.id(),
+            Scope::Pattern { pattern, .. } => pattern.id(),
+            Scope::SoftMask { mask, .. } => mask.group.id(),
+            Scope::Glyph { font, .. } => {
+                let Some(id) = font.id() else {
+                    let all = self.out.direct_fonts.entry(font.holder()).or_insert(kept);
+                    *all &= kept;
+                    return;
+                };
+                self.out.scopes.insert((id, true, kept, self.signature));
+                return;
+            }
+            Scope::Page { .. } | Scope::Annotation { .. } => return,
+        };
+        if let Some(id) = id {
+            self.out.scopes.insert((id, false, kept, self.signature));
+        }
+    }
+
+    /// An image XObject that the pass did not get, by the rules of a painted one: `intent`
+    /// holds without its own `/Intent`.
+    pub(crate) fn unpainted(&mut self, image: &ifpdf_content::Image, intent: &Name, place: String) {
+        self.unpainted = Some(place);
+        match &image.space {
+            Some(space) => self.note_image(image, space, Painted::Intent(intent), None),
+            None if !image.masks.stencil && jpx(image) => {
+                self.note_jpx(image, Painted::Intent(intent), None);
+            }
+            None => {}
+        }
+        self.unpainted = None;
+    }
+
+    fn image_place(&self, at: Option<&Span>) -> String {
+        match (at, &self.unpainted) {
+            (Some(at), _) => place_of(at),
+            (None, Some(place)) => place.clone(),
+            (None, None) => format!("page {}", self.page),
         }
     }
 
@@ -2012,11 +2182,11 @@ impl<'c, 'd> Pass<'c, 'd> {
         &mut self,
         image: &ifpdf_content::Image,
         space: &Arc<ColorSpace>,
-        state: &GState<'_>,
+        painted: Painted<'_, '_>,
         at: Option<&Span>,
     ) {
         let kind = self.colors.kind(space);
-        let place = at.map_or_else(|| format!("page {}", self.page), place_of);
+        let place = self.image_place(at);
         // T1, T6: the unit is the image; a direct one: the stream that draws it.
         let image_id = match &image.dict {
             Src::Value(value) => value.id(),
@@ -2083,7 +2253,9 @@ impl<'c, 'd> Pass<'c, 'd> {
             return;
         }
         let Src::Value(value) = &image.dict else {
-            self.note_inline(image, space, kind, state, at, place);
+            if let Painted::State(state) = painted {
+                self.note_inline(image, space, kind, state, at, place);
+            }
             return;
         };
         let Some(id) = value.id() else {
@@ -2100,7 +2272,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             .and_then(|d| d.get(b"Intent"))
             .and_then(Object::as_name)
             .map(Name::new);
-        let intent = self.colors.intent(own.as_ref().unwrap_or(&state.intent));
+        let intent = self.colors.intent(own.as_ref().unwrap_or(painted.intent()));
         // The key has a meaning for a JPX alone (ISO 32000-2 Table 87).
         let jpx = image.filters.last().map(Name::as_bytes) == Some(b"JPXDecode");
         if kind == Kind::Translate
@@ -2339,7 +2511,12 @@ impl<'c, 'd> Pass<'c, 'd> {
     /// space. Other own colours (sRGB, grey, an embedded profile, none) depend on the
     /// renderer's recipe or are not painted by it: `transform.not_ready`. A limit while
     /// opening the codestream stops the pass (`pdf.limit`).
-    fn note_jpx(&mut self, image: &ifpdf_content::Image, state: &GState<'_>, at: Option<&Span>) {
+    fn note_jpx(
+        &mut self,
+        image: &ifpdf_content::Image,
+        painted: Painted<'_, '_>,
+        at: Option<&Span>,
+    ) {
         let limit = u64::try_from(self.memory_limit).unwrap_or(u64::MAX);
         let limits = ifpdf_image::Limits {
             image_bytes: limit,
@@ -2368,7 +2545,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 .clone()
                 .unwrap_or_else(|| Arc::new(ColorSpace::DeviceRGB)),
             _ => {
-                let place = at.map_or_else(|| format!("page {}", self.page), place_of);
+                let place = self.image_place(at);
                 self.out.refuse(
                     crate::code::NOT_READY,
                     "JPX own color other than CMYK or RGB",
@@ -2380,7 +2557,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         };
         let mut image = image.clone();
         image.space = Some(space.clone());
-        self.note_image(&image, &space, state, at);
+        self.note_image(&image, &space, painted, at);
     }
 
     /// Inline image (step 1.2): a resource-name `/CS` follows the resource: its entry joins the
@@ -3257,31 +3434,28 @@ impl<'c, 'd> Pass<'c, 'd> {
                     None
                 } else {
                     let left = self.work_limit.saturating_sub(self.out.work);
-                    match crate::spaces::sampled(self.colors, space, intent, left) {
-                        Ok(Ok((sampled, spent))) => {
-                            self.out.work += spent;
-                            if sampled.coarse || sampled.ceiling {
+                    let mut work = crate::spaces::Meter::new(left);
+                    let sampled = crate::spaces::sampled(self.colors, space, intent, &mut work);
+                    self.out.work = self.out.work.saturating_add(work.spent);
+                    match sampled {
+                        Ok(sampled) => {
+                            if sampled.ceiling {
                                 self.out.coarse.insert(place.clone());
                             }
                             Some(sampled)
                         }
-                        Ok(Err(crate::spaces::Refused::NotReady(kind))) => {
-                            self.out
-                                .refuse(crate::code::NOT_READY, kind, place, self.here.clone());
-                            return;
-                        }
-                        Ok(Err(crate::spaces::Refused::Limit)) => {
-                            self.out.work = self.work_limit.saturating_add(1);
-                            self.stopped = true;
-                            return;
-                        }
-                        Err(message) => {
+                        Err(crate::spaces::Refused::NotReady(kind)) => {
                             self.out.refuse(
                                 crate::code::NOT_READY,
-                                &message,
+                                &kind,
                                 place,
                                 self.here.clone(),
                             );
+                            return;
+                        }
+                        Err(crate::spaces::Refused::Limit) => {
+                            self.out.work = self.work_limit.saturating_add(1);
+                            self.stopped = true;
                             return;
                         }
                     }
@@ -3670,6 +3844,7 @@ impl Sink for Pass<'_, '_> {
             Frame::Mask => Frame::Mask,
             _ => frame,
         };
+        self.note_scope(scope, matches!(frame, Frame::Mask | Frame::Unconverted));
         self.frames.push(frame);
         self.groups.push(found);
         self.kept.push(kept);
@@ -3789,6 +3964,12 @@ impl Sink for Pass<'_, '_> {
                 }
             }
             b"Do" => {
+                if let Some(image) = self.pending_image.take() {
+                    self.out
+                        .do_intents
+                        .entry(image)
+                        .or_insert_with(|| state.intent.clone());
+                }
                 if let Some((form, _)) = self.pending_form.take() {
                     self.block_last();
                     let caller = crate::lexical::Caller {
@@ -3888,6 +4069,11 @@ impl Sink for Pass<'_, '_> {
         if self.tick() == Flow::Stop {
             return Flow::Stop;
         }
+        if let PaintKind::Image(image) = &paint.kind
+            && let Src::Value(value) = &image.dict
+        {
+            self.out.seen_images.extend(value.id());
+        }
         if self.colors.inks.is_some() {
             self.inks_paint(paint);
         }
@@ -3930,8 +4116,10 @@ impl Sink for Pass<'_, '_> {
                 }
             }
             PaintKind::Image(image) => match &image.space {
-                Some(space) => self.note_image(image, space, state, at),
-                None if !image.masks.stencil && jpx(image) => self.note_jpx(image, state, at),
+                Some(space) => self.note_image(image, space, Painted::State(state), at),
+                None if !image.masks.stencil && jpx(image) => {
+                    self.note_jpx(image, Painted::State(state), at);
+                }
                 None => self.use_color(&state.fill, state, true, at),
             },
             PaintKind::Shading { shading, space } => {
@@ -4025,6 +4213,10 @@ impl Sink for Pass<'_, '_> {
                 if frame != Frame::Plain {
                     return;
                 }
+                self.pending_image = lookup
+                    .found
+                    .and_then(|(value, _)| value.id())
+                    .filter(|_| lookup.found.is_some_and(|(value, _)| !is_form(value)));
                 self.pending_form = lookup
                     .found
                     .and_then(|(value, _)| value.id())

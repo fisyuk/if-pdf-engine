@@ -1425,20 +1425,20 @@ pub const ROWS: &[Row] = &[
         "interpreter messages to stderr",
     ),
     all(
-        &[
-            "NOPAUSE",
-            "BATCH",
-            "NOPROMPT",
-            "NOPAGEPROMPT",
-            "SAFER",
-            "NOSAFER",
-            "DELAYSAFER",
-            "QUIET",
-        ],
+        &["NOPAUSE", "BATCH", "NOPROMPT", "NOPAGEPROMPT", "QUIET"],
         When::Any,
         NoAction,
         false,
         "service switch",
+    ),
+    // The files an input names.
+    all(&["SAFER"], When::Any, Supported, false, SAFER_HINT),
+    all(
+        &["NOSAFER", "DELAYSAFER"],
+        When::Any,
+        Supported,
+        false,
+        NOSAFER_HINT,
     ),
     // Any value and the `-s` form; applies to the inputs after it.
     all(
@@ -1861,6 +1861,12 @@ pub const OWN_S_ROWS: &[Row] = &[all(
     false,
     "records of what each drawn page leaves out: one JSON line per page appended to <file>; raster devices only",
 )];
+
+/// The hint of `-dSAFER`.
+pub const SAFER_HINT: &str = "any value but false, anywhere on the line: every input reads only the files that --permit-file-read and --permit-file-all name, not its own folder";
+
+/// The hint of `-dNOSAFER` and `-dDELAYSAFER`.
+pub const NOSAFER_HINT: &str = "any value, before the first input: the files an input names are read at any local path; wins over -dSAFER";
 
 /// The meaning of `--repair`: the help and the class.
 pub const REPAIR_HINT: &str = "also repair the kinds with several candidates (bodies, trailers, catalogs), unreadable bodies at a correct entry and object streams with an unknown filter or broken Flate data that loses an object (every device and info)";

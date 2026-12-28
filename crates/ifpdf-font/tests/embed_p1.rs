@@ -5,8 +5,8 @@ mod embed;
 use std::collections::BTreeSet;
 
 use embed::*;
-use ifpdf_font::embed::{Class, Limits, Reason, Report, UNAVAILABLE, Unavailable, run};
-use ifpdf_model::ObjId;
+use ifpdf_font::embed::{Class, Limits, Reason, Report, UNAVAILABLE, Unavailable, prepare, run};
+use ifpdf_model::{ObjId, Object};
 
 const HAMBURG: &str = "(Hamburgefonts) Tj";
 const SANS: &str = "LiberationSans-Regular.ttf";
@@ -105,7 +105,7 @@ fn check(case: &Case<'_>, order: &ifpdf_font::embed::Embed) -> (Vec<u8>, Report)
     let doc = open(&output);
     let info = ifpdf_info::info(&doc, &ifpdf_info::Limits::default()).expect("info");
     for e in &report.embedded {
-        let id = format!("{} 0", e.font.num);
+        let id = format!("{} 0", num(e));
         let font = info
             .data
             .fonts
@@ -146,7 +146,7 @@ fn check(case: &Case<'_>, order: &ifpdf_font::embed::Embed) -> (Vec<u8>, Report)
     let bases: Vec<String> = report
         .embedded
         .iter()
-        .map(|e| base_font(&output, e.font.num))
+        .map(|e| base_font(&output, num(e)))
         .collect();
     let rows = pdffonts(case.name, &output);
     for base in &bases {
@@ -168,11 +168,11 @@ fn check(case: &Case<'_>, order: &ifpdf_font::embed::Embed) -> (Vec<u8>, Report)
     for e in &report.embedded {
         if !case.notdef.is_empty() {
             let codes: Vec<String> = case.notdef.iter().map(u8::to_string).collect();
-            args.push(format!("--notdef={}:{}", e.font.num, codes.join(",")));
+            args.push(format!("--notdef={}:{}", num(e), codes.join(",")));
         }
         if !case.empty.is_empty() {
             let codes: Vec<String> = case.empty.iter().map(u8::to_string).collect();
-            args.push(format!("--empty={}:{}", e.font.num, codes.join(",")));
+            args.push(format!("--empty={}:{}", num(e), codes.join(",")));
         }
     }
     let (ok, text) = check_py(case.name, &output, &args);
@@ -180,9 +180,9 @@ fn check(case: &Case<'_>, order: &ifpdf_font::embed::Embed) -> (Vec<u8>, Report)
     // (e)
     if let Some(xml) = verapdf(case.name, &output) {
         for e in &report.embedded {
-            let base = base_font(&output, e.font.num);
+            let base = base_font(&output, num(e));
             let mut failed = vera_font_failures(&xml, &base);
-            if report.notdef.iter().any(|(id, _)| *id == e.font) {
+            if !e.notdef.is_empty() {
                 failed.retain(|r| {
                     !matches!(r.as_str(), "6.2.11.4.1-2" | "6.2.11.5-1" | "6.2.11.8-1")
                 });
@@ -244,7 +244,7 @@ fn code_without_glyph_is_empty() {
         )
     };
     let (_, report) = check(&case, &all(Unavailable::Fail));
-    assert_eq!(report.empty, vec![(ObjId::new(5, 0), vec![1])]);
+    assert_eq!(report.embedded[0].empty, vec![1]);
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn flagsw_wide_widths_embed() {
 }
 
 #[test]
-fn fit_and_symbol_are_unavailable() {
+fn fit_is_unavailable() {
     let flags = pdf(
         &format!(
             "<< /Type /Font /Subtype /Type1 /BaseFont /FooSans {} /FontDescriptor 6 0 R >>",
@@ -329,15 +329,9 @@ fn fit_and_symbol_are_unavailable() {
         &[desc("Georgia", 34, "")],
         &lines(HAMBURG),
     );
-    let sym = pdf(
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>",
-        &[],
-        &lines("(abc) Tj"),
-    );
     for (name, input, reason) in [
         ("flags", flags, Reason::Fit),
         ("ttflags", ttflags, Reason::Fit),
-        ("sym", sym, Reason::Symbol),
     ] {
         let (output, report) = embed(&input, &all(Unavailable::Keep));
         assert!(report.embedded.is_empty(), "{name}");
@@ -425,7 +419,7 @@ fn wingdings_symbolic_truetype() {
     };
     let (_, report) = check(&case, &all(Unavailable::Fail));
     assert!(report.embedded[0].symbolic);
-    assert!(report.notdef.is_empty());
+    assert!(report.embedded[0].notdef.is_empty());
 }
 
 #[test]
@@ -449,7 +443,7 @@ fn visible_notdef_reported() {
         engine_diff(&input, &kept)
     });
     judge("notdef", "(а)", Tol::Hmtx, &engine_diff(&input, &output));
-    assert_eq!(report.notdef, vec![(ObjId::new(5, 0), vec![127])]);
+    assert_eq!(report.embedded[0].notdef, vec![127]);
     if external_ready("notdef") {
         let mut args = check_args(&report, SANS);
         let codes: Vec<String> = WINGDINGS_NOTDEF.iter().map(u8::to_string).collect();
@@ -659,17 +653,38 @@ fn shared_descriptors() {
 #[test]
 fn two_dicts_one_program() {
     let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string();
+    // Another encoding: the same glyphs under other codes, so other widths and another CMap.
+    let other = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding \
+                 << /Type /Encoding /Differences [1 /H /a /m] >> >>"
+        .to_string();
     let input = pdf_with(
-        &[font.clone(), font],
+        &[font.clone(), font, other],
         &[],
-        "BT /F1 24 Tf 10 200 Td (Ham) Tj ET BT /F2 24 Tf 10 100 Td (burg) Tj ET",
+        "BT /F1 24 Tf 10 200 Td (Ham) Tj ET BT /F2 24 Tf 10 100 Td (burg) Tj ET \
+         BT /F3 24 Tf 10 50 Td (\\001\\002\\003) Tj ET",
         "",
         "",
     );
     let (output, report) = check(&Case::new("oneprog", input), &all(Unavailable::Fail));
-    assert_eq!((report.embedded.len(), report.programs), (2, 1));
+    assert_eq!((report.embedded.len(), report.programs), (3, 2));
     assert_eq!(report.embedded[0].program, report.embedded[1].program);
     assert_eq!(base_font(&output, 5), base_font(&output, 6));
+    // What is equal is one object, what differs is its own.
+    let doc = open(&output);
+    let entry = |num: u32, key: &[u8]| {
+        let value = doc.value(ObjId::new(num, 0)).unwrap().unwrap();
+        value.dict().unwrap().get(key).unwrap().clone()
+    };
+    for key in [b"Widths".as_slice(), b"ToUnicode"] {
+        let shared = entry(5, key);
+        assert!(matches!(shared, Object::Ref(_)), "{shared:?}");
+        assert_eq!(shared, entry(6, key));
+        assert_ne!(shared, entry(7, key));
+    }
+    assert!(
+        matches!(entry(7, b"Widths"), Object::Array(_)),
+        "one user: direct"
+    );
 }
 
 /// The `bytes` limit counts programs after the merge (T16): 30 identical dictionaries at a limit of
@@ -721,18 +736,276 @@ fn tag_collision_repeats_hash() {
     assert_ne!(&base_font(&output, 5)[..6], tag);
 }
 
+/// The text of object `num` of the output.
+fn body(output: &[u8], num: u32) -> String {
+    let all = objects(output);
+    all.into_iter().find(|(n, _)| *n == num).expect("object").1
+}
+
+//
+//
+//
 #[test]
-fn direct_never_acroform_hidden() {
-    let direct = pdf_with(
+fn symbolic_type1() {
+    let font = |name: &str| format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} >>");
+    let sym = pdf_with(
+        &[font("Symbol"), font("ZapfDingbats")],
         &[],
-        &[],
-        "BT /F9 24 Tf 10 100 Td (Ham) Tj ET",
+        "BT /F1 24 Tf 10 185 Td (abcS\\345) Tj /F2 24 Tf 0 -60 Td (!4ln\\300) Tj ET",
         "",
-        "/Font << /F9 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        "",
     );
-    let (_, report) = embed(&direct, &all(Unavailable::Keep));
-    assert_eq!(report.kept.len(), 1);
-    assert_eq!(report.kept[0].reason, Reason::Direct);
+    let symenc = pdf(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol /FirstChar 65 /LastChar 67 \
+         /Widths [549 900 500] /FontDescriptor 6 0 R \
+         /Encoding << /Type /Encoding /Differences [65 /beta /alpha /nosuch] >> >>",
+        &[desc("Symbol", 4, " /CharSet (/alpha)")],
+        &lines("(ABa) Tj"),
+    );
+    // The input, the fonts with the program's name, an entry of `/ToUnicode` for each.
+    let cases = [
+        (
+            "sym",
+            sym,
+            vec![
+                (5, "PDFESymbol-Regular", "<61> <03B1>"),
+                (6, "PDFEDingbats-Regular", "<21> <2701>"),
+            ],
+        ),
+        (
+            "symenc",
+            symenc,
+            vec![(5, "PDFESymbol-Regular", "<42> <03B1>")],
+        ),
+    ];
+    for (name, input, fonts) in cases {
+        for whole in [false, true] {
+            let order = all(Unavailable::Fail).with_whole(whole);
+            let (output, report) = embed(&input, &order);
+            judge(name, "(a)", Tol::Exact, &engine_diff(&input, &output));
+            let doc = open(&output);
+            for (at, &(num, program, entry)) in fonts.iter().enumerate() {
+                assert_eq!(report.embedded[at].class, Class::Symbolic, "{name}");
+                let value = doc.value(ObjId::new(num, 0)).unwrap().unwrap();
+                let get = |key: &[u8]| value.dict().unwrap().get(key).cloned();
+                let base = base_font(&output, num);
+                let untagged = if whole { &base[..] } else { &base[7..] };
+                assert_eq!(untagged, program, "{name}, whole {whole}");
+                assert_eq!(get(b"Subtype").unwrap().as_name(), Some(&b"Type1"[..]));
+                assert!(get(b"Encoding").is_none(), "{name}: the program's own one");
+                let cmap = String::from_utf8(stream_of(&output, num, false, b"ToUnicode")).unwrap();
+                assert!(cmap.contains(entry), "{name}: {cmap}");
+                let id = get(b"FontDescriptor").unwrap().as_ref_id().unwrap();
+                let descriptor = doc.value(id).unwrap().unwrap();
+                let dict = descriptor.dict().unwrap();
+                assert!(matches!(dict.get(b"FontFile"), Some(Object::Ref(_))));
+                // The names of a subset; the `/CharSet` of the input beside another program is gone.
+                let charset = match dict.get(b"CharSet") {
+                    None if whole => continue,
+                    Some(Object::Str(charset)) if !whole => charset,
+                    other => panic!("{name}, whole {whole}: {other:?}"),
+                };
+                // `symenc`: `beta`, `alpha` and what the codes outside `/Differences` draw.
+                let count = charset.iter().filter(|b| **b == b'/').count();
+                assert_eq!(count + 1, report.embedded[at].glyphs, "{name}");
+            }
+        }
+    }
+}
+
+/// `Embed::whole`. Dictionaries of one font that differ only in codes no page shows (a shorter
+/// range, the width 0) share one whole program, another width of such a code makes a second one
+/// with a copy at the end. Over the limit all are subsets.
+#[test]
+fn whole_programs_are_shared() {
+    // The widths of codes 32–126 of the substitute.
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/liberation-2.1.5/");
+    let file = std::fs::read(format!("{file}{SANS}")).unwrap();
+    let source = table(&file, b"hmtx");
+    let font = |first: u32, last: u32, width: &dyn Fn(u32) -> u32| {
+        let list: Vec<String> = (first..=last).map(|c| width(c).to_string()).collect();
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding \
+             /FirstChar {first} /LastChar {last} /Widths [{}] >>",
+            list.join(" ")
+        )
+    };
+    let own = |c: u32| ARIAL[c as usize - 32];
+    let shown = |c: u32| {
+        if b"Ham".contains(&(c as u8)) {
+            own(c)
+        } else {
+            0
+        }
+    };
+    let other = |c: u32| if c == 90 { 700 } else { own(c) };
+    let input = pdf_with(
+        &[
+            font(32, 126, &own),
+            font(40, 120, &own),
+            font(32, 126, &shown),
+            font(32, 126, &other),
+        ],
+        &[],
+        "BT /F1 24 Tf 10 200 Td (Ham) Tj /F2 24 Tf (Ham) Tj /F3 24 Tf (Ham) Tj /F4 24 Tf (Ham) Tj ET",
+        "",
+        "",
+    );
+    let order = all(Unavailable::Fail).with_whole(true);
+    let (output, report) = embed(&input, &order);
+    judge("whole", "(a)", Tol::Exact, &engine_diff(&input, &output));
+    assert!(report.whole);
+    assert_eq!(order.whole_refused(&report, &Limits::default()), None);
+    let programs: Vec<_> = report.embedded.iter().map(|e| e.program).collect();
+    assert_eq!((report.programs, programs[0]), (2, programs[1]));
+    assert_eq!(programs[0], programs[2]);
+    // Every glyph of the file under its number and width; at the end an empty glyph for the codes
+    // that draw nothing and `Z` of the width 700.
+    let count = source.len() / 4;
+    for (num, more) in [(5, 1), (8, 2)] {
+        assert_eq!(base_font(&output, num), "LiberationSans");
+        let built = program(&output, num);
+        let hmtx = table(&built, b"hmtx");
+        assert_eq!(hmtx.len() / 4, count + more, "{num}");
+        assert!(hmtx.starts_with(source), "{num}: glyphs renumbered");
+        assert_eq!(report.embedded[num as usize - 5].glyphs, count + more);
+    }
+    let limits = Limits {
+        bytes: report.embedded[0].bytes as u64 * 3 / 2,
+        ..Limits::default()
+    };
+    let (output, report) = embed_with(&input, &order, &limits);
+    assert!(!report.whole);
+    assert!(order.whole_refused(&report, &limits).is_some());
+    assert_eq!(report.embedded.len(), 4);
+    assert!(base_font(&output, 5).ends_with("+LiberationSans"));
+}
+
+/// The widths of codes 32–126 of Helvetica, those of Liberation Sans to 1/1000 em.
+const ARIAL: [u32; 95] = [
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
+    556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667,
+    611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
+    667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500,
+    222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+];
+
+/// A file of [`pdf_with`] whose objects were edited as text, with its table made anew.
+fn rebuilt(text: &str) -> Vec<u8> {
+    let objects: Vec<String> = text
+        .split("endobj\n")
+        .filter_map(|o| Some(o.split_once(" 0 obj\n")?.1.trim_end().to_string()))
+        .collect();
+    file(&objects)
+}
+
+/// A font dictionary written directly in the resources of a page, of a form (a stream) or of a
+/// `/Pages` node is embedded as a new object, and its place becomes the reference; equal ones are
+/// one object. The rest of each holder stays, and so do the objects that are no holder.
+#[test]
+fn direct_fonts_are_embedded() {
+    const ARIAL: &str = "<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>";
+    const HELV: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    let two = |a: &str, b: &str| format!("/Font << /F8 {a} /F9 {b} >>");
+    let show = "BT /F9 24 Tf 10 100 Td (Ham) Tj /F8 24 Tf (burg) Tj ET";
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 700 200] /Resources << {} >> /Length {} >>\n\
+         stream\n{show}\nendstream",
+        two(ARIAL, HELV),
+        show.len() + 1
+    );
+    let inherited = {
+        let plain = pdf_with(&[], &[], show, "", "");
+        let text = String::from_utf8(plain).unwrap();
+        let text = text.replace("/Resources << >> >>", ">>").replace(
+            "/Kids [3 0 R] /Count 1 >>",
+            &format!(
+                "/Kids [3 0 R] /Count 1 /Resources << {} >> >>",
+                two(HELV, HELV)
+            ),
+        );
+        rebuilt(&text)
+    };
+    let cases = [
+        (
+            "page",
+            pdf_with(&[], &[], show, "", &two(ARIAL, HELV)),
+            3,
+            2,
+        ),
+        (
+            "form",
+            pdf_with(&[], &[form], "/X Do", "", "/XObject << /X 5 0 R >>"),
+            5,
+            2,
+        ),
+        ("pages", inherited, 2, 1),
+    ];
+    for (name, input, holder, count) in cases {
+        let (output, report) = embed(&input, &all(Unavailable::Fail));
+        let raster = engine_diff(&input, &output);
+        assert!(
+            raster.iter().all(|(_, _, far, _)| *far == 0),
+            "{name}: {raster:?}"
+        );
+        assert_eq!(report.embedded.len(), 2, "{name}");
+        let mut fonts: Vec<u32> = report.embedded.iter().map(num).collect();
+        fonts.sort_unstable();
+        fonts.dedup();
+        assert_eq!(
+            fonts.len(),
+            count,
+            "{name}: equal dictionaries are one object"
+        );
+        untouched(&input, &output, &[holder]);
+        let after = body(&output, holder);
+        for e in &report.embedded {
+            assert!(
+                base_font(&output, num(e)).ends_with("+LiberationSans"),
+                "{name}"
+            );
+            let reference = format!("{:?}", Object::Ref(e.font.unwrap()));
+            assert!(after.contains(&reference), "{name}: {after}");
+        }
+        assert!(
+            !after.contains("Arial") && !after.contains("Helvetica"),
+            "{name}: {after}"
+        );
+        let again = prepare(&open(&output), &all(Unavailable::Fail), &Limits::default()).unwrap();
+        assert!(
+            again.report().embedded.is_empty(),
+            "{name}: all fonts are embedded"
+        );
+    }
+}
+
+/// A descriptor that a direct font and an indirect one share is copied for both: the page, one of
+/// its owners, is no target.
+#[test]
+fn a_descriptor_shared_with_a_direct_font_is_copied() {
+    let font = |name: &str| {
+        format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} /FontDescriptor 6 0 R >>")
+    };
+    let input = pdf_with(
+        &[font("Arial")],
+        &[desc("Arial", 32, "")],
+        "BT /F1 24 Tf 10 100 Td (Ham) Tj /F9 24 Tf (burg) Tj ET",
+        "",
+        "",
+    );
+    let text = String::from_utf8(input).unwrap();
+    let text = text.replace(
+        "/F1 5 0 R",
+        &format!("/F1 5 0 R /F9 {}", font("Arial-Bold")),
+    );
+    let input = rebuilt(&text);
+    let (output, report) = embed(&input, &all(Unavailable::Fail));
+    assert_eq!(report.embedded.len(), 2);
+    untouched(&input, &output, &[3, 5]);
+}
+
+#[test]
+fn never_acroform_hidden() {
     let (_, report) = embed(&b14(), &gs_mode());
     assert!(report.embedded.is_empty() && report.kept[0].reason == Reason::Never);
     let acro = pdf_with(
@@ -743,7 +1016,17 @@ fn direct_never_acroform_hidden() {
         "",
     );
     let (_, report) = embed(&acro, &all(Unavailable::Fail));
-    assert_eq!(report.acroform, vec![ObjId::new(5, 0)]);
+    assert!(report.embedded[0].acroform);
+    // A direct dictionary that `/DR` and the page hold through one resource dictionary.
+    let acro = pdf_with(
+        &[],
+        &["<< /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>".to_string()],
+        "BT /H 24 Tf 10 100 Td (Ham) Tj ET",
+        "/AcroForm << /Fields [] /DR << /Font 5 0 R >> >> ",
+        "/Font 5 0 R",
+    );
+    let (_, report) = embed(&acro, &all(Unavailable::Fail));
+    assert!(report.embedded[0].acroform);
     let hidden = pdf_with(
         &["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()],
         &["<< /Type /OCG /Name (L) >>".to_string()],

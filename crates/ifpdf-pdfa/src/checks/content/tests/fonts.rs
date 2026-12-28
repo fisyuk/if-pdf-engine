@@ -278,10 +278,15 @@ fn broken_eexec_leaves_char_set_unchecked() {
 /// Type0 of a CID-keyed CFF (font 5, CIDFont 6, descriptor 7, `FontFile3` 8, `CIDSet` 9)
 /// of `program`, CIDs 1 and 2 shown.
 fn cid_cff(program: &[u8]) -> Vec<u8> {
+    cid_cff_showing(program, "00010002", "/DW 1000")
+}
+
+/// [`cid_cff`] showing the hex codes `text`, with `widths` in the CIDFont.
+fn cid_cff_showing(program: &[u8], text: &str, widths: &str) -> Vec<u8> {
     let name = "ABCDEF+PdfeCidCff";
     font_file(
         "/F1 5 0 R",
-        "BT /F1 12 Tf <00010002> Tj ET",
+        &format!("BT /F1 12 Tf <{text}> Tj ET"),
         vec![
             obj(&format!(
                 "<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H \
@@ -289,7 +294,7 @@ fn cid_cff(program: &[u8]) -> Vec<u8> {
             )),
             obj(&format!(
                 "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} {IDENTITY} \
-                 /FontDescriptor 7 0 R /DW 1000 >>"
+                 /FontDescriptor 7 0 R {widths} >>"
             )),
             descriptor(name, "/FontFile3 8 0 R /CIDSet 9 0 R"),
             binary("/Subtype /CIDFontType0C", program),
@@ -559,25 +564,18 @@ fn matrix_of(real: &[u8]) -> Vec<u8> {
 }
 
 /// A CID-keyed CFF without a Top DICT `FontMatrix` and with a Font DICT `FontMatrix` of
-/// 0.00099999993 leaves the width rule of that font `unchecked` (`Engine`) with no
-/// finding; the same program with the Font DICT `FontMatrix` of 0.001 is judged as
-/// without one (the default).
+/// 0.00099999993 is judged by its advances × that matrix: with the true `/W` nothing is found or
+/// left `unchecked`, with another one the width rule fails. The widths are those of `space` and `A`
+/// (CID = GID of Liberation Sans, metric-compatible with Helvetica: 278 and 667 in its AFM).
+///
 #[test]
-fn fd_matrix_alone_leaves_widths_unchecked() {
+fn fd_matrix_alone_widths_are_judged() {
     let corpus = with_fd_matrix(&matrix_of(&[0x0a, 0x00, 0x09, 0x99, 0x99, 0x99, 0x3f]));
-    let default = with_fd_matrix(&matrix_of(&[0x1c, 0x3f]));
     for (number, rule) in [(1, "6.3.6-1"), (2, "6.2.11.5-1")] {
-        let judged = judge_fonts(cid_cff(&corpus), number, None);
-        let unchecked = judged.engine_unchecked();
-        assert!(
-            unchecked.iter().any(|(id, reason)| id.ends_with(rule)
-                && reason.contains("CID-keyed CFF without a Top DICT FontMatrix")),
-            "{unchecked:?}"
-        );
-        assert_eq!(judged.found(rule), 0);
-        let default = judge_fonts(cid_cff(&default), number, None);
-        let none = judge_fonts(cid_cff(CIDCFF), number, None);
-        for judged in [&default, &none] {
+        for (widths, found) in [("[278] 36 [667]", 0), ("[278] 36 [670]", 1)] {
+            let file = cid_cff_showing(&corpus, "00030024", &format!("/W [3 {widths}]"));
+            let judged = judge_fonts(file, number, None);
+            assert_eq!(judged.found(rule), found, "{rule} {widths}");
             assert!(
                 judged
                     .count
@@ -588,7 +586,6 @@ fn fd_matrix_alone_leaves_widths_unchecked() {
                 judged.count.reasons
             );
         }
-        assert_eq!(default.found(rule), none.found(rule));
     }
 }
 

@@ -9,10 +9,14 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::io::Read as _;
+use std::path::Path;
 use std::rc::Rc;
 
-use ifpdf_model::{Body, Bytes, Dict, Document, Name, ObjId, Object, Put, Real, StreamData};
+use ifpdf_host::{AccessError, open_permitted, open_regular, plain_path};
+use ifpdf_model::{
+    Body, Bytes, Dict, Document, Name, ObjId, Object, Permit, Put, Real, StreamData,
+};
 
 use super::parse::{Form, Switch, Value};
 use crate::CliError;
@@ -20,7 +24,7 @@ use crate::CliError;
 /// Code of every definition file error and warning.
 pub const CODE: &str = "postscript.pdfmark";
 
-/// Command-line switches whose values are paths a definition file may read (C5, `file`).
+/// Command-line switches whose values are paths an input may read (`exec::file_access`).
 pub const PERMIT_READ: [&str; 2] = ["--permit-file-read=", "--permit-file-all="];
 
 /// Nesting of procedures, arrays, dictionaries and procedure calls.
@@ -28,20 +32,30 @@ const NESTING: usize = 64;
 
 /// Units of work per run: executed tokens, PDF values built from `pdfmark` operands,
 /// stack items a failed operator passed or copied, dictionary entries `get` and `known`
-/// passed. No loop operator exists, but a name bound to a procedure that calls itself
-/// twice would double the work at every level. Also the most tokens a file may hold:
-/// every top-level token is executed.
+/// passed, keys `/PUT` passed, and [`UNIT`] bytes of a name or a string each time it is looked
+/// up, compared or copied. No loop operator exists, but a name bound to a procedure that calls
+/// itself twice would double the work at every level. Also the most tokens a file may hold: every
+/// top-level token is executed.
 const STEPS: u64 = 1 << 20;
+
+/// Bytes of a name in one unit of work: a run handles at most 256 MiB, the size of
+/// `Limits::file_bytes`, and a shorter name is free.
+const UNIT: usize = 256;
+
+/// The bytes of a name in the text of `undefined`: the longest PostScript name (PLRM, Appendix B).
+const SHOWN: usize = 127;
 
 /// What a definition file run needs from the command line.
 pub struct Context<'a> {
     /// Input label for messages.
     pub label: &'a str,
     /// The switches before this input, in command-line order: the `systemdict` defines,
-    /// `--permit-file-read`, `--permit-file-all`, `-dNOSAFER`, `-sProcessColorModel`.
+    /// `-sProcessColorModel`.
     pub switches: &'a [Switch],
     /// Current folder: relative `file` paths resolve against it.
     pub cwd: &'a Path,
+    /// What `file` may read (`exec::file_access`); `None`: any local path.
+    pub permits: Option<&'a [Permit]>,
 }
 
 /// A PDF value of a definition: a named object reference is resolved when applied.
@@ -526,32 +540,19 @@ struct Machine<'a> {
     /// strings and names of `/DOCINFO`, `/PUT` and `/OutputIntents` values; at most
     /// `Limits::file_bytes` per run, as a loop may copy one value again and again.
     written: Cell<usize>,
-    /// What `file` may read, resolved once per run: `None` with `-dNOSAFER` (any path);
-    /// else each `--permit-file-read` and `--permit-file-all` value with its symbolic
-    /// links resolved, `true` for a folder given with a trailing `/`.
-    permits: Option<Vec<(PathBuf, bool)>>,
     line: u32,
-}
-
-pub(crate) fn permits(switches: &[Switch], cwd: &Path) -> Option<Vec<(PathBuf, bool)>> {
-    if switches
-        .iter()
-        .any(|s| s.form == Form::D && s.name == "NOSAFER")
-    {
-        return None;
-    }
-    let permits = switches
-        .iter()
-        .filter(|s| s.form == Form::Silent && PERMIT_READ.iter().any(|p| s.raw.starts_with(p)))
-        .filter_map(|s| s.value.text())
-        .filter(|p| !p.is_empty())
-        .filter_map(|p| Some((resolve(&normal(&cwd.join(p)))?, p.ends_with('/'))))
-        .collect();
-    Some(permits)
 }
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The name in the text of `undefined`, which a warning keeps: at most [`SHOWN`] bytes, then `...`.
+fn short(name: &[u8]) -> String {
+    match name.get(..SHOWN) {
+        Some(head) if name.len() > SHOWN => format!("{}...", text(head)),
+        _ => text(name),
+    }
 }
 
 impl<'a> Machine<'a> {
@@ -568,7 +569,6 @@ impl<'a> Machine<'a> {
             names: BTreeMap::new(),
             read: 0,
             written: Cell::new(0),
-            permits: permits(context.switches, context.cwd),
             line: 0,
         }
     }
@@ -597,6 +597,17 @@ impl<'a> Machine<'a> {
             return Err(self.refuse(format!("limitcheck: more than {STEPS} steps")));
         }
         Ok(())
+    }
+
+    /// Count `n` bytes about to be looked up, compared or copied: 1 for each [`UNIT`].
+    fn weigh(&self, n: usize) -> Result<(), Fail> {
+        self.step(n / UNIT)
+    }
+
+    /// Count a lookup of `name` in a map of `entries` keys, which compares it once per level.
+    fn weigh_in(&self, name: &[u8], entries: usize) -> Result<(), Fail> {
+        let levels = usize::BITS - entries.leading_zeros();
+        self.step((name.len() / UNIT).saturating_mul(levels.max(1) as usize))
     }
 
     fn ps(&self, error: &'static str, what: impl Into<String>) -> Fail {
@@ -660,6 +671,7 @@ impl<'a> Machine<'a> {
     }
 
     fn exec(&mut self, name: &Rc<[u8]>, depth: usize) -> Result<(), Fail> {
+        self.weigh_in(name, self.user.len())?;
         match self.lookup(name) {
             Some(V::Op(op)) => self.op(op, depth),
             Some(V::Proc(body)) => self.body(&body, depth + 1),
@@ -667,7 +679,7 @@ impl<'a> Machine<'a> {
                 self.stack.push(value);
                 Ok(())
             }
-            None => Err(self.ps("undefined", text(name))),
+            None => Err(self.ps("undefined", short(name))),
         }
     }
 
@@ -758,6 +770,9 @@ impl<'a> Machine<'a> {
             }
             Op::Eq => {
                 self.need(2, "eq")?;
+                if let (V::Str(a) | V::Name(a), V::Str(b) | V::Name(b)) = (self.at(1), self.at(0)) {
+                    self.weigh(a.len().min(b.len()))?;
+                }
                 let same = equal(self.at(1), self.at(0));
                 self.drop_n(2);
                 self.stack.push(V::Bool(same));
@@ -765,12 +780,13 @@ impl<'a> Machine<'a> {
             Op::Def => {
                 self.need(2, "def")?;
                 let key = match self.at(1) {
-                    V::Name(n) | V::Str(n) => n.to_vec(),
+                    V::Name(n) | V::Str(n) => n.clone(),
                     _ => return Err(self.ps("typecheck", "def")),
                 };
+                self.weigh_in(&key, self.user.len())?;
                 let value = self.at(0).clone();
                 self.drop_n(2);
-                self.user.insert(key, value);
+                self.user.insert(key.to_vec(), value);
             }
             Op::Systemdict => self.stack.push(V::System),
             Op::CurrentPageDevice => {
@@ -796,21 +812,28 @@ impl<'a> Machine<'a> {
                     V::Name(n) | V::Str(n) => n.clone(),
                     _ => return Err(self.ps("typecheck", name)),
                 };
+                self.weigh(key.len())?;
                 let found = match self.at(1) {
                     V::System => self.system(&key),
                     V::Dict(dict) => {
-                        let at = dict.items.chunks(2).position(
-                            |pair| matches!(&pair[0], V::Name(n) | V::Str(n) if n[..] == key[..]),
-                        );
-                        self.step(at.map_or(dict.items.len() / 2, |at| at + 1))?;
-                        at.map(|at| dict.items[2 * at + 1].clone())
+                        let mut found = None;
+                        for pair in dict.items.chunks(2) {
+                            // Charged inside the search: a dictionary can hold one long key in
+                            // every item.
+                            self.step(1 + key.len() / UNIT)?;
+                            if matches!(&pair[0], V::Name(n) | V::Str(n) if n[..] == key[..]) {
+                                found = Some(pair[1].clone());
+                                break;
+                            }
+                        }
+                        found
                     }
                     _ => return Err(self.ps("typecheck", name)),
                 };
                 let value = match (op, found) {
                     (Op::Known, found) => V::Bool(found.is_some()),
                     (_, Some(value)) => value,
-                    (_, None) => return Err(self.ps("undefined", text(&key))),
+                    (_, None) => return Err(self.ps("undefined", short(&key))),
                 };
                 self.drop_n(2);
                 self.stack.push(value);
@@ -892,42 +915,28 @@ impl<'a> Machine<'a> {
         if &mode[..] != b"r" {
             return Err(self.ps("invalidfileaccess", "file"));
         }
+        self.weigh(path.len())?;
         let Ok(path) = std::str::from_utf8(path) else {
             return Err(self.ps("undefinedfilename", "file"));
         };
-        let requested = normal(&self.context.cwd.join(path));
-        // Symbolic links are resolved before the check and only the resolved path is
-        // read: a link in a permitted folder does not lead outside it.
-        //
-        let full = match std::fs::canonicalize(&requested) {
-            Ok(full) => full,
-            Err(e) => {
-                // A missing path is `undefinedfilename` only where it would be permitted.
-                let missing = e.kind() == std::io::ErrorKind::NotFound
-                    && resolve(&requested).is_some_and(|p| self.permitted(&p));
-                let error = if missing {
-                    "undefinedfilename"
-                } else {
-                    "invalidfileaccess"
-                };
-                return Err(self.ps(error, "file"));
-            }
+        let path = plain_path(&self.context.cwd.join(path));
+        let opened = match self.context.permits {
+            Some(permits) => open_permitted(&path, permits),
+            None => open_regular(&path),
         };
-        if !self.permitted(&full) {
-            return Err(self.ps("invalidfileaccess", "file"));
-        }
-        let meta = match std::fs::metadata(&full) {
-            Ok(meta) if meta.is_file() => meta,
-            _ => return Err(self.ps("invalidfileaccess", "file")),
-        };
+        let file = opened.map_err(|error| match error {
+            // Only a permitted path tells that it is missing.
+            AccessError::Missing => self.ps("undefinedfilename", "file"),
+            _ => self.ps("invalidfileaccess", "file"),
+        })?;
+        let unreadable = |_| self.ps("invalidfileaccess", "file");
         let limit = ifpdf_model::Limits::default().file_bytes;
         let left = limit.saturating_sub(self.read) as u64;
-        if meta.len() > left {
+        if file.metadata().map_err(unreadable)?.len() > left {
             return Err(self.ps("limitcheck", "file"));
         }
-        let Ok(bytes) = std::fs::read(&full) else {
-            return Err(self.ps("invalidfileaccess", "file"));
-        };
+        let mut bytes = Vec::new();
+        (file.take(left + 1).read_to_end(&mut bytes)).map_err(unreadable)?;
         if bytes.len() as u64 > left {
             return Err(self.ps("limitcheck", "file"));
         }
@@ -935,22 +944,6 @@ impl<'a> Machine<'a> {
         self.drop_n(2);
         self.stack.push(V::File(bytes.into()));
         Ok(())
-    }
-
-    /// A resolved path is readable with `-dNOSAFER`, or when a resolved `--permit-file-read`
-    /// or `--permit-file-all` value names it, or names a folder with a trailing `/` that
-    /// holds it.
-    fn permitted(&self, full: &Path) -> bool {
-        let Some(permits) = &self.permits else {
-            return true;
-        };
-        permits.iter().any(|(allowed, folder)| {
-            if *folder {
-                full.starts_with(allowed) && full != allowed
-            } else {
-                full == allowed
-            }
-        })
     }
 
     /// `[ … /KIND pdfmark`.
@@ -1027,13 +1020,13 @@ impl<'a> Machine<'a> {
         let (Some(name), Some(stream)) = (name, stream) else {
             return Err(self.refuse("/OBJ needs /_objdef {name} and /type /stream or /dict"));
         };
-        if self.index(&name).is_some() || name == b"Catalog" {
-            return Err(self.refuse(format!("object {{{}}} defined twice", text(&name))));
+        if self.index(name)?.is_some() || name == b"Catalog" {
+            return Err(self.refuse(format!("object {{{}}} defined twice", text(name))));
         }
         self.names
-            .insert(name.clone(), self.definition.objects.len());
+            .insert(name.to_vec(), self.definition.objects.len());
         self.definition.objects.push(Named {
-            name,
+            name: name.to_vec(),
             stream,
             dict: Vec::new(),
             data: Vec::new(),
@@ -1041,8 +1034,11 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    fn index(&self, name: &[u8]) -> Option<usize> {
-        self.names.get(name).copied()
+    /// The object of the name `{n}`: its lookup, and the insert and the text that may follow, are
+    /// charged here.
+    fn index(&self, name: &[u8]) -> Result<Option<usize>, Fail> {
+        self.weigh_in(name, self.names.len())?;
+        Ok(self.names.get(name).copied())
     }
 
     fn put(&mut self, operands: &[V]) -> Result<(), Fail> {
@@ -1080,10 +1076,10 @@ impl<'a> Machine<'a> {
             }
             return Ok(());
         }
-        let Some(index) = self.index(&target) else {
+        let Some(index) = self.index(target)? else {
             return Err(self.refuse(format!(
                 "/PUT into {{{}}}: not an object defined by /OBJ",
-                text(&target)
+                text(target)
             )));
         };
         let stream = self.definition.objects[index].stream;
@@ -1094,6 +1090,12 @@ impl<'a> Machine<'a> {
                     nodes.push((key, self.node(value)?));
                 }
                 let nodes = last_wins(nodes);
+                let held = &self.definition.objects[index].dict;
+                self.step(
+                    held.iter()
+                        .map(|(k, _)| 1 + k.as_bytes().len() / UNIT)
+                        .sum(),
+                )?;
                 let object = &mut self.definition.objects[index];
                 {
                     let new: BTreeSet<&[u8]> = nodes.iter().map(|(k, _)| k.as_bytes()).collect();
@@ -1108,7 +1110,7 @@ impl<'a> Machine<'a> {
             _ => {
                 return Err(self.refuse(format!(
                     "/PUT into {{{}}}: a dictionary, or a string or a file into a stream",
-                    text(&target)
+                    text(target)
                 )));
             }
         }
@@ -1152,12 +1154,12 @@ impl<'a> Machine<'a> {
                 let Some(name) = single(p) else {
                     return Err(self.ps("typecheck", "pdfmark"));
                 };
-                match self.index(&name) {
+                match self.index(name)? {
                     Some(index) => Node::Named(index),
                     None => {
                         return Err(self.refuse(format!(
                             "{{{}}} is not an object defined by /OBJ",
-                            text(&name)
+                            text(name)
                         )));
                     }
                 }
@@ -1190,14 +1192,14 @@ fn last_wins(pairs: Vec<(Name, Node)>) -> Vec<(Name, Node)> {
 }
 
 /// The name of a one-name procedure `{n}`.
-fn single(body: &[Tok]) -> Option<Vec<u8>> {
+fn single(body: &[Tok]) -> Option<&[u8]> {
     match body {
         [
             Tok {
                 kind: Kind::Exec(n),
                 ..
             },
-        ] => Some(n.to_vec()),
+        ] => Some(n),
         _ => None,
     }
 }
@@ -1252,31 +1254,6 @@ fn show(value: &V) -> Vec<u8> {
         V::Null => b"null".to_vec(),
         _ => b"--nostringval--".to_vec(),
     }
-}
-
-/// A path without `.` and `..` components, lexically.
-fn normal(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// `path` (absolute, without `.` and `..`) with its symbolic links resolved: canonical
-/// when it exists, else its folder canonical and its name appended; `None` when neither
-/// resolves.
-fn resolve(path: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(path).ok().or_else(|| {
-        let folder = std::fs::canonicalize(path.parent()?).ok()?;
-        Some(folder.join(path.file_name()?))
-    })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1413,6 +1390,8 @@ mod cpu_time;
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::gs::parse::{Input, Item, parse};
 
@@ -1442,13 +1421,18 @@ mod tests {
     }
 
     fn run_with(bytes: &[u8], args: &[&str], cwd: &Path) -> Result<Run, CliError> {
-        let switches = switches(args);
+        run_after(bytes, &switches(args), cwd)
+    }
+
+    fn run_after(bytes: &[u8], switches: &[Switch], cwd: &Path) -> Result<Run, CliError> {
+        let access = crate::gs::exec::file_access(false, switches, switches, Some(cwd));
         run(
             bytes,
             &Context {
                 label: "def",
-                switches: &switches,
+                switches,
                 cwd,
+                permits: access.permits.as_deref(),
             },
         )
     }
@@ -1535,12 +1519,7 @@ mod tests {
             "the set asks for a conversion"
         );
         for switches in &plan.before {
-            let context = Context {
-                label: "def",
-                switches,
-                cwd: &dir,
-            };
-            let run = run(SAMPLE, &context).expect("run");
+            let run = run_after(SAMPLE, switches, &dir).expect("run");
             assert!(run.printed.contains("no ColorConversionStrategy"));
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1730,6 +1709,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Every place that looks up, compares or copies a name is charged by its length, and `/PUT` by
+    /// the keys the object has; the text of `undefined` holds 127 bytes of the name. Catches a place
+    /// left out: its run then succeeds.
+    #[test]
+    fn long_names_and_puts_are_charged() {
+        let dir = folder("long");
+        let long = "a".repeat(1 << 20);
+        // `body` 2^9 times, by procedures that call the one before twice.
+        let run_of = |head: &str, body: &str| {
+            let levels: String = (1..=9)
+                .map(|k| format!("/t{k} {{ t{0} t{0} }} def\n", k - 1))
+                .collect();
+            format!("/k ({long}) def\n{head}\n/t0 {{ {body} }} def\n{levels}t9\n")
+        };
+        let object = "[ /_objdef {x} /type /dict /OBJ pdfmark\n";
+        let puts: String = (0..2000)
+            .map(|n| format!("[ {{x}} << /K{n} 0 >> /PUT pdfmark\n"))
+            .collect();
+        for (row, src) in [
+            ("eq", run_of(&format!("/l ({long}) def"), "k l eq pop")),
+            ("def", run_of("", "k 0 def")),
+            // One call on 2^9 pairs, whose keys differ from the searched one in the last byte:
+            // the key once on entry is 2^12 steps, only the charge per item reaches the limit.
+            (
+                "known",
+                run_of(&format!("/l ({}b) def <<", &long[1..]), "k 0") + ">> l known pop\n",
+            ),
+            (
+                "get",
+                run_of("/e << >> def", "{ e k get } stopped pop pop pop"),
+            ),
+            ("file", run_of("", "{ k (r) file } stopped pop pop pop")),
+            (
+                "name",
+                run_of(&format!("/{long} 0 def"), &format!("{long} pop")),
+            ),
+            (
+                "{name}",
+                run_of(
+                    &format!("[ /_objdef {{{long}}} /type /dict /OBJ pdfmark"),
+                    &format!("[ /T {{{long}}} /DOCINFO pdfmark"),
+                ),
+            ),
+            ("/PUT", format!("{object}{puts}")),
+        ] {
+            let e = run_with(src.as_bytes(), &[], &dir)
+                .map(|_| ())
+                .expect_err(row);
+            assert!(
+                e.text
+                    .ends_with(&format!(": limitcheck: more than {STEPS} steps")),
+                "{row}: {:.200}",
+                e.text
+            );
+        }
+        let once = format!("/k ({long}) def\n{{ << >> k get }} stopped\n");
+        let run = run_with(once.as_bytes(), &[], &dir).expect("one search");
+        let shown = &long[..127];
+        assert_eq!(
+            run.warnings,
+            [format!("Warning: {CODE}: def:2: {shown}... undefined")]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Defining 2n named objects takes about twice the time of n (under 2.5, as the bomb tests
     /// of `pdfa_levels`). Catches a linear search of the names per `/OBJ` (3.5 to 3.6). The
     /// times are the least of `cpu_time::ROUNDS` thread-CPU samples per size, the sizes taking
@@ -1764,29 +1808,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A symbolic link in a permitted folder to a file outside it is refused
-    /// (`invalidfileaccess`), where the same bytes as a file in the folder are read.
-    /// Catches a permission check on the lexical path.
+    /// A symbolic link in a permitted folder to a file outside it is refused (`invalidfileaccess`),
+    /// where one to a file deeper in the folder is read; that file by its own name only under a
+    /// star. Catches a check of the text alone, a rule of its own for definition files.
+    ///
     #[cfg(unix)]
     #[test]
     fn link_out_of_a_permitted_folder_is_refused() {
+        use std::os::unix::fs::symlink;
         let dir = folder("link");
-        std::fs::create_dir_all(dir.join("in")).expect("in");
+        std::fs::create_dir_all(dir.join("in/sub")).expect("in");
         std::fs::create_dir_all(dir.join("out")).expect("out");
-        std::fs::write(dir.join("in/p.icc"), PROFILE).expect("inside");
-        std::fs::write(dir.join("out/p.icc"), PROFILE).expect("outside");
-        std::os::unix::fs::symlink(dir.join("out/p.icc"), dir.join("in/link.icc")).expect("link");
-        let src = |path: &str| {
-            format!(
+        for file in ["in/p.icc", "in/sub/p.icc", "out/p.icc"] {
+            std::fs::write(dir.join(file), PROFILE).expect("file");
+        }
+        symlink(dir.join("out/p.icc"), dir.join("in/link.icc")).expect("link");
+        symlink("sub/p.icc", dir.join("in/deep.icc")).expect("link");
+        for (permit, path, read) in [
+            ("in/", "in/p.icc", true),
+            ("in/", "in/link.icc", false),
+            ("in/", "in/sub/p.icc", false),
+            ("in/", "in/deep.icc", true),
+            ("in/*", "in/sub/p.icc", true),
+            ("in/*", "in/link.icc", false),
+        ] {
+            let src = format!(
                 "[ /_objdef {{s}} /type /stream /OBJ pdfmark\n[ {{s}} ({path}) (r) file /PUT pdfmark\n"
-            )
-        };
-        let args = ["--permit-file-read=in/"];
-        let run = run_with(src("in/p.icc").as_bytes(), &args, &dir).expect("inside");
-        assert_eq!(named(&run.definition, "s").data, PROFILE);
-        let e = run_with(src("in/link.icc").as_bytes(), &args, &dir).expect_err("link");
-        assert_eq!(e.code, CODE);
-        assert_eq!(e.text, "def:2: invalidfileaccess in file");
+            );
+            let args = [format!("--permit-file-read={permit}")];
+            let run = run_with(src.as_bytes(), &[&args[0]], &dir);
+            match (run, read) {
+                (Ok(run), true) => assert_eq!(named(&run.definition, "s").data, PROFILE),
+                (Err(e), false) => {
+                    assert_eq!(e.code, CODE);
+                    assert_eq!(e.text, "def:2: invalidfileaccess in file");
+                }
+                (run, _) => panic!("{permit} {path}: {:?}", run.map(|run| run.warnings)),
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
