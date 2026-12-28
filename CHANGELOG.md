@@ -332,6 +332,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   not depend on it.
 - `Uncalled::left_forms` and `Uncalled::left_images` in `Report::uncalled`, and the code
   `code::UNCALLED`.
+- `Report::space_versions`: the number of new colour space objects `/CV<n>` of a colour
+  conversion.
 
 #### ifpdf-version
 
@@ -535,6 +537,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   an optional content membership dictionary whose `/OCGs` is one dictionary takes `/Usage` only
   through `/AS` and follows a valid `/VE`, by ISO 32000-2.
 - The `schema` number of `ifpdf info` is 20 (was 19).
+- A colour conversion counts what it keeps for each `cs` and `CS` that names a colour space
+  in a resource dictionary against its memory limit, about 260 bytes each of 1 GiB: a file
+  with millions of them stops with `pdf.limit`.
 
 #### ifpdf-content
 
@@ -881,6 +886,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Uncalled::unused_forms` no longer counts the forms that are left out of the output.
 - `Limits::work` also counts the bytes of a stream that is read outside the run of the pages,
   one for each 64 encoded and one for each 64 decoded bytes.
+- `Limits::memory` also counts what `run` keeps while it walks the content, about 260 bytes
+  for each `cs` or `CS` that names a colour space in a resource dictionary, and
+  `Limits::work` the bytes of the tint function results it tells apart. Either can end the
+  run with `pdf.limit`.
+- `ColorTarget::claims_guarded` also decides whether a `Separation` or `DeviceN` space that
+  needs a new colour space `/CV<n>` converts in a file with a PDF/X or PDF/A claim, or with
+  claims that cannot be identified: `false` refuses with `transform.context`; `true`
+  converts, and the conformance guard judges the result.
 
 #### ifpdf-version
 
@@ -1054,6 +1067,18 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `ifpdf info` gives `file.bytes` and `file.sha256` of the file as given, bytes before `%PDF-`
   included.
 - `ifpdf info` notes a repair of the document that a page repeats with the same text once.
+- A colour conversion (`-sColorConversionStrategy`, `-dPDFSETTINGS=/screen` and `/ebook`) no
+  longer stops with `transform.not_ready` on an alpha soft mask that inherits the colour of
+  its caller. Where the conversion makes the inherited space a Device space, an operator of
+  the mask that sets a colour in it is left out: an alpha mask ignores colour. A luminosity
+  mask that inherits colour is still refused.
+- A colour conversion no longer stops with `transform.context` on a `Separation` space, or a
+  `DeviceN` space without `/Colorants`, painted under several rendering intents, each `cs` or
+  `CS` operator under one. The file gets a new colour space `/CV<n>` for each further result
+  of the tint function. Still refused where the results of the intents differ: a `DeviceN`
+  whose `/Colorants` entries are converted; images, shadings, `Indexed` spaces or uncoloured
+  patterns that use the space under several intents; and one `cs` or `CS` painted under
+  several, which Ghostscript converts for a `Separation`.
 
 #### ifpdf-color
 
@@ -1203,6 +1228,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   compensation as vector pages do.
 - `/NeedAppearances` true no longer refuses the run when the flattening renders the
   annotations and removes `/AcroForm`.
+- `run` converts both: an alpha soft mask that inherits the colour of its caller, and, with
+  the same exceptions, a `Separation` or `DeviceN` space painted under several rendering
+  intents. A space whose inks `Plan::inks` converts in the same run is still refused there.
 
 ### Removed
 

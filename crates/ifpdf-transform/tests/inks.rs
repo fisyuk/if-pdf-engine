@@ -1979,3 +1979,34 @@ fn inherited_ink_color_of_unknown_definition_refused() {
     );
     assert_eq!(after, before);
 }
+
+/// A form that a soft mask shares is copied for the page, while the inks step would write its
+/// replaced definition into the source: refused, the document is unchanged.
+#[test]
+fn definition_in_a_form_shared_with_a_mask_refused() {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 10 10]";
+    let mut d = doc(
+        "/Resources << /XObject << /F 6 0 R >> /ExtGState << /GS1 << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>",
+        b"q /GS1 gs 0 g 0 0 4 4 re f Q /F Do",
+        vec![
+            stream(
+                &format!(
+                    "{form} /Group << /S /Transparency /CS /DeviceCMYK >> /Resources << /XObject << /F 6 0 R >> >>"
+                ),
+                b"/F Do",
+            ),
+            stream(
+                &format!(
+                    "{form} /Resources << /ColorSpace << /CS1 {} >> >>",
+                    sep("/DeviceCMYK", "[0.1 0.8 0 0.05]")
+                ),
+                b"0 1 0 rg 4 0 4 4 re f /CS1 cs 0.5 scn 0 0 4 4 re f",
+            ),
+        ],
+    );
+    let before = saved(&d);
+    let error = run(&mut d, &plan(Some(target(P, P))), &Limits::default()).expect_err("shared");
+    assert_eq!(error.code, code::NOT_READY, "{error:?}");
+    assert_eq!(error.message, "inks edit an object copied for the region");
+    assert_eq!(saved(&d), before, "the document is changed");
+}

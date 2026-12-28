@@ -76,8 +76,12 @@ fn composed<'d>(
 pub struct Limits {
     /// Work: operators and events of the walk over all streams; a stream read outside the run of
     /// the pages also counts one for each 64 encoded and one for each 64 decoded bytes.
+    /// Telling apart the results of tint functions that several rendering intents need counts one
+    /// for each byte of their samples.
     pub work: u64,
     /// New bytes (streams and objects) that `commit` writes. The streams edited in place do not count against it.
+    /// Before that the walk counts against it what it keeps for them: the converted tables and
+    /// functions, each `cs`/`CS` through a resource name with its values and paintings.
     pub memory: usize,
     /// Nesting depth of forms (forms in forms): for the lexical walk and for the called forms
     /// of the walk (`pdf.limit` 'form nesting'). `ifpdf-content` itself allows deeper: this limit
@@ -152,6 +156,11 @@ struct Prepared {
     /// `gray: KOnly`: kept groups whose `/CS` is written `/DeviceGray`.
     ///
     gray_groups: BTreeSet<GroupAt>,
+    /// Versions of colour spaces: arrays numbered after the new functions and before
+    /// DeviceN; their entries are in `resources`.
+    versions: crate::spaces::Versions,
+    /// The entries of `resources` that the versions add.
+    version_entries: BTreeSet<ResEntry>,
     /// DeviceN under `OPM 1`.
     devicen: Option<DeviceN>,
     /// Spot colourants to process: objects and entries — after the colour entries.
@@ -233,6 +242,8 @@ impl Prepared {
             groups,
             group_cs,
             gray_groups,
+            versions,
+            version_entries: _,
             devicen,
             inks,
             copies,
@@ -283,6 +294,15 @@ impl Prepared {
                         return Err(ifpdf_model::Error::new(
                             ifpdf_model::ErrorKind::Malformed,
                             "new tint function number differs from the predicted one",
+                        ));
+                    }
+                }
+                for (id, array) in (versions.first..).zip(&versions.arrays) {
+                    let added = page_edit.batch().add(Put::Object(array.clone()))?;
+                    if added != ObjId::new(id, 0) {
+                        return Err(ifpdf_model::Error::new(
+                            ifpdf_model::ErrorKind::Malformed,
+                            "new color space number differs from the predicted one",
                         ));
                     }
                 }
@@ -963,6 +983,15 @@ fn prepare(
             }
         }
     }
+    for (span, bytes) in &prepared.versions.settings {
+        report.operators += 1;
+        writes.push(crate::inks::Write::Stream(*span));
+        push_edit(&mut rewrite, &mut copies, *span, bytes.clone());
+    }
+    for span in &out.cuts {
+        writes.push(crate::inks::Write::Stream(*span));
+        push_edit(&mut rewrite, &mut copies, *span, Vec::new());
+    }
     if let Some(dn) = &prepared.devicen {
         for (at, (back, set)) in &dn.inserts {
             let mut bytes = back.clone();
@@ -1055,6 +1084,15 @@ fn route_writes(prepared: &mut Prepared, copies: &crate::copies::Copies) {
             .map(|((dict, name), value)| ((copies.dict(dict), name), value))
             .collect();
     };
+    // A version and its entry name objects of the region.
+    for entry in &prepared.version_entries {
+        if let Some(Some(value)) = prepared.resources.get_mut(entry) {
+            crate::copies::redirect(value, &copies.route);
+        }
+    }
+    for array in &mut prepared.versions.arrays {
+        crate::copies::redirect(array, &copies.route);
+    }
     entries(&mut prepared.resources);
     entries(&mut prepared.patterns);
     entries(&mut prepared.shading_entries);
@@ -1146,6 +1184,28 @@ fn decide(
     for (place, unit) in conflicts {
         out.refuse(code::CONTEXT, "different results across calls", place, unit);
     }
+    // An operator cut for an alpha mask is right only where the colour is ignored.
+    let conflicts: Vec<Span> = out
+        .cuts
+        .iter()
+        .filter(|span| {
+            let id = span.from.stream.id();
+            out.region_streams.contains(&id) || out.foreign_streams.contains(&id)
+        })
+        .copied()
+        .collect();
+    for span in conflicts {
+        out.refuse(
+            code::NOT_READY,
+            crate::pass::MASK_INHERITS,
+            place_of(&span),
+            Unit::None,
+        );
+    }
+    out.work = out.work.saturating_add(out.cuts.len() as u64);
+    if out.work > limits.work {
+        return Err(Error::new(code::LIMIT, "work limit exceeded"));
+    }
     // Objects a mask shares with the region are copied: streams, group holders, space objects, images, shadings, dictionaries.
     let mut seeds = crate::copies::Seeds {
         objects: BTreeSet::new(),
@@ -1200,19 +1260,26 @@ fn decide(
             units,
         );
     }
-    let functions_differ: Differ = out
-        .functions
-        .iter()
-        .filter(|used| used.results().len() > 1)
-        .map(|used| (used.places.clone(), used.units.clone()))
-        .collect();
-    for (places, units) in functions_differ {
-        out.refuse_all(
-            code::CONTEXT,
-            "different tint functions across calls",
-            places,
-            units,
-        );
+    let mut wanted = crate::spaces::wanted(colors, out, limits.work)?;
+    // PDF/X-4 (6.4.3.4) and PDF/A-2 (6.2.4.4) want the Separation arrays of one name alike: only
+    // the conformance guard may write versions into a file with a claim.
+    if !wanted.settings.is_empty()
+        && !colors.target.claims_guarded
+        && !claims(doc).is_ok_and(|found| found.is_empty())
+    {
+        wanted.settings.clear();
+        let several = out.functions.iter().filter(|used| used.base.is_some());
+        let functions_differ: Differ = several
+            .map(|used| (used.places.clone(), used.units.clone()))
+            .collect();
+        for (places, units) in functions_differ {
+            out.refuse_all(
+                code::CONTEXT,
+                crate::spaces::FUNCTIONS_DIFFER,
+                places,
+                units,
+            );
+        }
     }
     let spaces = std::mem::take(&mut out.spaces);
     let tables = std::mem::take(&mut out.tables);
@@ -1224,7 +1291,7 @@ fn decide(
     let mut order: Vec<_> = spaces.iter().collect();
     order.sort_by_key(|(entry, (id, _, _))| (id.unwrap_or(entry.0.holder), (*entry).clone()));
     for (entry, (id, value, space)) in order {
-        let object = id.map_or_else(|| value.clone(), Object::Ref);
+        let object = id.map_or_else(|| value.as_ref().clone(), Object::Ref);
         match rewrite.value(colors, &object, space) {
             Ok(new) => {
                 if id.is_none() {
@@ -1244,6 +1311,8 @@ fn decide(
             ),
         }
     }
+    let mut versions =
+        crate::spaces::Versions::build(&mut rewrite, out, wanted, &spaces, &edits, limits)?;
     // Images: space objects of Indexed, Separation, DeviceN images go through the same
     // rewrite, so the shared-object checks below cover them. Shadings: space objects
     // through the rewrite before the image masks are numbered; new pieces numbered
@@ -1257,6 +1326,13 @@ fn decide(
     )?;
     let mut images = crate::images::decide(doc, colors, out, &mut rewrite, memory)?;
     shadings.number(&mut rewrite.next)?;
+    let new = versions.number(&mut rewrite.next);
+    prepared.version_entries = new.keys().cloned().collect();
+    edits.extend(new);
+    report.space_versions = versions.arrays.len();
+    seeds
+        .objects
+        .extend(versions.settings.keys().map(|span| span.from.stream.id()));
     report.shadings += shadings.converted;
     report.shading_spaces += shadings.spaces;
     report.mesh_splits += shadings.splits;
@@ -1334,12 +1410,14 @@ fn decide(
         .bytes
         .saturating_add(table_bytes)
         .saturating_add(function_bytes)
+        .saturating_add(versions.bytes)
         .saturating_add(devicen_bytes)
         .saturating_add(images.bytes)
         .saturating_add(shadings.bytes);
     if prepared.bytes > memory {
         return Err(Error::new(code::LIMIT, "memory limit exceeded"));
     }
+    prepared.versions = versions;
     for (id, sampled) in std::mem::take(&mut rewrite.added) {
         let (dict, data) = sampled.stream().map_err(|e| {
             Error::new(
@@ -2256,7 +2334,7 @@ fn write_devicen(edit: &mut PageEdit<'_>, dn: &DeviceN) -> Result<(), ifpdf_mode
 }
 
 /// The `/ColorSpace` names of the resource dictionary `dict` (for the DeviceN name).
-fn colorspace_names(doc: &Document, dict: ResDict) -> BTreeSet<Vec<u8>> {
+pub(crate) fn colorspace_names(doc: &Document, dict: ResDict) -> BTreeSet<Vec<u8>> {
     let holder = resolve_dict(doc, &Object::Ref(dict.holder)).ok().flatten();
     let res = if dict.indirect {
         holder

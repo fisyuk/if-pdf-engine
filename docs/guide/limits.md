@@ -421,12 +421,12 @@ Turning text into outlines. A hit gives `transform.limit`.
 
 ## `ifpdf_transform::Limits`
 
-Document conversion (`pdfwrite` and its colour, ink and transparency steps). A hit gives `transform.limit`.
+Document conversion (`pdfwrite` and its colour, ink and transparency steps). A hit gives `pdf.limit`.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `work` | 4294967296 (2^32) | operators and events of the pass over all streams, per document; a stream read outside the run of the pages also counts one for each 64 encoded and one for each 64 decoded bytes |
-| `memory` | 1073741824 (2^30) | bytes of new streams and objects written, per document |
+| `work` | 4294967296 (2^32) | operators and events of the pass over all streams, per document; a stream read outside the run of the pages also counts one for each 64 encoded and one for each 64 decoded bytes; telling apart the results of tint functions that several rendering intents need counts one for each byte of their samples |
+| `memory` | 1073741824 (2^30) | bytes of new streams and objects written, per document; the pass counts against it what it keeps for them before that: the converted tables and functions, each `cs` or `CS` through a resource name with its values and paintings |
 | `depth` | 64 | nesting depth of forms |
 | `color` | defaults of `ifpdf_color::Limits` | colour conversion |
 | `flatten` | none | transparency flattening; none: the values for the render resolution |

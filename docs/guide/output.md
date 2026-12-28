@@ -440,6 +440,17 @@ Every other 8-bit image goes as above.
   tables of tint functions and large images on all cores of the machine, and the output does
   not depend on their number. `-dNumRenderingThreads` has no action here, as in
   Ghostscript.
+- Under a colour conversion a `Separation` space, or a `DeviceN` space without `/Colorants`,
+  painted under several rendering intents, each `cs` or `CS` operator under one, gets a new
+  colour space `/CV<n>` for each further result of its tint function, and the operators of
+  that result select it. Two arrays of one ink name then differ, which PDF/X-4 and PDF/A-2 do
+  not allow. Where the results differ and no operator can select them, the run stops with
+  `transform.context`: one `cs` or `CS` painted under several intents; images, shadings,
+  `Indexed` spaces or uncoloured patterns that use the space under several; a `DeviceN` whose
+  `/Colorants` entries are converted.
+- Under a colour conversion an alpha soft mask that paints in the colour space of its caller
+  converts. Where the conversion makes that space a Device space, an operator of the mask
+  that sets a colour in it is left out: an alpha mask ignores colour.
 - `-dCompatibilityLevel` sets the version of the output, from 1.3 to 1.7, or 2. A
   version below that of the input is reached by changing the document:
   - below 1.4 transparency is flattened, to a CMYK output profile. In a file with no

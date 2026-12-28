@@ -214,11 +214,19 @@ pub struct ColorTarget {
     /// `ifpdf_conform::Guard::begin` before [`run`](fn@crate::run) with the sets
     /// `ifpdf_pdfx::SET`, `ifpdf_pdfa::SET` and `ifpdf_conform::Limits::default()` (the same
     /// limits as the identification of claims in `run`) and writes through `Guard::save` with
-    /// `OnBreak::Drop`. It takes effect only with `output_intent: Some(Drop)`, which removes the
-    /// intent: `false` gives the refusal `transform.claim` when there is a claim; `true` gives the
-    /// warning `transform.claim` if the guard removes every claim, otherwise
-    /// `transform.not_ready`.
+    /// `OnBreak::Drop`. It takes effect in two places, both only when there is a claim:
     ///
+    ///
+    /// - `output_intent: Some(Drop)`, which removes the intent: `false` gives the refusal
+    ///   `transform.claim`; `true` gives the warning `transform.claim` if the guard removes every
+    ///   claim, otherwise `transform.not_ready`.
+    /// - A Separation space, or a DeviceN without converted `/Colorants` entries, painted under
+    ///   several rendering intents, each `cs` or `CS` under one, whatever `output_intent` is. It
+    ///   needs a colour space `/CV<n>` for each result, and the parts want the Separation arrays
+    ///   of one name alike (PDF/X-4, ISO 15930-7, 6.4.3.4): `false`, also with claims that cannot
+    ///   be identified, gives the refusal `transform.context`; `true` converts, and the guard
+    ///   judges the result. Other uses of a space under several intents with different results
+    ///   (one `cs`, images, shadings, nested spaces, `/Colorants`) are refused with either value.
     pub claims_guarded: bool,
     /// Keep black and gray: passed to the colour conversion as in the render
     /// (`ifpdf_color::Options::keep_black`). The own modes (`cmyk: Pure | KOnly`, `gray:

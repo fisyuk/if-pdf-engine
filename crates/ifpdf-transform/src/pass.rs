@@ -17,6 +17,7 @@ use ifpdf_model::{
 
 use crate::numbers;
 use crate::plan::{ColorTarget, Model};
+use crate::spaces::{ENTRY, weight};
 
 /// The profile unpacking limit when comparing with P.
 pub(crate) const PROFILE: usize = 64 << 20;
@@ -432,7 +433,28 @@ pub(crate) struct Uses<T> {
     /// The units of the places (T14: the object kept in all its calls).
     pub units: BTreeSet<Unit>,
     /// Counted: the intent, the space (after `/Default*`), the result.
-    cache: Vec<(Intent, Arc<ColorSpace>, Option<T>)>,
+    pub cache: Vec<(Intent, Arc<ColorSpace>, Option<T>)>,
+    /// The paintings by the `cs`/`CS` that set the space (`None`: an image, a shading, a space
+    /// inside another one, no known setting): the index in `cache` → the places.
+    pub painters: BTreeMap<Option<SetKey>, BTreeMap<usize, BTreeSet<String>>>,
+    /// The result written in place, when there are several ([`crate::spaces::Versions`]).
+    pub base: Option<Option<T>>,
+}
+
+/// A `cs`/`CS` operator: its stream and the offsets of its ends, without the number of the
+/// `/Contents` part. One stream can be different parts of two pages, and one edit reaches both.
+pub(crate) type SetKey = (ObjId, u64, u64);
+
+fn set_key(span: &Span) -> SetKey {
+    (span.from.stream.id(), span.from.offset, span.to.offset)
+}
+
+/// What a `cs`/`CS` through a resource name found, over all calls.
+pub(crate) struct Setting {
+    pub span: Span,
+    pub fill: bool,
+    /// The entries it found; their values are in [`Collected::values`].
+    pub entries: BTreeSet<ResEntry>,
 }
 
 impl<T> Uses<T> {
@@ -443,6 +465,11 @@ impl<T> Uses<T> {
         } else {
             &self.painted
         }
+    }
+
+    /// The result written in place under the old number and name.
+    pub(crate) fn written(&self) -> Option<&Option<T>> {
+        self.base.as_ref().or_else(|| self.results().iter().next())
     }
 }
 
@@ -505,6 +532,8 @@ fn use_slot<T>(uses: &mut Vec<Uses<T>>, index: &mut UseIndex, src: &Src) -> Opti
         places: BTreeSet::new(),
         units: BTreeSet::new(),
         cache: Vec::new(),
+        painters: BTreeMap::new(),
+        base: None,
     });
     let slot = uses.len() - 1;
     index.entry(key).or_default().push(slot);
@@ -530,17 +559,17 @@ fn note_result<T: Ord>(
 
 /// A resource entry with a composite space object: the number (the entry is a reference), the file value,
 /// the state space.
-pub(crate) type SpaceEntry = (Option<ObjId>, Object, Arc<ColorSpace>);
+pub(crate) type SpaceEntry = (Option<ObjId>, Arc<Object>, Arc<ColorSpace>);
 
 /// A lookup of a space pending a `cs`/`CS`: the name, the entry, the value, the number.
-type PendingCs = (Vec<u8>, ResEntry, Object, Option<ObjId>);
+type PendingCs = (Vec<u8>, ResEntry, Arc<Object>, Option<ObjId>);
 
 /// The pass result.
 #[derive(Default)]
 pub(crate) struct Collected {
     pub places: BTreeMap<Span, Place>,
     /// Resource entries written as the target's Device space → the previous value.
-    pub resources: BTreeMap<ResEntry, Object>,
+    pub resources: BTreeMap<ResEntry, Arc<Object>>,
     /// `gray: KOnly`: entries of [`Collected::resources`] written `/DeviceGray`.
     pub gray_entries: BTreeSet<ResEntry>,
     /// `gray: KOnly`: groups kept by `Blend::Keep` whose replaced `/CS` is written
@@ -573,6 +602,17 @@ pub(crate) struct Collected {
     pub mask_dicts: BTreeSet<ResDict>,
     /// Streams executed in a mask.
     pub mask_streams: BTreeSet<ObjId>,
+    /// `sc`, `scn`, `SC`, `SCN` under an alpha mask in an inherited space whose operand count the
+    /// conversion changes: cut, as the mask ignores the colour.
+    pub cuts: BTreeSet<Span>,
+    /// The `cs`/`CS` settings of the region through resource names.
+    pub settings: BTreeMap<SetKey, Setting>,
+    /// The entries that the settings found, each once however many settings name it: the number
+    /// (an entry that is a reference) and the value.
+    pub values: BTreeMap<ResEntry, (Option<ObjId>, Arc<Object>)>,
+    /// Streams that ran, outside the region, where the colour counts (a luminosity mask, a kept
+    /// frame) or that a walk without calls read: no cut in them.
+    pub foreign_streams: BTreeSet<ObjId>,
     /// Image XObjects in translatable spaces by number (step 1.1).
     pub images: BTreeMap<ObjId, ImageUse>,
     /// Image XObjects painted in a soft mask.
@@ -1791,7 +1831,7 @@ fn read_direct(resources: &Resources<'_>, dict: ResDict, pattern: bool) -> Direc
 
 /// Size of a value in compare steps: one per value, and one per 8 bytes of a string, name
 /// or key.
-fn size(object: &Object) -> u64 {
+pub(crate) fn size(object: &Object) -> u64 {
     let bytes = |len: usize| (len / 8) as u64;
     let mut left = vec![object];
     let mut total = 0u64;
@@ -1850,6 +1890,10 @@ pub(crate) fn zero_tone(edit: &Option<Edit>, components: &[f64], kind: Kind) -> 
     }
 }
 
+/// Per channel (fill, stroke): the last colour operator, the `cs`/`CS` in force.
+type Last = [Option<Span>; 2];
+type Set = [Option<SetKey>; 2];
+
 /// Receiver of the pass.
 pub(crate) struct Pass<'c, 'd> {
     pub colors: &'c mut Colors<'d>,
@@ -1884,6 +1928,9 @@ pub(crate) struct Pass<'c, 'd> {
     /// `inherit_marks` — the start of the frame in `inherit`.
     inherit: Vec<(bool, bool)>,
     inherit_marks: Vec<usize>,
+    /// Per frame (parallel to `frames`): the innermost soft mask is `/S /Alpha`, which ignores the
+    /// colours of its objects (ISO 32000-2, 11.6.5.1).
+    alpha: Vec<bool>,
     /// Per frame (parallel to `frames`): the unit that called it (`here` at the call) and whether
     /// it takes the caller's colour (a form or a glyph): the kept frame's inherited colour.
     callers: Vec<(Unit, bool)>,
@@ -1914,8 +1961,10 @@ pub(crate) struct Pass<'c, 'd> {
     wrap: Option<(Pos, Pos, Option<ResDict>)>,
     /// The last colour operator of a channel (fill, stroke) — the candidate for editing the
     /// setting; the stack — by `q`/`Q` and frames.
-    last: [Option<Span>; 2],
-    last_stack: Vec<[Option<Span>; 2]>,
+    last: Last,
+    /// The `cs`/`CS` in force per channel, through a resource name of the region.
+    set: Set,
+    last_stack: Vec<(Last, Set)>,
     last_marks: Vec<usize>,
     pub stopped: bool,
     /// The form nesting limit (`Limits::depth`, as in the lexical walk).
@@ -1949,6 +1998,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             page_res: None,
             inherit: Vec::new(),
             inherit_marks: Vec::new(),
+            alpha: Vec::new(),
             callers: Vec::new(),
             pending_cs: None,
             direct: BTreeMap::new(),
@@ -1961,6 +2011,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             after_do: None,
             wrap: None,
             last: [None, None],
+            set: [None, None],
             last_stack: Vec::new(),
             last_marks: Vec::new(),
             stopped: false,
@@ -1976,6 +2027,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         self.page_kept = kept;
         self.here = Unit::Page(page);
         self.frames.clear();
+        self.alpha.clear();
         self.groups.clear();
         self.kept.clear();
         self.page_group = None;
@@ -1987,6 +2039,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         self.pending_form = None;
         self.pending_image = None;
         self.last = [None, None];
+        self.set = [None, None];
         self.last_stack.clear();
         self.last_marks.clear();
     }
@@ -1997,16 +2050,22 @@ impl<'c, 'd> Pass<'c, 'd> {
         self.out.dn_blocked.extend(last.into_iter().flatten());
     }
 
+    /// The `cs` or `CS` in force of the fill or the stroke.
+    fn set_of(&mut self, fill: bool) -> &mut Option<SetKey> {
+        let [fill_set, stroke_set] = &mut self.set;
+        if fill { fill_set } else { stroke_set }
+    }
+
     /// The order of colour operators for editing the setting.
     fn track_last(&mut self, op: &Operator<'_>) {
         match op.name {
-            b"q" => self.last_stack.push(self.last),
+            b"q" => self.last_stack.push((self.last, self.set)),
             b"Q" => {
                 let mark = self.last_marks.last().copied().unwrap_or(0);
                 if self.last_stack.len() > mark
                     && let Some(last) = self.last_stack.pop()
                 {
-                    self.last = last;
+                    (self.last, self.set) = last;
                 }
             }
             b"sc" | b"scn" | b"SC" | b"SCN" | b"cs" | b"CS" | b"k" | b"K" | b"g" | b"G" | b"rg"
@@ -2020,6 +2079,9 @@ impl<'c, 'd> Pass<'c, 'd> {
                     self.out.dn_blocked.insert(prev);
                 }
                 *last = Some(op.span);
+                if !matches!(op.name, b"sc" | b"scn" | b"SC" | b"SCN") {
+                    *self.set_of(fill) = None;
+                }
             }
             _ => {}
         }
@@ -2294,7 +2356,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             return;
         }
         if kind == Kind::Object {
-            self.note_object(space, intent, true, place.clone());
+            self.note_object(space, intent, true, place.clone(), None);
         }
         if !self.out.images.contains_key(&id) {
             self.region_holder(&Object::Ref(id));
@@ -2472,7 +2534,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
         let intent = self.colors.intent(&state.intent);
         if kind == Kind::Object {
-            self.note_object(space, intent, true, place.clone());
+            self.note_object(space, intent, true, place.clone(), None);
         }
         // Equal direct entries are edited alike: the place kept by every target past the
         // first counts against the memory limit.
@@ -2641,7 +2703,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             }
         }
         if kind == Kind::Object {
-            self.note_object(space, intent, true, place.clone());
+            self.note_object(space, intent, true, place.clone(), None);
         }
         self.out.inline_images.push(InlineUse {
             span,
@@ -2731,8 +2793,8 @@ impl<'c, 'd> Pass<'c, 'd> {
             (fill, fill_inherited, &state.fill),
             (stroke, stroke_inherited, &state.stroke),
         ] {
-            let translated = used && self.colors.moves(&color.space);
-            if translated && inherited {
+            let counts = used && inherited && !self.in_alpha();
+            if counts && self.colors.moves(&color.space) {
                 let place = paint
                     .spans
                     .last()
@@ -2753,8 +2815,13 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
     }
 
+    fn in_alpha(&self) -> bool {
+        self.alpha.last() == Some(&true)
+    }
+
     /// `sc`/`scn` in a mask in an inherited convertible space: the conversion rewrites the caller's
     /// space to the target's Device space, while the operand count here stays as it was (§8.6.8).
+    /// Under an alpha mask, which ignores the colour, the operator is cut.
     fn mask_color(&mut self, op: &Operator<'_>) {
         let fill = match op.name {
             b"sc" | b"scn" => true,
@@ -2775,12 +2842,24 @@ impl<'c, 'd> Pass<'c, 'd> {
             &op.state.stroke
         };
         if inherited && self.colors.moves(&color.space) {
-            self.out.refuse(
-                crate::code::NOT_READY,
-                MASK_INHERITS,
-                place_of(&op.span),
-                Unit::None,
+            let cut = matches!(
+                self.colors.kind(&color.space),
+                Kind::Translate | Kind::Identity | Kind::GrayDevice
             );
+            // The pattern still decides the shape, so its operator cannot go, while the
+            // conversion changes the operand count of the base.
+            let pattern = matches!(color.space.as_ref(), ColorSpace::Pattern { base: Some(base) }
+                if self.colors.kind(base) == Kind::Translate);
+            if self.in_alpha() && cut {
+                self.out.cuts.insert(op.span);
+            } else if !self.in_alpha() || pattern {
+                self.out.refuse(
+                    crate::code::NOT_READY,
+                    MASK_INHERITS,
+                    place_of(&op.span),
+                    Unit::None,
+                );
+            }
         }
         // A tint set here in a replaced ink space of the caller: the inks step would write
         // the composed numbers into this frame's stream.
@@ -2889,7 +2968,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                     .refuse(crate::code::NOT_READY, INKS_KEPT_FRAME, place, Unit::None);
                 return;
             }
-            self.note_function_in(&definition, intent, true, place.clone(), Some(key));
+            self.note_function_in(&definition, intent, true, place.clone(), Some(key), None);
         }
         if !self.colors.replaced(space)
             && let Some(inks) = self.colors.inks.as_mut()
@@ -3071,7 +3150,8 @@ impl<'c, 'd> Pass<'c, 'd> {
                 );
                 return;
             }
-            self.note_object(&color.space, intent, true, place);
+            let by = *self.set_of(fill);
+            self.note_object(&color.space, intent, true, place, by);
         }
         let Some(span) = color.set_by else {
             if kind == Kind::Translate {
@@ -3181,13 +3261,15 @@ impl<'c, 'd> Pass<'c, 'd> {
 
     /// The composite space object `space` (itself or the base of a pattern) at the intent `intent` — into
     /// the set of the object: an Indexed table (the base is converted itself) or the function of the
-    /// alternate (Separation, DeviceN, including as the base of Indexed).
+    /// alternate (Separation, DeviceN, including as the base of Indexed). `by`: the operator that set
+    /// the space painted with.
     fn note_object(
         &mut self,
         space: &Arc<ColorSpace>,
         intent: Intent,
         painted: bool,
         place: String,
+        by: Option<SetKey>,
     ) {
         let inner = match space.as_ref() {
             ColorSpace::Pattern { base: Some(base) } => Arc::new(base.as_ref().clone()),
@@ -3197,13 +3279,14 @@ impl<'c, 'd> Pass<'c, 'd> {
             ColorSpace::Indexed { base, .. } => {
                 if self.colors.kind(base) == Kind::Object {
                     let base = Arc::new(base.as_ref().clone());
-                    self.note_tints(&base, intent, painted, place);
+                    self.note_tints(&base, intent, painted, place, None);
                 } else {
                     self.note_table(&inner, intent, painted, place);
                 }
             }
             ColorSpace::Separation { .. } | ColorSpace::DeviceN { .. } => {
-                self.note_tints(&inner, intent, painted, place);
+                let by = by.filter(|_| !matches!(space.as_ref(), ColorSpace::Pattern { .. }));
+                self.note_tints(&inner, intent, painted, place, by);
             }
             _ => {}
         }
@@ -3219,6 +3302,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         intent: Intent,
         painted: bool,
         place: String,
+        by: Option<SetKey>,
     ) {
         let ColorSpace::DeviceN {
             alternate,
@@ -3226,14 +3310,14 @@ impl<'c, 'd> Pass<'c, 'd> {
             ..
         } = space.as_ref()
         else {
-            self.note_function(space, intent, painted, place);
+            self.note_function(space, intent, painted, place, by);
             return;
         };
         if matches!(
             self.colors.kind(alternate),
             Kind::Translate | Kind::Identity | Kind::GrayDevice
         ) {
-            self.note_function(space, intent, painted, place.clone());
+            self.note_function(space, intent, painted, place.clone(), by);
         }
         let Some(src) = attributes else {
             return;
@@ -3268,7 +3352,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 self.colors.kind(alternate),
                 Kind::Translate | Kind::Identity | Kind::GrayDevice
             ) {
-                self.note_function(&colorant.space, intent, painted, place.clone());
+                self.note_function(&colorant.space, intent, painted, place.clone(), None);
             }
         }
     }
@@ -3282,6 +3366,60 @@ impl<'c, 'd> Pass<'c, 'd> {
             return false;
         }
         true
+    }
+
+    /// The `cs`/`CS` at `span` found `entry` with the number `id` and `value`: the setting in
+    /// force. A new value, setting or entry of a setting counts against the memory before it is
+    /// kept; over the limit: `false`.
+    fn note_setting(
+        &mut self,
+        span: Span,
+        fill: bool,
+        entry: &ResEntry,
+        id: Option<ObjId>,
+        value: &Arc<Object>,
+    ) -> bool {
+        let key = set_key(&span);
+        *self.set_of(fill) = Some(key);
+        let known = self.out.settings.get(&key);
+        if known.is_some_and(|setting| setting.entries.contains(entry)) {
+            return true;
+        }
+        if !self.out.values.contains_key(entry) {
+            if !self.charge(ENTRY.saturating_add(weight(value))) {
+                return false;
+            }
+            self.out.values.insert(entry.clone(), (id, value.clone()));
+        }
+        if !self.charge(ENTRY.saturating_add(entry.1.as_bytes().len())) {
+            return false;
+        }
+        let setting = self.out.settings.entry(key).or_insert_with(|| Setting {
+            span,
+            fill,
+            entries: BTreeSet::new(),
+        });
+        setting.entries.insert(entry.clone());
+        true
+    }
+
+    /// A painting with the result `index` of the function `slot` in the space set by `by`; what is
+    /// new counts against the memory, over the limit: `false`. A form painted after many settings
+    /// gives its places to each of them.
+    fn note_painter(&mut self, slot: usize, by: Option<SetKey>, index: usize, place: &str) -> bool {
+        let Some(used) = self.out.functions.get_mut(slot) else {
+            return true;
+        };
+        let results = used.painters.entry(by).or_default();
+        let mut new = if results.contains_key(&index) {
+            0
+        } else {
+            ENTRY
+        };
+        if results.entry(index).or_default().insert(place.to_owned()) {
+            new += size_of::<String>().saturating_add(place.len());
+        }
+        self.charge(new)
     }
 
     /// The Indexed table `indexed` (the base is converted).
@@ -3354,8 +3492,9 @@ impl<'c, 'd> Pass<'c, 'd> {
         intent: Intent,
         painted: bool,
         place: String,
+        by: Option<SetKey>,
     ) {
-        self.note_function_in(space, intent, painted, place, None);
+        self.note_function_in(space, intent, painted, place, None, by);
     }
 
     /// The function uses: the inks step's (`inks`) or the colors'.
@@ -3375,6 +3514,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         painted: bool,
         place: String,
         inks: Option<ifpdf_inks::DefinitionKey>,
+        by: Option<SetKey>,
     ) {
         if self.stopped {
             return;
@@ -3404,6 +3544,8 @@ impl<'c, 'd> Pass<'c, 'd> {
                         places: BTreeSet::new(),
                         units: BTreeSet::new(),
                         cache: Vec::new(),
+                        painters: BTreeMap::new(),
+                        base: None,
                     });
                 }
                 Some(slot)
@@ -3418,11 +3560,12 @@ impl<'c, 'd> Pass<'c, 'd> {
         let cached = self.function_uses(inks).get(slot).and_then(|used| {
             used.cache
                 .iter()
-                .find(|(i, s, _)| *i == intent && s.same(space))
-                .map(|(_, _, sampled)| sampled.clone())
+                .enumerate()
+                .find(|(_, (i, s, _))| *i == intent && s.same(space))
+                .map(|(index, (_, _, sampled))| (index, sampled.clone()))
         });
-        let sampled = match cached {
-            Some(sampled) => sampled,
+        let (index, sampled) = match cached {
+            Some(found) => found,
             None => {
                 let kind = self.colors.kind(alternate);
                 let as_is = if inks {
@@ -3463,12 +3606,17 @@ impl<'c, 'd> Pass<'c, 'd> {
                 if sampled.as_ref().is_some_and(|s| !self.charge(s.data.len())) {
                     return;
                 }
+                let mut index = 0;
                 if let Some(used) = self.function_uses(inks).get_mut(slot) {
+                    index = used.cache.len();
                     used.cache.push((intent, space.clone(), sampled.clone()));
                 }
-                sampled
+                (index, sampled)
             }
         };
+        if painted && !inks && !self.note_painter(slot, by, index, &place) {
+            return;
+        }
         let unit = self.here.clone();
         if let Some(used) = self.function_uses(inks).get_mut(slot) {
             note_result(used, sampled, painted, place, unit);
@@ -3734,7 +3882,11 @@ impl Sink for Pass<'_, '_> {
         if matches!(scope, Scope::Glyph { .. }) {
             self.block_last();
         }
-        self.last_stack.push(self.last);
+        self.last_stack.push((self.last, self.set));
+        // Only a form and a glyph start with the colour of their caller (8.10.1, 9.6.4).
+        if matches!(scope, Scope::Pattern { .. } | Scope::Annotation { .. }) {
+            self.set = [None, None];
+        }
         self.last_marks.push(self.last_stack.len());
         let mut found = None;
         let top_res = self
@@ -3846,6 +3998,10 @@ impl Sink for Pass<'_, '_> {
         };
         self.note_scope(scope, matches!(frame, Frame::Mask | Frame::Unconverted));
         self.frames.push(frame);
+        self.alpha.push(match scope {
+            Scope::SoftMask { mask, .. } => mask.subtype.as_bytes() == b"Alpha",
+            _ => self.in_alpha(),
+        });
         self.groups.push(found);
         self.kept.push(kept);
         self.res.push(res);
@@ -3882,10 +4038,11 @@ impl Sink for Pass<'_, '_> {
         if let Some(mark) = self.last_marks.pop() {
             self.last_stack.truncate(mark);
             if let Some(last) = self.last_stack.pop() {
-                self.last = last;
+                (self.last, self.set) = last;
             }
         }
         self.frames.pop();
+        self.alpha.pop();
         self.callers.pop();
         self.groups.pop();
         self.kept.pop();
@@ -3937,12 +4094,16 @@ impl Sink for Pass<'_, '_> {
         match self.frame() {
             Frame::Unconverted => {
                 self.out.mask_streams.insert(stream);
+                self.out.foreign_streams.insert(stream);
                 self.kept_color(op);
                 self.mask_operator(op);
                 return Flow::Continue;
             }
             Frame::Mask => {
                 self.out.mask_streams.insert(stream);
+                if !self.in_alpha() {
+                    self.out.foreign_streams.insert(stream);
+                }
                 self.mask_color(op);
                 self.mask_operator(op);
                 return Flow::Continue;
@@ -4005,6 +4166,9 @@ impl Sink for Pass<'_, '_> {
                         .and_then(Object::as_name)
                         .is_some_and(|n| n == name.as_slice())
                 {
+                    if !self.note_setting(op.span, fill, &entry, id, &value) {
+                        return Flow::Stop;
+                    }
                     match kind {
                         Kind::Translate | Kind::Identity => {
                             self.out.resources.insert(entry, value);
@@ -4028,7 +4192,7 @@ impl Sink for Pass<'_, '_> {
                 }
                 let intent = self.colors.intent(&state.intent);
                 if kind == Kind::Object {
-                    self.note_object(&color.space, intent, false, place_of(&op.span));
+                    self.note_object(&color.space, intent, false, place_of(&op.span), None);
                 }
                 let kept = self.kept_non_cmyk();
                 let edit = match rule_in(
@@ -4205,7 +4369,10 @@ impl Sink for Pass<'_, '_> {
                     self.pending_inks = Some((lookup.name.to_vec(), key));
                 }
                 if frame == Frame::Plain {
-                    let object = value.object().cloned().unwrap_or(Object::Null);
+                    let object = match self.out.values.get(&entry) {
+                        Some((_, known)) => known.clone(),
+                        None => Arc::new(value.object().cloned().unwrap_or(Object::Null)),
+                    };
                     self.pending_cs = Some((lookup.name.to_vec(), entry, object, value.id()));
                 }
             }
@@ -4310,7 +4477,7 @@ fn space_objects(doc: &Document, space: &Object, found: &mut BTreeSet<ObjId>) ->
 }
 
 /// The refusal of painting with an inherited colour in a mask (T6).
-const MASK_INHERITS: &str = "soft mask inherits caller's color";
+pub(crate) const MASK_INHERITS: &str = "soft mask inherits caller's color";
 
 /// The refusal of a colour operand in the kept frame in a space a converted caller
 /// set.

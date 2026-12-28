@@ -112,6 +112,7 @@ pub(crate) fn walk(
         return;
     }
     out.walked.push((id, out.signature));
+    out.foreign_streams.insert(id);
     let resources = stream_resources(doc, id).unwrap_or_default();
     let sub = |category: &[u8]| {
         resources

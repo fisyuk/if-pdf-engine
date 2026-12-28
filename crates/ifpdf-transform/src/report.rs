@@ -89,6 +89,9 @@ pub struct Report {
     /// DeviceN and NChannel objects with the alternate rewritten to the target's Device space
     /// or, at gray and RGB, with a `/Process` of another space removed.
     pub device_n_spaces: usize,
+    /// New colour space objects `/CV<n>`: a copy of a rewritten Separation or DeviceN with the tint
+    /// function of another rendering intent it is painted under.
+    pub space_versions: usize,
     /// `/Colorants` entries of DeviceN attributes rewritten as Separation.
     pub colorants: usize,
     /// Image XObjects with converted data.
@@ -219,6 +222,9 @@ impl fmt::Display for Report {
                 functions.join(" "),
                 self.functions_ceiling
             )?;
+        }
+        if self.space_versions > 0 {
+            writeln!(f, "space_versions={}", self.space_versions)?;
         }
         let g = &self.groups;
         if *g != Groups::default() {

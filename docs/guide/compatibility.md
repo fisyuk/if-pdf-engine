@@ -1479,6 +1479,12 @@ what the engine did; what Ghostscript does is listed on this page.
   `/Process` with another name than `Cyan`, `Magenta`, `Yellow` or `Black` is then a spot
   colourant without a `/Colorants` entry: the output is a valid DeviceN, and the PDF/A-2
   claim is withheld (`pdfa2:6.2.4.4-1`).
+- `pdfwrite` with a colour conversion: a `Separation` space set by one `cs` or `CS` and
+  painted under several rendering intents that convert its tint function differently stops
+  the run with `transform.context`; with `-difPDFKeepUnconverted=true` it is left as written,
+  with a warning. Ghostscript converts it (measured at `-sColorConversionStrategy=RGB`, a
+  `DeviceCMYK` alternate, 10.08.0). With one `cs` or `CS` for each intent the engine
+  converts it too.
 
 ## Differs by decision
 

@@ -425,7 +425,7 @@ fn region_entries(dict: &Dict) -> impl Iterator<Item = (&Name, &Object)> {
 }
 
 /// References to copied objects inside `object` point at the copies.
-fn redirect(object: &mut Object, route: &BTreeMap<ObjId, ObjId>) {
+pub(crate) fn redirect(object: &mut Object, route: &BTreeMap<ObjId, ObjId>) {
     match object {
         Object::Ref(id) => {
             if let Some(copy) = route.get(id) {
