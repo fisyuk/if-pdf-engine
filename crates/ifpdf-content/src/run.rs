@@ -464,7 +464,15 @@ impl ScopeKey {
     ///
     fn held(&self) -> usize {
         let census = self.census.as_ref().map_or(0, |census| {
-            std::mem::size_of::<CensusKey>()
+            // Without the values the estimate is that of a key without the field.
+            let values = census.values.as_ref().map_or(0, |values| {
+                std::mem::size_of::<Option<Box<ValuesKey>>>()
+                    + std::mem::size_of::<ValuesKey>()
+                    + std::mem::size_of_val(&*values.links)
+                    + 2 * std::mem::size_of_val(values.words())
+            });
+            std::mem::size_of::<CensusKey>() - std::mem::size_of::<Option<Box<ValuesKey>>>()
+                + values
                 + census.starts.len() * std::mem::size_of::<CensusStart>()
         });
         let starts = self
@@ -472,6 +480,20 @@ impl ScopeKey {
             .as_ref()
             .map_or(0, |starts| starts.len() * std::mem::size_of::<StartKey>());
         (std::mem::size_of::<ScopeKey>() + census + starts).max(3 * crate::memo::ENTRY)
+    }
+}
+
+impl ValuesKey {
+    fn words(&self) -> &[u128] {
+        self.words.0.as_deref().unwrap_or_default()
+    }
+}
+
+impl ScopeKey {
+    /// The words of the key ([`Words`]); none without them.
+    fn words(&self) -> &[u128] {
+        let values = self.census.as_ref().and_then(|key| key.values.as_ref());
+        values.map_or(&[], |values| values.words())
     }
 }
 
@@ -508,6 +530,98 @@ pub(crate) struct CensusKey {
     /// The layer context at the region's entry, an index of the run's layer sets, under
     /// [`crate::Interpreter::set_census_layers`]; 0 without it.
     pub(crate) layers: u32,
+    /// Under [`crate::Interpreter::set_census_values`]; `None` without it.
+    pub(crate) values: Option<Box<ValuesKey>>,
+}
+
+/// What the census key has under [`crate::Interpreter::set_census_values`].
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct ValuesKey {
+    /// For the fill and the stroke of the state and of each of its [`starts`], the index in them of
+    /// the start of its pattern, [`NO_START`] for a colour without one: two states with equal
+    /// starts can hold their patterns from different ones.
+    links: Box<[usize]>,
+    words: Words,
+}
+
+/// The link of a colour without a pattern.
+const NO_START: usize = usize::MAX;
+
+impl ValuesKey {
+    fn of(state: &GState<'_>) -> ValuesKey {
+        let starts = starts(state);
+        // By address: with deep patterns a search for each colour would grow as their square.
+        let places: BTreeMap<usize, usize> = (starts.iter().enumerate())
+            .map(|(index, start)| (std::ptr::from_ref(*start) as usize, index))
+            .collect();
+        let links = std::iter::once(state)
+            .chain(starts.iter().copied())
+            .flat_map(|state| [&state.fill, &state.stroke])
+            .map(|color| {
+                let pattern = color.pattern.as_ref();
+                pattern
+                    .and_then(|pattern| {
+                        let start = std::ptr::from_ref(&*pattern.start) as usize;
+                        places.get(&start).copied()
+                    })
+                    .unwrap_or(NO_START)
+            })
+            .collect();
+        ValuesKey {
+            links,
+            words: Words(None),
+        }
+    }
+}
+
+/// The answers of [`crate::Sink::inherited`] for the state of a key and each of its [`starts`],
+/// `None` until they are asked. The key carries them and does not compare them: a region is
+/// skipped when they are within the union of those it ran under ([`Done::words`]). Compared, they
+/// would multiply the runs at every level of nested forms.
+#[derive(Clone, Debug)]
+struct Words(Option<Box<[u128]>>);
+
+impl PartialEq for Words {
+    fn eq(&self, _: &Words) -> bool {
+        true
+    }
+}
+
+impl Eq for Words {}
+
+impl PartialOrd for Words {
+    fn partial_cmp(&self, other: &Words) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Words {
+    fn cmp(&self, _: &Words) -> std::cmp::Ordering {
+        std::cmp::Ordering::Equal
+    }
+}
+
+/// What the runs of a region under one key left for its repeats.
+#[derive(Clone, Debug)]
+pub(crate) struct Done {
+    /// The [`Frame::id`] of the frame whose `leave` inserted it.
+    number: u64,
+    /// The union of the words the region ran under, one per state; empty without them.
+    words: Box<[u128]>,
+}
+
+impl Done {
+    /// Every bit of `words` was in a run.
+    fn covers(&self, words: &[u128]) -> bool {
+        let mut pairs = words.iter().zip(&self.words);
+        words.len() == self.words.len() && pairs.all(|(word, union)| word & !union == 0)
+    }
+
+    fn grow(&mut self, words: &[u128]) {
+        for (union, word) in self.words.iter_mut().zip(words) {
+            *union |= word;
+        }
+    }
 }
 
 /// The census key fields of the start of a colour pattern.
@@ -941,9 +1055,8 @@ pub(crate) struct Run<'i, 'd> {
     /// The annotation stop after a cut was raised in this run ([`Run::cut_stop`]).
     pub(crate) cut_stopped: bool,
     pub(crate) forms: usize,
-    /// The keys of the regions run, each with the [`Frame::id`] of the frame whose `leave`
-    /// inserted it.
-    pub(crate) done: BTreeMap<ScopeKey, u64>,
+    /// The keys of the regions run, each with what its runs left.
+    pub(crate) done: BTreeMap<ScopeKey, Done>,
     pub(crate) never: BTreeSet<ScopeKey>,
     pub(crate) page_context: usize,
     pub(crate) cache: crate::ops::Caches<'d>,
@@ -1086,6 +1199,8 @@ pub(crate) struct Run<'i, 'd> {
     /// The form region and marked content events
     /// ([`crate::Interpreter::set_census_forms`]).
     pub(crate) form_events: bool,
+    /// The words of the inherited state ([`crate::Interpreter::set_census_values`]).
+    pub(crate) values: bool,
     /// The layer set in effect: the marks', the frames' and `xobject_oc` ([`Run::relayer`]).
     pub(crate) context: u32,
     /// Beside each frame under the layers switch, the layer set of the `/OC` entries of that frame
@@ -1293,6 +1408,7 @@ impl<'i, 'd> Run<'i, 'd> {
             token: None,
             layers: false,
             form_events: false,
+            values: false,
             context: 0,
             frame_layers: Vec::new(),
             xobject_oc: 0,
@@ -1448,6 +1564,40 @@ impl<'i, 'd> Run<'i, 'd> {
         self
     }
 
+    /// The census with the words of the inherited state.
+    pub(crate) fn with_values(mut self, on: bool) -> Self {
+        self.values = on;
+        self
+    }
+
+    /// Asks the sink for the words of the region `new`, once ([`crate::Sink::inherited`]): for the
+    /// state its key is built from, a form's being the caller's on top of the frames, then for each
+    /// start of the patterns it inherits.
+    pub(crate) fn ask_inherited(&mut self, new: &mut NewFrame<'d>) {
+        if !self.values {
+            return;
+        }
+        let Some(values) = (new.key.as_mut())
+            .and_then(|key| key.census.as_mut())
+            .and_then(|census| census.values.as_mut())
+        else {
+            return;
+        };
+        if values.words.0.is_some() {
+            return;
+        }
+        let state = match new.level {
+            Level::Form => self.frames.last().map_or(&new.state, |frame| &frame.state),
+            _ => &new.state,
+        };
+        let scope = new.scope.view();
+        let words = std::iter::once(state)
+            .chain(starts(state))
+            .map(|state| self.sink.inherited(&scope, state))
+            .collect();
+        values.words.0 = Some(words);
+    }
+
     /// The number of the entry a region of `key` repeats, when the run skips it as a repeat (the
     /// internal skip of [`Run::enter`]).
     pub(crate) fn repeat_of(&self, key: Option<&ScopeKey>) -> Option<u64> {
@@ -1458,7 +1608,8 @@ impl<'i, 'd> Run<'i, 'd> {
         if self.never.contains(key) {
             return None;
         }
-        self.done.get(key).copied()
+        let done = self.done.get(key)?;
+        done.covers(key.words()).then_some(done.number)
     }
 
     /// The form region event of the frame just entered, with the region's own optional content
@@ -2056,12 +2207,13 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// Enter a region. A repeat skip in `inks` and the sink reply `Skip`: the region is not
     /// executed, `leave` comes at once. `Ok(true)`: the frame is pushed.
-    pub(crate) fn enter(&mut self, new: NewFrame<'d>) -> Result<bool, Error> {
+    pub(crate) fn enter(&mut self, mut new: NewFrame<'d>) -> Result<bool, Error> {
         if new.level != Level::Page && self.frames.len() > self.it.options.limits.depth {
             return Err(limit("page region nesting limit exceeded", new.object));
         }
         // `inks` executes mask groups as forms, with repeat skipping: their features are in the
         // census; they give no spot colourants (`Mode::mask`).
+        self.ask_inherited(&mut new);
         let internal_skip = self.repeat_of(new.key.as_ref()).is_some();
         if internal_skip {
             return Ok(false);
@@ -2230,6 +2382,7 @@ impl<'i, 'd> Run<'i, 'd> {
                     .collect(),
                 halftone: halftone(state),
                 layers: self.context,
+                values: self.values.then(|| Box::new(ValuesKey::of(state))),
             })
         })
     }
@@ -4505,9 +4658,16 @@ impl<'i, 'd> Run<'i, 'd> {
             if (marks || frame.borrowed) && self.never.insert(key.clone()) {
                 self.memo.retain(held, frame.object)?;
             }
-            if let std::collections::btree_map::Entry::Vacant(entry) = self.done.entry(key) {
-                entry.insert(frame.id);
-                self.memo.retain(held, frame.object)?;
+            match self.done.get_mut(&key) {
+                Some(done) => done.grow(key.words()),
+                None => {
+                    let done = Done {
+                        number: frame.id,
+                        words: key.words().into(),
+                    };
+                    self.done.insert(key, done);
+                    self.memo.retain(held, frame.object)?;
+                }
             }
         }
         Ok(())

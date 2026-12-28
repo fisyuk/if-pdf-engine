@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ifpdf_content::{
-    Color, ColorSpace, Flow, Font, FontKind, Image, Operator, PROCESS_NAMES, Paint, PaintKind,
-    Scope, Src, no_ink, process,
+    Color, ColorSpace, Flow, Font, FontKind, GState, Image, Operator, PROCESS_NAMES, Paint,
+    PaintKind, Scope, Src, no_ink, process,
 };
 use ifpdf_host::Cancel;
+use ifpdf_model::filter::Work;
 use ifpdf_model::{Document, Name, ObjId, Object, Value};
+use sha2::{Digest, Sha256};
 
 use crate::data::{Context, InkKind, Role, SpaceData};
 use crate::doc::PROFILE_BUDGET;
@@ -94,6 +96,9 @@ pub const BASES_PER_NAME: usize = 256;
 /// the address occupied (for `sh` — `None`: the space keeps the memory of the shadings of the run).
 pub type Seen = BTreeMap<usize, Option<Arc<ColorSpace>>>;
 
+/// The length and the SHA-256 of the bytes of a profile, by `Document::profile_key`.
+type ProfileKey = (usize, [u8; 32]);
+
 /// What the pages of a call read beside the drawing, each read within the page's room, and what
 /// they keep of it: the output intent's profile, and the colours of JPEG 2000 images without
 /// `/ColorSpace`.
@@ -108,15 +113,22 @@ pub struct Intent {
     /// The intent's profile object.
     profile: Option<ObjId>,
     /// The intent's key: `None` not read yet; `Some(None)` read with no key.
-    key: Option<Option<(usize, [u8; 32])>>,
+    key: Option<Option<ProfileKey>>,
     /// The answer for each profile object compared, or not compared for want of room.
     memo: BTreeMap<ObjId, bool>,
     /// The decompression the page may still spend.
     room: u64,
     /// What the page's reads spent.
     charges: u64,
-    /// The profile objects not compared for want of room.
-    skipped: usize,
+    /// The profile objects not compared for want of room, by either comparison.
+    skipped: BTreeSet<ObjId>,
+    /// The key of each profile object read: one read serves both comparisons, in both runs of a
+    /// page.
+    keys: BTreeMap<ObjId, Option<ProfileKey>>,
+    /// The key of `Request::output_profile`.
+    output: Option<ProfileKey>,
+    /// The answer for each profile object compared with it, or not compared for want of room.
+    outputs: BTreeMap<ObjId, bool>,
     /// The colour of each image object read; `None` for one that the renderer refuses.
     own: BTreeMap<ObjId, Option<crate::jpx::Own>>,
     /// The notes of those images, one per object, until the page takes them.
@@ -132,6 +144,44 @@ impl Intent {
             cancel,
             ..Intent::default()
         }
+    }
+
+    /// The profile the caller draws the plates in, for [`Intent::output_equal`].
+    pub fn set_output(&mut self, bytes: &[u8]) {
+        self.output = Some((bytes.len(), Sha256::digest(bytes).into()));
+    }
+
+    /// Profile `id` has the bytes of the caller's output profile. No such profile, one with no
+    /// key, or no room to read it: no. An answer once given stays for the call.
+    pub fn output_equal(&mut self, doc: &Document, id: ObjId) -> bool {
+        let Some(output) = self.output else {
+            return false;
+        };
+        if let Some(&known) = self.outputs.get(&id) {
+            return known;
+        }
+        let key = self.read(doc, id);
+        if key.is_none() {
+            self.skipped.insert(id);
+        }
+        let equal = key.flatten() == Some(output);
+        self.outputs.insert(id, equal);
+        equal
+    }
+
+    /// `read` with the decompression the page may still spend, its work charged; `None`: no room
+    /// is left, the call is cancelled, or `read` gave nothing.
+    pub fn spend<T>(&mut self, read: impl FnOnce(&mut Work) -> Option<T>) -> Option<T> {
+        let room = self.room.saturating_sub(self.charges);
+        if room == 0 || self.cancel.is_cancelled() {
+            return None;
+        }
+        let room = usize::try_from(room).unwrap_or(usize::MAX);
+        let mut work = Work::new(room);
+        let found = read(&mut work);
+        let spent = room.saturating_sub(work.left());
+        self.charges = self.charges.saturating_add(spent as u64);
+        found
     }
 
     /// A page starts with `room` to spend.
@@ -187,7 +237,7 @@ impl Intent {
 
     /// The profile objects not compared for want of room in the call.
     pub fn skipped(&self) -> usize {
-        self.skipped
+        self.skipped.len()
     }
 
     /// Profile `id` equals the intent's (D1 (g)): the same object, or the same length and SHA-256
@@ -225,11 +275,14 @@ impl Intent {
     }
 
     /// The key of `id`, charged; `None`: no room left on the page, or the call is cancelled.
-    fn read(&mut self, doc: &Document, id: ObjId) -> Option<Option<(usize, [u8; 32])>> {
+    fn read(&mut self, doc: &Document, id: ObjId) -> Option<Option<ProfileKey>> {
+        if let Some(&known) = self.keys.get(&id) {
+            return Some(known);
+        }
         if self.charges >= self.room || self.cancel.is_cancelled() {
             return None;
         }
-        Some(match doc.profile_key(id, PROFILE_BUDGET) {
+        let key = match doc.profile_key(id, PROFILE_BUDGET) {
             Ok(Some(key)) => {
                 self.charges = self.charges.saturating_add(key.0 as u64);
                 Some(key)
@@ -239,14 +292,16 @@ impl Intent {
                 None
             }
             Err(_) => None,
-        })
+        };
+        self.keys.insert(id, key);
+        Some(key)
     }
 
     /// `id` not compared for want of room: not equal, counted once.
     fn skip(&mut self, id: ObjId) -> bool {
         if let std::collections::btree_map::Entry::Vacant(entry) = self.memo.entry(id) {
             entry.insert(false);
-            self.skipped += 1;
+            self.skipped.insert(id);
         }
         false
     }
@@ -288,6 +343,22 @@ fn cmyk(space: &ColorSpace) -> bool {
     }
 }
 
+/// Whether a paint uses the fill colour and the stroke colour of its state.
+pub(crate) fn sides(paint: &Paint<'_>) -> (bool, bool) {
+    match &paint.kind {
+        PaintKind::Path { fill, stroke, .. } => (fill.is_some(), *stroke),
+        PaintKind::Text { font, .. } if font.type3.is_none() => {
+            let render = paint.state.text.render;
+            (
+                matches!(render, 0 | 2 | 4 | 6),
+                matches!(render, 1 | 2 | 5 | 6),
+            )
+        }
+        PaintKind::Image(image) => (image.masks.stencil, false),
+        _ => (false, false),
+    }
+}
+
 /// The profile object of an ICCBased space with 4 components; `None` for another space.
 fn icc4(space: &ColorSpace) -> Option<Option<ObjId>> {
     match space {
@@ -314,6 +385,8 @@ pub struct Census<'d> {
     pub layered: Option<crate::layered::Layered>,
     /// The forms of the call, lent for the page.
     pub forms: Option<crate::forms::Forms<'d>>,
+    /// The ink values of the call, lent for the page; they read by `intent`.
+    pub values: Option<crate::values::Values>,
     /// The output intent of the call, lent for the page.
     pub intent: Option<Intent>,
     /// The last image painted with the space of its data.
@@ -340,6 +413,7 @@ impl<'d> Census<'d> {
             screen: None,
             layered: None,
             forms: None,
+            values: None,
             intent: None,
             own: None,
             foreign: 0,
@@ -482,18 +556,7 @@ impl<'d> Census<'d> {
             return Opm::default();
         }
         let state = paint.state;
-        let (fill, stroke) = match &paint.kind {
-            PaintKind::Path { fill, stroke, .. } => (fill.is_some(), *stroke),
-            PaintKind::Text { font, .. } if font.type3.is_none() => {
-                let render = state.text.render;
-                (
-                    matches!(render, 0 | 2 | 4 | 6),
-                    matches!(render, 1 | 2 | 5 | 6),
-                )
-            }
-            PaintKind::Image(image) => (image.masks.stencil, false),
-            _ => (false, false),
-        };
+        let (fill, stroke) = sides(paint);
         let overprint = state.overprint;
         let mut opm = Opm::default();
         if fill {
@@ -684,10 +747,29 @@ impl ifpdf_content::Sink for Census<'_> {
             b"CS" => self.track(&op.state.stroke.space, Some(&op.state.stroke.space), false),
             _ => {}
         }
+        if self.masks == 0
+            && let Some(values) = self.values.as_mut()
+        {
+            values.operator(op);
+        }
         Flow::Continue
     }
 
+    /// The word of an inherited state for the ink values; a soft mask gives no fact.
+    ///
+    fn inherited(&mut self, scope: &Scope<'_>, state: &GState<'_>) -> u128 {
+        match (self.values.as_mut(), self.intent.as_mut()) {
+            (Some(values), Some(intent)) if self.masks == 0 => {
+                values.word(self.reader.doc, intent, scope, state)
+            }
+            _ => 0,
+        }
+    }
+
     fn enter(&mut self, scope: &Scope<'_>) -> Flow {
+        if let (Some(values), Some(intent)) = (self.values.as_mut(), self.intent.as_mut()) {
+            values.enter(self.reader.doc, intent, scope);
+        }
         if let Some(forms) = self.forms.as_mut() {
             forms.enter(match scope {
                 Scope::Page { .. } => crate::forms::Kind::Page,
@@ -724,6 +806,9 @@ impl ifpdf_content::Sink for Census<'_> {
     }
 
     fn leave(&mut self, scope: &Scope<'_>) {
+        if let Some(values) = self.values.as_mut() {
+            values.leave();
+        }
         if let Some(forms) = self.forms.as_mut() {
             forms.leave();
         }
@@ -825,6 +910,13 @@ impl Census<'_> {
             && let Some(layered) = self.layered.as_mut()
         {
             layered.paint(paint, layers.groups, opm);
+        }
+        // The ink values: hidden paints too, for the inks the content sets.
+        if self.masks == 0
+            && let (Some(values), Some(intent)) = (self.values.as_mut(), self.intent.as_mut())
+        {
+            let (hidden, cmyk) = (self.hidden > 0, self.foreign == 0);
+            values.paint(self.reader.doc, intent, paint, hidden, cmyk);
         }
         if !paint.visible {
             return Flow::Continue;
@@ -928,7 +1020,7 @@ fn profile(space: &ColorSpace) -> Option<ObjId> {
 }
 
 /// The space has ink names: Separation, DeviceN — themselves or as a base.
-fn named(space: &ColorSpace) -> bool {
+pub(crate) fn named(space: &ColorSpace) -> bool {
     match space {
         ColorSpace::Separation { .. } | ColorSpace::DeviceN { .. } => true,
         ColorSpace::Indexed { base, .. } | ColorSpace::Pattern { base: Some(base) } => named(base),

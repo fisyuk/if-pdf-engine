@@ -1,7 +1,7 @@
 //! Type 4 — a PostScript calculator (§3.4, F3, F4). Parsing — without recursion on the stack beyond
 //! `function_depth`; computation — in float, transcendentals — `libm` in double (decision
 //! 2026-11-28).
-use super::{Broken, Fault, Function, Kind, Node, Quirks, Reader, clamp, clip_output};
+use super::{Broken, Fault, Function, Kind, Node, Purse, Quirks, Reader, clamp, clip_output};
 use crate::{Error, Reading};
 
 /// The largest depth of the operand stack (§3.4).
@@ -189,8 +189,8 @@ fn number(token: &[u8], quirks: &mut Quirks) -> Result<Op, Broken> {
     }
 }
 
-pub(super) fn parse(
-    reader: &mut Reader<'_>,
+pub(super) fn parse<P: Purse>(
+    reader: &mut Reader<'_, P>,
     node: &Node,
     mut base: Function,
 ) -> Result<Result<Function, Broken>, Error> {
@@ -202,7 +202,7 @@ pub(super) fn parse(
     // short program does not run into the remainder; a `decoded` refusal — only if the program is
     // longer than the remainder.
     let limit = reader.limits.function_bytes;
-    let need = limit.saturating_add(1).min(reader.work.left());
+    let need = limit.saturating_add(1).min(reader.work.work().left());
     let (text, produced) = reader.decode_measured(node, need, "function_bytes")?;
     if text.len() > limit {
         return Err(Error::Limit {

@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 pub use apply::{apply, apply_untouched, write};
 #[doc(hidden)]
 pub use convert::Census;
-pub use equivalent::{equivalent, sample};
+pub use equivalent::{equivalent, extent, sample, white};
 pub use plan::{
     Alternates, Compose, DefinitionKey, Destination, Filter, Output, Place, Plan, Replaced, check,
     definition_key, plan, plan_composed, plan_to, plan_with, space_key, tint_key,

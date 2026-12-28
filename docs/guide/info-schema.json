@@ -759,6 +759,368 @@
       },
       "type": "array"
     },
+    "ink_values": {
+      "additionalProperties": false,
+      "description": "The inks by the values the paintings give them (`Request::ink_values`). Unlike the other\nlists on request the key is absent, not `null`, when it is not asked.",
+      "properties": {
+        "hidden_spots": {
+          "description": "The spot inks that the pages set only in what an `/OC` of its own hides (a form, an image,\nan annotation), so that `inks` of the report has no record of them; by the bytes of the\nname.",
+          "items": {
+            "additionalProperties": false,
+            "description": "A spot ink of hidden content alone.",
+            "properties": {
+              "definitions": {
+                "description": "The definitions, as `definitions` in `inks` of the report; `pages` of each are those whose\nhidden content sets it.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "An ink definition: the alternate colour space and the tint function.",
+                  "properties": {
+                    "alternate": {
+                      "description": "The family of the alternate colour space, as `color_spaces[].family`.",
+                      "type": "string"
+                    },
+                    "components": {
+                      "description": "The component count of the alternate colour space.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "equivalent": {
+                      "description": "CMYK at tint 1 (for `devicen` the unit vector of the component), four numbers 0…1 to 4\ndecimal places: only for the alternates `DeviceCMYK` (the function values clamped to [0, 1])\nand `DeviceGray` (C = M = Y = 0, K = 1 − g, ISO 32000-1 §10.3.3). For other alternates (the\nanswer depends on the profile), on a function error and without a function evaluator in the\noperation it is `null`.",
+                      "items": {
+                        "format": "double",
+                        "type": "number"
+                      },
+                      "maxItems": 4,
+                      "minItems": 4,
+                      "type": [
+                        "array",
+                        "null"
+                      ]
+                    },
+                    "function": {
+                      "description": "The type of the tint function (`/FunctionType` 0, 2, 3, 4); `null` if it is not a function\nor was not parsed.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "pages": {
+                      "description": "The pages that set a space with this definition. The pages of two definitions of one ink\nmay overlap: such a page defines the ink both ways.",
+                      "items": {
+                        "items": {
+                          "format": "uint32",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "source": {
+                      "description": "Where the ink definition comes from.",
+                      "oneOf": [
+                        {
+                          "const": "separation",
+                          "description": "A Separation with this name (including the base of an Indexed and a Pattern).",
+                          "type": "string"
+                        },
+                        {
+                          "const": "devicen",
+                          "description": "A DeviceN component without a `/Colorants` entry: the DeviceN function with a unit vector.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "colorants",
+                          "description": "A `/Colorants` entry of a DeviceN or NChannel (the Separation of this ink).",
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "alternate",
+                    "components",
+                    "function",
+                    "equivalent",
+                    "pages"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "The name as `inks` of the report writes names.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "definitions"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "inks": {
+          "description": "The facts by ink: by kind and by the bytes of the name, as `inks` of the report. A process\nink can be here and not there: one that is only set, or one that a blend mode or a group\ncan put ink on. `painted` there can name an ink that is in none of the three lists of a\npage: under overprint mode 1 it asks the profile of the first output intent, not\n`Request::output_profile`.",
+          "items": {
+            "additionalProperties": false,
+            "description": "The facts of an ink. `above`, `zero` and `unknown` have no page in common; a page in none of\nthem has no visible painting that marks the ink, and no conversion that can give it.",
+            "properties": {
+              "above": {
+                "description": "The pages where some visible painting gives the ink a value above zero. Its plate can still\nbe empty: a clip, or a later painting.",
+                "items": {
+                  "items": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "description": "The ink kind.",
+                "oneOf": [
+                  {
+                    "const": "spot",
+                    "description": "A spot ink.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "process",
+                    "description": "`Cyan`, `Magenta`, `Yellow`, `Black`: named by a Separation or DeviceN, or implied by the\nprocess colour model for a device or CIE-based space (ISO 32000-2 §8.6.7).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "all",
+                    "description": "Separation `All` or a DeviceN of a single `All`.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "name": {
+                "description": "The name as in `inks` of the report.",
+                "type": "string"
+              },
+              "set": {
+                "description": "The pages whose content sets the ink, visible or hidden by a layer, painted or not: by the\ncolour operators, the images and the shadings, whose space would mark it in a painting\nwithout overprint. Not a space or an image that is only listed in the resources, nor the\ninitial DeviceGray with nothing painted in it, nor the content of an annotation that its\nflags or the request leave out. `null` for a spot ink and for `All`: they have `plates` in\n`inks` of the report, which leaves out content that an `/OC` of its own hides.",
+                "items": {
+                  "items": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "unknown": {
+                "description": "The other pages where a visible painting marks the ink or can put ink on it: a colour that\nis converted, an image with samples, a blend mode or a group that turns a zero into ink. A\nproduct shows the ink as in use there.",
+                "items": {
+                  "items": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "zero": {
+                "description": "The pages where visible paintings mark the ink and every one is proved to give it zero.",
+                "items": {
+                  "items": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "above",
+              "zero",
+              "unknown",
+              "set"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "layers": {
+          "description": "The facts under each set of layers, with `Request::layer_inks`; else `null`. The sets and\nwhat counts under them are those of `layer_inks`; the fact of a page under a choice of\nlayers is the join over the sets that are on. Past the bound of items (`LAYER_ITEMS`) it is\nempty, and `missing_hidden` has every page.",
+          "items": {
+            "additionalProperties": false,
+            "description": "The facts under one set of layers.",
+            "properties": {
+              "inks": {
+                "description": "The inks, by kind and by the bytes of the name.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "The facts of an ink under one set of layers, as of [`InkValue`], whether or not the layers\nprint.",
+                  "properties": {
+                    "above": {
+                      "description": "The pages where a painting under the set gives the ink a value above zero.",
+                      "items": {
+                        "items": {
+                          "format": "uint32",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "kind": {
+                      "description": "The ink kind.",
+                      "oneOf": [
+                        {
+                          "const": "spot",
+                          "description": "A spot ink.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "process",
+                          "description": "`Cyan`, `Magenta`, `Yellow`, `Black`: named by a Separation or DeviceN, or implied by the\nprocess colour model for a device or CIE-based space (ISO 32000-2 §8.6.7).",
+                          "type": "string"
+                        },
+                        {
+                          "const": "all",
+                          "description": "Separation `All` or a DeviceN of a single `All`.",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "name": {
+                      "description": "The name as in `inks` of the report.",
+                      "type": "string"
+                    },
+                    "unknown": {
+                      "description": "The other pages where a painting under the set marks the ink or can put ink on it.",
+                      "items": {
+                        "items": {
+                          "format": "uint32",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "zero": {
+                      "description": "The pages where every painting under the set that marks the ink is proved to give it zero.",
+                      "items": {
+                        "items": {
+                          "format": "uint32",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "kind",
+                    "above",
+                    "zero",
+                    "unknown"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "layers": {
+                "description": "The layers in effect at these paintings: indexes into `layers` of the report, ascending;\nempty: none of them.",
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "layers",
+              "inks"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "missing": {
+          "description": "The pages the lists tell nothing of: those with `error` or in `unread`, and those past a\nbound: on the names of DeviceN spaces of over 31 in shadings and inline images of the call,\nor on the names that the colour spaces of the page hold.",
+          "items": {
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "missing_hidden": {
+          "description": "The pages whose hidden content could not be read: `layers` tells nothing of them, `set` and\n`hidden_spots` may lack an ink.",
+          "items": {
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "inks",
+        "layers",
+        "hidden_spots",
+        "missing",
+        "missing_hidden"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
+    },
     "inks": {
       "description": "Inks: by kind (`spot`, `process`, `all`), then by the bytes of the name.",
       "items": {

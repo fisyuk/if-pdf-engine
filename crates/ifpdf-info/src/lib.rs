@@ -47,6 +47,7 @@ mod screen;
 mod sink;
 mod text;
 mod tree;
+mod values;
 mod xmp;
 
 use std::borrow::Cow;
@@ -61,12 +62,12 @@ pub use ifpdf_model::AnnotationChoice;
 pub use data::{
     AlternateConfig, AlternateLayer, AnnotationCount, BoxName, Boxes, ColorSpaceData,
     ComponentData, ComponentHalftone, Context, Data, DeclaredBoxes, DefSource, DotGain, FileData,
-    FontData, FormData, FormOc, FormParent, FormPlacement, HalftoneData, HintFrom, ImageData,
-    InkData, InkDefData, InkKind, InkScreen, IntentData, LayerConfig, LayerData, LayerInk,
-    LayerInks, MetadataData, MixingData, OrderEntry, PageData, PageError, PageIntents, Pages,
-    PieceInfoData, Placed, ProcessingStepData, ProfileData, ProfileUseData, RefusalData, Role,
-    SCHEMA, ScreenData, ScreenPage, ShownFeatures, Solidity, SpaceData, SpotFunction, State,
-    Transfer, TreesData, ValueKind,
+    FontData, FormData, FormOc, FormParent, FormPlacement, HalftoneData, HiddenSpot, HintFrom,
+    ImageData, InkData, InkDefData, InkKind, InkScreen, InkValue, InkValueData, IntentData,
+    LayerConfig, LayerData, LayerInk, LayerInks, LayerValue, LayerValues, MetadataData, MixingData,
+    OrderEntry, PageData, PageError, PageIntents, Pages, PieceInfoData, Placed, ProcessingStepData,
+    ProfileData, ProfileUseData, RefusalData, Role, SCHEMA, ScreenData, ScreenPage, ShownFeatures,
+    Solidity, SpaceData, SpotFunction, State, Transfer, TreesData, ValueKind,
 };
 pub use forms::FORM_ITEMS;
 pub use icc::{Header as IccHeader, parse as icc_header};
@@ -97,6 +98,46 @@ pub type Equivalent = fn(
 pub type Sample =
     fn(&Document, &ifpdf_model::Value, &mut ifpdf_model::filter::Work) -> Option<Vec<f32>>;
 
+/// The evaluator of the functions of shadings for [`Request::ink_values`]: for each output of the
+/// function, or of the array of functions with one output each, the least and the greatest value
+/// it takes while its inputs stay in the intervals given, one per input. `None` for an output, or
+/// for all: not known; never a guess, since a zero told here is told as an empty ink. The
+/// evaluator lives outside `ifpdf-info` (`ifpdf_inks::extent`): only a hook is here. The last
+/// argument is what is left of the `decoded` ceiling of the call; answers are kept by the
+/// shading's object.
+pub type Extent = fn(
+    &Document,
+    &ifpdf_model::Value,
+    &[[f64; 2]],
+    &mut ifpdf_model::filter::Work,
+) -> Option<Vec<Option<[f32; 2]>>>;
+
+/// The converter of the white of a colour space for [`Request::ink_values`]: the decoded bytes of
+/// [`Request::output_profile`], the space (RGB, CalGray, CalRGB or Lab, never an ICCBased one) and
+/// its white. For Cyan, Magenta, Yellow and Black `true` where the plate gets exactly nothing of
+/// it; `None`: not known. It lives outside `ifpdf-info` (`ifpdf_inks::white`). The last argument
+/// is what is left of the `decoded` ceiling of the call; a space is asked once in a call.
+///
+pub type White = fn(
+    &Document,
+    &[u8],
+    &ifpdf_content::ColorSpace,
+    &[f64],
+    &mut ifpdf_model::filter::Work,
+) -> Option<[bool; 4]>;
+
+/// How the inks of a page are told by the values its paintings give them (`Data::ink_values`).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum InkValues {
+    /// `Data::ink_values` is absent.
+    #[default]
+    Off,
+    /// By the colours, the tables of Indexed spaces and the functions of shadings; images are not
+    /// decoded: an image with samples is "unknown".
+    Colors,
+}
+
 /// How much screening [`info_request`] gathers (`Data::screening`).
 ///
 /// `Pages` gives per page the halftones painted with and the inks painted under each: a repeated
@@ -122,7 +163,7 @@ pub enum Screening {
 /// hooks, no trees, no screening.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Request {
+pub struct Request<'a> {
     /// The call limits.
     pub limits: Limits,
     /// The evaluator of the equivalents of ink definitions (`ifpdf_inks::equivalent`).
@@ -148,6 +189,31 @@ pub struct Request {
     /// time with every optional content shown, for its features alone. One second run serves
     /// this switch, `layer_inks` and `forms_hidden`.
     pub features_shown: bool,
+    /// `Data::ink_values`. A region that inherits a colour, a blend mode or a group that its
+    /// earlier runs did not have runs again, and a page where optional content hides something is
+    /// run a second time with every optional content shown, the run that also serves `layer_inks`,
+    /// `forms_hidden` and `features_shown`.
+    pub ink_values: InkValues,
+    /// With `ink_values`: the decoded bytes of the profile the caller draws the plates in, the
+    /// `output` of `ifpdf_render::Profiles::new`. `zero` holds for the plates drawn so: `cmyk` has
+    /// the same bytes, ICCBased CMYK is converted by its profile (the default), and the other
+    /// conditions of [`InkValueData`]. With other bytes than those `zero` can be false. An
+    /// ICCBased colour or group in these bytes is then read as DeviceCMYK. `None`: every ICCBased
+    /// one is taken as converted, so less is known. Without `ink_values` it changes nothing.
+    pub output_profile: Option<&'a [u8]>,
+    /// With `ink_values`: the evaluator of the functions of shadings (`ifpdf_inks::extent`);
+    /// without it the inks of a shading with a function are "unknown".
+    pub extent: Option<Extent>,
+    /// With `ink_values` and `output_profile`: the converter of the white of a space
+    /// (`ifpdf_inks::white`), so that `1 1 1 rg` is told as no ink and not as "unknown". It adds a
+    /// condition to those of [`InkValueData`]: the plates are drawn with the built-in gray and RGB
+    /// profiles, those of `ifpdf_render::Profiles::default()`, and with the default options of the
+    /// colour conversion. Asked for a colour that is exactly the white of its space (DeviceRGB,
+    /// CalRGB, CalGray or Lab), under the initial rendering intent and `/UseBlackPtComp`, and for
+    /// at most 64 spaces in a call. Not asked for an ICCBased space, whatever its components: each
+    /// profile would cost a colour link, so its white stays "unknown", as every other converted
+    /// colour does. Without the hook every converted colour is "unknown".
+    pub white: Option<White>,
     /// The SHA-256 of the file as given, any bytes before `%PDF-` included, when the host already
     /// holds it: `FileData::sha256` carries it unchecked, and the file is not hashed again.
     /// `None`: computed.
@@ -399,7 +465,7 @@ pub fn info_cancellable(
 }
 
 /// The request of the entries before [`info_request`]: no sampler, no trees, no screening.
-fn basic(limits: &Limits, equivalent: Option<Equivalent>) -> Request {
+fn basic(limits: &Limits, equivalent: Option<Equivalent>) -> Request<'static> {
     Request {
         limits: *limits,
         equivalent,
@@ -432,7 +498,11 @@ fn basic(limits: &Limits, equivalent: Option<Equivalent>) -> Request {
 /// }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub fn info_request(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, Error> {
+pub fn info_request(
+    doc: &Document,
+    request: &Request<'_>,
+    cancel: &Cancel,
+) -> Result<Report, Error> {
     let result = gather(doc, request, cancel);
     // The rule "cancel wins": no page entry with the census's cancel error reaches the caller.
     //
@@ -444,7 +514,7 @@ pub fn info_request(doc: &Document, request: &Request, cancel: &Cancel) -> Resul
 }
 
 /// The gathering of [`info_request`]: `cancel` is polled as [`info_cancellable`] says.
-fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, Error> {
+fn gather(doc: &Document, request: &Request<'_>, cancel: &Cancel) -> Result<Report, Error> {
     let limits = &request.limits;
     let bytes = doc::unedited(doc)?;
     let mut notes = notes::Notes::default();
@@ -478,12 +548,15 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
     interpreter.set_census_layers(request.layer_inks);
     interpreter.set_census_forms(request.forms);
     interpreter.set_ink_definitions(Some(pages::FURTHER_BYTES));
+    let values = request.ink_values != InkValues::Off;
+    interpreter.set_census_values(values);
     // The forms optional content hides: `forms_hidden` is read only with `forms`.
     //
     let forms_hidden = request.forms && request.forms_hidden;
     // The run with every optional content shown, of the pages where optional content hides
     // something, set up as the first; its detail is the default one.
-    let everything = (request.layer_inks || forms_hidden || request.features_shown).then(|| {
+    let everything = request.layer_inks || forms_hidden || request.features_shown || values;
+    let everything = everything.then(|| {
         let mut second = Interpreter::with_layers(
             doc,
             doc.layers_ignored(),
@@ -499,6 +572,9 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
         second.set_census_detail(ifpdf_content::CensusDetail::Base);
         second.set_census_layers(request.layer_inks);
         second.set_census_forms(forms_hidden);
+        second.set_census_values(values);
+        // For `hidden_spots` alone.
+        second.set_ink_definitions(values.then_some(pages::FURTHER_BYTES));
         second
     });
     // What the entries of the forms say of printing: the layers read a second time, as the
@@ -589,6 +665,14 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
                 verdicts,
             }),
             features_shown: everything.as_ref().filter(|_| request.features_shown),
+            values: (everything.as_ref())
+                .filter(|_| values)
+                .map(|second| pages::ValuesAsk {
+                    second,
+                    extent: request.extent,
+                    white: request.white,
+                    output: request.output_profile,
+                }),
         },
         cancel,
         budget,
@@ -626,6 +710,7 @@ fn gather(doc: &Document, request: &Request, cancel: &Cancel) -> Result<Report, 
             layer_inks: lists.layer_inks,
             forms: lists.forms,
             features_shown: lists.features_shown,
+            ink_values: lists.ink_values,
         },
         notes: notes.finish(),
     })
@@ -692,6 +777,7 @@ pub fn inks_with(
             layer_inks: None,
             forms: None,
             features_shown: None,
+            values: None,
         },
         &Cancel::new(),
         tree::Budget::default(),

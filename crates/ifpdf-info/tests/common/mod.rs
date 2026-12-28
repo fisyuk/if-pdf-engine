@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod schema;
+pub mod values;
 
 use std::collections::BTreeMap;
 

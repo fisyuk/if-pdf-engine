@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 /// The data schema number: it grows with any change to the schema (R13).
-pub const SCHEMA: u32 = 19;
+pub const SCHEMA: u32 = 20;
 
 /// A page group: pairs `[first, last]` in ascending order, numbers from 1.
 pub type Pages = Vec<[u32; 2]>;
@@ -120,6 +120,113 @@ pub struct Data {
     /// that hides nothing has no entry: `features` of its entry in `pages` is the full list. A
     /// page with `error` has no entry either: its features are not known.
     pub features_shown: Option<Vec<ShownFeatures>>,
+    /// The inks by the values the paintings give them (`Request::ink_values`). Unlike the other
+    /// lists on request the key is absent, not `null`, when it is not asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ink_values: Option<InkValueData>,
+}
+
+/// Which inks of a page get no ink although its content names them: a page of `inks` where an ink
+/// is in `zero` paints it with zeros alone.
+///
+/// The process inks are told for the plates that the engine draws while DeviceCMYK and DeviceGray
+/// reach them as written, and `zero` holds for no others: the output profile is also the source of
+/// DeviceCMYK, with no device link, no proof and no colour keys by object; transparency is drawn;
+/// no plate is made unavailable. `Request::output_profile` names that profile; without it every
+/// ICCBased colour and group is taken as converted, and the answer holds for any such profile.
+/// The spot inks that have a plate hold for other plates too.
+///
+/// An ink is empty on a page where neither it nor the ink `All` (kind `all`) is in `above` or
+/// `unknown`: a painting in `All` puts ink on every plate.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InkValueData {
+    /// The facts by ink: by kind and by the bytes of the name, as `inks` of the report. A process
+    /// ink can be here and not there: one that is only set, or one that a blend mode or a group
+    /// can put ink on. `painted` there can name an ink that is in none of the three lists of a
+    /// page: under overprint mode 1 it asks the profile of the first output intent, not
+    /// `Request::output_profile`.
+    pub inks: Vec<InkValue>,
+    /// The facts under each set of layers, with `Request::layer_inks`; else `null`. The sets and
+    /// what counts under them are those of `layer_inks`; the fact of a page under a choice of
+    /// layers is the join over the sets that are on. Past the bound of items (`LAYER_ITEMS`) it is
+    /// empty, and `missing_hidden` has every page.
+    pub layers: Option<Vec<LayerValues>>,
+    /// The spot inks that the pages set only in what an `/OC` of its own hides (a form, an image,
+    /// an annotation), so that `inks` of the report has no record of them; by the bytes of the
+    /// name.
+    pub hidden_spots: Vec<HiddenSpot>,
+    /// The pages the lists tell nothing of: those with `error` or in `unread`, and those past a
+    /// bound: on the names of DeviceN spaces of over 31 in shadings and inline images of the call,
+    /// or on the names that the colour spaces of the page hold.
+    pub missing: Pages,
+    /// The pages whose hidden content could not be read: `layers` tells nothing of them, `set` and
+    /// `hidden_spots` may lack an ink.
+    pub missing_hidden: Pages,
+}
+
+/// The facts of an ink. `above`, `zero` and `unknown` have no page in common; a page in none of
+/// them has no visible painting that marks the ink, and no conversion that can give it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InkValue {
+    /// The name as in `inks` of the report.
+    pub name: String,
+    pub kind: InkKind,
+    /// The pages where some visible painting gives the ink a value above zero. Its plate can still
+    /// be empty: a clip, or a later painting.
+    pub above: Pages,
+    /// The pages where visible paintings mark the ink and every one is proved to give it zero.
+    pub zero: Pages,
+    /// The other pages where a visible painting marks the ink or can put ink on it: a colour that
+    /// is converted, an image with samples, a blend mode or a group that turns a zero into ink. A
+    /// product shows the ink as in use there.
+    pub unknown: Pages,
+    /// The pages whose content sets the ink, visible or hidden by a layer, painted or not: by the
+    /// colour operators, the images and the shadings, whose space would mark it in a painting
+    /// without overprint. Not a space or an image that is only listed in the resources, nor the
+    /// initial DeviceGray with nothing painted in it, nor the content of an annotation that its
+    /// flags or the request leave out. `null` for a spot ink and for `All`: they have `plates` in
+    /// `inks` of the report, which leaves out content that an `/OC` of its own hides.
+    pub set: Option<Pages>,
+}
+
+/// The facts under one set of layers.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LayerValues {
+    /// The layers in effect at these paintings: indexes into `layers` of the report, ascending;
+    /// empty: none of them.
+    pub layers: Vec<usize>,
+    /// The inks, by kind and by the bytes of the name.
+    pub inks: Vec<LayerValue>,
+}
+
+/// The facts of an ink under one set of layers, as of [`InkValue`], whether or not the layers
+/// print.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LayerValue {
+    /// The name as in `inks` of the report.
+    pub name: String,
+    pub kind: InkKind,
+    /// The pages where a painting under the set gives the ink a value above zero.
+    pub above: Pages,
+    /// The pages where every painting under the set that marks the ink is proved to give it zero.
+    pub zero: Pages,
+    /// The other pages where a painting under the set marks the ink or can put ink on it.
+    pub unknown: Pages,
+}
+
+/// A spot ink of hidden content alone.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HiddenSpot {
+    /// The name as `inks` of the report writes names.
+    pub name: String,
+    /// The definitions, as `definitions` in `inks` of the report; `pages` of each are those whose
+    /// hidden content sets it.
+    pub definitions: Vec<InkDefData>,
 }
 
 /// The features of a page, or of pages with equal ones, with every optional content shown (ISO

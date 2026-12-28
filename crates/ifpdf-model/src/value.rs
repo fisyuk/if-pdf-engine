@@ -201,6 +201,12 @@ impl Value {
         }
     }
 
+    /// The weight of the indirect object in which the value lies, what reading it costs: its array
+    /// items and dictionary pairs, at least 1 (`Limits::value_items`).
+    pub fn items(&self) -> usize {
+        self.parsed.items
+    }
+
     /// The way to the value inside [`Value::holder`], empty for a whole object: two values of one
     /// holder are one value only if their paths are equal.
     pub fn path(&self) -> &[Step] {

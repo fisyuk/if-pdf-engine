@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use common::*;
 use ifpdf_info::{
-    Data, HintFrom, InkKind, LayerInk, LayerInks, MixingData, Request, ScreenData, Screening,
-    SpotFunction, TREE_NODES, Transfer, Tree, info_request, info_with, inks_with,
+    Data, HintFrom, InkKind, InkValues, LayerInk, LayerInks, MixingData, Request, ScreenData,
+    Screening, SpotFunction, TREE_NODES, Transfer, Tree, info_request, info_with, inks_with,
 };
 use ifpdf_model::{Document, Object};
 
@@ -326,6 +326,75 @@ fn dot_gain_hook_budget() {
     assert!(0 < sampled && sampled < COUNT, "{known:?}");
     assert!(known[sampled..].iter().all(|known| !*known), "{known:?}");
     assert_eq!(limited[..sampled], free[..sampled]);
+    // What the ink values read past the budget is not known, never a zero.
+    let profile = Icc::v4().bytes(&[]);
+    let bytes = values::budget_file(&profile);
+    let mut request = Request::default();
+    request.ink_values = InkValues::Colors;
+    request.output_profile = Some(&profile);
+    request.extent = Some(values::ends);
+    let free = run(&bytes, &request);
+    assert_eq!(
+        values::told(&free.data),
+        "C0* M0* Y0* K0* Spot+ SpotA0 SpotB0"
+    );
+    request.extent = Some(spending_ends);
+    let limited = run(&bytes, &request);
+    assert!(limited.data.pages.iter().all(|page| page.error.is_none()));
+    assert_eq!(
+        values::told(&limited.data),
+        "C?* M?* Y?* K?* Spot+ SpotA? SpotB?"
+    );
+    // What a file can repeat is charged. 100 tables of 256 bytes do not fit in 10,000; without the
+    // ceiling every one is read.
+    let bytes = values::tables_file(100);
+    let mut request = Request::default();
+    request.ink_values = InkValues::Colors;
+    assert_eq!(values::told(&run(&bytes, &request).data), "K0*");
+    request.limits.ceiling.decoded = 10_000;
+    assert_eq!(values::told(&run(&bytes, &request).data), "K?*");
+    // An array of functions that does not fit the space is refused before the hook reads it.
+    let mut request = Request::default();
+    request.ink_values = InkValues::Colors;
+    request.extent = Some(whole_array);
+    let zero = "C0* M0* Y0* K0*";
+    assert_eq!(
+        values::told(&run(&values::array_file(4), &request).data),
+        zero
+    );
+    let four = values::FOUR;
+    assert_eq!(
+        values::told(&run(&values::array_file(5), &request).data),
+        four
+    );
+}
+
+/// Zeros for an array of four functions, the only one asked here.
+fn whole_array(
+    _: &Document,
+    function: &ifpdf_model::Value,
+    _: &[[f64; 2]],
+    _: &mut ifpdf_model::filter::Work,
+) -> Option<Vec<Option<[f32; 2]>>> {
+    let ifpdf_model::Object::Array(items) = function.object()? else {
+        return None;
+    };
+    assert_eq!(items.len(), 4, "asked for an array that does not fit");
+    Some(vec![Some([0.0; 2]); 4])
+}
+
+/// As [`values::ends`] for the first function, which takes the whole budget; then no answer.
+fn spending_ends(
+    doc: &Document,
+    function: &ifpdf_model::Value,
+    interval: &[[f64; 2]],
+    work: &mut ifpdf_model::filter::Work,
+) -> Option<Vec<Option<[f32; 2]>>> {
+    if work.left() == 0 {
+        return None;
+    }
+    *work = ifpdf_model::filter::Work::new(0);
+    values::ends(doc, function, interval, work)
 }
 
 const XMP: &[u8] = b"<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"></x:xmpmeta><?xpacket end=\"w\"?>";
@@ -1056,6 +1125,9 @@ fn layer_file() -> Vec<u8> {
     .bytes()
 }
 
+/// The layers of a set, and for each ink the ranges above zero, zero and not known.
+type LayerRow<'a> = (&'a [usize], Vec<(&'a str, [usize; 3])>);
+
 /// The inks painted under each set of layers, every painting whatever its print state, and the
 /// switch changes no other field of the report.
 #[test]
@@ -1126,6 +1198,45 @@ fn layer_inks() {
     // facts is kept (rows h, i, l, n and o).
     on.data.layer_inks = None;
     assert_eq!(on, off);
+    // The ink values under each set, and the spot inks only hidden content has.
+    let bytes = values::layers_file();
+    request.ink_values = InkValues::Colors;
+    let both = run(&bytes, &request);
+    let told = both.data.ink_values.as_ref().expect("asked");
+    let sets: Vec<LayerRow<'_>> = (told.layers.iter().flatten())
+        .map(|set| {
+            let inks = (set.inks.iter())
+                .map(|ink| {
+                    let count = [&ink.above, &ink.zero, &ink.unknown].map(Vec::len);
+                    (ink.name.as_str(), count)
+                })
+                .collect();
+            (set.layers.as_slice(), inks)
+        })
+        .collect();
+    let expected: [LayerRow<'_>; 4] = [
+        // `Else` is that of page 2.
+        (&[], vec![("Else", [1, 0, 0]), ("Spot", [0, 0, 1])]),
+        (&[0], vec![("Spot", [0, 1, 0])]),
+        (&[1], vec![("Spot", [1, 0, 0])]),
+        (&[2], vec![("Else", [1, 0, 0]), ("Hid", [1, 0, 0])]),
+    ];
+    assert_eq!(sets, expected);
+    // `0 1 0 0 k` of a hidden form sets the four; nothing on the page paints them.
+    assert_eq!(values::told(&both.data), "C* M* Y* K* Else Spot+");
+    let spots: Vec<(&str, usize)> = (told.hidden_spots.iter())
+        .map(|spot| (spot.name.as_str(), spot.definitions.len()))
+        .collect();
+    assert_eq!(spots, [("Hid", 2)]);
+    // Without `layer_inks` there are no sets, and the rest is the same.
+    request.layer_inks = false;
+    let alone = run(&bytes, &request);
+    let alone = alone.data.ink_values.as_ref().expect("asked");
+    assert_eq!(alone.layers, None);
+    assert_eq!(
+        (&alone.inks, &alone.hidden_spots),
+        (&told.inks, &told.hidden_spots)
+    );
     let spent = cpu_time::now() - started;
     assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
@@ -1302,6 +1413,62 @@ fn layer_contexts_bounded() {
         .filter(|note| note.text.starts_with("layer inks: more than 1048576 items"))
         .count();
     assert_eq!(capped, 1, "{:?}", on.notes);
+    // A list of the ink values cut short would read as "nothing painted", so past the cap there
+    // is none, and the hidden content of every page is missing.
+    let bytes = capped_file(1500, 1);
+    request.ink_values = InkValues::Colors;
+    let on = run(&bytes, &request);
+    let told = on.data.ink_values.as_ref().expect("asked");
+    assert_eq!(told.layers, Some(Vec::new()));
+    assert_eq!(told.missing_hidden, [[1, 1]]);
+    assert!(told.missing.is_empty() && !told.inks.is_empty());
+    let capped = (on.notes.iter())
+        .filter(|note| note.code == "info.limit" && note.text.starts_with("ink values: more than"))
+        .count();
+    assert_eq!(capped, 1, "{:?}", on.notes);
+    // The names of a space wider than the plates take are gone through once under a context, not
+    // at each painting: 40 names 30,000 times are more than the 2^20 items of the call.
+    //
+    let on = run(&values::wide_file(30_000, "0 0 9 9 re f "), &request);
+    let told = on.data.ink_values.as_ref().expect("asked");
+    let layers = told.layers.as_ref().expect("asked");
+    assert_eq!(
+        layers.iter().map(|set| set.inks.len()).collect::<Vec<_>>(),
+        [44]
+    );
+    assert!(told.missing_hidden.is_empty(), "{:?}", on.notes);
+    // That of a shading is not shared between paintings: past the bound the page is missing, and
+    // no ink of it is told zero.
+    request.layer_inks = false;
+    let on = run(&values::wide_file(30_000, "/Sh sh "), &request);
+    let told = on.data.ink_values.as_ref().expect("asked");
+    assert_eq!((told.inks.len(), &told.missing), (0, &vec![[1, 1]]));
+    let on = run(&values::wide_file(3, "/Sh sh "), &request);
+    let told = on.data.ink_values.as_ref().expect("asked");
+    assert_eq!((told.inks.len(), told.missing.len()), (44, 0));
+    // A space of 2,000 names that every form parses anew is kept for each of them, and 600 hold
+    // more than the 2^20 names of a page.
+    for (indexed, inks) in [(false, 2004), (true, 1)] {
+        let on = run(&values::alternating_file(3, indexed, ""), &request);
+        let told = on.data.ink_values.as_ref().expect("asked");
+        assert_eq!((told.inks.len(), told.missing.len()), (inks, 0));
+        let on = run(&values::alternating_file(600, indexed, ""), &request);
+        let told = on.data.ink_values.as_ref().expect("asked");
+        assert_eq!((told.inks.len(), &told.missing), (0, &vec![[1, 1]]));
+        let noted = (on.notes.iter())
+            .filter(|note| {
+                note.code == "info.limit" && note.text.contains("more than 1048576 names")
+            })
+            .count();
+        assert_eq!(noted, 1, "{:?}", on.notes);
+    }
+    // Its third round: every parse makes its own copy of a name cut at byte 0, so its length counts.
+    let long = format!("{}#00", "n".repeat(1280));
+    for (tail, inks, missing) in [("#00", 2004, vec![]), (&*long, 0, vec![[1, 1]])] {
+        let on = run(&values::alternating_file(60, false, tail), &request);
+        let told = on.data.ink_values.as_ref().expect("asked");
+        assert_eq!((told.inks.len(), &told.missing), (inks, &missing));
+    }
 }
 
 /// The run with every optional content shown has the page limits of a run; past one it gives
@@ -1338,6 +1505,24 @@ fn layer_run_two_bounded() {
     on.notes.retain(|note| !ours(note));
     on.data.layer_inks = None;
     assert_eq!(on, off);
+    // The hidden content of the page is missing, whatever `layer_inks` asks.
+    request.ink_values = InkValues::Colors;
+    for layer_inks in [true, false] {
+        request.layer_inks = layer_inks;
+        let on = run(&bytes, &request);
+        assert!(on.data.pages[0].error.is_none());
+        let told = on.data.ink_values.as_ref().expect("asked");
+        assert_eq!(told.layers, layer_inks.then(Vec::new));
+        assert!(told.missing.is_empty() && told.inks.is_empty(), "{told:?}");
+        assert_eq!(told.missing_hidden, [[1, 1]]);
+        let notes = (on.notes.iter())
+            .filter(|note| {
+                let text = "ink values: what optional content hides is not read";
+                note.page == Some(1) && note.text.contains(text)
+            })
+            .count();
+        assert_eq!(notes, 1, "{:?}", on.notes);
+    }
 }
 
 /// A form stream with the dictionary entries `dict` (`/Type /XObject /Subtype /Form` added).
@@ -2207,4 +2392,126 @@ fn file_digest_of_the_host() {
     assert_ne!(computed.data.file.sha256, given.data.file.sha256);
     given.data.file.sha256 = computed.data.file.sha256.clone();
     assert_eq!(format!("{:?}", given.data), format!("{:?}", computed.data));
+}
+
+/// A region painted again under another value, mode or group tells what the last of them gives too
+/// (`values::repeat_rows`), and neither the values nor the starts of the patterns multiply the
+/// runs.
+#[test]
+fn ink_values_of_repeats() {
+    let (output, other) = (
+        Icc::v4().bytes(&[]),
+        Icc::v4().bytes(&[(b"desc", desc_tag(b"Z"))]),
+    );
+    let mut wrong = Vec::new();
+    for row in values::repeat_rows(&output, &other) {
+        let told = values::told(
+            &run(
+                &row.bytes,
+                &row.request(&output, values::ends, values::whites),
+            )
+            .data,
+        );
+        if told != row.told {
+            wrong.push(format!("{}\n  told {told:?}, not {:?}", row.name, row.told));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let mut request = Request::default();
+    request.ink_values = InkValues::Colors;
+    // The page has 20,000 operators and the form 1,000: 10 runs of it fit in the limit, 100 do not.
+    request.limits.content.operators = 90_000;
+    let report = run(&values::colours_file(10_000), &request);
+    assert_eq!(report.data.pages[0].error, None);
+    assert_eq!(values::told(&report.data), "C+* M+* Y+* K+*");
+    // A form has at most 11 operators: 8 forms, each run once for each of the 5 bits of a stroke
+    // colour in each of at most 9 states, fit in; 4^7 runs of the last one do not.
+    request.limits.content.operators = 8 * 5 * 9 * 11;
+    let report = run(&values::chain_file(), &request);
+    assert_eq!(report.data.pages[0].error, None);
+    assert_eq!(values::told(&report.data), "C+* M+* Y+* K+*");
+}
+
+/// `ink_values` changes no other list.
+///
+///
+#[test]
+fn ink_values_leave_the_rest() {
+    let (output, other) = (
+        Icc::v4().bytes(&[]),
+        Icc::v4().bytes(&[(b"desc", desc_tag(b"Z"))]),
+    );
+    let mut rows: Vec<(String, Vec<u8>, &[&str])> = Vec::new();
+    for row in values::rule_rows(&output, &other)
+        .into_iter()
+        .chain(values::repeat_rows(&output, &other))
+    {
+        rows.push((row.name, row.bytes, row.gains));
+    }
+    for (name, bytes) in [
+        ("budget", values::budget_file(&output)),
+        ("layers", values::layers_file()),
+        ("nested", values::nested_file()),
+        ("chain", values::chain_file()),
+        ("t3", t3_file()),
+        ("layer", layer_file()),
+        ("hidden", hidden_file()),
+    ] {
+        rows.push((name.to_string(), bytes, &[]));
+    }
+    // The names of the inks each list has.
+    let names = |data: &Data| -> [std::collections::BTreeSet<String>; 3] {
+        let painted = (data.inks.iter()).filter(|ink| ink.painted.is_some());
+        let layers = data.layer_inks.iter().flatten().flat_map(|set| &set.inks);
+        let screens = data
+            .screening
+            .iter()
+            .flatten()
+            .flat_map(|screen| &screen.pages);
+        [
+            painted.map(|ink| ink.name.clone()).collect(),
+            layers.map(|ink| ink.name.clone()).collect(),
+            screens
+                .flat_map(|page| page.inks.iter().map(|ink| ink.name.clone()))
+                .collect(),
+        ]
+    };
+    for (name, bytes, gains) in rows {
+        let mut request = Request::default();
+        request.layer_inks = true;
+        request.screening = Screening::Pages;
+        request.forms = true;
+        let off = run(&bytes, &request);
+        assert_eq!(off.data.ink_values, None);
+        request.ink_values = InkValues::Colors;
+        request.output_profile = Some(&output);
+        request.extent = Some(values::ends);
+        let mut on = run(&bytes, &request);
+        assert!(on.data.ink_values.take().is_some());
+        let forms = on.data.forms.iter_mut().flatten();
+        for (form, plain) in forms.zip(off.data.forms.iter().flatten()) {
+            for (placed, plain) in form.placements.iter_mut().zip(&plain.placements) {
+                let largest = plain
+                    .matrix
+                    .iter()
+                    .fold(0.0, |most: f64, v| most.max(v.abs()));
+                let near = (placed.matrix.iter().zip(&plain.matrix))
+                    .all(|(a, b)| (a - b).abs() <= 1e-9 * largest);
+                assert!(near, "{name}: {:?} {:?}", placed.matrix, plain.matrix);
+                placed.matrix = plain.matrix;
+            }
+        }
+        if !gains.is_empty() {
+            for (mut plain, found) in names(&off.data).into_iter().zip(names(&on.data)) {
+                for gain in gains {
+                    assert!(plain.insert(gain.to_string()), "{name}: {gain} is not lost");
+                }
+                assert_eq!(plain, found, "{name}");
+            }
+            on.data.inks.clone_from(&off.data.inks);
+            on.data.layer_inks.clone_from(&off.data.layer_inks);
+            on.data.screening.clone_from(&off.data.screening);
+        }
+        assert_eq!(on, off, "{name}");
+    }
 }

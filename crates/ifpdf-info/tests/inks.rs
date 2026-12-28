@@ -950,3 +950,25 @@ fn intent_ceiling() {
     assert_eq!(process, process_set("K"));
     assert!(limit.is_empty(), "{limit:?}");
 }
+
+/// What `Data::ink_values` tells of page 1 of each file of `values::rule_rows`.
+///
+#[test]
+fn ink_values_by_rule() {
+    let (output, other) = (
+        Icc::v4().bytes(&[]),
+        Icc::v4().bytes(&[(b"desc", desc_tag(b"Z"))]),
+    );
+    let mut wrong = Vec::new();
+    for row in values::rule_rows(&output, &other) {
+        let request = row.request(&output, values::ends, values::whites);
+        let report = info_request(&open(&row.bytes), &request, &ifpdf_host::Cancel::new())
+            .expect("no refusal");
+        schema::check(&report.data);
+        let told = values::told(&report.data);
+        if told != row.told {
+            wrong.push(format!("{}\n  told {told:?}, not {:?}", row.name, row.told));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -866,6 +866,136 @@ recorded, with one `info.limit` note: `layer inks: more than 1048576 items (sets
 ranges) in the call; what needs further ones is not recorded`. A painting is recorded whole or
 not at all, and a page that fails gives its items back.
 
+### Inks that are zero everywhere
+
+`painted` says that a page has a painting whose colour space names an ink, not that the ink gets
+anything: `1 0 0 0 k` paints Cyan with 1 and the other three with 0. `ifpdf_info::info_request`
+with `Request::ink_values` set to `InkValues::Colors` fills `Data::ink_values`, which tells the
+inks by the values the paintings give them. Without it the key is absent, also in the output of
+`ifpdf info`. It came with the data schema number 20 (was 19).
+
+Set three more fields of the request:
+
+- `extent`: `Some(ifpdf_inks::extent)`, the evaluator of the functions of shadings. Without it the
+  inks of a shading with a function are "not known".
+- `output_profile`: the decoded bytes of the profile the plates are drawn in, the `output` of
+  `ifpdf_render::Profiles::new`, for example `Profiles::default().bytes().output`. An ICCBased
+  colour or group in these bytes is then read as DeviceCMYK. Without the field every ICCBased one
+  counts as converted, so less is known. Bytes other than those of the drawing can make `zero`
+  false.
+- `white`: `Some(ifpdf_inks::white)`, the converter of the white of a colour space. With it and
+  `output_profile` a painting in the white of DeviceRGB, CalRGB, CalGray or Lab is `zero` for the
+  process inks that this white leaves without ink. Without it such a painting is "not known". It
+  is asked only for the exact white (`1 1 1 rg`), under the initial rendering intent and
+  `/UseBlackPtComp`, and for at most 64 spaces in a call, none of them behind a dictionary key of
+  more than 128 bytes. The white of an ICCBased space stays "not
+  known". Leave the field out if the plates are drawn with other gray or RGB profiles than the
+  built-in ones, or with colour options that are not the default: `zero` can be false there.
+
+What is told of the process inks holds for these plates and no others:
+
+- the output profile is also the source of DeviceCMYK (`cmyk` and `output` of `Profiles::new` have
+  the same bytes), and no device link, no proof and no colour keys by object are used, so
+  DeviceCMYK and DeviceGray reach the plates as written;
+- transparency is drawn, not left out with `-dNOTRANSPARENCY`;
+- `Options::unavailable` is empty: the tint of an ink made unavailable goes to the process plates.
+
+What is told of a spot ink that has a plate holds for other plates too.
+
+`InkValueData` has these lists; pages are ranges, as elsewhere in `Data`:
+
+- `inks`: for each ink the pages where it is `above` zero in some painting, `zero` in every one,
+  or `unknown`. A page is in one of the three: `above` goes before `unknown`, `unknown` before
+  `zero`. `above` is told of the colours, not of the plate: a clip, a painting of no area or a
+  later painting can leave the plate empty.
+- `set` of a process ink: the pages whose content chooses a colour space with the ink, painted in
+  or not, hidden content included. An RGB, Lab or converted ICC colour sets all four, as it paints
+  all four. A space that is only listed in the resources is not set, and neither is the DeviceGray
+  a page begins with while nothing is painted in it. It is `null` for a spot ink and for `All`,
+  whose record in `Data::inks` has `plates`.
+- `layers`: with `Request::layer_inks` the same by set of layers, as `Data::layer_inks`; `null`
+  without it.
+- `hidden_spots`: the spot inks with their definitions that only hidden content has, and that have
+  no record in `Data::inks`. Where that content meets a bound of the ink definitions, definitions
+  and equivalents can be missing here, and an `info.limit` note that names `ink_values.hidden_spots`
+  says so.
+- `missing`: the pages that the lists tell nothing of: those not read, and those past the two
+  bounds on the names of colour spaces below. `missing_hidden`: the pages whose hidden content was
+  not read, so that `layers`, `set` and `hidden_spots` can lack something of them.
+
+A page is told by three rules:
+
+- An ink is in use where it, or the ink `All`, is in `above` or `unknown`. `unknown` means "show
+  it". For a choice of layers join the entries of `layers` whose layers are all on.
+- An ink that is in none of the three lists of a page, or in `zero` alone, gets no ink there, while
+  `All` is in neither `above` nor `unknown`.
+- For a page in `missing` or `missing_hidden` fall back to `painted` and `layer_inks`, and take all
+  four process inks as in use.
+
+`painted` can name an ink that is in none of the three lists: under overprint mode 1 it compares a
+profile with that of the first output intent, `ink_values` with `output_profile`.
+
+Not known are the inks of:
+
+- a colour in DeviceRGB, CalRGB, CalGray or Lab, but for a white that `white` answers for;
+- a colour in an ICC profile other than the output one, white too;
+- an image with samples;
+- a mesh whose `/Decode` does not settle the values;
+- a shading with a function that has no answer.
+
+The four process inks are also not known where a painting
+
+- has a blend mode that does not keep white (ISO 32000-2, 11.7.4.2), such as Difference;
+- stands in a transparency group of another colour space; in a DeviceGray group only Black is not
+  known;
+- has a spot ink without a plate.
+
+With the switch on, the rest of the report equals the report without it, with these exceptions:
+
+- the `matrix` of a form in `Data::forms` can differ in its last digits;
+- an ink that the plain report loses is found: that of a form painted again under overprint mode 1
+  or under another pattern of the calling form. It is then in `inks`, `layer_inks` and `screening`;
+- a form, glyph or pattern cell runs again under a colour, a blend mode or a group that is new to
+  it, and a page where optional content hides something is run a second time. That work counts as
+  described under [Inks of each layer](#inks-of-each-layer), and a page near the bounds of a run or
+  of `Request::forms` reaches them sooner.
+
+One second run serves `ink_values`, `layer_inks`, `forms_hidden` and `features_shown`. If it fails
+or is not made, the page is in `missing_hidden` and a note that begins with `ink values:` says why.
+`layers` holds at most `ifpdf_info::LAYER_ITEMS` items, counted as for `layer_inks`, but that an ink
+with a long name costs 1 more for each 64 bytes of it; past them it is an empty list, every page is
+in `missing_hidden`, and one `info.limit` note says so. The work of the functions, of the tables, of
+the whites and of the profiles compared counts to `decoded` of `Limits::ceiling`, and so does the
+reading of the objects of a shading, of its functions and of a table with what its filters refer to:
+1024 for each object and for each function, and 256 for each array item or dictionary pair of an
+object and for each number of a function. What no longer fits is "not known". Shadings and inline
+images in DeviceN spaces of more than 31 names are read until these make 1048576 names in a call;
+the pages that paint more of them after that are in `missing`, with an `info.limit` note. So is a
+page whose DeviceN spaces of more than 31 names and Indexed spaces together hold more than 1048576
+names, those of `/Colorants` and `/Process` counted, a long name once more for each 64 bytes.
+
+```rust,no_run
+use ifpdf_host::Cancel;
+use ifpdf_info::{InkValues, Request, info_request};
+use ifpdf_model::{Bytes, Document, Limits};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("input.pdf")?;
+    let doc = Document::open(Bytes::from(bytes), &Limits::default())?;
+    let profiles = ifpdf_render::Profiles::default();
+    let mut request = Request::default();
+    request.ink_values = InkValues::Colors;
+    request.output_profile = Some(profiles.bytes().output);
+    request.extent = Some(ifpdf_inks::extent);
+    request.white = Some(ifpdf_inks::white);
+    let report = info_request(&doc, &request, &Cancel::new())?;
+    for ink in report.data.ink_values.iter().flat_map(|values| &values.inks) {
+        println!("{}: above {:?}, not known {:?}", ink.name, ink.above, ink.unknown);
+    }
+    Ok(())
+}
+```
+
 ### Features with every layer shown
 
 `features` of a page in `Data::pages` can lack what optional content hides: an image XObject,

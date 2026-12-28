@@ -1,5 +1,5 @@
 //! Type 0 — sampled (§3.1, F5).
-use super::{Broken, Function, Kind, MAX_DIMENSION, Node, Quirks, Reader, clamp, product};
+use super::{Broken, Function, Kind, MAX_DIMENSION, Node, Purse, Quirks, Reader, clamp, product};
 use crate::Error;
 use std::sync::OnceLock;
 
@@ -78,8 +78,8 @@ enum Way {
     Unknown,
 }
 
-pub(super) fn parse(
-    reader: &mut Reader<'_>,
+pub(super) fn parse<P: Purse>(
+    reader: &mut Reader<'_, P>,
     node: &Node,
     mut base: Function,
 ) -> Result<Result<Function, Broken>, Error> {
@@ -91,7 +91,7 @@ pub(super) fn parse(
     let Some(size_node) = reader.key(node, b"Size")? else {
         return Ok(Err(Broken("no /Size")));
     };
-    if Reader::len(&size_node) != inputs {
+    if size_node.len() != inputs {
         return Ok(Err(Broken(
             "length of /Size does not match the number of inputs",
         )));
@@ -347,24 +347,7 @@ impl Sampled {
         // (S1, ISO 32000-1 §7.10.2: eᵢ = Interpolate(xᵢ′, Domain, Encode) at any `/Order`); gs does
         // not take it into account there (§10 F07) — the oddity `ORDER3_ENCODE`.
         for (d, &size) in self.size.iter().enumerate() {
-            let x = clamp(input.get(d).copied().unwrap_or(f32::NAN), domain, d);
-            let d0 = domain.get(2 * d).copied().unwrap_or(0.0);
-            let d1 = domain.get(2 * d + 1).copied().unwrap_or(0.0);
-            let top = (size - 1) as f32;
-            let e = if self.encode_given || !self.cubic {
-                let a0 = self.encode.get(2 * d).copied().unwrap_or(0.0);
-                let a1 = self.encode.get(2 * d + 1).copied().unwrap_or(0.0);
-                let e = (x - d0) * (a1 - a0) / (d1 - d0) + a0;
-                if e < 0.0 {
-                    0.0
-                } else if e >= top {
-                    top
-                } else {
-                    e
-                }
-            } else {
-                (x - d0) * top / (d1 - d0)
-            };
+            let e = self.place(domain, input.get(d).copied().unwrap_or(f32::NAN), d, size);
             if let Some(slot) = position.get_mut(d) {
                 *slot = e;
             }
@@ -401,6 +384,106 @@ impl Sampled {
             }
         }
         Ok(())
+    }
+
+    /// The position of the input `x` among the `size` samples of the dimension `d` (§3.1 items
+    /// 1–4).
+    #[inline]
+    fn place(&self, domain: &[f32], x: f32, d: usize, size: u32) -> f32 {
+        let x = clamp(x, domain, d);
+        let d0 = domain.get(2 * d).copied().unwrap_or(0.0);
+        let d1 = domain.get(2 * d + 1).copied().unwrap_or(0.0);
+        let top = (size - 1) as f32;
+        if self.encode_given || !self.cubic {
+            let a0 = self.encode.get(2 * d).copied().unwrap_or(0.0);
+            let a1 = self.encode.get(2 * d + 1).copied().unwrap_or(0.0);
+            let e = (x - d0) * (a1 - a0) / (d1 - d0) + a0;
+            if e < 0.0 {
+                0.0
+            } else if e >= top {
+                top
+            } else {
+                e
+            }
+        } else {
+            (x - d0) * top / (d1 - d0)
+        }
+    }
+
+    /// [`super::Function::extent`] of the table: `None` for no output known. Linear with one
+    /// input: the ends of the interval and every sample between them. With more inputs every
+    /// sample, and only where the interval is the whole domain. Cubic: only an output whose samples
+    /// are all equal, for the curve can pass beyond them.
+    pub(super) fn extent(
+        &self,
+        domain: &[f32],
+        interval: &[[f32; 2]],
+        steps: &mut u64,
+    ) -> Option<Vec<Option<[f32; 2]>>> {
+        // Past the data every sample is 0 ([`Self::sample`]): one node there stands for the rest.
+        let held = (self.data.len() as u64 * 8)
+            .div_ceil((self.outputs as u64 * u64::from(self.bits)).max(1));
+        let nodes = product(self.size.iter().map(|&size| u64::from(size)))?;
+        let mut out: Vec<Option<[f32; 2]>> = vec![None; self.outputs];
+        let (from, to) = match (interval, self.size.as_slice()) {
+            ([[a, b]], [size]) if !self.cubic => {
+                let (p, q) = (
+                    self.place(domain, *a, 0, *size),
+                    self.place(domain, *b, 0, *size),
+                );
+                if !p.is_finite() || !q.is_finite() {
+                    return None;
+                }
+                let mut value = vec![0f32; self.outputs];
+                for x in [*a, *b] {
+                    self.eval(domain, &[x], &mut value).ok()?;
+                    super::join(&mut out, &value);
+                }
+                (p.min(q).ceil() as u64, p.max(q).floor() as u64)
+            }
+            _ => {
+                let whole = interval.iter().enumerate().all(|(d, [a, b])| {
+                    let (lo, hi) = (domain.get(2 * d), domain.get(2 * d + 1));
+                    lo.is_some_and(|lo| a <= lo) && hi.is_some_and(|hi| b >= hi)
+                });
+                if !whole && !self.cubic {
+                    return None;
+                }
+                (0, nodes.saturating_sub(1))
+            }
+        };
+        let last = to.min(held).min(nodes.saturating_sub(1));
+        if from <= last {
+            let work = (last - from + 1)
+                .saturating_mul(self.outputs as u64)
+                .saturating_mul(u64::from(self.reads));
+            *steps = steps.checked_sub(work)?;
+            let mut value = vec![0f32; self.outputs];
+            for node in from..=last {
+                for (j, slot) in value.iter_mut().enumerate() {
+                    let raw = self.sample(node, j);
+                    let differs = self.cubic && raw != self.sample(0, j);
+                    *slot = if differs {
+                        f32::NAN
+                    } else {
+                        self.decoded(raw, j) as f32
+                    };
+                }
+                super::join(&mut out, &value);
+            }
+        } else if from <= to {
+            // Every node of the interval lies past the data.
+            let zero: Vec<f32> = (0..self.outputs)
+                .map(|j| self.decoded(0.0, j) as f32)
+                .collect();
+            super::join(&mut out, &zero);
+        }
+        if self.cubic {
+            for slot in &mut out {
+                *slot = slot.filter(|[lo, hi]| lo == hi);
+            }
+        }
+        Some(out)
     }
 
     /// Sound check that `eval` cannot fault and always yields finite outputs for any finite input:

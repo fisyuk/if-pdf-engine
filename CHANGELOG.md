@@ -95,6 +95,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `ifpdf info` prints `page_output_intents`: the pages that have output intents of their
   own, equal sets grouped.
 
+#### ifpdf-color
+
+- `Function::extent`: the least and the greatest value of each output over an interval of the
+  inputs, where they can be proved.
+- `function::Budget`: a `Reader` whose `work` is one pays for the objects it reads too, not only for
+  the bytes it decodes. `Reader` has a type parameter for it, by default `Work`, as before.
+
 #### ifpdf-conform
 
 - `check_cancellable`: `check` with a cancel flag (`ifpdf_host::Cancel`). A flag set by the time
@@ -125,6 +132,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   of its `/UseCMap`.
 - `agl::dingbat` gives the character of a ZapfDingbats glyph name.
 - `Interpreter::markup`: a run of the drawn markup annotations of a page, without its content.
+- `Interpreter::set_census_values` and `Sink::inherited`: a census that runs a repeated form,
+  glyph or pattern cell again where it inherits something that no earlier run of it had.
 
 #### ifpdf-cos
 
@@ -192,6 +201,15 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   in the file, as it did before.
 - `Request::annotations`: the annotations the lists of a page count. `WithoutMarkup` gives the
   inks, fonts, images and colour spaces of the page without its comments.
+- `Request::ink_values`, `Request::output_profile`, `Request::extent` and `Request::white` fill
+  `Data::ink_values`: the pages where an ink is above zero, zero in every painting, or not known;
+  the pages that set a process ink, painted or not; with `Request::layer_inks` the same by set of
+  layers; the spot inks that only hidden content has. The plates it holds for are named in
+  `docs/guide/embedding.md`, "Inks that are zero everywhere". Asked in a call with `layer_inks`,
+  `forms` and `forms_hidden`, with both hooks, it takes 9.7 % more instructions over 1,398
+  files, and about a fifth more CPU time; on the file with the most added, 82 ms of CPU time become
+  109 ms, in a second run 80 ms become 108 ms, on a machine under load. Without `ink_values` the
+  report differs only in the schema number.
 
 #### ifpdf-inks
 
@@ -203,6 +221,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   Separation, direct or by reference. `Space::components` gives the process components of
   that space: a name in a shared names array can be an ink in one space and a process
   component in another.
+- `extent` and `white`, the hooks for `Request::extent` and `Request::white`.
 
 #### ifpdf-jpx
 
@@ -234,6 +253,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Page::annotations_chosen` and `Annotation::is_markup`.
 - `LayerChoice::Screen`: the layers of the `View` event, as Ghostscript reads them with
   `-dPrinted=false`.
+- `Value::items`: the weight of the indirect object a value lies in, what reading it costs.
 
 #### ifpdf-pdfa
 
@@ -514,6 +534,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   Print flag is set. Unlike Ghostscript, an annotation whose own `/OC` is off is not drawn, and
   an optional content membership dictionary whose `/OCGs` is one dictionary takes `/Usage` only
   through `/AS` and follows a valid `/VE`, by ISO 32000-2.
+- The `schema` number of `ifpdf info` is 20 (was 19).
 
 #### ifpdf-content
 
@@ -652,6 +673,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   the one in effect at the paint. A `/HT` of the pattern that is no halftone is left out with an
   `info.value` note, and an operator that fills under one halftone and strokes under another
   counts once under each.
+- Breaking: `Data` has the new field `ink_values`, which a struct literal has to give. The data
+  schema number is 20 (was 19).
+- Breaking: `Request` has a lifetime, that of `output_profile`: a type that stores one writes
+  `Request<'a>` or `Request<'static>`.
 
 #### ifpdf-inks
 

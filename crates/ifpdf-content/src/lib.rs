@@ -447,7 +447,7 @@ impl<'d> PageWork<'d> {
 #[derive(Default)]
 pub(crate) struct RunKind<'d> {
     pub(crate) cache: ops::Caches<'d>,
-    pub(crate) done: BTreeMap<ScopeKey, u64>,
+    pub(crate) done: BTreeMap<ScopeKey, run::Done>,
     pub(crate) never: BTreeSet<ScopeKey>,
 }
 
@@ -516,6 +516,8 @@ pub struct Interpreter<'d> {
     pub(crate) census_layers: bool,
     /// The form regions and marked content levels of each census ([`Interpreter::set_census_forms`]).
     pub(crate) census_forms: bool,
+    /// The words of the inherited state in each census ([`Interpreter::set_census_values`]).
+    pub(crate) census_values: bool,
     /// The bound in bytes of the further ink definitions ([`Interpreter::set_ink_definitions`]).
     pub(crate) ink_definitions: Option<usize>,
     /// Every named `BDC` property list searched ([`Interpreter::set_marked_properties`]).
@@ -633,6 +635,7 @@ impl<'d> Interpreter<'d> {
             census_detail: CensusDetail::Base,
             census_layers: false,
             census_forms: false,
+            census_values: false,
             ink_definitions: None,
             marked_properties: false,
         }
@@ -737,6 +740,16 @@ impl<'d> Interpreter<'d> {
     /// [`Interpreter::census_measured`] read it.
     pub fn set_census_forms(&mut self, on: bool) {
         self.census_forms = on;
+    }
+
+    /// The words of the inherited state in each census, off by default: on, the run asks
+    /// [`Sink::inherited`] before each repeatable region, and a repeat is skipped only when
+    /// every bit of its words was in a run of the region under the same key. The key also holds
+    /// which start each inherited colour pattern begins with. Off, no key and no skip changes.
+    /// Only [`Interpreter::census`], [`Interpreter::census_measured`] and
+    /// [`Interpreter::census_measured_with`] read it.
+    pub fn set_census_values(&mut self, on: bool) {
+        self.census_values = on;
     }
 
     /// The further ink definitions of every run, off (`None`) by default: on, the run records in
@@ -931,6 +944,7 @@ impl<'d> Interpreter<'d> {
         run::Run::new(self, page, sink, run::Repeats::Census)
             .with_layers(self.census_layers)
             .with_forms(self.census_forms)
+            .with_values(self.census_values)
             .execute()
     }
 
@@ -945,6 +959,7 @@ impl<'d> Interpreter<'d> {
         run::Run::new(self, page, sink, run::Repeats::Census)
             .with_layers(self.census_layers)
             .with_forms(self.census_forms)
+            .with_values(self.census_values)
             .with_annotations(list)
             .execute()
     }

@@ -33,6 +33,10 @@ pub use tint::{TintHandle, TintState, TintTarget, tint_check, tint_check_faults,
 /// The largest number of inputs and outputs of a function (§3).
 const MAX_DIMENSION: usize = 64;
 
+/// The steps [`Function::extent`] takes for a function visited, beside one for each output: the
+/// lists it makes cost about as much as this many samples read.
+const VISIT: u64 = 64;
+
 /// Shared step budget for [`Function::fault_free_unit`]; the quirk walk of
 /// [`Function::quiet_unit`] has another of the same size.
 const FAULT_FREE_BUDGET: usize = 16_384;
@@ -317,23 +321,129 @@ impl Node {
             Node::Object(_) => None,
         }
     }
+
+    /// The length of an array.
+    fn len(&self) -> usize {
+        match self.object() {
+            Some(Object::Array(items)) => items.len(),
+            _ => 0,
+        }
+    }
+}
+
+/// What an object read from the file, or a function parsed, takes from a [`Budget`], beside
+/// [`READ_ITEM`] for each item: in decoded bytes, which cost about a nanosecond each.
+pub const READ_OBJECT: usize = 1024;
+
+/// What an array item or a dictionary pair takes, of an object read or of an array gone through: a
+/// pair parses in some 300 ns, an array item in 30 to 40, a byte decodes in up to 1.8.
+///
+pub const READ_ITEM: usize = 256;
+
+/// What a [`Reader`] takes its work from: a [`Work`], which counts the bytes decompressed alone,
+/// or a [`Budget`], which the objects read are taken from too.
+pub trait Purse {
+    /// Whether [`Purse::take`] takes anything.
+    const COUNTS: bool;
+
+    fn work(&mut self) -> &mut Work;
+
+    /// Takes `amount` for what was read; `false`, and nothing is left: it was not there.
+    fn take(&mut self, amount: usize) -> bool;
+}
+
+impl Purse for Work {
+    const COUNTS: bool = false;
+
+    fn work(&mut self) -> &mut Work {
+        self
+    }
+
+    fn take(&mut self, _: usize) -> bool {
+        true
+    }
+}
+
+/// A [`Work`] that also pays for the reading: each object resolved, whatever its kind, and each
+/// function parsed costs [`READ_OBJECT`]; each item of such an object, and of an array of numbers
+/// or functions gone through, [`READ_ITEM`]. It is taken right after the read, so at most one
+/// object is read past the end of it; there the parse ends with the limit `decoded`.
+pub struct Budget<'w>(pub &'w mut Work);
+
+impl Purse for Budget<'_> {
+    const COUNTS: bool = true;
+
+    fn work(&mut self) -> &mut Work {
+        self.0
+    }
+
+    fn take(&mut self, amount: usize) -> bool {
+        let left = self.0.left().checked_sub(amount);
+        *self.0 = Work::new(left.unwrap_or(0));
+        left.is_some()
+    }
 }
 
 /// Function reading: the document, the limits, the decompression budget of the page.
-pub struct Reader<'a> {
+pub struct Reader<'a, P = Work> {
     pub doc: &'a Document,
     pub limits: &'a Limits,
-    /// The counter of the bytes of the page decompressed by colour conversion (`Limits::decoded`).
-    pub work: &'a mut Work,
+    /// The counter of the bytes of the page decompressed by colour conversion (`Limits::decoded`);
+    /// a [`Budget`] of it counts the reading too.
+    pub work: &'a mut P,
     pub reading: Reading,
 }
 
-impl Reader<'_> {
+impl<P: Purse> Reader<'_, P> {
     /// The value after dereferencing; a reference to a missing one — `None`.
     pub(crate) fn resolve(&mut self, node: Node) -> Result<Option<Node>, Error> {
         match node.object() {
-            Some(Object::Ref(id)) => Ok(self.doc.value(*id).map_err(Error::Pdf)?.map(Node::Value)),
+            Some(Object::Ref(id)) => Ok(self.read(*id)?.map(Node::Value)),
             _ => Ok(Some(node)),
+        }
+    }
+
+    /// An object of the file.
+    fn read(&mut self, id: ObjId) -> Result<Option<Value>, Error> {
+        let found = self.doc.value(id).map_err(Error::Pdf);
+        let read = found.as_ref().ok().and_then(Option::as_ref);
+        self.take(READ_OBJECT, read.map_or(0, Value::items))?;
+        found
+    }
+
+    /// Takes `fixed` and `items` items from a [`Budget`].
+    fn take(&mut self, fixed: usize, items: usize) -> Result<(), Error> {
+        let amount = fixed.saturating_add(items.saturating_mul(READ_ITEM));
+        match self.work.take(amount) {
+            true => Ok(()),
+            false => Err(Error::Limit {
+                what: "decoded",
+                need: amount as u64,
+                limit: self.limits.decoded as u64,
+            }),
+        }
+    }
+
+    /// Reads the objects behind the references in `object`, down to `depth` levels in it: those
+    /// of a filter chain, which `ifpdf-cos` resolves by itself, so that a [`Budget`] pays for them.
+    /// One that is broken ends nothing here.
+    fn read_chain(&mut self, object: &Object, depth: usize) -> Result<(), Error> {
+        match object {
+            Object::Ref(id) => match self.read(*id) {
+                Ok(Some(value)) => match value.object() {
+                    Some(Object::Ref(_)) | None => Ok(()),
+                    Some(object) => self.read_chain(object, depth),
+                },
+                Ok(None) | Err(Error::Pdf(_)) => Ok(()),
+                Err(error) => Err(error),
+            },
+            Object::Array(items) if depth > 0 => {
+                (items.iter()).try_for_each(|item| self.read_chain(item, depth - 1))
+            }
+            Object::Dict(dict) if depth > 0 => {
+                (dict.iter()).try_for_each(|(_, item)| self.read_chain(item, depth - 1))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -353,21 +463,18 @@ impl Reader<'_> {
     }
 
     pub(crate) fn item(&mut self, node: &Node, index: usize) -> Result<Option<Node>, Error> {
-        let child = match node {
-            Node::Value(value) => value.item(index).map(Node::Value),
-            Node::Object(Object::Array(items)) => items.get(index).cloned().map(Node::Object),
-            Node::Object(_) => None,
-        };
-        match child {
+        match Self::entry(node, index) {
             Some(child) => self.resolve(child),
             None => Ok(None),
         }
     }
 
-    fn len(node: &Node) -> usize {
-        match node.object() {
-            Some(Object::Array(items)) => items.len(),
-            _ => 0,
+    /// An array element as it is written: a reference stays a reference.
+    fn entry(node: &Node, index: usize) -> Option<Node> {
+        match node {
+            Node::Value(value) => value.item(index).map(Node::Value),
+            Node::Object(Object::Array(items)) => items.get(index).cloned().map(Node::Object),
+            Node::Object(_) => None,
         }
     }
 
@@ -380,7 +487,8 @@ impl Reader<'_> {
         if !matches!(array.object(), Some(Object::Array(_))) {
             return Ok(Some(None));
         }
-        let count = Self::len(&array);
+        let count = array.len();
+        self.take(0, count)?;
         let mut out = Vec::with_capacity(count.min(1024));
         for index in 0..count {
             match self.item(&array, index)?.as_ref().and_then(Node::object) {
@@ -465,12 +573,26 @@ impl Reader<'_> {
         let Some(stream) = value.stream() else {
             return Ok((Vec::new(), 0));
         };
-        if need > self.work.left() {
+        if need > self.work.work().left() {
             return Err(Error::Limit {
                 what: "decoded",
                 need: need as u64,
                 limit: self.limits.decoded as u64,
             });
+        }
+        if P::COUNTS {
+            // An array of dictionaries whose values are references is the deepest chain.
+            for part in [
+                &b"Filter"[..],
+                b"DecodeParms",
+                b"F",
+                b"FFilter",
+                b"FDecodeParms",
+            ] {
+                if let Some(part) = stream.dict.get(part) {
+                    self.read_chain(part, 2)?;
+                }
+            }
         }
         let raw = raw(stream);
         let whole = if raw {
@@ -481,16 +603,16 @@ impl Reader<'_> {
         };
         // The budget is cut by the remainder of `decoded`: a budget error before `need` bytes is
         // the `decoded` limit of the page, not a corrupted stream.
-        let clipped = !raw && whole > self.work.left();
+        let clipped = !raw && whole > self.work.work().left();
         let budget = if raw {
             whole
         } else {
-            whole.min(self.work.left())
+            whole.min(self.work.work().left())
         };
-        let before = self.work.left();
+        let before = self.work.work().left();
         let mut data = Vec::with_capacity(need.min(1 << 20));
         let mut produced = 0usize;
-        let result = self.doc.decode(stream, budget, self.work, |block| {
+        let result = self.doc.decode(stream, budget, self.work.work(), |block| {
             produced += block.len();
             let room = need - data.len();
             data.extend_from_slice(block.get(..room.min(block.len())).unwrap_or_default());
@@ -498,11 +620,11 @@ impl Reader<'_> {
         let _ = what;
         match result {
             Ok(_) => {
-                owe(self.work, before, data.len());
+                owe(self.work.work(), before, data.len());
                 Ok((data, produced))
             }
             Err(error) if error.kind == ifpdf_model::ErrorKind::Limit => {
-                owe(self.work, before, produced);
+                owe(self.work.work(), before, produced);
                 if data.len() == need {
                     // The budget is exhausted beyond `need`: the stream is longer.
                     Ok((data, produced.max(need + 1)))
@@ -524,7 +646,10 @@ impl Reader<'_> {
 
 /// Bytes of a predictor row without its filter byte (ISO 32000-2, Table 8), when `parms` name a
 /// PNG predictor.
-fn predictor_row(reader: &mut Reader<'_>, parms: &Node) -> Result<Option<usize>, Error> {
+fn predictor_row<P: Purse>(
+    reader: &mut Reader<'_, P>,
+    parms: &Node,
+) -> Result<Option<usize>, Error> {
     let predictor = reader.integer(parms, b"Predictor")?.flatten();
     if predictor.is_none_or(|predictor| predictor < 10) {
         return Ok(None);
@@ -615,24 +740,43 @@ impl Parse {
 
 impl Function {
     /// The parse of the function `node`. The nesting of subfunctions and procedures is not more
-    /// than `function_depth`; the parse memory estimate is not more than `cache`.
-    pub fn parse(reader: &mut Reader<'_>, node: Node) -> Result<Result<Function, Broken>, Error> {
+    /// than `function_depth`; the parse memory estimate is not more than `cache`. A reader with a
+    /// [`Budget`] pays for what is read, also where the function turns out broken.
+    pub fn parse<P: Purse>(
+        reader: &mut Reader<'_, P>,
+        node: Node,
+    ) -> Result<Result<Function, Broken>, Error> {
         let mut parse = Parse::default();
         Self::parse_at(reader, node, 0, &mut parse)
     }
 
     /// A type 3 subfunction: an object already parsed in this parse is the same `Arc` (`fresh` =
-    /// false), with the same depth check that a new parse would give.
-    fn parse_shared(
-        reader: &mut Reader<'_>,
+    /// false), with the same depth check that a new parse would give. A reference to one is
+    /// answered before it is resolved: the object is not read again.
+    fn parse_shared<P: Purse>(
+        reader: &mut Reader<'_, P>,
         node: Node,
         depth: usize,
         parse: &mut Parse,
     ) -> Result<Result<(Arc<Function>, bool), Broken>, Error> {
-        let Some(node) = reader.resolve(node)? else {
-            return Ok(Err(Broken("no function")));
+        let known = match node.object() {
+            Some(Object::Ref(id)) if parse.done.contains_key(id) => Some(*id),
+            _ => None,
         };
-        let id = node.id();
+        let node = match known {
+            Some(_) => node,
+            None => {
+                let Some(node) = reader.resolve(node)? else {
+                    return Ok(Err(Broken("no subfunction")));
+                };
+                // An edited object can be a reference itself.
+                let Some(node) = reader.resolve(node)? else {
+                    return Ok(Err(Broken("no function")));
+                };
+                node
+            }
+        };
+        let id = known.or_else(|| node.id());
         if let Some(found) = id.and_then(|id| parse.done.get(&id)) {
             let need = depth.saturating_add(found.height);
             if need > reader.limits.function_depth {
@@ -654,8 +798,8 @@ impl Function {
         Ok(Ok((function, true)))
     }
 
-    fn parse_at(
-        reader: &mut Reader<'_>,
+    fn parse_at<P: Purse>(
+        reader: &mut Reader<'_, P>,
         node: Node,
         depth: usize,
         parse: &mut Parse,
@@ -676,6 +820,7 @@ impl Function {
             }
             parse.chain.push(id);
         }
+        reader.take(READ_OBJECT, 0)?;
         // A node goes into the estimate before parsing; after parsing — its final memory (with the
         // new sub-functions, without repeats).
         let before = parse.memory;
@@ -695,8 +840,8 @@ impl Function {
         Ok(parsed)
     }
 
-    fn parse_node(
-        reader: &mut Reader<'_>,
+    fn parse_node<P: Purse>(
+        reader: &mut Reader<'_, P>,
         node: &Node,
         depth: usize,
         parse: &mut Parse,
@@ -781,8 +926,8 @@ impl Function {
     }
 
     /// Type 2 (§3.2, F2).
-    fn exponential(
-        reader: &mut Reader<'_>,
+    fn exponential<P: Purse>(
+        reader: &mut Reader<'_, P>,
         node: &Node,
         mut base: Function,
     ) -> Result<Result<Function, Broken>, Error> {
@@ -833,8 +978,8 @@ impl Function {
     }
 
     /// Type 3 (§3.3, F1).
-    fn stitching(
-        reader: &mut Reader<'_>,
+    fn stitching<P: Purse>(
+        reader: &mut Reader<'_, P>,
         node: &Node,
         mut base: Function,
         depth: usize,
@@ -851,7 +996,8 @@ impl Function {
         if !matches!(list.object(), Some(Object::Array(_))) {
             return Ok(Err(Broken("/Functions is not an array")));
         }
-        let count = Reader::len(&list);
+        let count = list.len();
+        reader.take(0, count)?;
         let bounds = match reader.numbers(node, b"Bounds")? {
             Some(Some(bounds)) => bounds,
             _ => return Ok(Err(Broken("no /Bounds"))),
@@ -873,7 +1019,7 @@ impl Function {
         // Own arrays and pointers to sub-functions; a repeated sub-function adds no memory.
         let mut memory = 4 * (bounds.len() + encode.len()) + 8 * count;
         for index in 0..count {
-            let Some(child) = reader.item(&list, index)? else {
+            let Some(child) = Reader::<P>::entry(&list, index) else {
                 return Ok(Err(Broken("no subfunction")));
             };
             let (function, fresh) = match Self::parse_shared(reader, child, depth + 1, parse)? {
@@ -1046,7 +1192,7 @@ impl Function {
         let x = clamp(first(input), &self.domain, 0);
         let r = libm::pow(f64::from(x), f64::from(n));
         for (j, (out, (a, b))) in output.iter_mut().zip(c0.iter().zip(c1)).enumerate() {
-            let value = (f64::from(*a) + r * f64::from(b - a)) as f32;
+            let value = between(*a, *b, r);
             *out = match &self.range {
                 Some(range) => clamp(value, range, j),
                 None => value,
@@ -1439,6 +1585,129 @@ impl Function {
         }
     }
 
+    /// For each output the least and the greatest value [`Function::eval`] gives while every
+    /// input stays in its interval; `None` for an output where that is not known: a type 4
+    /// function, a table with `/Order 3` whose samples differ, one with more inputs over a part of
+    /// its domain, a value that is not finite, or `steps` run out. Each sample read takes from
+    /// `steps`, and so do each function visited, by its outputs, and each part of a stitched one,
+    /// whether or not the interval meets it.
+    pub fn extent(&self, interval: &[[f32; 2]], steps: &mut u64) -> Vec<Option<[f32; 2]>> {
+        let unknown = || vec![None; self.outputs];
+        let Some(left) = steps.checked_sub(VISIT + self.outputs as u64) else {
+            return unknown();
+        };
+        *steps = left;
+        let usable = |[lo, hi]: &[f32; 2]| lo.is_finite() && hi.is_finite() && lo <= hi;
+        if interval.len() != self.inputs || !interval.iter().all(usable) {
+            return unknown();
+        }
+        let found = match (&self.kind, interval) {
+            (Kind::Sampled(sampled), _) => sampled.extent(&self.domain, interval, steps),
+            (Kind::Exponential { c0, c1, n }, [ends]) => self.exponential_extent(c0, c1, *n, *ends),
+            (
+                Kind::Stitching {
+                    functions,
+                    bounds,
+                    encode,
+                },
+                [ends],
+            ) => self.stitching_extent(functions, bounds, encode, *ends, steps),
+            _ => None,
+        };
+        let mut found = found.unwrap_or_else(unknown);
+        for slot in &mut found {
+            *slot = slot.filter(|[lo, hi]| lo.is_finite() && hi.is_finite());
+        }
+        found
+    }
+
+    /// [`Function::extent`] of type 2: the ends, and 0 between them, where an even power turns.
+    /// A power that is not finite at one of them gives nothing: `/Range` would hide it.
+    fn exponential_extent(
+        &self,
+        c0: &[f32],
+        c1: &[f32],
+        n: f32,
+        [lo, hi]: [f32; 2],
+    ) -> Option<Vec<Option<[f32; 2]>>> {
+        let (lo, hi) = (clamp(lo, &self.domain, 0), clamp(hi, &self.domain, 0));
+        let zero = (lo < 0.0 && hi > 0.0).then_some(0.0);
+        let mut out = vec![None; self.outputs];
+        for x in [Some(lo), zero, Some(hi)].into_iter().flatten() {
+            let r = libm::pow(f64::from(x), f64::from(n));
+            if !r.is_finite() {
+                return None;
+            }
+            let value: Vec<f32> = (c0.iter().zip(c1).enumerate())
+                .map(|(j, (a, b))| {
+                    let value = between(*a, *b, r);
+                    // An overflow stays one: the caller drops it.
+                    match self.range.as_deref().filter(|_| value.is_finite()) {
+                        Some(range) => clamp(value, range, j),
+                        None => value,
+                    }
+                })
+                .collect();
+            join(&mut out, &value);
+        }
+        Some(out)
+    }
+
+    /// [`Function::extent`] of type 3: the join over the parts the interval meets, each over the
+    /// interval its `/Encode` maps it to.
+    fn stitching_extent(
+        &self,
+        functions: &[Arc<Function>],
+        bounds: &[f32],
+        encode: &[f32],
+        [lo, hi]: [f32; 2],
+        steps: &mut u64,
+    ) -> Option<Vec<Option<[f32; 2]>>> {
+        let (d0, d1) = (*self.domain.first()?, *self.domain.get(1)?);
+        let (lo, hi) = (clamp(lo, &self.domain, 0), clamp(hi, &self.domain, 0));
+        let count = functions.len();
+        // Every part is looked at, at every visit of a function that others can name.
+        *steps = steps.checked_sub(count as u64)?;
+        let mut out: Option<Vec<Option<[f32; 2]>>> = None;
+        for (index, function) in functions.iter().enumerate() {
+            let last = index + 1 == count;
+            let b0 = match index.checked_sub(1) {
+                Some(before) => *bounds.get(before)?,
+                None => d0,
+            };
+            let b1 = if last { d1 } else { *bounds.get(index)? };
+            let (from, to) = (lo.max(b0), hi.min(b1));
+            // As in `eval` a part holds its left end and not its right one, but for the last.
+            if from > to || (from == b1 && !last) {
+                continue;
+            }
+            let (e0, e1) = (*encode.get(2 * index)?, *encode.get(2 * index + 1)?);
+            let map = |x: f32| {
+                if b1 == b0 {
+                    e0
+                } else {
+                    (x - b0) * (e1 - e0) / (b1 - b0) + e0
+                }
+            };
+            let (p, q) = (map(from), map(to));
+            let mut part = function.extent(&[[p.min(q), p.max(q)]], steps);
+            part.resize(self.outputs, None);
+            out = Some(match out {
+                None => part,
+                Some(held) => (held.into_iter().zip(part))
+                    .map(|(a, b)| Some([a?[0].min(b?[0]), a?[1].max(b?[1])]))
+                    .collect(),
+            });
+        }
+        let mut out = out?;
+        if let Some(range) = &self.range {
+            for (j, slot) in out.iter_mut().enumerate() {
+                *slot = slot.map(|ends| ends.map(|value| clip_output(value, range, j).0));
+            }
+        }
+        Some(out)
+    }
+
     /// Type 3 (§6.8): the subintervals in order with a tolerance of 1e-6 of their width.
     fn stitching_monotonic(
         &self,
@@ -1593,6 +1862,24 @@ pub(crate) fn clip_output(value: f32, range: &[f32], j: usize) -> (f32, Quirks) 
         (clipped, Quirks::RANGE)
     } else {
         (value, Quirks::NONE)
+    }
+}
+
+/// The output of type 2 at the power `r` (§3.2).
+#[inline]
+fn between(c0: f32, c1: f32, r: f64) -> f32 {
+    (f64::from(c0) + r * f64::from(c1 - c0)) as f32
+}
+
+/// Widens the ends in `out`, one pair per output, by the values `value`. A value that is not a
+/// number makes both ends so: [`Function::extent`] drops them.
+fn join(out: &mut [Option<[f32; 2]>], value: &[f32]) {
+    for (slot, &value) in out.iter_mut().zip(value) {
+        *slot = Some(match *slot {
+            Some([lo, hi]) if !value.is_nan() && !lo.is_nan() => [lo.min(value), hi.max(value)],
+            Some(_) => [f32::NAN; 2],
+            None => [value; 2],
+        });
     }
 }
 

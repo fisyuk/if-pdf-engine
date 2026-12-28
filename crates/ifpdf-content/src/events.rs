@@ -193,6 +193,17 @@ pub trait Sink {
         let _ = region;
     }
 
+    /// What a repeatable region takes from the page around it, beyond the repeat key: one bit per
+    /// cause, only under [`crate::Interpreter::set_census_values`], and then before [`Sink::enter`]
+    /// and [`Sink::form_region`] of the region `scope`, once per state. The states are the one the
+    /// key is built from (for a form that of the caller at `Do`, for a pattern cell its start),
+    /// then the start of each colour pattern the region inherits. The region runs again when a word
+    /// has a bit that no run under its key had for that state.
+    fn inherited(&mut self, scope: &Scope<'_>, state: &GState<'_>) -> u128 {
+        let _ = (scope, state);
+        0
+    }
+
     /// A level pushed on the run's marked content stack (`BMC`, `BDC`, the gs marks), only under
     /// [`crate::Interpreter::set_census_forms`]: `Some` for a `BDC /OC` whose property the run
     /// evaluated.

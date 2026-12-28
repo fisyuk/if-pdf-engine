@@ -41,14 +41,14 @@ mod fault_free {
     use super::super::{Function, Node, Quirks, Reader};
     use crate::{Limits, Reading};
 
-    fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+    pub(super) fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
         let mut out = format!("<<{dict} /Length {}>>stream\n", data.len()).into_bytes();
         out.extend_from_slice(data);
         out.extend_from_slice(b"\nendstream");
         out
     }
 
-    fn parse_objects(objects: BTreeMap<u32, Vec<u8>>) -> Function {
+    pub(super) fn parse_objects(objects: BTreeMap<u32, Vec<u8>>) -> Function {
         let mut all = objects;
         all.insert(1, b"<</Type /Catalog /Pages 2 0 R>>".to_vec());
         all.insert(2, b"<</Type /Pages /Kids [3 0 R] /Count 1>>".to_vec());
@@ -94,7 +94,7 @@ mod fault_free {
             .expect("valid function")
     }
 
-    fn parse_one(body: Vec<u8>) -> Function {
+    pub(super) fn parse_one(body: Vec<u8>) -> Function {
         let mut objects = BTreeMap::new();
         objects.insert(10, body);
         parse_objects(objects)
@@ -396,5 +396,152 @@ mod fault_free {
         let deep = chain(24);
         assert!(deep.fault_free_unit(), "the chain is passed over");
         assert!(!deep.quiet_unit(), "a deep chain");
+    }
+}
+
+/// [`Function::extent`] holds every value `eval` gives, and reads no more into a function than it
+/// can prove. The expected ends are the samples and the powers themselves (ISO 32000-2 7.10.2 to
+/// 7.10.4).
+mod extent {
+    use std::collections::BTreeMap;
+
+    use super::fault_free::{parse_objects, parse_one, stream};
+    use crate::Reading;
+    use crate::function::Function;
+
+    const STEPS: u64 = 1 << 20;
+
+    /// The answer for one input over `ends`, checked against `eval` at 65 places.
+    fn over(function: &Function, ends: [f32; 2]) -> Vec<Option<[f32; 2]>> {
+        let found = function.extent(&[ends], &mut { STEPS });
+        let mut out = vec![0f32; function.outputs()];
+        for step in 0..=64 {
+            let x = ends[0] + (ends[1] - ends[0]) * step as f32 / 64.0;
+            if function.eval(&[x], &mut out, Reading::Gs).is_err() {
+                continue;
+            }
+            for (value, known) in out.iter().zip(&found) {
+                if let Some([lo, hi]) = known {
+                    assert!(
+                        lo <= value && value <= hi,
+                        "{value} at {x} not in {known:?}"
+                    );
+                }
+            }
+        }
+        found
+    }
+
+    fn table(more: &str, data: &[u8]) -> Function {
+        let dict = format!("/FunctionType 0 /Domain [0 1] /BitsPerSample 8 {more}");
+        parse_one(stream(&dict, data))
+    }
+
+    #[test]
+    fn extent() {
+        // One sample above zero in the middle: at 0.5.
+        let peak = table("/Range [0 1] /Size [5]", &[0, 0, 255, 0, 0]);
+        assert_eq!(over(&peak, [0.0, 1.0]), [Some([0.0, 1.0])]);
+        assert_eq!(over(&peak, [0.0, 0.25]), [Some([0.0, 0.0])]);
+        let cut = table("/Range [0.25 0.5] /Decode [0 1] /Size [3]", &[0, 255, 0]);
+        assert_eq!(over(&cut, [0.0, 1.0]), [Some([0.25, 0.5])]);
+        // Data that end within the last byte: the sample they lack is 0.
+        let dict = "/FunctionType 0 /Domain [0 1] /BitsPerSample 4 /Range [0 1] /Size [3]";
+        let short = parse_one(stream(dict, &[255]));
+        assert_eq!(over(&short, [0.0, 1.0]), [Some([0.0, 1.0])]);
+
+        let cubic = |data: &[u8]| over(&table("/Range [0 1] /Size [4] /Order 3", data), [0.0, 1.0]);
+        assert_eq!(cubic(&[0; 4]), [Some([0.0, 0.0])]);
+        assert_eq!(cubic(&[0, 0, 0, 255]), [None]);
+        // Samples that differ and are cut to one value: the curve between them is not bound by it.
+        let hidden = "/Range [0 1] /Decode [-1 0.01] /Size [4] /Order 3";
+        assert_eq!(over(&table(hidden, &[0, 250, 250, 0]), [0.0, 1.0]), [None]);
+
+        let two = parse_one(stream(
+            "/FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [2 2] /BitsPerSample 8",
+            &[0, 0, 0, 255],
+        ));
+        let whole = two.extent(&[[0.0, 1.0]; 2], &mut { STEPS });
+        assert_eq!(whole, [Some([0.0, 1.0])]);
+        let part = two.extent(&[[0.0, 1.0], [0.0, 0.5]], &mut { STEPS });
+        assert_eq!(part, [None]);
+
+        let power = |dict: &str| parse_one(format!("<</FunctionType 2 {dict}>>").into_bytes());
+        let equal = power("/Domain [0 1] /C0 [0 0.5] /C1 [0 0.5] /N 1");
+        assert_eq!(
+            over(&equal, [0.0, 1.0]),
+            [Some([0.0, 0.0]), Some([0.5, 0.5])]
+        );
+        // x squared over [-1 1] is 1 at both ends and 0 between them: C1, C0, C1.
+        let square = "/Domain [-1 1] /C0 [0.75] /C1 [0] /N 2";
+        assert_eq!(over(&power(square), [-1.0, 1.0]), [Some([0.0, 0.75])]);
+        let inverse = power("/Domain [-1 1] /C0 [0] /C1 [0] /N -1 /Range [0 1]");
+        assert_eq!(over(&inverse, [-1.0, 1.0]), [None]);
+
+        let stitched = |encode: &str| {
+            parse_objects(BTreeMap::from([
+                (
+                    10,
+                    format!(
+                        "<</FunctionType 3 /Domain [0 1] /Functions [11 0 R 12 0 R] /Bounds [0.5] /Encode [{encode}]>>"
+                    )
+                    .into_bytes(),
+                ),
+                (
+                    11,
+                    b"<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>".to_vec(),
+                ),
+                (12, format!("<</FunctionType 2 {square}>>").into_bytes()),
+            ]))
+        };
+        // The first part runs from 1 down to 0: its quarter at the left gives 0.5 to 1.
+        let reversed = stitched("1 0 -1 1");
+        assert_eq!(over(&reversed, [0.0, 0.25]), [Some([0.5, 1.0])]);
+        assert_eq!(over(&reversed, [0.5, 1.0]), [Some([0.0, 0.75])]);
+
+        let program = stream("/FunctionType 4 /Domain [0 1] /Range [0 1]", b"{pop 0}");
+        assert_eq!(over(&parse_one(program), [0.0, 1.0]), [None]);
+        assert_eq!(peak.extent(&[[0.0, 1.0]], &mut 3), [None]);
+    }
+
+    /// Every part of a stitched function takes from the steps, whether or not the interval meets
+    /// it, and a visit takes by its outputs.
+    #[test]
+    fn extent_steps() {
+        const PARTS: usize = 1000;
+        let spent = |function: &Function, ends: [f32; 2]| {
+            let mut left = STEPS;
+            let found = function.extent(&[ends], &mut left);
+            assert!(found.iter().all(Option::is_some), "{found:?}");
+            STEPS - left
+        };
+        let stitched = |part: u32| {
+            let bounds: String = (1..PARTS)
+                .map(|at| format!("{} ", at as f32 / PARTS as f32))
+                .collect();
+            let parts = format!("{part} 0 R ").repeat(PARTS);
+            let encode = "0 0 ".repeat(PARTS);
+            format!(
+                "<</FunctionType 3 /Domain [0 1] /Functions [{parts}] /Bounds [{bounds}] /Encode [{encode}]>>"
+            )
+            .into_bytes()
+        };
+        let leaf = b"<</FunctionType 2 /Domain [0 1] /N 1>>".to_vec();
+        let nested = parse_objects(BTreeMap::from([
+            (10, stitched(11)),
+            (11, stitched(12)),
+            (12, leaf),
+        ]));
+        // Three functions are visited; the parts of two were looked at.
+        let took = spent(&nested, [0.0, 0.0]);
+        assert!(took >= 2 * PARTS as u64, "{took}");
+        assert_eq!(nested.extent(&[[0.0, 0.0]], &mut (took - 1)), [None]);
+
+        let outputs = |count: usize| {
+            let zeros = "0 ".repeat(count);
+            let dict = format!("/FunctionType 2 /Domain [0 1] /C0 [{zeros}] /C1 [{zeros}] /N 1");
+            spent(&parse_one(format!("<<{dict}>>").into_bytes()), [0.0, 1.0])
+        };
+        assert_eq!(outputs(64) - outputs(1), 63);
     }
 }

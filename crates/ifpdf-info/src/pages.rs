@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::data::{
     AnnotationCount, BoxName, Boxes, ColorSpaceData, Context, DeclaredBoxes, DefSource, FontData,
-    ImageData, InkData, InkDefData, InkKind, IntentData, PageData, PageError, PageIntents, Pages,
-    ProfileData, ProfileUseData, Role, ShownFeatures,
+    HiddenSpot, ImageData, InkData, InkDefData, InkKind, InkValueData, IntentData, PageData,
+    PageError, PageIntents, Pages, ProfileData, ProfileUseData, Role, ShownFeatures,
 };
 use crate::notes::Notes;
 use crate::read::{Found, Raw, Reader, VALUE};
@@ -195,6 +195,8 @@ pub struct Lists {
     pub forms: Option<Vec<crate::data::FormData>>,
     /// The features with every optional content shown, with `features_shown`.
     pub features_shown: Option<Vec<ShownFeatures>>,
+    /// The ink values, with `ink_values`.
+    pub ink_values: Option<InkValueData>,
 }
 
 /// What a collection asks beyond the lists.
@@ -222,8 +224,22 @@ pub struct Ask<'a> {
     /// The interpreter of the run with every optional content shown, with
     /// `Request::features_shown`.
     pub features_shown: Option<&'a Interpreter<'a>>,
+    /// The ink values, with `Request::ink_values`.
+    pub values: Option<ValuesAsk<'a>>,
     /// The bounds of the further ink definitions.
     pub further: FurtherBounds,
+}
+
+/// What the ink values need of the call.
+pub struct ValuesAsk<'a> {
+    /// The interpreter of the run with every optional content shown.
+    pub second: &'a Interpreter<'a>,
+    /// The evaluator of the functions of shadings.
+    pub extent: Option<crate::Extent>,
+    /// The converter of a white; it needs `output`.
+    pub white: Option<crate::White>,
+    /// The bytes of the profile the caller draws the plates in.
+    pub output: Option<&'a [u8]>,
 }
 
 /// What the pages' own output intents need of the call.
@@ -252,6 +268,7 @@ struct Seconds<'a> {
     layers: bool,
     forms: bool,
     features: bool,
+    values: bool,
     ceiling: &'a Work,
 }
 
@@ -283,7 +300,84 @@ pub struct Carry<'a> {
     layered: Option<crate::layered::Layered>,
     forms: Option<crate::forms::Forms<'a>>,
     shown: Option<Shown>,
+    values: Option<crate::values::Values>,
+    /// The run with every optional content shown of the page read last, for `hidden_spots`.
+    second: Option<(Outcome, Facts)>,
     hidden: Hidden,
+}
+
+/// The spot inks that the runs with every optional content shown register and the printed runs of
+/// their pages do not, with budgets of their own: no record of `Data::inks` loses an equivalent
+/// to them.
+struct HiddenSpots {
+    inks: BTreeMap<Vec<u8>, InkAcc>,
+    sigs: Sigs,
+    further: Further,
+    bounded: bool,
+}
+
+impl HiddenSpots {
+    /// The page `number`: `shown` and `facts` of the run with every optional content shown,
+    /// `printed` of the printed one, whose inks are in `book` already.
+    fn page(
+        &mut self,
+        doc: &Document,
+        number: u32,
+        printed: &Outcome,
+        book: &Book,
+        (mut shown, facts): (Outcome, Facts),
+        hook: Option<Equivalent>,
+    ) {
+        let printed: BTreeSet<&Name> = printed.inks.spots.iter().collect();
+        let keep: Vec<bool> = (shown.inks.spots.iter())
+            .map(|name| {
+                let key = (InkKind::Spot, name.as_bytes().to_vec());
+                !printed.contains(name) && !book.inks.contains_key(&key)
+            })
+            .collect();
+        if !keep.contains(&true) {
+            return;
+        }
+        for (first, keep) in shown.inks.first.iter_mut().zip(&keep) {
+            if !keep {
+                *first = None;
+            }
+        }
+        (shown.inks.further).retain(|record| keep.get(record.spot).is_some_and(|keep| *keep));
+        let defs = definitions(doc, number, &shown, &facts, hook, &mut self.sigs);
+        let mut raw = Vec::new();
+        let more = (self.further).page(doc, number, &shown, &defs, hook, &mut raw);
+        self.bounded |= !raw.is_empty() || facts.bases_limited;
+        let mut defs = defs.into_iter();
+        for (name, keep) in shown.inks.spots.iter().zip(&keep) {
+            let def = defs.next().flatten();
+            if *keep {
+                let acc = self.inks.entry(name.as_bytes().to_vec()).or_default();
+                if let Some((key, data)) = def {
+                    acc.define(key, data, number, &mut { usize::MAX });
+                }
+            }
+        }
+        for (spot, (key, data)) in more {
+            let acc =
+                (shown.inks.spots.get(spot)).and_then(|name| self.inks.get_mut(name.as_bytes()));
+            if let Some(acc) = acc
+                && !acc.define(key, data, number, &mut self.further.left.entries)
+            {
+                self.further.end(number);
+                return;
+            }
+        }
+    }
+
+    /// A bound was met: some definition or equivalent may be missing.
+    fn bounded(&self) -> bool {
+        let limited = |sigs: &Sigs| sigs.limited || sigs.hook_limited;
+        self.bounded
+            || self.further.ended.is_some()
+            || limited(&self.sigs)
+            || limited(&self.further.sigs)
+    }
 }
 
 /// The features with every optional content shown, grouped by the list.
@@ -709,6 +803,7 @@ impl Book {
             layer_inks: None,
             forms: None,
             features_shown: None,
+            ink_values: None,
         }
     }
 }
@@ -1634,6 +1729,10 @@ fn read<'a>(
         forms.start_page(page_number);
         census.forms = Some(forms);
     }
+    if let Some(mut values) = carry.values.take() {
+        values.start_page(page_number);
+        census.values = Some(values);
+    }
     census.intent = carry.intent.take();
     let (result, work) = interpreter.census_measured(&page, &mut census);
     *spent = spent.plus(Work::of(&work));
@@ -1652,6 +1751,8 @@ fn read<'a>(
     let hidden = matches!(&result, Ok(outcome) if outcome.hidden_oc);
     let mut layered = census.layered.take();
     let mut forms = census.forms.take();
+    let mut values = census.values.take();
+    let mut values_note = None;
     // Optional content hid something: the layer inks of the page, with `forms_hidden` its forms,
     // and with `features_shown` the features beside the printed ones come from the run with every
     // optional content shown, and nothing else of that run is kept.
@@ -1660,8 +1761,10 @@ fn read<'a>(
     let mut forms_shown = hidden && forms.is_some() && second.forms;
     let features_asked = hidden && carry.shown.is_some() && second.features;
     let mut features_shown = features_asked;
+    let values_asked = hidden && values.is_some() && second.values;
+    let mut values_shown = values_asked;
     // Without `layer_inks` these runs are summed apart and checked against the ceiling.
-    if (forms_shown || features_shown)
+    if (forms_shown || features_shown || values_shown)
         && !second.layers
         && let Some((what, sum, limit)) = carry.hidden.spent.over(second.ceiling)
     {
@@ -1684,17 +1787,32 @@ fn read<'a>(
                     ),
                 ));
             }
+            if values_shown {
+                values_note = Some((
+                    LIMIT,
+                    format!(
+                        "ink values: the runs with every optional content shown passed the call work limit: {what} is {sum}, more than {limit}; what optional content hides on pages {page_number}–{count} is not read"
+                    ),
+                ));
+            }
         }
         forms_shown = false;
         features_shown = false;
+        values_shown = false;
     }
     let mut full = None;
     match second.all {
-        Some(all_shown) if layers_shown || forms_shown || features_shown => {
+        Some(all_shown) if layers_shown || forms_shown || features_shown || values_shown => {
             let mut all = Census::new(Reader::new(doc));
             if layers_shown && let Some(mut lent) = layered.take() {
                 lent.drop_page();
                 all.layered = Some(lent);
+            }
+            if values_shown && let Some(mut lent) = values.take() {
+                lent.start_shown();
+                all.values = Some(lent);
+            }
+            if all.layered.is_some() || all.values.is_some() {
                 // The layer inks take the rule of the other lists.
                 all.intent = carry.intent.take();
             }
@@ -1739,6 +1857,18 @@ fn read<'a>(
                 back.end_page();
                 forms = Some(back);
             }
+            if let Some(mut back) = all.values.take() {
+                if let Err(error) = &shown {
+                    back.hidden_missing();
+                    values_note = Some((
+                        error.code(),
+                        format!(
+                            "ink values: what optional content hides is not read: the run with every optional content shown failed: {error}"
+                        ),
+                    ));
+                }
+                values = Some(back);
+            }
             if features_shown {
                 match &shown {
                     Ok(outcome) => full = Some(features(outcome)),
@@ -1752,8 +1882,27 @@ fn read<'a>(
                     }
                 }
             }
+            if values_shown && let Ok(outcome) = shown {
+                carry.second = Some((outcome, std::mem::take(&mut all.facts)));
+            }
         }
         _ => {}
+    }
+    if let Some(mut values) = values {
+        if values_asked && !values_shown {
+            values.hidden_missing();
+        }
+        // The page of a failed run is in `missing`.
+        if let Ok(outcome) = &result {
+            let second = carry
+                .second
+                .iter()
+                .flat_map(|(shown, _)| &shown.inks.dropped);
+            let dropped = outcome.inks.dropped.iter();
+            let dropped: Vec<&[u8]> = dropped.chain(second).map(Name::as_bytes).collect();
+            values.end_page(&dropped);
+        }
+        carry.values = Some(values);
     }
     if features_asked && let Some(shown) = carry.shown.as_mut() {
         shown.page(page_number, full);
@@ -1780,6 +1929,7 @@ fn read<'a>(
     notes.append(&mut census.reader.notes);
     notes.append(&mut forms_notes);
     notes.extend(features_note);
+    notes.extend(values_note);
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -1844,18 +1994,37 @@ pub fn collect<'a>(
             crate::forms::Forms::new(forms.groups, forms.verdicts, crate::forms::FORM_ITEMS)
         }),
         shown: ask.features_shown.map(|_| Shown::default()),
+        values: ask.values.as_ref().map(|values| {
+            let groups = ask.layer_inks.as_ref().map(|layer| layer.groups);
+            crate::values::Values::new(values.extent, values.white.zip(values.output), groups)
+        }),
+        second: None,
         hidden: Hidden {
             spent: Work::ZERO,
             said: false,
         },
     };
+    if let (Some(intent), Some(output)) = (
+        carry.intent.as_mut(),
+        ask.values.as_ref().and_then(|values| values.output),
+    ) {
+        intent.set_output(output);
+    }
+    let mut hidden_spots = ask.values.as_ref().map(|_| HiddenSpots {
+        inks: BTreeMap::new(),
+        sigs: Sigs::default(),
+        further: Further::new(ask.further, cancel),
+        bounded: false,
+    });
+    let values = ask.values.as_ref().map(|values| values.second);
     let layers = ask.layer_inks.as_ref().map(|layer| layer.second);
     let forms = ask.forms.as_ref().and_then(|forms| forms.second);
     let second = Seconds {
-        all: layers.or(forms).or(ask.features_shown),
+        all: layers.or(forms).or(ask.features_shown).or(values),
         layers: layers.is_some(),
         forms: forms.is_some(),
         features: ask.features_shown.is_some(),
+        values: values.is_some(),
         ceiling: &limits.ceiling,
     };
     let mut mixing = crate::mixing::Mixing::default();
@@ -1919,6 +2088,7 @@ pub fn collect<'a>(
             notes.add(Some(number), code, &text);
         }
         notes.next_page();
+        let second = carry.second.take();
         if let Some((outcome, mut facts)) = read
             && data.error.is_none()
         {
@@ -1964,6 +2134,9 @@ pub fn collect<'a>(
             }
             book.facts(number, &outcome, facts, defs, &read_profiles);
             book.further(number, &outcome.inks.spots, more, &mut further);
+            if let (Some(spots), Some(second)) = (hidden_spots.as_mut(), second) {
+                spots.page(doc, number, &outcome, &book, second, hook);
+            }
         }
         if data.error.is_some() {
             push(&mut unread, number);
@@ -2024,7 +2197,40 @@ pub fn collect<'a>(
     if let Some(text) = carry.layered.as_ref().and_then(|layered| layered.note()) {
         notes.add(None, LIMIT, &text);
     }
+    let values = carry.values.take().map(|values| {
+        let told = values.finish(u32::try_from(count).unwrap_or(u32::MAX), &unread);
+        for text in &told.notes {
+            notes.add(None, LIMIT, text);
+        }
+        let mut spots = Vec::new();
+        if let Some(hidden) = hidden_spots {
+            if hidden.bounded() {
+                notes.add(
+                    None,
+                    LIMIT,
+                    "ink values: a bound of the ink definitions was met in what optional content hides: `ink_values.hidden_spots` may lack definitions and equivalents",
+                );
+            }
+            for (name, acc) in hidden.inks {
+                let key = (InkKind::Spot, name);
+                if !book.inks.contains_key(&key) {
+                    spots.push(HiddenSpot {
+                        name: text::name(&key.1),
+                        definitions: acc.definitions.into_iter().map(|(_, data)| data).collect(),
+                    });
+                }
+            }
+        }
+        InkValueData {
+            inks: told.inks,
+            layers: told.layers,
+            hidden_spots: spots,
+            missing: told.missing,
+            missing_hidden: told.missing_hidden,
+        }
+    });
     let mut lists = book.finish(unread);
+    lists.ink_values = values;
     mixing.apply(&mut lists.inks);
     if let Some(own) = carry.own_intents {
         for text in own.notes() {
@@ -2151,6 +2357,8 @@ pub(crate) mod tests {
             layered: None,
             forms: None,
             shown: None,
+            values: None,
+            second: None,
             hidden: Hidden {
                 spent: Work::ZERO,
                 said: false,
@@ -2164,6 +2372,7 @@ pub(crate) mod tests {
                 layers: false,
                 forms: false,
                 features: false,
+                values: false,
                 ceiling: &Work::ZERO,
             },
             1,
@@ -2373,6 +2582,7 @@ pub(crate) mod tests {
                     layer_inks: None,
                     forms: None,
                     features_shown: None,
+                    values: None,
                     further,
                 },
                 &Cancel::new(),
@@ -2461,6 +2671,7 @@ pub(crate) mod tests {
                     layer_inks: None,
                     forms: None,
                     features_shown: None,
+                    values: None,
                     further: FurtherBounds::default(),
                 },
                 &Cancel::new(),
@@ -2552,6 +2763,7 @@ pub(crate) mod tests {
                     layer_inks: None,
                     forms: None,
                     features_shown: None,
+                    values: None,
                     further: FurtherBounds::default(),
                 },
                 cancel,

@@ -6438,7 +6438,7 @@ impl<'i, 'd> Run<'i, 'd> {
             }],
             _ => Vec::new(),
         };
-        let new = NewFrame {
+        let mut new = NewFrame {
             scope: ScopeData::Form {
                 form: value,
                 matrix,
@@ -6457,6 +6457,7 @@ impl<'i, 'd> Run<'i, 'd> {
             key,
         };
         let repeat = if self.form_events {
+            self.ask_inherited(&mut new);
             self.repeat_of(new.key.as_ref())
         } else {
             None
