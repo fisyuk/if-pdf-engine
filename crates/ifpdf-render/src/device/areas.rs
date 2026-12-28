@@ -65,6 +65,18 @@ pub(crate) struct AreaRecord {
     pub(crate) bytes: u64,
 }
 
+impl AreaRecord {
+    /// The clip areas of [`AreaRecord::bytes`], by address, with their blocks: page records of the
+    /// level may hold them too.
+    pub(crate) fn areas(&self) -> Vec<(usize, u64)> {
+        (self.list.iter())
+            .map(|(_, KeptArea { area, .. })| {
+                (Arc::as_ptr(area) as usize, crate::image::area_blocks(area))
+            })
+            .collect()
+    }
+}
+
 /// The clip nodes a put or a replay gave the device and their record copies, by address: shared by
 /// the holder of the nodes, which pairs them while it holds them, and the device.
 #[derive(Clone, Default)]

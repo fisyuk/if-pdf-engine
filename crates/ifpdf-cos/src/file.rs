@@ -8,6 +8,7 @@ use std::collections::btree_map::Entry as Slot;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use compact::{FoundBodies, History, Line, Places};
@@ -282,6 +283,8 @@ struct Lazy {
     /// one per object that owns the data. A log of its own: a cache reread of a body inserts its
     /// `read` entry again.
     adler32: Mutex<BTreeMap<ObjId, Warning>>,
+    /// [`File::external_reads`].
+    external_reads: AtomicU64,
     /// The compressed objects kept above `/Size` by their object stream number, a field of up to
     /// 8 bytes: set at open, not lazily. After a rebuild, where `/Size` cuts nothing, only the
     /// `Raw::Beyond` entries of the sections kept before a broken `/Prev`.
@@ -579,6 +582,17 @@ impl File {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entry(object)
             .or_insert_with(|| warning.clone());
+    }
+
+    /// Whether [`File::repair_warnings`] holds `pdf.repair_adler32` for the object whose data
+    /// `stream` is: a decode repaired its checksum by this time.
+    #[doc(hidden)]
+    pub fn repaired_checksum(&self, stream: &Stream) -> bool {
+        self.owner(&stream.data).is_some_and(|object| {
+            (self.lazy.adler32.lock())
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains_key(&object)
+        })
     }
 
     /// The highest sum of the reckoned index memory during the open.
@@ -1308,9 +1322,19 @@ impl File {
     pub(crate) fn externals(&self) -> Externals<'_> {
         Externals {
             setting: &self.external_files,
+            reads: Some(&self.lazy.external_reads),
             foreign: &self.foreign,
             file_bytes: self.limits.file_bytes,
         }
+    }
+
+    /// The attempts so far to find or open an external file, each a use of a setting other than
+    /// [`ExternalFiles::Off`]; one that found no file, or that was refused, counts as one that read
+    /// it. A caller that keeps what it derived from the document compares two values: equal ones
+    /// say that no external file was looked at in between.
+    #[doc(hidden)]
+    pub fn external_reads(&self) -> u64 {
+        self.lazy.external_reads.load(Ordering::Relaxed)
     }
 
     /// The external file of the stream dictionary `dict` (ISO 32000-2, 7.3.8.2), without reading
@@ -1564,6 +1588,8 @@ pub enum ExternalFiles {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Externals<'a> {
     pub(crate) setting: &'a ExternalFiles,
+    /// The count of [`File::external_reads`]; `None` without a source file.
+    pub(crate) reads: Option<&'a AtomicU64>,
     /// [`File::foreign_externals`].
     pub(crate) foreign: &'a [(ExternalFiles, BTreeSet<Vec<u8>>)],
     pub(crate) file_bytes: usize,
@@ -1589,6 +1615,13 @@ impl Externals<'_> {
     /// file.
     ///
     fn path(&self, spec: &Spec) -> Result<PathBuf, String> {
+        // Counted before any look at the file system: a file that is missing now may be there at
+        // the next read.
+        if let Some(reads) = self.reads
+            && !matches!(self.setting, ExternalFiles::Off)
+        {
+            reads.fetch_add(1, Ordering::Relaxed);
+        }
         let bytes = match spec {
             Spec::Path(bytes) => bytes,
             Spec::Url(url) => {

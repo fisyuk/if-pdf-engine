@@ -113,6 +113,52 @@ fn page() -> Arc<Document> {
     Arc::new(Document::open(Bytes::from(pdf.bytes()), &Limits::default()).expect("the file opens"))
 }
 
+/// A DeviceCMYK image of 16 × 16 samples drawn 12 times under `/ca 0.5`, one strip each, under
+/// one clip of 60 slanted bars: the compositor's row commands of every draw hold the one clip
+/// area.
+fn shared_clip_page() -> Arc<Document> {
+    let mut content = String::from("q ");
+    for k in 0..60u32 {
+        let x = 5 * k;
+        content.push_str(&format!(
+            "{x} 0 m {} 0 l {} 300 l {} 300 l h ",
+            x + 2,
+            x + 5,
+            x + 3
+        ));
+    }
+    content.push_str("W n ");
+    for k in 0..12u32 {
+        content.push_str(&format!("q /G1 gs 300 0 0 25 0 {} cm /Im1 Do Q ", 25 * k));
+    }
+    content.push('Q');
+    let mut pdf = Pdf::new("0 0 300 300", &content);
+    pdf.resources = "/XObject << /Im1 5 0 R >> /ExtGState << /G1 << /ca 0.5 >> >>".into();
+    pdf.objects = vec![stream(
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceCMYK \
+         /BitsPerComponent 8",
+        &noise(16 * 16 * 4, 4),
+    )];
+    Arc::new(Document::open(Bytes::from(pdf.bytes()), &Limits::default()).expect("the file opens"))
+}
+
+/// The bytes malloc gets back when the store leaves are 0.97 to 1.03 of what it said it held.
+fn freed_is_held(kept: KeptDocument) -> ifpdf_render::KeptStats {
+    let stats = kept.stats();
+    eprintln!("{stats:?}");
+    let before = in_use();
+    drop(kept);
+    let freed = before.saturating_sub(in_use());
+    let ratio = freed as f64 / stats.held as f64;
+    eprintln!("held {}, freed {freed}, ratio {ratio:.4}", stats.held);
+    assert!(
+        (0.97..=1.03).contains(&ratio),
+        "freed {freed}, held {}, ratio {ratio:.4}",
+        stats.held
+    );
+    stats
+}
+
 #[test]
 fn held_is_the_store_heap() {
     let doc = page();
@@ -139,22 +185,32 @@ fn held_is_the_store_heap() {
             }
         }
     }
-    let stats = kept.stats();
-    eprintln!("{stats:?}");
     options.kept = None;
-    let before = in_use();
-    drop(kept);
-    let freed = before.saturating_sub(in_use());
-    let ratio = freed as f64 / stats.held as f64;
-    eprintln!("held {}, freed {freed}, ratio {ratio:.4}", stats.held);
-    assert!(
-        (0.97..=1.03).contains(&ratio),
-        "freed {freed}, held {}, ratio {ratio:.4}",
-        stats.held
-    );
+    let stats = freed_is_held(kept);
     assert!(stats.held >= 20 << 20, "{stats:?}");
     // The windows of one level put one prepared page (each put replaces it).
     assert!(stats.pages >= 1 && stats.prepared == 1, "{stats:?}");
     let images = stats.items - stats.pages - stats.prepared - stats.census;
     assert!(images >= 1, "an image record: {stats:?}");
+
+    // Areas held by many draws, by six page records and a prepared page.
+    let doc = shared_clip_page();
+    let page = doc.page(1).expect("a page").expect("the page");
+    let kept = KeptDocument::new(Arc::clone(&doc), u64::MAX);
+    let mut options = Options::new(288);
+    options.threads = 2;
+    options.band_rows = 16;
+    options.kept = Some(kept.clone());
+    for k in 0..6 {
+        options.window = Some(Window {
+            x: 200 * k,
+            y: 0,
+            width: 200,
+            height: 1200,
+        });
+        render(&doc, &page, &options).expect("the window renders");
+    }
+    options.kept = None;
+    let stats = freed_is_held(kept);
+    assert!(stats.pages >= 1, "{stats:?}");
 }

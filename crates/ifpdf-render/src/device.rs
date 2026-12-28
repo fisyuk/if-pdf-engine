@@ -207,10 +207,11 @@ pub(crate) struct StateA {
     /// [`StateA::within`].
     limit: u64,
     planes: u64,
-    /// The thread count of the tile sample raster phase A charged, `None` where it charged none:
-    /// the raster is charged once per thread ([`Device::sample_memory`]), so phase A's memory
-    /// holds the recorder's count.
-    tiles: Option<usize>,
+    /// The thread count that phase A's counters depend on, `None` where they hold for any. Two
+    /// things tie them: the tile sample raster, charged once per thread
+    /// ([`Device::sample_memory`]), and a DCT image that can decode in bands, drawn by its
+    /// decode or from a record ([`Device::banded`]).
+    threads: Option<usize>,
 }
 
 impl StateA {
@@ -254,9 +255,9 @@ impl StateA {
         self.spent.image_work
     }
 
-    /// The thread count of phase A's tile sample charge ([`StateA::tiles`]).
-    pub(crate) fn tiles(&self) -> Option<usize> {
-        self.tiles
+    /// The thread count that phase A's counters depend on ([`StateA::threads`]).
+    pub(crate) fn threads(&self) -> Option<usize> {
+        self.threads
     }
 }
 
@@ -492,6 +493,9 @@ pub(crate) struct Device<'d> {
     /// The sample raster of the tile acceleration in phase B: the largest page raster × threads
     /// — in the memory estimate.
     pub(crate) sample_memory: u64,
+    /// Phase A drew a DCT image that can decode in bands on the render's threads: its working
+    /// memory, and the charge of damaged data, depend on their count.
+    pub(crate) banded: bool,
     /// Text and stencil with a tiling pattern: the parts of the region instead of painting
     /// ([`Device::tiling_collect_begin`]).
     tiling_parts: Option<Vec<ifpdf_raster::Runs>>,
@@ -1445,6 +1449,7 @@ impl<'d> Device<'d> {
             tiling_standard: Vec::new(),
             tiling_first: std::collections::HashMap::new(),
             sample_memory: 0,
+            banded: false,
             tiling_parts: None,
             text_stroked: None,
             tiling_spans: Vec::new(),
@@ -1643,7 +1648,7 @@ impl<'d> Device<'d> {
             equivalents: std::mem::take(&mut self.equivalents),
             limit: self.limits.memory,
             planes: self.planes_memory,
-            tiles: (self.sample_memory > 0).then_some(self.list.threads),
+            threads: (self.sample_memory > 0 || self.banded).then_some(self.list.threads),
         }
     }
 

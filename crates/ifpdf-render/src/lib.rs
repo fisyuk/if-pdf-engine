@@ -2588,6 +2588,8 @@ pub(crate) struct Pass {
     pub(crate) cache: image::Cache,
     /// The facts of tall clips found by the passes before.
     walks: device::walks::Walks,
+    /// What the render noted of its store at the first lookup.
+    turn: Option<Arc<kept::Turn>>,
     /// A served plan of a streaming render: set by its first pass.
     pub(crate) budget: Option<Budget>,
     /// The served plans are off for this render: it starts again after an overflow (D3).
@@ -3093,6 +3095,7 @@ fn rows_masked_measured(
                 streaming: true,
                 memory_plan: true,
                 stream_bands: bands,
+                turn: pass.turn,
                 ..Pass::default()
             };
             continue;
@@ -3778,17 +3781,19 @@ pub(crate) struct PreparedPage {
 }
 
 impl PreparedPage {
-    /// The bytes the page holds: its calls, its warnings and the parts of a fixed size.
-    fn bytes(&self) -> u64 {
+    /// The size of the page in a store: its calls, its warnings, the parts of a fixed size and its
+    /// clip areas.
+    fn size(&self) -> kept::Size {
         let warnings = (self.warnings.iter())
             .map(|w| (std::mem::size_of::<Warning>() + w.code.len() + w.text.len()) as u64)
             .sum::<u64>();
         // The page's `Arc` and its warning list as the allocator's blocks.
-        (kept::arc_block::<PreparedPage>())
+        let bytes = (kept::arc_block::<PreparedPage>())
             .saturating_add(kept::vec_block(&self.warnings))
             .saturating_add(warnings)
             .saturating_add(dependence_bytes(&self.dependence))
-            .saturating_add(self.calls.bytes)
+            .saturating_add(self.calls.bytes);
+        kept::Size::new(bytes, self.calls.areas())
     }
 }
 
@@ -3866,13 +3871,13 @@ impl PageRecord {
         images && self.paths.inside(&held) && self.unbuilt.is_none_or(|cut| cut == !half)
     }
 
-    /// Whether a render of [`Options::threads`] `threads` charges phase A's tile sample raster as
-    /// this record's phase A did: the raster is charged once per thread, at least one
-    /// ([`device::StateA::tiles`]), so a record that charged one serves only that count, a record
-    /// cut for a held area included ([`kept::KeptDocument::page`]); every other record serves any
-    /// count.
+    /// Whether phase A of a render of [`Options::threads`] `threads` counts as this record's did: a
+    /// record whose counters depend on the thread count, at least one
+    /// ([`device::StateA::threads`]), serves only that count, a record cut for a held area included
+    /// ([`kept::KeptDocument::page`]); every other record serves any count.
+    ///
     pub(crate) fn serves_threads(&self, threads: usize) -> bool {
-        self.a.tiles().is_none_or(|tiles| tiles == threads.max(1))
+        (self.a.threads()).is_none_or(|counted| counted == threads.max(1))
     }
 }
 
@@ -4213,7 +4218,9 @@ fn run_attempt(
         .budget
         .as_ref()
         .and_then(|budget| budget.record.clone());
-    let mut kept = kept::of(doc, options).filter(|_| pass.budget.is_none());
+    let mut kept = kept::of(doc, options)
+        .map(|kept| kept.in_turn(&mut pass.turn))
+        .filter(|_| pass.budget.is_none());
     // A rough window render has no page key: it is served by no page record or prepared page
     // and puts none; the store's decoded images and links are used as in any render.
     let rough = options.rough_window && options.window.is_some();
@@ -4982,7 +4989,7 @@ fn run_attempt(
         cmds.shrink();
         cmds
     });
-    let record = PageRecord {
+    let mut record = PageRecord {
         head,
         tail,
         a,
@@ -5021,12 +5028,13 @@ fn run_attempt(
     if let (Ok(_), Some(kept), Some(key)) = (&result, &kept, key)
         && (bytes.is_some() || past_bound)
         && !options.cancel.is_cancelled()
+        && !kept.read_external()
     {
         // The prepared page of the level beside the record, under the key without the cut.
         //
         if let Some((prepared, charge)) = calls {
-            let bytes = prepared.bytes();
-            kept.put_prepared(key.clone(), Arc::new(prepared), bytes, charge);
+            let size = prepared.size();
+            kept.put_prepared(key.clone(), Arc::new(prepared), size, charge);
         }
         let key = match held_area.filter(|_| image_cut.cut()) {
             Some(held) => key.cut(held),
@@ -5035,7 +5043,9 @@ fn run_attempt(
         match bytes {
             Some(bytes) => {
                 let bytes = bytes.saturating_add(record.tables());
-                kept.put_page(key, Arc::new(record), bytes, cut_bound);
+                let areas = (record.cmds.as_mut()).map_or_else(Vec::new, list::Capture::take_areas);
+                let size = kept::Size::new(bytes, areas);
+                kept.put_page(key, Arc::new(record), size, cut_bound);
             }
             None => kept.cut_page_dropped(),
         }

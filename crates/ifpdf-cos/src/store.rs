@@ -477,6 +477,7 @@ impl Store {
             self.file.as_ref().map_or(
                 crate::file::Externals {
                     setting: &crate::ExternalFiles::Off,
+                    reads: None,
                     foreign: &[],
                     file_bytes: self.limits().file_bytes,
                 },

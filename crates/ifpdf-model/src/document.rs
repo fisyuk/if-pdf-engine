@@ -501,6 +501,20 @@ impl Document {
         (self.store.file()).is_none_or(ifpdf_cos::File::external_files_off)
     }
 
+    /// The attempts so far to find or open an external file
+    /// ([`ifpdf_cos::File::external_reads`]); 0 without a source file.
+    #[doc(hidden)]
+    pub fn external_reads(&self) -> u64 {
+        (self.store.file()).map_or(0, ifpdf_cos::File::external_reads)
+    }
+
+    /// Whether a decode of `stream` repaired its checksum by this time
+    /// ([`ifpdf_cos::File::repaired_checksum`]); false without a source file.
+    #[doc(hidden)]
+    pub fn repaired_checksum(&self, stream: &ifpdf_cos::Stream) -> bool {
+        (self.store.file()).is_some_and(|file| file.repaired_checksum(stream))
+    }
+
     /// The external file of a stream dictionary without reading its data, as
     /// [`ifpdf_cos::File::external_file`]: `None` for a stream with no file specification in
     /// `/F`, else the path or the text "<path>: <reason>"; `budget` is what the reading call has

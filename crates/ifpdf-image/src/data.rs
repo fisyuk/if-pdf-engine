@@ -36,6 +36,8 @@ enum CodecState {
     Jbig2 {
         scan: Scan,
         globals: Option<Vec<u8>>,
+        /// The `/JBIG2Globals` stream has its data in an external file (`/F`).
+        outside: bool,
     },
     Ccitt(ccitt::Params),
 }
@@ -85,8 +87,8 @@ pub struct Opened<'a> {
     threads: usize,
     /// The room of the next decode ([`Opened::set_room`]).
     room: Option<Room>,
-    /// The codec's working memory W of the last decode ([`Opened::working`]).
-    working: u64,
+    /// The last DCT decode ([`Opened::working`]).
+    ran: crate::dct::Ran,
     /// The next decode builds the Flate restart index ([`Opened::build_index`]).
     build: bool,
     /// The index the decode built and kept.
@@ -96,6 +98,8 @@ pub struct Opened<'a> {
     pending: Option<Pending>,
     /// The header's answer once [`Opened::settle`] ran over a pending header: `Lab ` or not.
     answer: Option<bool>,
+    /// The profile stream of that header.
+    profile: Option<ifpdf_model::Value>,
 }
 
 /// The opacity channel of a JPX image ([`crate::opacity`]).
@@ -180,7 +184,78 @@ impl Opened<'_> {
     /// The codec's working memory W of the last decode by its header: DCT's by the frame (0 before
     /// a decode with a room), JPX's [`Layout::codec_memory`] part beyond the planes is in the layout.
     pub fn working(&self) -> u64 {
-        self.working
+        self.ran.working
+    }
+
+    /// What a record of the last decode's rows holds for [`Opened::served`]: one decoder's working
+    /// set, whether it decodes in bands and the charge of one decode; the thread count it ran with
+    /// where its charge is that of this count alone (damaged data decoded in bands); whether it
+    /// was charged twice. All zero for a codec other than DCT.
+    #[doc(hidden)]
+    pub fn needs(&self) -> ((u64, bool, u64), Option<usize>, bool) {
+        let crate::dct::Ran {
+            needs,
+            bound,
+            again,
+            ..
+        } = self.ran;
+        ((needs.set, needs.bands, needs.charge), bound, again)
+    }
+
+    /// The threads of the image's decode ([`Opened::with_threads`]).
+    #[doc(hidden)]
+    pub fn threads(&self) -> usize {
+        self.threads
+    }
+
+    /// W of the decode that a record of `needs` ([`Opened::needs`]) stands for, with `left` of the
+    /// work after the decode's first charge; `None` where that decode may refuse within the room
+    /// ([`Opened::set_room`]): DCT's W passes it, or it sets the budget of a JPX decode, whose W is
+    /// held with the output (0 here).
+    #[doc(hidden)]
+    pub fn served(&self, (set, bands, charge): (u64, bool, u64), left: u64) -> Option<u64> {
+        let Some(room) = self.room else {
+            return Some(0);
+        };
+        if let CodecState::Jpx(plan) = &self.codec {
+            return plan.bound_by(room, &self.limits).is_none().then_some(0);
+        }
+        let needs = crate::dct::Needs { set, bands, charge };
+        let (_, working) = needs.run(self.threads, left);
+        (working <= room.left()).then_some(working)
+    }
+
+    /// Whether the document repaired the checksum of the image's own data by now: it warns once per
+    /// object it decodes, so rows served in place of a decode would lose the warning of another
+    /// object, or of another document.
+    #[doc(hidden)]
+    pub fn repaired_checksum(&self) -> bool {
+        match self.src {
+            Src::Value(value) => value.stream(),
+            Src::Inline(_) => None,
+        }
+        .is_some_and(|stream| self.doc.repaired_checksum(stream))
+    }
+
+    /// Whether the `/JBIG2Globals` stream of the image has its data in an external file (`/F`,
+    /// ISO 32000-2, 7.3.8.2): with the image's own stream, all its rows are decoded from.
+    ///
+    #[doc(hidden)]
+    pub fn globals_outside(&self) -> bool {
+        matches!(self.codec, CodecState::Jbig2 { outside: true, .. })
+    }
+
+    /// Whether [`Opened::header_answer`] may stand for a later read of the profile header: not
+    /// where the profile stream has its data in an external file (`/F`), which may change, nor
+    /// where its checksum was repaired.
+    #[doc(hidden)]
+    pub fn answer_keeps(&self) -> bool {
+        self.profile
+            .as_ref()
+            .and_then(ifpdf_model::Value::stream)
+            .is_none_or(|stream| {
+                stream.dict.get(b"F").is_none() && !self.doc.repaired_checksum(stream)
+            })
     }
 
     /// The next decode of [`Opened::rows`] also builds the Flate restart index of the image's
@@ -873,11 +948,13 @@ fn open_info<'a>(
             let mut scan = jbig2::scan(&bytes)?;
             // The headers of `/JBIG2Globals` segments: `hayro-jbig2` parses them the same way.
             let mut globals_headers = 0;
+            let mut outside = false;
             let globals = match codec_parms.as_ref().and_then(|p| p.get(b"JBIG2Globals")) {
                 Some(object) => {
                     let item = dict::resolve(doc, object)?;
                     match item.as_ref().and_then(Item::stream) {
                         Some(stream) => {
+                            outside = stream.dict.get(b"F").is_some();
                             let (data, _) = charged_decode(
                                 stream.data.len(),
                                 limits,
@@ -919,7 +996,11 @@ fn open_info<'a>(
                 codec_memory = need;
             }
             input = Some(bytes);
-            state = CodecState::Jbig2 { scan, globals };
+            state = CodecState::Jbig2 {
+                scan,
+                globals,
+                outside,
+            };
         }
         Codec::Dct => {
             // `/ColorTransform` acts without an Adobe marker (ISO 32000-1, Table 13; gs does not
@@ -962,11 +1043,12 @@ fn open_info<'a>(
         mask: false,
         threads: 1,
         room: None,
-        working: 0,
+        ran: crate::dct::Ran::default(),
         build: false,
         built: None,
         pending,
         answer: None,
+        profile: None,
         doc,
         src: image.src,
         raw: names.is_empty(),
@@ -1236,6 +1318,7 @@ impl Opened<'_> {
             self.decode = Decode::new(&pairs, pending.bits, pending.rules);
         }
         self.answer = Some(lab);
+        self.profile = Some(pending.profile);
     }
 
     /// Whether the default `/Decode` waits for [`Opened::settle`].
@@ -1477,7 +1560,7 @@ impl Opened<'_> {
                         charge_pixels(work, plan.size.work())?;
                         jpx::decode(&input, plan, &self.limits, self.room, &mut notes)?
                     }
-                    CodecState::Jbig2 { scan, globals } => {
+                    CodecState::Jbig2 { scan, globals, .. } => {
                         if scan.page.is_some_and(|(w, h, _)| {
                             (w, h) != (self.layout.width, self.layout.height)
                         }) {
@@ -1514,7 +1597,7 @@ impl Opened<'_> {
                             self.inline.is_some(),
                             self.threads,
                             self.room,
-                            &mut self.working,
+                            &mut self.ran,
                         )?;
                         if (w, h) != (self.layout.width, self.layout.height) {
                             notes.warn("DCT: size is not as in the dictionary: a byte stream");

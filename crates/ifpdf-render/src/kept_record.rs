@@ -10,7 +10,9 @@
 //!   1 false, 2 true; the work of its read, u64, follows 1 and 2), then the notes: warnings,
 //!   repairs, not ready, by the standard, each a u32 count and per text a u32 length and its UTF-8
 //!   bytes; drawn, a u32 count and per note its text, a u8 (1 when the former text follows) and
-//!   that text;
+//!   that text; last, what a DCT decode's memory and charge depend on: one decoder's working set
+//!   (u64), whether it runs in bands (u8), the charge of one decode (u64), the thread count its
+//!   charge holds for (u32, 0 for any) and whether it was charged twice (u8);
 //! - the rows: `count × row_bytes` bytes, row 0 first;
 //! - the trailer: CRC-32 of head ‖ rows (u32).
 
@@ -21,13 +23,13 @@ use std::sync::Arc;
 use ifpdf_image::{Branch, Codec, DrawnNote, JpxColor, Layout, Notes};
 use sha2::{Digest as _, Sha256};
 
-use crate::image::{Header, Kept};
+use crate::image::{Header, Kept, Needs};
 use crate::kept::ImageKey;
 use crate::kept_key::{self, Source};
 
 /// The byte layout of a record (D4), in its head and its key; bumped in the commit that changes
 /// the layout.
-pub(crate) const FORMAT: u32 = 1;
+pub(crate) const FORMAT: u32 = 2;
 
 const MAGIC: [u8; 8] = *b"ifpdfimr";
 
@@ -191,8 +193,8 @@ pub trait ImageRecords: Send + Sync {
 
 /// The key of an image record outside the process (D3): SHA-256 of the record format, the content
 /// key's version, the engine identity ([`records_identity`]), the image's content digest, its row
-/// slicing, mask role and limits, and the layout of the opened image. It names no document,
-/// object or path. [`fmt::Display`] gives 64 lowercase hex digits, usable as a file name.
+/// slicing, mask role and limits, the layout of the opened image, and whether the document repairs
+/// a wrong Flate checksum. It names no document, object or path. [`fmt::Display`] gives 64 lowercase hex digits, usable as a file name.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RecordKey([u8; 32]);
 
@@ -342,6 +344,18 @@ fn head(key: &RecordKey, kept: &Kept) -> Option<Vec<u8>> {
             }
         }
     }
+    let Needs {
+        set,
+        bands,
+        charge,
+        bound,
+        again,
+    } = kept.needs();
+    out.extend_from_slice(&set.to_le_bytes());
+    out.push(u8::from(bands));
+    out.extend_from_slice(&charge.to_le_bytes());
+    out.extend_from_slice(&bound.unwrap_or(0).to_le_bytes());
+    out.push(u8::from(again));
     if out.len() > HEAD_MAX {
         return None;
     }
@@ -359,6 +373,7 @@ pub(crate) struct Parsed {
     pub(crate) work: u64,
     pub(crate) answer: Option<Header>,
     pub(crate) notes: Notes,
+    pub(crate) needs: Needs,
 }
 
 /// The bytes of a head read in order, within `end`.
@@ -383,6 +398,14 @@ impl<'a> Cursor<'a> {
 
     fn u8(&mut self) -> Result<u8, Rejected> {
         self.take(1)?.first().copied().ok_or(Rejected::Length)
+    }
+
+    fn flag(&mut self) -> Result<bool, Rejected> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Rejected::Format),
+        }
     }
 
     fn u32(&mut self) -> Result<u32, Rejected> {
@@ -493,6 +516,13 @@ pub(crate) fn parse(
         };
         drawn.push(DrawnNote { text, was });
     }
+    let needs = Needs {
+        set: at.u64()?,
+        bands: at.flag()?,
+        charge: at.u64()?,
+        bound: Some(at.u32()?).filter(|&threads| threads > 0),
+        again: at.flag()?,
+    };
     if at.at != head {
         return Err(Rejected::Length);
     }
@@ -502,6 +532,7 @@ pub(crate) fn parse(
         work,
         answer,
         notes,
+        needs,
     })
 }
 
@@ -517,12 +548,18 @@ pub(crate) fn read(
 }
 
 /// The record key of `key` with the image opened as `layout` (D3); `None` for an image kept by its
-/// object, which names nothing across processes.
-pub(crate) fn record_key(key: &ImageKey, layout: &Layout) -> Option<RecordKey> {
-    key_with(&records_identity(), key, layout)
+/// object, which names nothing across processes. `repairs`: the document repairs a wrong Flate
+/// checksum.
+pub(crate) fn record_key(key: &ImageKey, layout: &Layout, repairs: bool) -> Option<RecordKey> {
+    key_with(&records_identity(), key, layout, repairs)
 }
 
-fn key_with(identity: &[u8; 32], key: &ImageKey, layout: &Layout) -> Option<RecordKey> {
+fn key_with(
+    identity: &[u8; 32],
+    key: &ImageKey,
+    layout: &Layout,
+    repairs: bool,
+) -> Option<RecordKey> {
     let ImageKey {
         source,
         row_bytes,
@@ -596,6 +633,7 @@ fn key_with(identity: &[u8; 32], key: &ImageKey, layout: &Layout) -> Option<Reco
         Some(JpxColor::RommRgb) => hash.update([9u8]),
     }
     hash.update(opened_codec_memory.to_le_bytes());
+    hash.update([u8::from(repairs)]);
     Some(RecordKey(hash.finalize().into()))
 }
 
@@ -604,6 +642,14 @@ mod tests {
     use super::*;
 
     const KEY: RecordKey = RecordKey([7; 32]);
+
+    const NEEDS: Needs = Needs {
+        set: 78,
+        bands: true,
+        charge: 617,
+        bound: Some(8),
+        again: true,
+    };
 
     /// T2's record: 3 rows of 5 bytes, a note in each list, a header answer.
     fn record(notes: Notes) -> (Vec<u8>, Vec<u8>) {
@@ -614,6 +660,7 @@ mod tests {
             work: 1234,
             answer: Some((true, 56)),
             notes,
+            needs: NEEDS,
         };
         let kept = Kept::from_read(Box::new(rows.clone()), 5, 3, parsed);
         let record = ImageRecord::new(&KEY, Arc::new(kept)).expect("a small head");
@@ -667,6 +714,7 @@ mod tests {
             (kept.notes(), kept.work(), kept.answer(), kept.count()),
             (&notes(), 1234, Some((true, 56)), 3)
         );
+        assert_eq!(kept.needs(), NEEDS);
 
         // (b) Every truncation and one byte appended: `Length`.
         for n in 0..bytes.len() {
@@ -727,7 +775,7 @@ mod tests {
             ("magic", forged(&bytes, |b| b[0] ^= 0x20), Rejected::Format),
             (
                 "FORMAT",
-                forged(&bytes, |b| set_u32(b, 8, 2)),
+                forged(&bytes, |b| set_u32(b, 8, FORMAT - 1)),
                 Rejected::Format,
             ),
             ("key", forged(&bytes, |b| b[16] ^= 0xFF), Rejected::Key),
@@ -737,7 +785,12 @@ mod tests {
         }
         // A list count of u32::MAX with no texts: the head ends inside the list.
         let (empty, _) = record(Notes::default());
-        let counted = forged(&empty, |b| set_u32(b, LISTS, u32::MAX));
+        let end = u32::from_le_bytes(empty[12..16].try_into().unwrap()) as usize;
+        let counted = forged(&empty, |b| {
+            b.drain(LISTS + 4..end);
+            set_u32(b, 12, LISTS as u32 + 4);
+            set_u32(b, LISTS, u32::MAX);
+        });
         assert_eq!(check(&counted).unwrap_err(), Rejected::Length);
         // Another key asked, through the get's path.
         let other = RecordKey([8; 32]);
@@ -774,8 +827,8 @@ mod tests {
     #[test]
     fn record_key_separates() {
         let id = [1u8; 32];
-        let base = key_with(&id, &image_key(), &layout()).expect("a content");
-        assert_eq!(key_with(&id, &image_key(), &layout()), Some(base));
+        let base = key_with(&id, &image_key(), &layout(), false).expect("a content");
+        assert_eq!(key_with(&id, &image_key(), &layout(), false), Some(base));
         let mut keys: Vec<(&str, ImageKey, Layout, [u8; 32])> = Vec::new();
         let mut add = |name, change: &dyn Fn(&mut ImageKey, &mut Layout), id| {
             let (mut key, mut layout) = (image_key(), layout());
@@ -807,7 +860,7 @@ mod tests {
         add("jpx RommRgb", &|_, l| l.jpx = Some(JpxColor::RommRgb), id);
         let mut seen = vec![Some(base)];
         for (name, key, layout, id) in &keys {
-            let found = key_with(id, key, layout);
+            let found = key_with(id, key, layout, false);
             assert!(!seen.contains(&found), "{name}");
             seen.push(found);
         }

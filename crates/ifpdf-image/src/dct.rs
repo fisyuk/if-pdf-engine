@@ -187,15 +187,16 @@ fn multi_scan(found: &Markers, frame: &Frame) -> bool {
 
 /// libjpeg's working memory W by the frame: per decoder 32 KiB, and per component of width wᵢ =
 /// 8·⌈X·Hᵢ/(8·Hmax)⌉ samples its main buffer of 8·Vᵢ rows (10·Vᵢ when a component is subsampled
-/// vertically: the context rows of fancy upsampling) and, when subsampled, an upsampling buffer
-/// of Vmax rows of the padded output width; with several scans (progressive, or a first scan
-/// without every component) also the coefficient buffer [`coefficient_bytes`]. The band path
-/// ([`ifpdf_jpeg::decode_threaded`]: a baseline frame without vertical subsampling, one scan and
-/// a DRI) runs up to `threads` decoders at once, each with its own working set.
+/// vertically: the context rows of fancy upsampling) and, when subsampled, an upsampling buffer of
+/// Vmax rows of the padded output width; with several scans (progressive, or a first scan without
+/// every component) also the coefficient buffer [`coefficient_bytes`]. The band path
+/// ([`ifpdf_jpeg::decode_threaded`]: a baseline frame without vertical subsampling, one scan and a
+/// DRI) runs up to `threads` decoders at once, each with its own working set. The set of one
+/// decoder and whether the bands run: [`Needs::run`] makes W of them.
 ///
-fn working_bytes(found: &Markers, threads: usize) -> u64 {
+fn working_set(found: &Markers) -> (u64, bool) {
     let Some(frame) = found.frame.as_ref() else {
-        return 0;
+        return (0, false);
     };
     let hmax = frame
         .sampling
@@ -230,14 +231,53 @@ fn working_bytes(found: &Markers, threads: usize) -> u64 {
         })
         .fold(32 << 10, u64::saturating_add);
     if multi_scan(found, frame) {
-        return set.saturating_add(coefficient_bytes(frame));
+        return (set.saturating_add(coefficient_bytes(frame)), false);
     }
     let banded = matches!(frame.marker, 0xC0 | 0xC1)
         && found.restart
         && found.scans == 1
         && frame.sampling.iter().all(|s| s.1 == 1);
-    let decoders = if banded { threads.max(1) as u64 } else { 1 };
-    set.saturating_mul(decoders)
+    (set, banded)
+}
+
+/// What a decode's thread count and working memory W are made of: a record of its rows holds it,
+/// since neither is in the record's key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Needs {
+    /// One decoder's working set, its coefficient buffer included ([`working_set`]).
+    pub(crate) set: u64,
+    /// The bands decode in parallel.
+    pub(crate) bands: bool,
+    /// The charge of one decode.
+    pub(crate) charge: u64,
+}
+
+impl Needs {
+    /// The threads of a decode asked for `threads` and its W, with `left` of the work after its
+    /// first charge. A failed band decodes the image again (`fallback`): the bands run only when
+    /// the work left covers that decode, which is charged to the page as the first one.
+    pub(crate) fn run(&self, threads: usize, left: u64) -> (usize, u64) {
+        let threads = if left < self.charge {
+            1
+        } else {
+            threads.max(1)
+        };
+        let decoders = if self.bands { threads as u64 } else { 1 };
+        (threads, self.set.saturating_mul(decoders))
+    }
+}
+
+/// The last decode ([`decode`]): what a record of its rows needs of it beside them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Ran {
+    pub(crate) needs: Needs,
+    /// W checked against the room; 0 without a room.
+    pub(crate) working: u64,
+    /// The thread count of a decode in bands of data that warned, met a fault or fell back to a
+    /// second decode: its charge is that of this count alone.
+    pub(crate) bound: Option<usize>,
+    /// It fell back: charged twice.
+    pub(crate) again: bool,
 }
 
 /// A facade refusal. `output` — W·H·components by the header: the `need` of the `image_bytes`
@@ -296,11 +336,11 @@ pub(crate) fn decode(
     inline: bool,
     threads: usize,
     room: Option<Room>,
-    working: &mut u64,
+    ran: &mut Ran,
 ) -> Result<(Vec<u8>, u32, u32), Error> {
     let lead = lead_before_soi(data);
     let data = data.get(lead..).unwrap_or(data);
-    let decoded = decode_jpeg(data, transform, limits, work, notes, threads, room, working)
+    let decoded = decode_jpeg(data, transform, limits, work, notes, threads, room, ran)
         .map_err(|error| undrawn_data(data, inline, error))?;
     if lead > 0 {
         notes.warn(format!(
@@ -366,8 +406,9 @@ fn decode_jpeg(
     notes: &mut Notes,
     threads: usize,
     room: Option<Room>,
-    working: &mut u64,
+    ran: &mut Ran,
 ) -> Result<(Vec<u8>, u32, u32), Error> {
+    *ran = Ran::default();
     let found = markers(data);
     let coefficients = found.frame.as_ref().map_or(0, coefficient_bytes);
     let header = ifpdf_jpeg::read_header(data, &limits_of(limits))
@@ -392,13 +433,13 @@ fn decode_jpeg(
     }
     let color = color_of(header.components, header.adobe_transform, transform)
         .ok_or_else(|| not_ready(format!("DCT: {} components", header.components)))?;
-    // A failed band decodes the image again (`fallback`): the bands run only when the work left
-    // covers that decode, and it is charged to the page as the first one.
-    let threads = if (work.left() as u64) < need {
-        1
-    } else {
-        threads
+    let (set, bands) = working_set(&found);
+    ran.needs = Needs {
+        set,
+        bands,
+        charge: need,
     };
+    let (threads, w) = ran.needs.run(threads, work.left() as u64);
     let mut again = false;
     let mut fallback = || again = true;
     let decoded = match room {
@@ -416,8 +457,7 @@ fn decode_jpeg(
             if multi && coefficients > limits.codec_memory {
                 return Err(limit("codec_memory", coefficients, limits.codec_memory));
             }
-            let w = working_bytes(&found, threads);
-            *working = w;
+            ran.working = w;
             if w > room.left() {
                 return Err(limit("memory", room.used.saturating_add(w), room.limit));
             }
@@ -444,6 +484,9 @@ fn decode_jpeg(
         *work = Work::new(work.left().saturating_sub(need as usize));
     }
     let decoded = decoded.map_err(|e| error_of(e, limits, Some(output), coefficients, room))?;
+    ran.again = again;
+    let damaged = again || decoded.fault.is_some() || !decoded.warning_codes.is_empty();
+    ran.bound = (bands && damaged).then_some(threads);
     let eof = ifpdf_jpeg::warning_code_eof();
     if decoded.warning_codes.contains(&eof) {
         // Truncated data are drawn as decoded on every image route (measures `images`, `ends`,
@@ -563,7 +606,15 @@ mod tests {
             let mut work = Work::new(budget);
             let limits = Limits::default();
             let result = super::decode(
-                data, None, &limits, &mut work, &mut notes, false, threads, None, &mut 0,
+                data,
+                None,
+                &limits,
+                &mut work,
+                &mut notes,
+                false,
+                threads,
+                None,
+                &mut Default::default(),
             );
             (result, notes, budget - work.left())
         };
@@ -591,7 +642,15 @@ mod tests {
         let limits = Limits::default();
         let mut work = Work::new(usize::MAX);
         let result = super::decode(
-            data, None, &limits, &mut work, &mut notes, false, 1, None, &mut 0,
+            data,
+            None,
+            &limits,
+            &mut work,
+            &mut notes,
+            false,
+            1,
+            None,
+            &mut Default::default(),
         );
         (result, notes)
     }
@@ -682,6 +741,17 @@ mod tests {
         j
     }
 
+    /// W of a decode on `threads` with the work to spare.
+    fn working_bytes(found: &super::Markers, threads: usize) -> u64 {
+        let (set, bands) = super::working_set(found);
+        let needs = super::Needs {
+            set,
+            bands,
+            charge: 0,
+        };
+        needs.run(threads, 0).1
+    }
+
     /// libjpeg's counted peak of a decode on `threads` within `room`.
     fn peak(
         data: &[u8],
@@ -694,11 +764,11 @@ mod tests {
             .map(|(_, peak)| peak)
     }
 
-    /// W ([`super::working_bytes`]) against libjpeg's counted peak, peak ≤ W ≤ 1.25 · peak + 256
+    /// W ([`super::Needs::run`]) against libjpeg's counted peak, peak ≤ W ≤ 1.25 · peak + 256
     /// KiB, on four shapes that each change libjpeg's allocation: the upsampling buffers with
     /// subsampling, four components at 1 × 1, the coefficient buffer of a multi-scan frame, one
-    /// working set per band decoder. Catches W missing the working set (a refusal inside the codec
-    /// after partial work) and W counting coefficients for one scan.
+    /// working set per band decoder. Catches W missing the working set (a refusal inside the
+    /// codec after partial work) and W counting coefficients for one scan.
     #[test]
     fn working_bytes_bound_the_counted_peak() {
         let shapes = [
@@ -717,7 +787,7 @@ mod tests {
         ];
         for (name, data, threads) in shapes {
             let peak = peak(&data, threads, &Limits::default(), u64::MAX).unwrap();
-            let w = super::working_bytes(&markers(&data), threads);
+            let w = working_bytes(&markers(&data), threads);
             assert!(
                 peak <= w && w <= peak + peak / 4 + (256 << 10),
                 "{name}: peak {peak}, W {w}"
@@ -786,7 +856,7 @@ mod tests {
         };
         let room = crate::data::Room {
             used: 0,
-            limit: super::working_bytes(&found, 1) / 2,
+            limit: working_bytes(&found, 1) / 2,
         };
         let got = super::decode(
             &data,
@@ -797,7 +867,7 @@ mod tests {
             false,
             1,
             Some(room),
-            &mut 0,
+            &mut Default::default(),
         );
         assert!(
             matches!(

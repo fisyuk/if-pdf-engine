@@ -242,6 +242,13 @@ pub(crate) struct Calls {
     pub(crate) bytes: u64,
 }
 
+impl Calls {
+    /// The clip areas of [`Calls::bytes`] ([`AreaRecord::areas`]).
+    pub(crate) fn areas(&self) -> Vec<(usize, u64)> {
+        (self.areas.as_ref()).map_or_else(Vec::new, |areas| areas.areas())
+    }
+}
+
 /// The notes of a paint that only takes records: those of images and of shadings.
 struct RunNotes {
     images: crate::image::Notes,

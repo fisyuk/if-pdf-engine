@@ -3,6 +3,8 @@
 //!
 
 mod common;
+#[path = "../../ifpdf-image/tests/jbig2_enc/mod.rs"]
+mod jbig2_enc;
 
 use std::sync::{Arc, Barrier, mpsc};
 use std::time::{Duration, Instant};
@@ -267,6 +269,334 @@ fn image_records_charged_as_fresh() {
     assert_eq!(b.1, a.1);
 }
 
+/// A fixture of `tests/fixtures`.
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+/// One image over the whole of an 18 × 18 pt page, so that a decode's working memory is the page's
+/// peak, not its planes: `parms` is the image's dictionary past `/Subtype`.
+fn one_image_page(parms: &str, data: &[u8]) -> Arc<Document> {
+    let mut pdf = Pdf::new("0 0 18 18", "q 18 0 0 18 0 0 cm /A Do Q");
+    pdf.resources = "/XObject << /A 5 0 R >>".into();
+    pdf.objects = vec![stream(
+        &format!("/Type /XObject /Subtype /Image {parms}"),
+        data,
+    )];
+    open(pdf.bytes())
+}
+
+/// [`one_image_page`] of a JPEG.
+fn jpeg_page(jpeg: &[u8], space: &str) -> Arc<Document> {
+    let (w, h) = jpeg_size(jpeg);
+    let parms = format!(
+        "/Width {w} /Height {h} /ColorSpace /{space} /BitsPerComponent 8 /Filter /DCTDecode"
+    );
+    one_image_page(&parms, jpeg)
+}
+
+fn threaded(mut options: Options, threads: usize) -> Options {
+    options.threads = threads;
+    options
+}
+
+fn within(mut options: Options, memory: u64) -> Options {
+    options.limits.memory = memory;
+    options
+}
+
+fn refused_by_memory(outcome: &Outcome) {
+    assert!(
+        matches!(
+            outcome,
+            Err(ifpdf_render::Error::Limit { what: "memory", .. })
+        ),
+        "{outcome:?}"
+    );
+}
+
+/// A decode's working memory, which a record of its rows stands for, depends on the thread count
+/// of the render that is served, not of the one that put the record. The record is put at 72 ppi
+/// and serves 150 ppi: at the default limit, at the least that renders fresh and one byte below,
+/// by the store and by the hook of a second store. The restart fixture decodes in bands, the
+/// progressive one holds its coefficients, the JPX decode takes its budget from the room.
+///
+#[test]
+fn served_decode_memory_as_fresh() {
+    let restart = jpeg_page(&fixture("dct_rgb_restart_444.jpg"), "DeviceRGB");
+    let progressive = jpeg_page(&fixture("dct_rgb_progressive.jpg"), "DeviceRGB");
+    let jpx = one_image_page(
+        "/Width 8 /Height 6 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode",
+        &fixture("jpx_rgb_alpha.jp2"),
+    );
+    let mut needs = Vec::new();
+    for (name, doc) in [
+        ("restart", restart),
+        ("progressive", progressive),
+        ("jpx", jpx),
+    ] {
+        for (put, serve) in [(1, 8), (8, 1)] {
+            let first = threaded(Options::new(72), put);
+            let options = threaded(Options::new(150), serve);
+            let memory = least(&doc, &options, |o, v| o.limits.memory = v);
+            needs.push(memory);
+            let hook = Arc::new(Records::default());
+            same(&doc, &hook.store(&doc, u64::MAX), &first).expect("renders");
+            for hooked in [false, true] {
+                let served = |options: &Options| {
+                    let kept = match hooked {
+                        false => {
+                            let kept = KeptDocument::new(doc.clone(), u64::MAX);
+                            same(&doc, &kept, &first).expect("renders");
+                            kept
+                        }
+                        true => Records::of(hook.map()).store(&doc, u64::MAX),
+                    };
+                    let before = kept.stats();
+                    let outcome = same(&doc, &kept, options);
+                    let after = kept.stats();
+                    let hit = match hooked {
+                        false => after.image_misses == before.image_misses,
+                        true => after.records_read == 1,
+                    };
+                    let hit = hit && after.items - after.census == 1;
+                    // A refusal may come before the image is read.
+                    assert!(
+                        hit || outcome.is_err(),
+                        "{name} {put} {serve} {hooked}: {after:?}"
+                    );
+                    outcome
+                };
+                served(&options).expect("renders");
+                served(&within(options.clone(), memory)).expect("renders");
+                refused_by_memory(&served(&within(options.clone(), memory - 1)));
+            }
+            hook.done();
+        }
+    }
+    // The bands' working memory is the peak: the least limit follows the thread count.
+    assert!(needs[0] > needs[1], "{needs:?}");
+}
+
+/// A page record holds the working memory of its recorder's bands, so it serves that thread count
+/// only.
+#[test]
+fn page_record_of_bands_serves_its_thread_count() {
+    let doc = jpeg_page(&fixture("dct_rgb_restart_444.jpg"), "DeviceRGB");
+    for (put, serve) in [(1, 8), (8, 1)] {
+        let first = threaded(banded(72), put);
+        let options = threaded(banded(72), serve);
+        let memory = least(&doc, &options, |o, v| o.limits.memory = v);
+        for limit in [options.limits.memory, memory - 1] {
+            let kept = KeptDocument::new(doc.clone(), u64::MAX);
+            same(&doc, &kept, &first).expect("renders");
+            same(&doc, &kept, &first).expect("renders");
+            assert_eq!(kept.stats().page_hits, 1, "{:?}", kept.stats());
+            let outcome = same(&doc, &kept, &within(options.clone(), limit));
+            if limit < memory {
+                refused_by_memory(&outcome);
+            } else {
+                outcome.expect("renders");
+            }
+        }
+    }
+}
+
+/// A baseline gray 4096 × 2048 JPEG of flat blocks with a restart interval of one MCU row, whose
+/// MCU row 200 lacks its last 16 bytes (as `restart_jpeg` of `ifpdf-image`'s `dct` tests): the
+/// band that holds it warns and the image is decoded a second time, whole.
+fn damaged_restart_jpeg() -> Vec<u8> {
+    let (width, height) = (4096u16, 2048u16);
+    let ([w1, w0], [h1, h0]) = (width.to_be_bytes(), height.to_be_bytes());
+    let per_row = width / 8;
+    let [r1, r0] = per_row.to_be_bytes();
+    let mut data = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+    data.extend([1u8; 64]);
+    data.extend([0xFF, 0xC0, 0, 11, 8, h1, h0, w1, w0, 1, 1, 0x11, 0]);
+    for class in [0x00, 0x10] {
+        data.extend([0xFF, 0xC4, 0, 20, class, 1]);
+        data.extend([0u8; 15]);
+        data.push(0);
+    }
+    data.extend([0xFF, 0xDD, 0, 4, r1, r0]);
+    data.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0]);
+    for row in 0..height / 8 {
+        if row > 0 {
+            data.extend([0xFF, 0xD0 + ((row - 1) % 8) as u8]);
+        }
+        let cut = if row == 200 { 16 } else { 0 };
+        data.extend(vec![0u8; usize::from(per_row) / 4 - cut]);
+    }
+    data.extend([0xFF, 0xD9]);
+    data
+}
+
+/// A damaged JPEG decoded in bands is charged twice, on one thread once, so its record serves the
+/// count it ran with; the new decode takes its place. By the image record (another resolution) and
+/// by the page record (the same one). A record put with the work left short of two decodes ran on
+/// one thread, whatever the render asked for.
+#[test]
+fn damaged_bands_are_charged_as_fresh() {
+    let doc = jpeg_page(&damaged_restart_jpeg(), "DeviceGray");
+    let mut charges = Vec::new();
+    for (put, serve) in [(1, 8), (8, 1)] {
+        for by_page in [false, true] {
+            let options = |ppi: u32, threads| threaded(banded(ppi), threads);
+            let ppi = |k: u32| if by_page { 72 } else { 72 + 10 * k };
+            let kept = KeptDocument::new(doc.clone(), u64::MAX);
+            let first = same(&doc, &kept, &options(ppi(0), put)).expect("renders");
+            charges.push(first.spent.image_work);
+            same(&doc, &kept, &options(ppi(1), serve)).expect("renders");
+            let before = kept.stats();
+            same(&doc, &kept, &options(ppi(2), serve)).expect("renders");
+            let after = kept.stats();
+            let hit = match by_page {
+                true => after.page_hits > before.page_hits,
+                false => after.hits > before.hits && after.image_misses == before.image_misses,
+            };
+            assert!(hit, "{put} {serve} {by_page}: {before:?} {after:?}");
+        }
+    }
+    let (once, twice) = (charges[0], charges[2]);
+    assert_eq!(twice - once, 4096 * 2048);
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let mut short = threaded(banded(72), 8);
+    short.limits.image_work = twice - 1;
+    let first = same(&doc, &kept, &short).expect("renders");
+    assert_eq!(first.spent.image_work, once);
+    let second = same(&doc, &kept, &threaded(banded(82), 8)).expect("renders");
+    assert_eq!(second.spent.image_work, twice);
+}
+
+/// A window that misses the image, whose reading the prepared page answers: the decode it
+/// stands for refuses at the limit below its working memory.
+#[test]
+fn answered_reading_memory_as_fresh() {
+    let jpeg = fixture("dct_rgb_restart_444.jpg");
+    let (w, h) = jpeg_size(&jpeg);
+    let mut pdf = Pdf::new("0 0 72 72", "/G gs q 36 0 0 36 0 36 cm /A Do Q");
+    // Under a soft mask a window that misses the image reads it all the same.
+    pdf.resources = "/ExtGState << /G << /SMask << /S /Luminosity /G 6 0 R >> >> >> \
+                     /XObject << /A 5 0 R >>"
+        .into();
+    let mask = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 72 72] \
+         /Group << /S /Transparency /CS /DeviceGray >>",
+        b"0.5 g 0 0 72 72 re f",
+    );
+    let image = stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB \
+             /BitsPerComponent 8 /Filter /DCTDecode"
+        ),
+        &jpeg,
+    );
+    pdf.objects = vec![image, mask];
+    let doc = open(pdf.bytes());
+    // Both windows miss the image: a prepared page keeps a reading its own window did not draw.
+    let below = |threads, y| {
+        let mut options = threaded(banded(72), threads);
+        options.window = Some(Window {
+            x: 0,
+            y,
+            width: 72,
+            height: 8,
+        });
+        options
+    };
+    for (put, serve) in [(1, 8), (8, 1)] {
+        let options = below(serve, 60);
+        let memory = least(&doc, &options, |o, v| o.limits.memory = v);
+        let kept = || {
+            let kept = KeptDocument::new(doc.clone(), u64::MAX);
+            same(&doc, &kept, &below(put, 44)).expect("renders");
+            kept
+        };
+        for limit in [options.limits.memory, memory] {
+            let kept = kept();
+            same(&doc, &kept, &within(options.clone(), limit)).expect("renders");
+            assert_eq!(kept.stats().images, 1, "{:?}", kept.stats());
+        }
+        refused_by_memory(&same(&doc, &kept(), &within(options, memory - 1)));
+    }
+}
+
+/// The page of `images`, one square each from the left, 36 pt wide: 32 × `height` gray Flate images
+/// of one content whose checksum is wrong.
+fn wrong_checksum_page(images: u32, height: u32) -> Vec<u8> {
+    let names = (0..images).map(|k| format!("q 36 0 0 36 {} 0 cm /I{k} Do Q ", 36 * k));
+    let mut pdf = Pdf::new("0 0 72 36", &names.collect::<String>());
+    let entries = (0..images).map(|k| format!("/I{k} {} 0 R ", 5 + k));
+    pdf.resources = format!("/XObject << {}>>", entries.collect::<String>());
+    let mut data = zlib(&samples(32 * height as usize, 11));
+    *data.last_mut().unwrap() ^= 1;
+    let parms = format!(
+        "/Type /XObject /Subtype /Image /Width 32 /Height {height} /ColorSpace /DeviceGray \
+         /BitsPerComponent 8 /Filter /FlateDecode"
+    );
+    pdf.objects = (0..images).map(|_| stream(&parms, &data)).collect();
+    pdf.bytes()
+}
+
+/// A document repairs a wrong checksum once per object it decodes, with a warning. Rows served in
+/// place of a decode would lose the warning of another object (a), also when only the restart
+/// index is kept (b), and of another document by the hook (c); and rows of a document that
+/// repairs, or does not, are not those of the other (d).
+#[test]
+fn served_image_keeps_its_checksum_repair() {
+    let bounds = Limits::default();
+    let opened = |bytes: &[u8], repair| {
+        Arc::new(Document::open_with(Bytes::from(bytes.to_vec()), &bounds, repair).unwrap())
+    };
+    let repairs = |doc: &Document| format!("{:?}", doc.repair_warnings());
+    // The render of `ppi` on a fresh document and through `kept`: the outcome and the warnings.
+    let check = |bytes: &[u8], kept: &KeptDocument, doc: &Arc<Document>, options: &Options| {
+        let fresh = opened(bytes, doc.repair());
+        let alone = render(&fresh, &fresh.page(1).unwrap().unwrap(), options);
+        let page = doc.page(1).unwrap().unwrap();
+        let served = render(doc, &page, &with(options, kept));
+        assert_eq!(view(&served), view(&alone), "kept ≠ fresh");
+        assert_eq!(repairs(doc), repairs(&fresh));
+        repairs(doc)
+    };
+    let small = wrong_checksum_page(2, 32);
+    // (a) The record; (b) the index alone, of 2 MiB of rows.
+    let doc = opened(&small, Repair::gs());
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let warned = check(&small, &kept, &doc, &Options::new(72));
+    assert_eq!(warned.matches("repair_adler32").count(), 2, "{warned}");
+    let large = wrong_checksum_page(2, 65_536);
+    let doc = opened(&large, Repair::gs());
+    // Room for the rows being captured and the index beside them, which is put while they count.
+    let kept = KeptDocument::new(doc.clone(), 3 << 20);
+    check(&large, &kept, &doc, &Options::new(72));
+    // (c) Two documents and one hook; then the first again, at another resolution: not asked.
+    let hook = Arc::new(Records::default());
+    let first = opened(&small, Repair::gs());
+    let kept = hook.store(&first, u64::MAX);
+    check(&small, &kept, &first, &Options::new(72));
+    let second = opened(&small, Repair::gs());
+    let other = hook.store(&second, u64::MAX);
+    check(&small, &other, &second, &Options::new(72));
+    let asked = kept.stats().records_asked;
+    check(&small, &kept, &first, &Options::new(150));
+    assert_eq!(kept.stats().records_asked, asked, "{:?}", kept.stats());
+    hook.done();
+    // (d) One hook, a document with the repair and one without, in both orders.
+    for order in [[Repair::gs(), Repair::off()], [Repair::off(), Repair::gs()]] {
+        let hook = Arc::new(Records::default());
+        for repair in order {
+            let doc = opened(&small, repair);
+            check(&small, &hook.store(&doc, u64::MAX), &doc, &Options::new(72));
+        }
+        hook.done();
+    }
+}
+
 #[test]
 fn image_notes_replayed() {
     // An 8 × 8 gray image whose data is longer than W·H: the decode warns (E2 of `ifpdf-image`).
@@ -421,6 +751,15 @@ fn short_stream_of_a_huge_image_not_held() {
     options.ppi = 150;
     same(&doc, &kept, &options).expect("renders");
     assert_eq!(kept.stats().held, stats.held, "{:?}", kept.stats());
+    // The size within `image_bytes`: the record holds the 3 rows, not a chunk of rows that never
+    // came.
+    options.limits.image_bytes = 1 << 30;
+    let before = kept.stats();
+    same(&doc, &kept, &options).expect("renders");
+    let after = kept.stats();
+    assert_eq!(after.items, before.items + 1, "{after:?}");
+    let grown = after.held - before.held;
+    assert!(grown < 2 * u64::from(3 * side), "{grown} bytes held");
 }
 
 /// Removes a test's temporary folder when the test ends, also when an assertion fails first.
@@ -483,16 +822,205 @@ fn external_image_data_not_kept() {
     let whole = render(&doc, &page, &over).expect("renders");
     same(&doc, &kept, &window(0, 120)).expect("renders");
     std::fs::write(&file, samples(40, 200)).unwrap();
-    // Once: a second call would be answered by the page record of this one.
+    // Twice, the file replaced between: neither call is answered by a record of the page.
     let short = same(&doc, &kept, &over).expect("renders");
     assert_ne!(
         format!("{:?}", short.repairs),
         format!("{:?}", whole.repairs),
         "the short data show"
     );
+    std::fs::write(&file, samples(64, 90)).unwrap();
+    let last = same(&doc, &kept, &over).expect("renders");
+    assert_ne!(last.repairs, short.repairs, "the third file shows");
     let stats = kept.stats();
-    // The window's prepared page serves the second call; it keeps no image record.
-    assert_eq!((stats.prepared_hits, stats.images), (1, 0), "{stats:?}");
+    assert_eq!((stats.prepared_hits, stats.page_hits), (0, 0), "{stats:?}");
+}
+
+/// `file` is replaced by `after`, or first written, between two renders of `before` and `after`,
+/// and the store never serves what it read before: each kept render equals fresh, and the last
+/// differs from the one before the change.
+#[test]
+fn replaced_external_file_is_never_served() {
+    let folder = std::env::temp_dir().join(format!("s1375_external-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let _cleanup = Cleanup(folder.clone());
+    let window = |x, y, width, height| {
+        let mut options = banded(72);
+        options.window = Some(Window {
+            x,
+            y,
+            width,
+            height,
+        });
+        options
+    };
+    let gray = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray \
+                /BitsPerComponent 8 /F (d.raw)";
+    let over = "q 72 0 0 72 20 120 cm /A Do Q 0 1 1 0 k 10 10 100 60 re f";
+    let page = |content: &str, resources: &str, objects: Vec<Vec<u8>>| {
+        let mut pdf = Pdf::new("0 0 150 200", content);
+        pdf.resources = resources.into();
+        pdf.objects = objects;
+        pdf
+    };
+    let xobject = "/XObject << /A 5 0 R >>";
+    let (dictionary, other, region) = halftone_parts();
+    let lab = {
+        let mut lab = WIDE.to_vec();
+        lab[16..20].copy_from_slice(b"Lab ");
+        lab
+    };
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /F (d.raw)";
+    let filled = |ink: &str| format!("{ink} k 0 0 1 1 re f").into_bytes();
+    // The name, the page, the file before (`None`: missing) and after, the windows before and
+    // after.
+    type Row = (&'static str, Pdf, Option<Vec<u8>>, Vec<u8>, [Options; 2]);
+    let whole = || [window(0, 0, 150, 200), window(0, 0, 150, 200)];
+    let rows: Vec<Row> = vec![
+        (
+            "(a) the page record",
+            page(over, xobject, vec![stream(gray, b"")]),
+            Some(samples(64, 1)),
+            samples(64, 200),
+            [window(0, 0, 150, 70), window(0, 0, 150, 70)],
+        ),
+        (
+            "(b) a form",
+            page(over, xobject, vec![stream(form, b"")]),
+            Some(filled("1 0 0 0")),
+            filled("0 0 1 0"),
+            [window(0, 0, 150, 100), window(0, 0, 150, 90)],
+        ),
+        (
+            "(c) an image whose file is missing",
+            page(over, xobject, vec![stream(gray, b"")]),
+            None,
+            samples(64, 200),
+            [window(0, 0, 150, 100), window(0, 0, 150, 90)],
+        ),
+        (
+            "(d) the profile of an image",
+            page(
+                over,
+                xobject,
+                vec![
+                    stream(
+                        "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace \
+                         [/ICCBased 6 0 R] /BitsPerComponent 8",
+                        &samples(48, 3),
+                    ),
+                    stream("/N 3 /Alternate /DeviceRGB /F (d.raw)", b""),
+                ],
+            ),
+            Some(WIDE.to_vec()),
+            lab,
+            whole(),
+        ),
+        (
+            "(e) the globals of a JBIG2 image",
+            page(
+                over,
+                xobject,
+                vec![
+                    stream(
+                        "/Type /XObject /Subtype /Image /Width 24 /Height 20 /ColorSpace \
+                         /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode /DecodeParms \
+                         << /JBIG2Globals 6 0 R >>",
+                        &region,
+                    ),
+                    stream("/F (d.raw)", b""),
+                ],
+            ),
+            Some(dictionary),
+            other,
+            whole(),
+        ),
+    ];
+    for (name, pdf, before, after, [first, last]) in rows {
+        let file = folder.join("d.raw");
+        let _ = std::fs::remove_file(&file);
+        if let Some(before) = &before {
+            std::fs::write(&file, before).unwrap();
+        }
+        let mut doc = Document::open(Bytes::from(pdf.bytes()), &Limits::default()).unwrap();
+        doc.set_external_files(ifpdf_model::ExternalFiles::InFolder(folder.clone()));
+        let doc = Arc::new(doc);
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        println!("{name}");
+        // The wider window first: a record of it would serve the last one.
+        same(&doc, &kept, &window(0, 0, 150, 200)).expect("renders");
+        same(&doc, &kept, &first).expect("renders");
+        let at = doc.page(1).unwrap().unwrap();
+        let old = render(&doc, &at, &last).expect("renders");
+        std::fs::write(&file, &after).unwrap();
+        let new = same(&doc, &kept, &last).expect("renders");
+        assert_ne!(view(&Ok(new)), view(&Ok(old)), "{name}: the change shows");
+    }
+}
+
+/// The document's setting takes no record from a page that names no external file: its page
+/// record and its prepared page serve.
+#[test]
+fn page_without_external_data_is_kept_in_a_folder() {
+    let mut pdf = Pdf::new("0 0 144 432", "0 1 1 0 k 10 10 100 60 re f");
+    pdf.content.extend(b" 1 0 0 0 k 10 300 100 60 re f");
+    let mut doc = Document::open(Bytes::from(pdf.bytes()), &Limits::default()).unwrap();
+    doc.set_external_files(ifpdf_model::ExternalFiles::InFolder(std::env::temp_dir()));
+    let doc = Arc::new(doc);
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let mut options = banded(72);
+    for (y, hits) in [(0, (0, 0)), (0, (1, 0)), (40, (1, 1))] {
+        options.window = Some(Window {
+            x: 0,
+            y,
+            width: 144,
+            height: 120,
+        });
+        same(&doc, &kept, &options).expect("renders");
+        let stats = kept.stats();
+        assert_eq!((stats.page_hits, stats.prepared_hits), hits, "{stats:?}");
+    }
+}
+
+/// A JBIG2 pattern dictionary of 4 patterns of 4 x 4 (T.88, 6.7), the same with one byte of its
+/// arithmetic-coded data changed (the same length and segments, other patterns), and the page
+/// information with the halftone region (6.6) of 6 x 5 cells that draws them.
+fn halftone_parts() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    use jbig2_enc::{AT0, Bitmap, Mq, contexts, generic, page_info, region_info, segment};
+    let patterns = Bitmap::from_fn(16, 4, |x, y| y < x / 4);
+    let mut data = vec![0u8, 4, 4];
+    data.extend_from_slice(&3u32.to_be_bytes());
+    let coded = data.len();
+    let mut mq = Mq::new();
+    generic(
+        &mut mq,
+        &mut contexts(1 << 16),
+        &patterns,
+        [(-4, 0), AT0[1], AT0[2], AT0[3]],
+    );
+    data.extend(mq.finish());
+    let dictionary = segment(1, 16, &[], &data);
+    data[coded] ^= 0x55;
+    let other = segment(1, 16, &[], &data);
+    let mut region = region_info(24, 20, 0, 0);
+    region.push(0);
+    for v in [6u32, 5, 0, 0] {
+        region.extend_from_slice(&v.to_be_bytes());
+    }
+    region.extend_from_slice(&1024u16.to_be_bytes());
+    region.extend_from_slice(&0u16.to_be_bytes());
+    let mut mq = Mq::new();
+    let mut cx = contexts(1 << 16);
+    for plane in (0..2).rev() {
+        let bits = Bitmap::from_fn(6, 5, |x, y| {
+            let v = (y + 2 * x) % 4;
+            (v ^ (v >> 1)) >> plane & 1 != 0
+        });
+        generic(&mut mq, &mut cx, &bits, AT0);
+    }
+    region.extend(mq.finish());
+    let image = [page_info(0, 24, 20), segment(2, 22, &[1], &region)].concat();
+    (dictionary, other, image)
 }
 
 /// A file of the objects 1, 2, … with a cross-reference table; object 1 is the catalog.

@@ -217,6 +217,8 @@ pub(crate) struct Kept {
     work: u64,
     /// The profile header's answer of the reading and the work of its read ([`Header`]).
     answer: Option<Header>,
+    /// What the decode's memory and charge depend on beside the key ([`Needs`]).
+    needs: Needs,
     /// The bytes of a record an embedder's hook gave and the offset of its row 0: its rows
     /// are served from them, never copied, and `chunks` is empty.
     read: Option<(crate::kept_record::Buffer, usize)>,
@@ -226,6 +228,35 @@ pub(crate) struct Kept {
 /// `image_work` its read charged. A draw from a record of the reading settles its default
 /// `/Decode` with the answer and reads no header; the work is replayed, as the rows'.
 pub(crate) type Header = (bool, u64);
+
+/// What the working memory and the charge of a DCT decode depend on beside the record's key, as
+/// [`ifpdf_image::Opened::needs`] gives it; all zero for another codec.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Needs {
+    /// One decoder's working set.
+    pub(crate) set: u64,
+    /// The decode runs in bands on the render's threads.
+    pub(crate) bands: bool,
+    /// The charge of one decode, below which the work left takes it to one thread.
+    pub(crate) charge: u64,
+    /// The thread count the decode ran with, where its charge holds for this count alone.
+    pub(crate) bound: Option<u32>,
+    /// It was charged twice.
+    pub(crate) again: bool,
+}
+
+impl Needs {
+    fn of(opened: &Opened<'_>) -> Needs {
+        let ((set, bands, charge), bound, again) = opened.needs();
+        Needs {
+            set,
+            bands,
+            charge,
+            bound: bound.map(|threads| u32::try_from(threads).unwrap_or(u32::MAX)),
+            again,
+        }
+    }
+}
 
 impl Kept {
     /// An empty record of an image of `height` rows of `row_bytes` bytes, in chunks of
@@ -240,6 +271,7 @@ impl Kept {
             notes: ifpdf_image::Notes::default(),
             work: 0,
             answer: None,
+            needs: Needs::default(),
             read: None,
         }
     }
@@ -258,6 +290,7 @@ impl Kept {
             work,
             answer,
             notes,
+            needs,
         } = parsed;
         Kept {
             chunks: Vec::new(),
@@ -268,6 +301,7 @@ impl Kept {
             notes,
             work,
             answer,
+            needs,
             read: Some((buffer, head)),
         }
     }
@@ -308,6 +342,16 @@ impl Kept {
 
     pub(crate) fn answer(&self) -> Option<Header> {
         self.answer
+    }
+
+    pub(crate) fn needs(&self) -> Needs {
+        self.needs
+    }
+
+    /// Whether a render whose decode is asked for `threads` is charged as the record's was: any,
+    /// but for damaged data decoded in bands.
+    pub(crate) fn runs_on(&self, threads: usize) -> bool {
+        (self.needs.bound).is_none_or(|bound| usize::try_from(bound) == Ok(threads))
     }
 
     pub(crate) fn notes(&self) -> &ifpdf_image::Notes {
@@ -461,6 +505,8 @@ pub(crate) struct Reader<'a> {
     opened: Opened<'a>,
     /// The live bytes at the last [`Reader::room`].
     used: u64,
+    /// What the record that answered in place of the decode needs, with its W ([`Reader::spent`]).
+    answered: Option<(Needs, u64)>,
     key: Option<Key>,
     ready: Option<Arc<Kept>>,
     /// The record being filled by decompression in [`Reader::rows`].
@@ -494,7 +540,8 @@ pub(crate) struct Reader<'a> {
     built: Option<crate::kept::Index>,
     /// The draw was served from `index`.
     resumed: bool,
-    /// The data come from an external file (`/F`): no record stands for the reading.
+    /// The data, or a JBIG2 image's `/JBIG2Globals`, come from an external file (`/F`): no record
+    /// stands for the reading.
     external: bool,
     /// The profile header's answer of the reading, settled ([`Reader::settle`]).
     header: Option<Header>,
@@ -520,10 +567,15 @@ impl<'a> Reader<'a> {
         self.opened.set_room(used, dev.limits.memory);
     }
 
-    /// The codec's working memory W of the decode just run into `Spent::memory`: DCT checks
-    /// it against the room inside the decode, outside `images.held`.
+    /// The codec's working memory W of the decode just run into `Spent::memory`: DCT checks it
+    /// against the room inside the decode, outside `images.held`. A record served in its place
+    /// leaves the same, and a decode that may run in bands ties phase A's counters to the thread
+    /// count either way.
     fn spent(&self, dev: &mut Device<'_>) {
-        let working = self.opened.working();
+        let (needs, working) = self
+            .answered
+            .unwrap_or_else(|| (Needs::of(&self.opened), self.opened.working()));
+        dev.banded |= needs.bands;
         if working > 0 {
             dev.spent.memory = dev.spent.memory.max(self.used.saturating_add(working));
         }
@@ -547,6 +599,7 @@ impl<'a> Reader<'a> {
         let mut reader = Reader {
             opened,
             used: 0,
+            answered: None,
             key: None,
             ready: None,
             record: None,
@@ -578,12 +631,13 @@ impl<'a> Reader<'a> {
         let Some(id) = id else {
             return reader;
         };
-        // A stream whose data come from an external file (`/F`, ISO 32000-2, 7.3.8.2) is
-        // decoded on every render: the file may change while the store lives.
+        // A stream whose data come from an external file (`/F`, ISO 32000-2, 7.3.8.2) is decoded
+        // on every render: the file may change while the store lives. The rows of a JBIG2 image
+        // come from its `/JBIG2Globals` too.
         reader.external = match src {
             Src::Value(value) => value.dict().is_some_and(|dict| dict.get(b"F").is_some()),
             Src::Inline(_) => false,
-        };
+        } || reader.opened.globals_outside();
         if layout.codec == ifpdf_image::Codec::None {
             reader.pass(dev, id, &layout);
             if reader.ready.is_some() {
@@ -602,8 +656,12 @@ impl<'a> Reader<'a> {
                 image_bytes: dev.limits.image_bytes,
                 codec_memory: dev.limits.codec_memory,
             };
-            match kept.image(&key, &layout) {
+            // An image whose checksum the document repaired is not kept, so no capture and no
+            // index build start, and the hook is not asked.
+            let repaired = reader.opened.repaired_checksum();
+            match kept.image(&key, &layout, reader.opened.threads()) {
                 Some(record) => reader.stored = Some(record),
+                None if repaired => {}
                 None => {
                     // The hook is asked at the first draw that reads the image, not here.
                     //
@@ -641,7 +699,7 @@ impl<'a> Reader<'a> {
         let Some(key) = self.store.as_ref() else {
             return;
         };
-        if let Some(record) = kept.ask(key, &self.opened.layout()) {
+        if let Some(record) = kept.ask(key, &self.opened.layout(), self.opened.threads()) {
             self.capture = None;
             self.charge = None;
             self.index = None;
@@ -654,7 +712,24 @@ impl<'a> Reader<'a> {
     fn replay(&mut self, work: &Data) -> Option<Arc<Kept>> {
         self.ask();
         let kept = self.ready.as_ref().or(self.stored.as_ref())?;
-        (kept.work <= work.left() as u64).then(|| Arc::clone(kept))
+        (self.serves(kept, work).is_some()).then(|| Arc::clone(kept))
+    }
+
+    /// W of the decode that `kept` stands for (0 for a codec without one), after
+    /// [`Reader::room`]; `None` where that decode may refuse, by the work left or by the memory
+    /// limit: the image is then decoded as without the store.
+    fn serves(&self, kept: &Kept, work: &Data) -> Option<u64> {
+        let left = (work.left() as u64).checked_sub(kept.work)?;
+        let Needs {
+            set,
+            bands,
+            charge,
+            again,
+            ..
+        } = kept.needs;
+        // The work after the first charge: a second one was covered.
+        let left = left.saturating_add(if again { charge } else { 0 });
+        self.opened.served((set, bands, charge), left)
     }
 
     /// The pass record of a stream without a codec: its record (`ready`), or a record to fill
@@ -722,10 +797,11 @@ impl<'a> Reader<'a> {
             return Ok(kept.notes.clone());
         }
         // A store hit: the rows, notes and `image_work` charge of the decode, and the pass record
-        // filled as by the decode. A charge over the work left: decoded as without the store, so
-        // the refusal is that of the decode.
+        // filled as by the decode. A charge over the work left, or a W over the memory left:
+        // decoded as without the store, so the refusal is the decode's.
         if let Some(kept) = self.stored.take() {
-            if kept.work <= work.left() as u64 {
+            if let Some(working) = self.serves(&kept, work) {
+                self.answered = Some((kept.needs, working));
                 *work = Data::new(work.left().saturating_sub(kept.work as usize));
                 self.replayed = self.replayed.saturating_add(kept.work);
                 let mut record = self.record.take();
@@ -795,9 +871,19 @@ impl<'a> Reader<'a> {
         if let Ok(notes) = &result
             && whole
         {
+            // The last chunk of data shorter than `/Height` to its rows.
+            if let Some(last) = record.chunks.last_mut()
+                && record.count < record.height
+            {
+                crate::kept::fit(last);
+            }
             record.notes = notes.clone();
             record.work = before.saturating_sub(work.left()) as u64;
-            record.answer = self.header;
+            record.needs = Needs::of(&self.opened);
+            // A store's record leaves out an answer that may change and one whose read warns.
+            //
+            record.answer =
+                (self.header).filter(|_| self.store.is_none() || self.opened.answer_keeps());
             match into_pass {
                 true => self.done = Some(record),
                 false => {
@@ -928,20 +1014,30 @@ impl<'a> Reader<'a> {
     /// The reading is answered from its record `kept`: the charge of the pass that the put ran,
     /// none of it run here. False, nothing charged, where the pass runs as without the record: the
     /// charge is over the work left, or a codec that reads the memory limit inside its decode
-    /// ([`Opened::set_room`]: DCT, JPX) would decode, the store not holding the image.
-    fn recorded(&mut self, work: &mut Data, kept: &KeptReading) -> bool {
+    /// ([`Opened::set_room`]: DCT, JPX) would decode, the store not holding the image or the
+    /// decode's W not fitting the room. The charge of such an image is that of the store's record:
+    /// the put may have run at another thread count.
+    fn recorded(&mut self, dev: &Device<'_>, work: &mut Data, kept: &KeptReading) -> bool {
         let codec = self.opened.layout().codec;
         let windowed = matches!(codec, ifpdf_image::Codec::Dct | ifpdf_image::Codec::Jpx);
         // A DCT or JPX image the store misses would decode: the hook first.
         if windowed {
             self.ask();
+            self.room(dev);
         }
-        let decodes = windowed && self.stored.is_none();
-        if decodes || kept.work > work.left() as u64 {
+        let charge = match &self.stored {
+            _ if !windowed => (kept.work <= work.left() as u64).then_some(kept.work),
+            Some(record) => self.serves(record, work).map(|working| {
+                self.answered = Some((record.needs, working));
+                record.work
+            }),
+            None => None,
+        };
+        let Some(charge) = charge else {
             return false;
-        }
-        *work = Data::new(work.left().saturating_sub(kept.work as usize));
-        self.replayed = self.replayed.saturating_add(kept.work);
+        };
+        *work = Data::new(work.left().saturating_sub(charge as usize));
+        self.replayed = self.replayed.saturating_add(charge);
         true
     }
 
@@ -962,11 +1058,14 @@ impl<'a> Reader<'a> {
     /// the memory of the record — from `held` into the cache memory (the other record is
     /// discarded); the count read from the cache — into `Cache::replayed`.
     /// A whole record of a decode (not of a store hit) goes into the store of kept page parts,
-    /// shared with the pass record.
+    /// shared with the pass record; not one of data whose checksum was repaired, nor their index.
+    ///
     fn keep(self, dev: &mut Device<'_>) {
         dev.images.held = dev.images.held.saturating_sub(self.held);
         let done = self.done.map(Arc::new);
+        let repaired = self.opened.repaired_checksum();
         if self.stored.is_none()
+            && !repaired
             && let (Some(kept), Some(key)) = (dev.kept.as_ref(), self.store.as_ref())
         {
             let record = done.clone().or(self.captured.map(Arc::new));
@@ -978,7 +1077,7 @@ impl<'a> Reader<'a> {
         }
         // The index a decode built, after its record; a draw served from one.
         if let (Some(kept), Some(key)) = (dev.kept.as_ref(), self.store.as_ref()) {
-            if let Some(index) = self.built {
+            if let Some(index) = self.built.filter(|_| !repaired) {
                 kept.put_index(key, self.opened.layout(), index);
             }
             if self.resumed {
@@ -2916,7 +3015,8 @@ fn draw_opened(
     };
     // The window misses the reading, which the put's record answers: the samples asked again in
     // their order, the notes and the charge, and no row.
-    if let Some(kept) = kept.filter(|kept| opened.recorded(work, kept)) {
+    if let Some(kept) = kept.filter(|kept| opened.recorded(dev, work, kept)) {
+        opened.spent(dev);
         dev.image_served();
         let failure = (0..kept.count)
             .try_for_each(|i| {
@@ -3834,15 +3934,14 @@ impl Palette {
         let bytes = (std::mem::size_of::<ImageRow>() + index.len() * 4)
             .saturating_add(kept)
             .saturating_add(first);
-        // The allocator's blocks of the draw's own data with its first command, and of the
-        // templates the row made.
+        // The allocator's blocks of the draw's own data with its first command, its clip area
+        // apart, and of the templates the row made.
         let blocks = fresh
             + match composed.sent {
                 true => 0,
                 false => {
                     crate::kept::arc_block::<ImageDraw>()
                         + crate::kept::block_of::<u32>(draw.place.len())
-                        + area_blocks(&draw.area)
                 }
             };
         let row = ImageRow {
@@ -3853,7 +3952,7 @@ impl Palette {
             inks,
         };
         let shared = composed.frame.image_op.then(|| self.drawn(0));
-        dev.compose_image_row(row, inside, shared, bytes, blocks);
+        dev.compose_image_row(row, inside, shared, bytes, blocks, !composed.sent);
         composed.sent = true;
         Some(Ok(()))
     }
@@ -4136,6 +4235,11 @@ pub(crate) fn area_blocks(area: &Area) -> u64 {
 }
 
 impl ImageRow {
+    /// The clip area of the row's draw.
+    pub(crate) fn area(&self) -> &Arc<Area> {
+        &self.draw.area
+    }
+
     /// The allocator's blocks the row owns, its box included.
     pub(crate) fn blocks(&self) -> u64 {
         crate::kept::block(std::mem::size_of::<ImageRow>() as u64)
@@ -4423,15 +4527,14 @@ impl SkewComposed {
             + marking.len() * std::mem::size_of::<SkewPaint>())
         .saturating_add(kept)
         .saturating_add(first);
-        // The allocator's blocks of the draw's own data with its first command, and of the
-        // templates the row made.
+        // The allocator's blocks of the draw's own data with its first command, its clip area
+        // apart, and of the templates the row made.
         let blocks = fresh
             + match self.sent {
                 true => 0,
                 false => {
                     crate::kept::arc_block::<ImageDraw>()
                         + crate::kept::block_of::<u32>(draw.place.len())
-                        + area_blocks(&draw.area)
                 }
             };
         let shared = self
@@ -4445,7 +4548,7 @@ impl SkewComposed {
             marks: RowMarks::Paints(crate::kept::boxed(marking)),
             inks,
         };
-        dev.compose_image_row(row, inside, shared, bytes, blocks);
+        dev.compose_image_row(row, inside, shared, bytes, blocks, !self.sent);
         self.sent = true;
         Ok(())
     }
@@ -4707,10 +4810,8 @@ impl Rows {
         let bytes = (index.len() * 4 + values.len() * 2 + mask.len()).saturating_add(runs);
         if let (false, crate::list::Target::List(sink)) = (self.sent, &mut dev.target) {
             // The draw's own blocks with its first command.
-            sink.charge(
-                0,
-                crate::kept::arc_block::<RowDraw>() + area_blocks(&self.draw.area),
-            );
+            sink.charge(0, crate::kept::arc_block::<RowDraw>());
+            sink.charge_area(&self.draw.area);
         }
         let cmd = Cmd::SourceRow(Box::new(SourceRow {
             draw: Arc::clone(&self.draw),

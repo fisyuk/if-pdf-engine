@@ -1319,6 +1319,9 @@ window samples too, its records being those of the samples the
 window processes; a window that misses it leaves it out. The first
 render of the page builds the points as it decodes, at no visible cost.
 
+A screen too large for one pass under `limits.memory` puts no page record. Ask for it as two or
+more windows that each fit one pass: each is recorded, and served when it is drawn again.
+
 - The output equals that of a render without the store, byte for byte: the same plates,
   warnings, counters and refusals. Only the actual work that the `*_measured` functions
   report as their second value is lower.
@@ -1330,8 +1333,10 @@ render of the page builds the points as it decodes, at no visible cost.
   value builds its links again.
 - A page record serves only a render that takes the fill list in one pass: every window render
   that is not rough, at any height of the window and any thread count, a window that holds the
-  whole page included; and a render without a window of a page taller than one band, with `threads`
-  above 1 or `band_rows` set. Its own planes' memory, with the record's largest need of
+  whole page included (the record of a page with a JPEG image that decodes in bands, sequential
+  with restart markers, one scan and no vertical subsampling, or with a tiling pattern drawn
+  through a sample raster, serves only the thread count it was put at); and a render without a
+  window of a page taller than one band, with `threads` above 1 or `band_rows` set. Its own planes' memory, with the record's largest need of
   the content's run, must also be within `limits.memory`. The spot ceiling is not part of a
   record's key: a page put under one ceiling serves a render under any other that its spot planes
   fit in, and a render whose ceiling they pass is refused as a fresh one is.
@@ -1340,18 +1345,27 @@ render of the page builds the points as it decodes, at no visible cost.
   and put no record: a viewer that draws an overview again and again asks for it with a window
   equal to the page.
 - The store holds at most the limit given to `KeptDocument::new`, in bytes; the least
-  recently used entries leave first, and `0` keeps nothing. Its bytes are outside the
+  recently used entries leave first, and `0` keeps nothing. A clip area that several draws or
+  entries share counts once. The store's bytes are outside the
   render's own `memory` limit. An image being decoded for the store counts against the limit
   as it grows, in chunks charged before they are allocated; one that does not fit beside the
   other images in progress is not kept and is drawn as without the store.
+  Two renders that draw an image the store misses at once each decode it: neither waits.
   `KeptDocument::stats` reports the bytes held, the entries, hits, misses and evictions, the
   misses by kind (`image_misses`, `page_misses`, `link_misses` for colour links, and
   `entry_misses` for `KeptDocument::entry`; `misses` is their sum), the
   page records held (`pages`) and the renders served from them (`page_hits`), and the image
   draws served from restart points (`resumed`; their lookups count as neither hits nor misses);
   `KeptDocument::clear` drops the entries. An image with its data in an external file (`/F`)
-  is not kept: it is decoded on every render. Nor is a JPEG 2000 image whose colour key (a
-  `/Mask` array) is compared with its coded values: more than 16 bits per component, or,
+  is not kept: it is decoded on every render, and so is a JBIG2 image whose `/JBIG2Globals` stream
+  has its data there. A render that looked for any external file, found or not, puts neither a
+  page record nor a prepared page, so a changed file is never served; the pages of the document
+  that name none keep both, unless another render of the document looks for one at the same time.
+  An image whose wrong Flate checksum the document repaired (`pdf.repair_adler32`) is not kept
+  either, so its warning is that of a fresh render. The rows of a damaged JPEG image that decodes
+  in bands serve only renders of the thread count they were decoded with, from memory or from the
+  hook below, so `Spent` is that of a fresh render. A JPEG 2000 image is not kept where its colour
+  key (a `/Mask` array) is compared with its coded values: more than 16 bits per component, or,
   without `/ColorSpace`, sYCC or a CIELab L\* range other than 0 to 100.
 - Decoded images are kept by their content, not by their object. Images in several objects
   with the same encoded data and the same entries that ISO 32000-2 defines for an image
@@ -1446,8 +1460,8 @@ lock. One hook may serve any number of stores and documents: a key names no docu
 
 The store asks `get` once for an image that its memory misses, at the first read of its rows,
 of a window of a DCT or JPX image or of its colour profile header. It offers each record it decodes whole. A
-decode that is stopped, fails or is cancelled offers nothing, and neither does a record served
-from memory or from the hook. Only an image kept by its content is asked and offered: not one
+decode that is stopped, fails or is cancelled offers nothing, and neither does one of a repaired
+checksum or a record served from memory or from the hook. Only an image kept by its content is asked and offered: not one
 kept by its object (see above), an inline image, one whose data are in an external file, one
 whose record is larger than the limit or `Limits::image_bytes`, one whose head would pass 1 MiB,
 nor any image of a store of limit 0.
@@ -1459,7 +1473,8 @@ counters and refusals of a render without it. `KeptStats::records_asked`, `recor
 rejected.
 
 A `RecordKey` names the record format, the image's content, its row slicing, mask role and
-limits, the layout of the opened image and the engine. Its `Display` is 64 lowercase hex digits,
+limits, the layout of the opened image, whether the document repairs a wrong Flate checksum, and
+the engine. Its `Display` is 64 lowercase hex digits,
 usable as a file name. The engine part is `records_identity()`, 32 bytes: a digest of the sources
 of the engine's `ifpdf-*` packages that `ifpdf-render` reaches and of the settings it is built
 with (target and its features, optimisation level, debug assertions, Rust flags, the `rustc`

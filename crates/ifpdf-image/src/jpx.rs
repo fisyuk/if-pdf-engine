@@ -81,6 +81,13 @@ impl Plan {
         Ok(())
     }
 
+    /// The decode's budget where `room` sets it: W, held with the output, and the room left are less
+    /// than the budget of its own ([`Size::budget`]).
+    pub fn bound_by(&self, room: crate::data::Room, limits: &Limits) -> Option<u64> {
+        let budget = self.working.saturating_add(room.left());
+        (budget < self.size.budget(self.working, limits)).then_some(budget)
+    }
+
     /// What the decode holds past an output of `need` bytes, the size of the dictionary.
     pub fn held(&self, need: u64) -> u64 {
         self.working
@@ -965,8 +972,7 @@ pub(crate) fn decode(
     notes: &mut Notes,
 ) -> Result<Vec<u8>, Error> {
     let own = plan.size.budget(plan.working, limits);
-    let budget = room.map(|room| plan.working.saturating_add(room.left()));
-    let by_room = budget.filter(|&budget| budget < own);
+    let by_room = room.and_then(|room| plan.bound_by(room, limits));
     let jpx_limits = ifpdf_jpx::Limits {
         max_output_bytes: limits.codec_memory.saturating_add(limits.image_bytes),
         max_memory: by_room.unwrap_or(own).max(1),

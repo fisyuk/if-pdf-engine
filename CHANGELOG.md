@@ -830,6 +830,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `resolution` `[n, n]`.
 - Breaking: `Options::annotations` and the argument of `Composes::new` and of
   `compositor_enabled` are an `AnnotationChoice` (were `bool`).
+- The page record of a page with a JPEG image that decodes in bands (sequential, with restart
+  markers, one scan and no vertical subsampling) serves only renders of the thread count it was
+  put at. So do the stored rows of such an image whose data are damaged.
+- The records of an `ImageRecords` hook have a new format: each is asked for under a new key and
+  offered again.
 
 #### ifpdf-separate
 
@@ -1168,6 +1173,21 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   only for a number of that `/ExtGState`, not for one taken from the page's state.
 - With `Options::pass_bytes` set, a debug build no longer panics on a page whose record
   passes its bound; release builds were not affected.
+- A render that looked for an external file (`/F`), found or not, keeps neither its page record
+  nor its prepared page, a JBIG2 image with external `/JBIG2Globals` is not kept, and the header
+  of a colour profile in an external file is read anew: after such a file changed or appeared, a
+  later render was served the old result.
+- A render served from a store refuses by `Limits::memory` and reports `Spent::memory` and
+  `Spent::image_work` as a fresh render does: the memory of a JPEG or JPEG 2000 decode was not
+  checked where the store held the image, and a damaged JPEG image could be charged as at another
+  thread count.
+- An image whose wrong Flate checksum the document repairs (`pdf.repair_adler32`) is decoded in
+  every render, so its warning is not lost; an `ImageRecords` hook no longer serves rows written
+  by a document with the repair to one without it, or the reverse.
+- `KeptStats::held` counts a clip area that several draws or entries share once. Before, it was
+  counted more than once, and entries left the store early.
+- A page record that does not serve a window no longer counts as used.
+- A decoded image with fewer rows than its `/Height` holds the memory of its rows only.
 
 #### ifpdf-text
 

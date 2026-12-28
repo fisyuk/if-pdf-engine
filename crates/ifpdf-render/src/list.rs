@@ -12,7 +12,7 @@
 //!
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -853,6 +853,9 @@ pub(crate) struct Capture {
     /// The same heap as the allocator's blocks: the bytes a store charges for the record.
     /// `bytes` stays the count of the render's memory and of the limits.
     blocks: u64,
+    /// The clip areas its image draws hold, by address, with their blocks: `blocks` counts each
+    /// one time. The commands captured keep them alive.
+    areas: HashMap<usize, u64>,
     /// The store limit: past it the capture is dropped.
     limit: u64,
     dropped: bool,
@@ -915,8 +918,8 @@ impl Capture {
         }
     }
 
-    /// The bytes a store charges for the capture, its allocator's blocks; `None` once it was
-    /// dropped.
+    /// The bytes a store charges for the capture, its allocator's blocks, each clip area once;
+    /// `None` once it was dropped.
     pub(crate) fn bytes(&self) -> Option<u64> {
         (!self.dropped).then_some(self.blocks)
     }
@@ -957,6 +960,7 @@ impl Capture {
         self.over = self.stop;
         self.chunks = [Vec::new(), Vec::new()];
         self.steps = Vec::new();
+        self.areas = HashMap::new();
     }
 
     /// The bytes a store would charge for the capture as it is: `blocks` with the step and chunk
@@ -1028,6 +1032,23 @@ impl Capture {
             return;
         }
         self.step(Step::Parts(id, 1), 0, 0);
+    }
+
+    /// The clip area of an image draw, which other draws of the page may hold too: its blocks at
+    /// the first of them.
+    fn area(&mut self, area: &Arc<Area>) {
+        if self.dropped {
+            return;
+        }
+        let blocks = crate::image::area_blocks(area);
+        if (self.areas.insert(Arc::as_ptr(area) as usize, blocks)).is_none() {
+            self.charge(0, blocks);
+        }
+    }
+
+    /// The areas of [`Capture::bytes`], taken: a store counts one that several entries hold once.
+    pub(crate) fn take_areas(&mut self) -> Vec<(usize, u64)> {
+        std::mem::take(&mut self.areas).into_iter().collect()
     }
 
     /// A closed run's heap.
@@ -1454,6 +1475,11 @@ impl Sink {
     ///
     pub(crate) fn charge(&mut self, bytes: usize, blocks: u64) {
         self.captured(|capture, _| capture.heap(bytes, blocks));
+    }
+
+    /// The clip area of an image draw ([`Capture::area`]).
+    pub(crate) fn charge_area(&mut self, area: &Arc<Area>) {
+        self.captured(|capture, _| capture.area(area));
     }
 
     /// A closed run into the window and its layout; the capture charges its heap.

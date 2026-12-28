@@ -7374,8 +7374,8 @@ impl Device<'_> {
     /// An image row command into the fill list, with the recorder's state its marks would leave:
     /// `drawn` joins [`ImageOp::seen`] (the drawn planes its entries share), `inside` — the frame of
     /// its pieces inside the top level's frame — joins the 16-bit `bbox` and decides the base level's
-    /// first event; `bytes` — its data. Called only for a row with a piece that marks.
-    ///
+    /// first event; `bytes` — its data. Called only for a row with a piece that marks. `first`: the
+    /// draw's first command, which brings its clip area.
     pub(crate) fn compose_image_row(
         &mut self,
         row: crate::image::ImageRow,
@@ -7383,6 +7383,7 @@ impl Device<'_> {
         drawn: Option<&[bool]>,
         bytes: usize,
         blocks: u64,
+        first: bool,
     ) {
         let Some(compose) = self.compose.as_mut() else {
             return;
@@ -7415,6 +7416,9 @@ impl Device<'_> {
         }
         // The draw's own data and the templates the row made.
         recorder.sink.charge(0, blocks);
+        if first {
+            recorder.sink.charge_area(row.area());
+        }
         recorder.record(BlendCmd::ImageRow(Box::new(row)), bytes);
     }
 
