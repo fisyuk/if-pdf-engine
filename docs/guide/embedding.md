@@ -143,6 +143,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `Run::place` names a run whatever the options: ask again after a change of layers and the
 same show has the same place (the text of a pattern cell may move).
 
+A run also tells what it paints: `Run::fill` and `Run::stroke`, by its rendering mode, with the
+inks of the colour space and their tints (`Paint`, `Ink` and `PatternKind`, the types of
+`ifpdf_geometry`, which `ifpdf_text` exports too). No option switches them. To ask whether a
+run prints in any ink of a set:
+
+- `Run::paints_known` is `false`: take it that the run may print in any ink. So for text in
+  Type 3 fonts, for some runs in pattern cells or painted with patterns, and after the warning
+  `text.paints`.
+- It is `true`: `fill` and `stroke` name the inks the run paints in, and the ink `All` prints
+  on every plate. No ink in either part: the text prints nothing, as invisible text does.
+
+The lists name the inks of the colour space, whatever their tints: `0 0 0 1 k` names all four
+process inks. They tell nothing of what covers the text; that is `Glyph::shown`.
+
 ### Painted geometry
 
 `ifpdf_geometry::PageGeometry::new` walks a page once, as a print paints it, and keeps every
@@ -889,8 +903,10 @@ Set three more fields of the request:
   is asked only for the exact white (`1 1 1 rg`), under the initial rendering intent and
   `/UseBlackPtComp`, and for at most 64 spaces in a call, none of them behind a dictionary key of
   more than 128 bytes. The white of an ICCBased space stays "not
-  known". Leave the field out if the plates are drawn with other gray or RGB profiles than the
-  built-in ones, or with colour options that are not the default: `zero` can be false there.
+  known". Black point compensation (`ifpdf_color::Options::bpc`) can be on or off: the plates that
+  are `zero` stay at zero with both. Leave the field out if the plates are drawn with other gray or
+  RGB profiles than the built-in ones, or with other colour options that are not the default:
+  `zero` can be false there.
 
 What is told of the process inks holds for these plates and no others:
 

@@ -1,13 +1,16 @@
 //! The sink of the page interpreter: one run per executed show, at its place.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ifpdf_content::{
-    Flow, Font, FontKind, Glyph as Shown, MARK_PPI, Operator, Paint, PaintKind, Pos, Scope, Sink,
+    Flow, Font, FontKind, Glyph as Shown, Lookup, MARK_PPI, Operator, Paint, PaintKind, Pos, Scope,
+    Sink,
 };
 use ifpdf_font::{Fonts, Refusal};
+use ifpdf_geometry::paints::pattern_key;
 use ifpdf_model::{Document, ErrorKind, OWN_TEXT_MAP_FONT_SIZES, ObjId, Object, Value};
 
+use crate::inks::{Inks, Painting};
 use crate::place::{Node, Step};
 use crate::shape::{Shape, extent, then};
 use crate::{Error, Glyph, Limits, Place, Run, Tiling, limit_error};
@@ -65,6 +68,16 @@ struct Frame {
     pieces: Option<(usize, u32)>,
     show: Option<Show>,
     pattern: Option<Tiling>,
+    /// The innermost pattern cell around, by [`Inks::cell`].
+    cell: Option<usize>,
+    /// The place of that cell among the frames, which is that of the interpreter: 0 is the page.
+    depth: usize,
+    /// The coloured cell whose record the paints go to: the innermost one, none in an uncoloured
+    /// cell. The cells around it have a link to it: a cell runs for a paint, and the paint is
+    /// visible where one inside the cell is.
+    record: Option<ObjId>,
+    /// The fill and the stroke of the last paint event with a tiling pattern.
+    painted: Option<Box<[Option<Painting>; 2]>>,
     /// Inside a `Watermark` with `/FixedPrint`.
     fixed: bool,
 }
@@ -105,6 +118,7 @@ pub(crate) struct Walk<'d, 'l> {
     pub(crate) fixed: Vec<usize>,
     pub(crate) used: Vec<Used>,
     pub(crate) error: Option<Error>,
+    pub(crate) inks: Inks,
     known: HashMap<FontKey, usize>,
     /// The box of a glyph by font, code and slant ([`Shape::upright`]).
     boxes: HashMap<(usize, u32, u64), Option<[f64; 4]>>,
@@ -114,10 +128,11 @@ pub(crate) struct Walk<'d, 'l> {
     /// The program widths by the address of the font, which [`Fonts`] holds, and the code.
     widths: HashMap<(usize, u32), Option<f64>>,
     frames: Vec<Frame>,
-    /// The pattern cells that ran: the object, the matrix, inside a `/FixedPrint`.
-    cells: HashSet<(ObjId, [u64; 6], bool)>,
-    /// The steps of the cell that may be entered next.
-    tiling: Option<Tiling>,
+    /// The pattern cells that ran: the object, the matrix, inside a `/FixedPrint`; their index in
+    /// [`Inks`].
+    cells: HashMap<(ObjId, [u64; 6], bool), usize>,
+    /// The cell that may be entered next: its steps, uncoloured, of a stroke.
+    tiling: Option<(Tiling, bool, bool)>,
     /// The text paints the interpreter sent, hidden and empty ones included.
     pub(crate) text_paints: u64,
     /// Keep the ordinals of the batches of each run: `Options::shown`.
@@ -143,12 +158,13 @@ impl<'d, 'l> Walk<'d, 'l> {
             fixed: Vec::new(),
             used: Vec::new(),
             error: None,
+            inks: Inks::new(limits.geometry.points),
             known: HashMap::new(),
             boxes: HashMap::new(),
             texts: HashMap::new(),
             widths: HashMap::new(),
             frames: vec![Frame::default()],
-            cells: HashSet::new(),
+            cells: HashMap::new(),
             tiling: None,
             text_paints: 0,
             ordinals: false,
@@ -328,6 +344,9 @@ impl<'d, 'l> Walk<'d, 'l> {
         };
         let place = Place::new(self.region(), at);
         let frame = self.frames.last();
+        let cell = frame.and_then(|frame| frame.cell);
+        let (fill, stroke, paints_known) =
+            self.inks.run(self.runs.len(), &show.font, op.state, cell);
         if frame.is_some_and(|frame| frame.fixed) {
             self.fixed.push(self.runs.len());
         }
@@ -342,6 +361,9 @@ impl<'d, 'l> Walk<'d, 'l> {
             mirrored: shape.mirrored(),
             vertical: show.font.vertical(),
             mode: text.render,
+            fill,
+            stroke,
+            paints_known,
             pattern: frame.and_then(|frame| frame.pattern),
             x_height: None,
             cap_height: None,
@@ -522,6 +544,16 @@ impl Sink for Walk<'_, '_> {
         if let Some(frame) = self.frames.last_mut() {
             // Of a path, the painting operator.
             frame.last = paint.spans.last().map(|span| span.from);
+            if paint.visible {
+                if let Some(record) = frame.record {
+                    self.inks.in_cell(paint, record);
+                }
+                let state = paint.state;
+                if state.fill.pattern.is_some() || state.stroke.pattern.is_some() {
+                    let sides = [&state.fill, &state.stroke];
+                    frame.painted = Some(Box::new(sides.map(|color| self.inks.painting(color))));
+                }
+            }
         }
         let PaintKind::Text { font, glyphs } = &paint.kind else {
             return Flow::Continue;
@@ -540,12 +572,16 @@ impl Sink for Walk<'_, '_> {
             return Flow::Stop;
         }
         let tiling = self.tiling.take();
+        let depth = self.frames.len();
         let Some(parent) = self.frames.last_mut() else {
             return Flow::Continue;
         };
         let at = parent.last;
         let mut frame = Frame {
             pattern: parent.pattern,
+            cell: parent.cell,
+            depth: parent.depth,
+            record: parent.record,
             fixed: parent.fixed,
             ..Frame::default()
         };
@@ -566,19 +602,45 @@ impl Sink for Walk<'_, '_> {
                     _ => 1,
                 };
                 parent.cells = Some((at, show, cell));
-                frame.pattern = tiling;
-                let id = pattern.id().unwrap_or_else(|| pattern.holder());
-                let key = (id, matrix.exact.map(f64::to_bits), frame.fixed);
-                if !self.cells.insert(key) {
+                let (uncoloured, stroke) = match tiling {
+                    Some((tiling, uncoloured, stroke)) => {
+                        frame.pattern = Some(tiling);
+                        (uncoloured, stroke)
+                    }
+                    None => (false, false),
+                };
+                let painting = parent
+                    .painted
+                    .as_ref()
+                    .and_then(|sides| sides.get(usize::from(stroke)))
+                    .and_then(Option::as_ref);
+                let key = (
+                    pattern_key(pattern),
+                    matrix.exact.map(f64::to_bits),
+                    frame.fixed,
+                );
+                if let Some(at) = self.cells.get(&key) {
+                    self.inks.again(*at, painting);
                     flow = Flow::Skip;
-                } else if self.cells.len() as u64 > self.limits.content.tiles {
-                    // The interpreter counts the tiles a sink names; this one names none.
-                    let error = Error::Limit {
-                        what: String::from("pattern cells"),
-                        need: self.cells.len() as u64,
-                        limit: self.limits.content.tiles,
-                    };
-                    return self.stop(error);
+                } else {
+                    if !uncoloured && parent.cell.is_some() && parent.record.is_none() {
+                        // In an uncoloured cell the colour operators of this one are ignored.
+                        self.inks.doubt();
+                    }
+                    let at = self.inks.cell(painting);
+                    frame.cell = Some(at);
+                    frame.depth = depth;
+                    frame.record = (!uncoloured).then(|| pattern_key(pattern));
+                    self.cells.insert(key, at);
+                    if self.cells.len() as u64 > self.limits.content.tiles {
+                        // The interpreter counts the tiles a sink names; this one names none.
+                        let error = Error::Limit {
+                            what: String::from("pattern cells"),
+                            need: self.cells.len() as u64,
+                            limit: self.limits.content.tiles,
+                        };
+                        return self.stop(error);
+                    }
                 }
             }
             Scope::Annotation { annotation, .. } => {
@@ -606,14 +668,31 @@ impl Sink for Walk<'_, '_> {
         }
     }
 
+    /// Whether the names of a coloured cell are the same whatever stream paints it.
+    fn lookup(&mut self, lookup: &Lookup<'_>) {
+        let Some(frame) = self.frames.last().filter(|frame| frame.record.is_some()) else {
+            return;
+        };
+        let borrowed = match lookup.found {
+            // The page's own resources come before those of the calling streams.
+            Some(_) => (1..frame.depth).contains(&lookup.frame),
+            // These three are looked up in one dictionary, never in the calling streams.
+            None => !matches!(lookup.name, b"DefaultGray" | b"DefaultRGB" | b"DefaultCMYK"),
+        };
+        if borrowed {
+            self.inks.borrow();
+        }
+    }
+
     /// One execution per cell; its steps.
     fn tiles(&mut self, tiling: &ifpdf_content::Tiling<'_>) -> Option<usize> {
         let [a, b, c, d, ..] = tiling.matrix.exact;
         let (x, y) = (tiling.xstep, tiling.ystep);
-        self.tiling = Some(Tiling {
+        let steps = Tiling {
             x: [x * a, x * b],
             y: [y * c, y * d],
-        });
+        };
+        self.tiling = Some((steps, tiling.uncolored, tiling.stroke));
         None
     }
 

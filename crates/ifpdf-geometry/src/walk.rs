@@ -4,27 +4,27 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ifpdf_content::{
-    Clip, Color, ColorSpace, Flow, Font, FontKind, Lookup, Operator, Paint as Painted, PaintKind,
-    Scope, Segment, Sink, Src,
+    Clip, Flow, Font, FontKind, Lookup, Operator, Paint as Painted, PaintKind, Scope, Segment,
+    Sink, Src,
 };
 use ifpdf_font::{Fonts, Refusal};
 use ifpdf_model::{Category, Document, ErrorKind, Layers, ObjId, Object as Obj, Value, Warning};
 
 use crate::clip::{Clips, Node, Shape, meet, rectangle};
 use crate::follow::{self, Outcome};
-use crate::inks::{self, Found};
 use crate::marked::Marks;
 use crate::oc::Oc;
+use crate::paints::{Keep, Paints, Part, Union, pattern_key};
 use crate::store::{
     Geometry, GlyphOutline, LineState, Placed, Seg, Stored, Stroke, apply, control_box, finite,
     mul, point_count, quad_box, reach, rect_quad, transform,
 };
-use crate::{Error, Ink, Kind, Object, Options, Paint, PatternKind};
+use crate::{Error, Kind, Object, Options, Paint};
 
 /// A region under execution.
 #[derive(Debug, Default)]
 struct Frame {
-    /// The cell of a tiling pattern walked for its inks: its key.
+    /// The innermost cell of a tiling pattern around, walked for its inks: its key.
     cell: Option<ObjId>,
     glyph: bool,
     /// The frame-held optional content entries, each with the stack depth at the frame's entry.
@@ -36,17 +36,6 @@ struct Frame {
     /// The innermost group frame of the follower.
     group: u32,
 }
-
-/// The inks the paints of a pattern cell give, and the coloured patterns they paint with.
-#[derive(Debug, Default)]
-struct CellInks {
-    inks: BTreeSet<Vec<u8>>,
-    converted: bool,
-    links: BTreeSet<ObjId>,
-}
-
-/// The key of an interned ink list: names and tint bits.
-type InkKey = Vec<(Vec<u8>, Option<u32>)>;
 
 /// What a walk gives.
 pub(crate) struct Walked {
@@ -68,14 +57,6 @@ enum FontKey {
     Direct(usize),
 }
 
-/// What a part paints before interning.
-struct Part {
-    found: Found,
-    pattern: Option<PatternKind>,
-    /// A coloured tiling pattern: the inks come from its cell, after the walk.
-    cell: Option<ObjId>,
-}
-
 pub(crate) struct Walk<'d, 'l> {
     pub(crate) fonts: Fonts<'d, 'l>,
     oc: Oc<'d>,
@@ -89,8 +70,7 @@ pub(crate) struct Walk<'d, 'l> {
     frames: Vec<Frame>,
     /// The last `/Properties` search: the name and what it found.
     lookup: Option<(Vec<u8>, Option<Value>)>,
-    inks: BTreeMap<InkKey, Arc<[Ink]>>,
-    cells: BTreeMap<ObjId, CellInks>,
+    paints: Paints,
     /// The parts painted by a coloured tiling pattern: object, part (0 fill, 1 stroke), key.
     pending: Vec<(usize, usize, ObjId)>,
     /// The objects inside a `Watermark` with `/FixedPrint`.
@@ -147,11 +127,6 @@ fn line_state(line: &ifpdf_content::Line) -> LineState {
     }
 }
 
-/// The key of a pattern or a pattern cell.
-fn pattern_key(pattern: &Value) -> ObjId {
-    pattern.id().unwrap_or_else(|| pattern.holder())
-}
-
 impl<'d, 'l> Walk<'d, 'l> {
     pub(crate) fn new(
         doc: &'d Document,
@@ -178,8 +153,7 @@ impl<'d, 'l> Walk<'d, 'l> {
             warnings: Vec::new(),
             frames: vec![Frame::default()],
             lookup: None,
-            inks: BTreeMap::new(),
-            cells: BTreeMap::new(),
+            paints: Paints::default(),
             pending: Vec::new(),
             fixed: Vec::new(),
             points: 0,
@@ -220,88 +194,31 @@ impl<'d, 'l> Walk<'d, 'l> {
         Ok(())
     }
 
-    fn in_cell(&self) -> bool {
-        self.frames.iter().any(|frame| frame.cell.is_some())
+    fn cell(&self) -> Option<ObjId> {
+        self.frames.last().and_then(|frame| frame.cell)
     }
 
     fn frame(&mut self) -> Option<&mut Frame> {
         self.frames.last_mut()
     }
 
-    /// The interned list of `found`'s inks.
-    fn intern(&mut self, found: &[(Vec<u8>, Option<f32>)]) -> Result<Arc<[Ink]>, Error> {
-        let key: InkKey = found
-            .iter()
-            .map(|(name, tint)| (name.clone(), tint.map(f32::to_bits)))
-            .collect();
-        if let Some(list) = self.inks.get(&key) {
-            return Ok(Arc::clone(list));
-        }
-        self.count(key.len() as u64)?;
-        let list: Arc<[Ink]> = found
-            .iter()
-            .map(|(name, tint)| Ink {
-                name: name.clone(),
-                tint: *tint,
-            })
-            .collect();
-        self.inks.insert(key, Arc::clone(&list));
-        Ok(list)
-    }
-
-    /// What a colour paints (D4, D15).
-    fn part(&self, color: &Color<'_>) -> Option<Part> {
-        let part = match (&color.pattern, color.space.as_ref()) {
-            (Some(pattern), _) if pattern.tiling && pattern.uncolored => Part {
-                found: inks::of_color(color),
-                pattern: Some(PatternKind::Uncoloured),
-                cell: None,
-            },
-            (Some(pattern), _) if pattern.tiling => Part {
-                found: Found::default(),
-                pattern: Some(PatternKind::Coloured),
-                cell: Some(pattern_key(&pattern.pattern)),
-            },
-            (Some(pattern), _) => Part {
-                found: pattern
-                    .shading
-                    .as_ref()
-                    .map(|(space, _)| inks::of_space(space, None).varying())
-                    .unwrap_or_default(),
-                pattern: Some(PatternKind::Shading),
-                cell: None,
-            },
-            (None, ColorSpace::Pattern { .. }) => return None,
-            (None, _) => Part {
-                found: inks::of_color(color),
-                pattern: None,
-                cell: None,
-            },
-        };
-        (!part.found.nothing).then_some(part)
-    }
-
-    /// The inks of `part` go to every cell under walk.
-    fn cell_inks(&mut self, part: &Part) {
-        for frame in &self.frames {
-            let Some(key) = frame.cell else { continue };
-            let cell = self.cells.entry(key).or_default();
-            cell.inks
-                .extend(part.found.inks.iter().map(|(name, _)| name.clone()));
-            cell.converted |= part.found.converted;
-            if let Some(inner) = part.cell {
-                cell.links.insert(inner);
-            }
-        }
+    /// The paints and the charge of what they keep: an interned list counts its inks.
+    fn with_paints<T>(
+        &mut self,
+        of: impl FnOnce(&mut Paints, &mut dyn FnMut(Keep) -> Result<(), Error>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut paints = std::mem::take(&mut self.paints);
+        let done = of(&mut paints, &mut |keep| match keep {
+            Keep::List { inks, .. } => self.count(inks),
+            Keep::Ink { .. } | Keep::Link | Keep::Read { .. } | Keep::Visit { .. } => Ok(()),
+        });
+        self.paints = paints;
+        done
     }
 
     /// The public paint of `part`.
     fn paint_of(&mut self, part: &Part) -> Result<Paint, Error> {
-        Ok(Paint {
-            inks: self.intern(&part.found.inks)?,
-            converted: part.found.converted,
-            pattern: part.pattern,
-        })
+        self.with_paints(|paints, keep| paints.paint(part, keep))
     }
 
     /// Adds an object; `own` is an entry the object itself holds (an image's `/OC`).
@@ -352,7 +269,7 @@ impl<'d, 'l> Walk<'d, 'l> {
             parts
                 .get(at)
                 .and_then(Option::as_ref)
-                .is_some_and(|part| part.found.separation)
+                .is_some_and(Part::separation)
         });
         let [fill_part, stroke_part] = parts;
         let fill = match &fill_part {
@@ -364,7 +281,7 @@ impl<'d, 'l> Walk<'d, 'l> {
             None => None,
         };
         for (at, part) in [&fill_part, &stroke_part].into_iter().enumerate() {
-            if let Some(key) = part.as_ref().and_then(|part| part.cell) {
+            if let Some(key) = part.as_ref().and_then(Part::cell) {
                 self.pending.push((index, at, key));
             }
         }
@@ -437,20 +354,18 @@ impl<'d, 'l> Walk<'d, 'l> {
         if !paint.visible {
             return Ok(());
         }
+        if let Some(cell) = self.cell() {
+            // Its inks alone, for the paints of the pattern.
+            if let PaintKind::Text { font, glyphs } = &paint.kind {
+                self.cid_codes(font, glyphs)?;
+            }
+            self.with_paints(|paints, keep| paints.paint_in(cell, paint, keep))?;
+            return Ok(());
+        }
         let ctm = state.ctm.exact;
-        let in_cell = self.in_cell();
         match &paint.kind {
-            PaintKind::Path {
-                path, fill, stroke, ..
-            } => {
-                let fill_part = fill.and_then(|_| self.part(&state.fill));
-                let stroke_part = stroke.then(|| self.part(&state.stroke)).flatten();
-                if in_cell {
-                    for part in [&fill_part, &stroke_part].into_iter().flatten() {
-                        self.cell_inks(part);
-                    }
-                    return Ok(());
-                }
+            PaintKind::Path { path, fill, .. } => {
+                let [fill_part, stroke_part] = Part::of_paint(paint);
                 if fill_part.is_none() && stroke_part.is_none() {
                     // D20: an `n` paints nothing.
                     return Ok(());
@@ -502,19 +417,7 @@ impl<'d, 'l> Walk<'d, 'l> {
                     // D11: the glyph procedures' paints are the objects.
                     return Ok(());
                 }
-                let mode = state.text.render;
-                let fill_part = matches!(mode, 0 | 2 | 4 | 6)
-                    .then(|| self.part(&state.fill))
-                    .flatten();
-                let stroke_part = matches!(mode, 1 | 2 | 5 | 6)
-                    .then(|| self.part(&state.stroke))
-                    .flatten();
-                if in_cell {
-                    for part in [&fill_part, &stroke_part].into_iter().flatten() {
-                        self.cell_inks(part);
-                    }
-                    return Ok(());
-                }
+                let [fill_part, stroke_part] = Part::of_paint(paint);
                 if fill_part.is_none() && stroke_part.is_none() {
                     if let Some(follow) = self.follow.as_deref_mut() {
                         follow.nothing = true;
@@ -525,24 +428,8 @@ impl<'d, 'l> Walk<'d, 'l> {
             }
             PaintKind::Image(image) => {
                 let stencil = image.masks.stencil;
-                let part = if stencil {
-                    self.part(&state.fill)
-                } else {
-                    let found = match &image.space {
-                        Some(space) => inks::of_space(space, None).varying(),
-                        None => inks::of_space(&ColorSpace::DeviceRGB, None),
-                    };
-                    Some(Part {
-                        found,
-                        pattern: None,
-                        cell: None,
-                    })
-                };
+                let [part, _] = Part::of_paint(paint);
                 let Some(part) = part else { return Ok(()) };
-                if in_cell {
-                    self.cell_inks(&part);
-                    return Ok(());
-                }
                 let own = match &image.dict {
                     Src::Value(value) => match value.key(b"OC") {
                         Some(oc) => {
@@ -573,16 +460,10 @@ impl<'d, 'l> Walk<'d, 'l> {
                     Some(&state.clip),
                 )
             }
-            PaintKind::Shading { shading, space } => {
-                let part = Part {
-                    found: inks::of_space(space, None).varying(),
-                    pattern: None,
-                    cell: None,
-                };
-                if in_cell {
-                    self.cell_inks(&part);
+            PaintKind::Shading { shading, .. } => {
+                let [Some(part), _] = Part::of_paint(paint) else {
                     return Ok(());
-                }
+                };
                 let bbox = shading
                     .dict()
                     .and_then(|dict| dict.get(b"BBox"))
@@ -943,35 +824,17 @@ impl<'d, 'l> Walk<'d, 'l> {
     /// leaves out its text.
     pub(crate) fn finish(mut self, fixed: bool) -> Result<Walked, Error> {
         // Coloured tiling patterns: the inks of their cells, nested patterns included.
-        let mut resolved: BTreeMap<ObjId, (BTreeSet<Vec<u8>>, bool)> = BTreeMap::new();
-        for &(_, _, key) in &self.pending {
-            if resolved.contains_key(&key) {
-                continue;
-            }
-            let mut inks = BTreeSet::new();
-            let mut converted = false;
-            let mut seen = BTreeSet::from([key]);
-            let mut next = vec![key];
-            while let Some(at) = next.pop() {
-                if let Some(cell) = self.cells.get(&at) {
-                    inks.extend(cell.inks.iter().cloned());
-                    converted |= cell.converted;
-                    for link in &cell.links {
-                        if seen.insert(*link) {
-                            next.push(*link);
-                        }
-                    }
-                }
-            }
-            resolved.insert(key, (inks, converted));
-        }
+        let mut resolved: BTreeMap<ObjId, Union> = BTreeMap::new();
         for (object, part, key) in std::mem::take(&mut self.pending) {
-            let Some((inks, converted)) = resolved.get(&key) else {
-                continue;
+            let (list, converted) = match resolved.get(&key) {
+                Some(found) => found.clone(),
+                None => {
+                    let found = self.with_paints(|paints, keep| paints.union(key, keep))?;
+                    let found = found.unwrap_or_default();
+                    resolved.insert(key, found.clone());
+                    found
+                }
             };
-            let found: Vec<(Vec<u8>, Option<f32>)> =
-                inks.iter().map(|name| (name.clone(), None)).collect();
-            let list = self.intern(&found)?;
             if let Some(target) = self.objects.get_mut(object) {
                 let paint = if part == 0 {
                     target.fill.as_mut()
@@ -980,7 +843,7 @@ impl<'d, 'l> Walk<'d, 'l> {
                 };
                 if let Some(paint) = paint {
                     paint.inks = list;
-                    paint.converted = *converted;
+                    paint.converted = converted;
                 }
             }
         }
@@ -1206,6 +1069,7 @@ impl Sink for Walk<'_, '_> {
             glyph: parent.is_some_and(|frame| frame.glyph),
             fixed: parent.is_some_and(|frame| frame.fixed),
             clip: parent.and_then(|frame| frame.clip.clone()),
+            cell: parent.and_then(|frame| frame.cell),
             group: parent.map_or(0, |frame| frame.group),
             ..Frame::default()
         };
@@ -1245,10 +1109,9 @@ impl Sink for Walk<'_, '_> {
                     .and_then(Obj::as_int)
                     == Some(2);
                 let key = pattern_key(pattern);
-                if uncoloured || self.cells.contains_key(&key) {
+                if uncoloured || !self.paints.enter(key, frame.cell) {
                     flow = Flow::Skip;
                 } else {
-                    self.cells.insert(key, CellInks::default());
                     frame.cell = Some(key);
                 }
             }
@@ -1307,7 +1170,7 @@ impl Sink for Walk<'_, '_> {
         if let Err(error) = self.count(0) {
             return self.stop(error);
         }
-        let in_cell = self.in_cell() || frame.cell.is_some();
+        let in_cell = frame.cell.is_some();
         // The clip at the `Do`: the caller's.
         let caller = frame.clip.clone();
         self.frames.push(frame);

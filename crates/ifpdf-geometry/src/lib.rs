@@ -26,11 +26,12 @@ mod flat;
 pub mod follow;
 mod index;
 mod ink;
-mod inks;
 mod marked;
 mod markup;
 mod merge;
 mod oc;
+#[doc(hidden)]
+pub mod paints;
 mod piece;
 mod region;
 #[doc(hidden)]

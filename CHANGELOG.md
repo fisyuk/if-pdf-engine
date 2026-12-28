@@ -318,6 +318,16 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `PageData::noted`: the same records for a page; the JSON report does not carry them.
 - `Options::layers`: the layers of the plates and of the ink census.
 
+#### ifpdf-text
+
+- `Run::fill`, `Run::stroke` and `Run::paints_known`: the inks each run of `page_text`
+  fills and strokes in, with their tints, and whether the list knows them. `Ink`, `Paint`
+  and `PatternKind` of `ifpdf-geometry` are exported too.
+- The warning `text.paints`: the inks of the runs reached `Limits::geometry.points`, or
+  the work of finding them reached 16 times that limit. The list is whole; for the runs
+  after it, the runs in pattern cells and the parts painted with a coloured pattern
+  `Run::paints_known` is `false`.
+
 #### ifpdf-transform
 
 - Conversion to the gray and RGB models covers Separation, DeviceN, NChannel and Indexed
@@ -705,6 +715,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - A colorant name of 128 bytes or more counts toward the fixed work bounds of the walk, the
   plan and the conversion by its length, so names kilobytes long repeated many thousands of
   times can now end the call with `pdf.limit`.
+- What `white` answers holds with black point compensation (`ifpdf_color::Options::bpc`)
+  on as well as off: a process plate that is zero stays zero. Before, the hook was for the
+  default colour options alone; the other colour options must still be the default.
 
 #### ifpdf-jpeg
 
@@ -862,6 +875,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 #### ifpdf-text
 
 - Breaking: `Options::annotations` is an `AnnotationChoice` (was `bool`).
+- `Limits::geometry.points` also bounds what the inks of the runs keep and, at 16 times
+  its value, the work of finding them, with `Options::shown` off too.
+- At the limit `Limits::glyphs` the list of a page where every show holds one glyph takes
+  about 1.5 GB (was 1.3 GB).
 
 #### ifpdf-transform
 
@@ -1111,6 +1128,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - The advance widths of a CID-keyed CFF program whose font matrix is in the FDArray are no
   longer 1,000 times too large. The PDF/X and PDF/A checks compare the widths of such fonts
   again.
+
+#### ifpdf-geometry
+
+- `PageGeometry::new` no longer slows down with the depth of coloured tiling patterns one
+  inside another: 500 such cells with 20,000 rectangles in a `DeviceN` of 32 inks took
+  11.6 s, now 0.01 s. What it answers is unchanged.
 
 #### ifpdf-info
 

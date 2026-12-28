@@ -32,6 +32,7 @@
 )]
 
 mod heights;
+mod inks;
 mod place;
 mod shape;
 mod walk;
@@ -42,6 +43,7 @@ use ifpdf_content::{Feature, Interpreter, Outcome};
 use ifpdf_model::{Document, LayerChoiceError, Page, Warning};
 
 pub use ifpdf_content::FontKind;
+pub use ifpdf_geometry::{Ink, Paint, PatternKind};
 pub use ifpdf_model::{AnnotationChoice, LayerChoice, Rect};
 pub use place::{Nesting, Place};
 
@@ -96,7 +98,7 @@ pub struct Limits {
     /// The limits of the content interpreter, as `ifpdf_render::Options::content`.
     pub content: ifpdf_content::Limits,
     /// The glyphs of the list, 2^22; a glyph with several characters of Unicode text counts once
-    /// for each. At the limit the list takes about half a gigabyte in long shows and 1.3 GB when
+    /// for each. At the limit the list takes about half a gigabyte in long shows and 1.5 GB when
     /// every show holds one glyph.
     pub glyphs: u64,
     /// The work of the test of [`Options::shown`] for one page, in the units of
@@ -114,6 +116,16 @@ pub struct Limits {
     /// is not read: the page runs once, under [`content`](Self::content). A hit of `objects` or
     /// `points` leaves every glyph `None`, a hit of `flattened` the glyphs not reached; each with
     /// one `text.shown` warning naming `geometry.limit`.
+    ///
+    /// `points` also bounds, in a count of its own and with [`Options::shown`] off too, what the
+    /// inks of the list keep ([`Run::fill`], [`Run::stroke`]): 4 units for an ink and 1 for each
+    /// 16 bytes of its name, in each distinct list of inks and in the record of a pattern cell.
+    /// What is read to find them (each colour that is not the last one again, whatever is kept of
+    /// it) counts in the same units apart, against 16 times `points`: 2^28 at the default, which a
+    /// million one-glyph shows in changing colours of 32 inks stay under. A hit of either is no
+    /// error: from there [`Run::paints_known`] is `false`, for the runs in pattern cells
+    /// and the parts painted with a coloured pattern on the whole page, with one `text.paints`
+    /// warning.
     pub geometry: ifpdf_geometry::Limits,
 }
 
@@ -163,6 +175,49 @@ pub struct Run {
     pub vertical: bool,
     /// The text rendering mode, 0 to 7 (ISO 32000-2, Table 104).
     pub mode: u8,
+    /// What the fill paints, in modes 0, 2, 4 and 6; `None`: not filled, a fill that paints
+    /// nothing (a Separation `None`), or, with [`paints_known`](Self::paints_known) `false`,
+    /// possibly a fill whose inks are not known.
+    ///
+    /// The paint is that of the object of `ifpdf_geometry::PageGeometry` the show paints: the inks
+    /// of the colour space in the order of its components with their tints. A shading pattern
+    /// gives the inks of its shading, an uncoloured tiling pattern those of the colour given with
+    /// it. The inks of a coloured tiling pattern are those of the paints of its cell, nested
+    /// patterns included, each tint `None`; none: the cell paints nothing. An ink `All` prints on
+    /// every plate.
+    ///
+    /// It differs from that object in four cases:
+    /// - the list follows [`Options::layers`], the geometry reads all content: a paint the layers
+    ///   hide in a cell gives no ink;
+    /// - a coloured cell that shows text in a Type 3 font is not known;
+    /// - a coloured cell that inherits its colours from the content around it and is painted again
+    ///   under others gives the inks of all of them or is not known; the geometry has those of the
+    ///   first painting;
+    /// - an uncoloured pattern set in a Pattern space without an underlying space paints in the
+    ///   colours of the content around it: it is not known, and so is a coloured cell that paints
+    ///   with it; the geometry gives no ink for it.
+    ///
+    /// A run inside a pattern cell ([`pattern`](Self::pattern)) has its own paint there. An
+    /// uncoloured cell painted in several colours gives one run with the inks of all of them; a
+    /// tint that is not the same in all is `None`.
+    pub fill: Option<Paint>,
+    /// What the stroke paints, in modes 1, 2, 5 and 6, as [`fill`](Self::fill).
+    pub stroke: Option<Paint>,
+    /// `false`: a `None` of [`fill`](Self::fill) or [`stroke`](Self::stroke) stands for inks the
+    /// list does not know, and the run may print in any ink. So for a run in a Type 3 font, whose
+    /// glyph procedures paint; for the cases "not known" of [`fill`](Self::fill); and past the
+    /// limit [`Limits::geometry`]. A part that is known is given all the same.
+    ///
+    /// A pattern cell runs once in the list. Where that run may not tell the inks of every
+    /// painting, all runs in pattern cells and all parts painted with a coloured pattern on the
+    /// page are not known:
+    /// - a cell repeats under another colour, rendering mode or font inherited from the content
+    ///   around it;
+    /// - a cell repeats, and a coloured cell of the page names a resource that neither its own
+    ///   resources nor the page's have: each stream that paints it can give another one;
+    /// - a cell repeats, and a form or a cell of the page runs inside itself;
+    /// - a coloured cell runs first inside an uncoloured one, where its colours are ignored.
+    pub paints_known: bool,
     /// Set for text inside a tiling pattern cell: the run is one copy, at the place of the cell
     /// itself, and repeats at every whole multiple of these steps inside the area the pattern
     /// paints.
@@ -461,6 +516,9 @@ fn list(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageText, 
     content_warnings(&outcome, &mut warnings);
     // Before the heights: those ask codes that are not on the page.
     warnings.extend(walk.fonts.text_warnings());
+    // By the index of the run: before any run is dropped or moved.
+    let inks = std::mem::replace(&mut walk.inks, inks::Inks::new(0));
+    warnings.extend(inks.finish(&mut walk.runs, loops(&outcome)));
     let fixed = outcome.features.contains(&Feature::AnnotationFixedPrint);
     if fixed {
         let mut at = 0;
@@ -630,6 +688,12 @@ fn judge(
         left = left.saturating_sub(picked.len());
     }
     Ok(shares.work())
+}
+
+/// The interpreter skipped a form or a pattern cell that runs inside itself.
+fn loops(outcome: &Outcome) -> bool {
+    let mut said = outcome.drawn.iter().chain(&outcome.refused);
+    said.any(|text| text.starts_with("form loop:") || text.starts_with("pattern loop:"))
 }
 
 /// The warnings of the page content. A repair for which a render refuses the page becomes
