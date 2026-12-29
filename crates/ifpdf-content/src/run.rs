@@ -1284,6 +1284,8 @@ pub(crate) struct PatternGone {
     /// The reason of the records of its paints (a missing pattern's, or `colour` for a shading
     /// pattern whose space is a Pattern space).
     pub(crate) reason: &'static str,
+    /// The clause of those records.
+    pub(crate) clause: Option<&'static str>,
     pub(crate) code: &'static str,
     pub(crate) text: String,
 }
@@ -2558,11 +2560,12 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// The note `note` gives marks the fill (`stroke` false) or stroke colour as left without
     /// its pattern ([`GState::pattern_gone`]): the paints with that colour birth its record, for
-    /// `reason`.
+    /// `reason`. `clause`: the one of a record whose note's text names none.
     pub(crate) fn pattern_omitting(
         &mut self,
         stroke: bool,
         reason: &'static str,
+        clause: Option<&'static str>,
         note: impl FnOnce(&mut Self),
     ) {
         self.omitting = Some(Omit {
@@ -2574,10 +2577,12 @@ impl<'i, 'd> Run<'i, 'd> {
         let Some(record) = self.mask_pending.take() else {
             return;
         };
+        let clause = clause.filter(|_| !record.text.contains("ISO 32000"));
         if let Some(frame) = self.frames.last_mut() {
             let [fill, line] = &mut frame.state.pattern_gone;
             *(if stroke { line } else { fill }) = Some(Arc::new(PatternGone {
                 reason,
+                clause: record.clause.or(clause),
                 code: record.code,
                 text: record.text,
             }));
@@ -4804,7 +4809,7 @@ const HEX_CHARACTER: &str = "invalid character in a hexadecimal string";
 const EXPONENT: &str = "number in exponent form: read as its value";
 /// The code of the gs repairs; the reader gives it only for a hexadecimal string with an invalid
 /// character inside an array or a dictionary.
-const GS_REPAIR: &str = "pdf.gs_repair";
+pub(crate) const GS_REPAIR: &str = "pdf.gs_repair";
 /// The first byte of the `/Contents` part after the part of `from`, for a token `from..to` that
 /// [`Content::crosses`] a boundary: the least `next` with `from..next + 1` crossing.
 fn next_part(content: &Content, from: usize, to: usize) -> usize {

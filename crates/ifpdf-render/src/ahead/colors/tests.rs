@@ -211,7 +211,7 @@ fn colors_ahead_equal_one_thread() {
         3 * SIDE,
         varied,
     );
-    let doc = page(&format!("/G gs {PORTRAIT}"), &[based, icc.clone()]);
+    let doc = page(&format!("/G gs {PORTRAIT}"), &[based, icc]);
     let hook = Arc::new(Records::default());
     let store = || KeptDocument::with_records(Arc::clone(&doc), 1 << 30, hook.clone());
     let mut fill = options.clone();
@@ -220,17 +220,10 @@ fn colors_ahead_equal_one_thread() {
     assert_eq!(hook.0.lock().unwrap().len(), 1, "one record offered");
     assert_eq!(equal("icc", &doc, &options, &store(), TEST), AHEAD);
 
-    // Composed, Landscape, Indexed over ICCBased.
-    let table = "<00102030405060708090A0B0C0D0E0F0FF80402060>";
-    let space = format!("[/Indexed [/ICCBased 6 0 R] 6 {table}]");
-    let index = image(
-        &format!("/ColorSpace {space} /BitsPerComponent 8"),
-        SIDE,
-        |j, i| varied(j, i) % 7,
-    );
-    let doc = page(&format!("/G gs {LANDSCAPE}"), &[index, icc]);
+    // Composed, Landscape.
+    let doc = page(&format!("/G gs {LANDSCAPE}"), &[rgb()]);
     let kept = filled(&doc, &options);
-    assert_eq!(equal("indexed", &doc, &options, &kept, TEST), AHEAD);
+    assert_eq!(equal("turned", &doc, &options, &kept, TEST), AHEAD);
 
     // Whole rows to the bands, Landscape, for a 1-bit screen.
     let mut screen = options.clone();
@@ -271,9 +264,12 @@ fn colors_ahead_equal_one_thread() {
 }
 
 /// T2: a note the last row alone brings is in the call whose last row a worker built: the mark of a
-/// gray sample near white, and an index the standard and gs round apart.
+/// gray sample near white, and an index the standard and gs round apart. By span: images of one
+/// component and at most 8 bits otherwise start no row colours; the order of notes serves those
+/// outside D1.
 #[test]
 fn last_row_notes_from_workers() {
+    crate::device::BY_SPAN.set(true);
     let options = sixteen();
     let gray = "/ColorSpace /DeviceGray /BitsPerComponent 8";
     // 100/255·2.55 is the index 1; 60/255·2.55 is 0.6: 1 by the standard, 0 by gs.
@@ -302,6 +298,7 @@ fn last_row_notes_from_workers() {
         let kept = filled(&with, &options);
         assert_eq!(equal(name, &with, &options, &kept, TEST), AHEAD);
     }
+    crate::device::BY_SPAN.set(false);
 }
 
 /// T3: a refusal in the middle of an image whose rows go to the bands: the error and the work are

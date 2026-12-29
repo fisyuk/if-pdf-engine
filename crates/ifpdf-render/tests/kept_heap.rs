@@ -142,6 +142,36 @@ fn shared_clip_page() -> Arc<Document> {
     Arc::new(Document::open(Bytes::from(pdf.bytes()), &Limits::default()).expect("the file opens"))
 }
 
+/// A DeviceGray image of 1,024 x 4 samples with all 256 values in each row, drawn 40 times, 1,024
+/// x 8 pt each: the 4 rows of a draw share one table of its values. Upright or turned by 90,
+/// under `/ca 0.5` (the compositor's row commands and blocks of them).
+fn shared_table_page(turned: bool) -> Arc<Document> {
+    let mut content = String::new();
+    for k in 0..40u32 {
+        content.push_str(&match turned {
+            false => format!("q /G1 gs 1024 0 0 8 0 {} cm /Im1 Do Q ", 8 * k),
+            true => format!("q /G1 gs 0 1024 -8 0 {} 0 cm /Im1 Do Q ", 8 * (k + 1)),
+        });
+    }
+    let mut pdf = Pdf::new(
+        if turned {
+            "0 0 320 1024"
+        } else {
+            "0 0 1024 320"
+        },
+        &content,
+    );
+    pdf.resources = "/XObject << /Im1 5 0 R >> /ExtGState << /G1 << /ca 0.5 >> >>".into();
+    pdf.objects = vec![stream(
+        "/Type /XObject /Subtype /Image /Width 1024 /Height 4 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8",
+        &(0..1024u32 * 4)
+            .map(|i| (i * 5 % 256) as u8)
+            .collect::<Vec<u8>>(),
+    )];
+    Arc::new(Document::open(Bytes::from(pdf.bytes()), &Limits::default()).expect("the file opens"))
+}
+
 /// The bytes malloc gets back when the store leaves are 0.97 to 1.03 of what it said it held.
 fn freed_is_held(kept: KeptDocument) -> ifpdf_render::KeptStats {
     let stats = kept.stats();
@@ -213,4 +243,26 @@ fn held_is_the_store_heap() {
     options.kept = None;
     let stats = freed_is_held(kept);
     assert!(stats.pages >= 1, "{stats:?}");
+
+    // The tables the rows of a draw share, counted once each.
+    for turned in [false, true] {
+        let doc = shared_table_page(turned);
+        let page = doc.page(1).expect("a page").expect("the page");
+        let kept = KeptDocument::new(Arc::clone(&doc), u64::MAX);
+        let mut options = Options::new(72);
+        options.threads = 2;
+        options.band_rows = 16;
+        options.kept = Some(kept.clone());
+        let (width, height) = if turned { (320, 1024) } else { (1024, 320) };
+        options.window = Some(Window {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        });
+        render(&doc, &page, &options).expect("the window renders");
+        options.kept = None;
+        let stats = freed_is_held(kept);
+        assert!(stats.pages >= 1, "{stats:?}");
+    }
 }

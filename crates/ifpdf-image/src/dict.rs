@@ -66,30 +66,64 @@ pub(crate) fn resolve_end(doc: &Document, object: &Object) -> Result<Option<Item
     }
 }
 
+/// The object of a key with its abbreviation. An inline image takes the abbreviation where both
+/// stand, as gs does (the standard gives no order); any other dictionary the full name, since
+/// the abbreviations "shall not be used in image XObjects" (ISO 32000-2 8.9.7).
+///
+fn entry<'d>(dict: &'d Dict, inline: bool, long: &[u8], short: &[u8]) -> Option<&'d Object> {
+    let (first, second) = if inline { (short, long) } else { (long, short) };
+    dict.get(first).or_else(|| dict.get(second))
+}
+
 /// [`get`] past a reference chain ([`resolve_end`]).
 pub(crate) fn get_end(
     doc: &Document,
     dict: &Dict,
+    inline: bool,
     long: &[u8],
     short: &[u8],
 ) -> Result<Option<Item>, Error> {
-    match dict.get(long).or_else(|| dict.get(short)) {
+    match entry(dict, inline, long, short) {
         Some(object) => resolve_end(doc, object),
         None => Ok(None),
     }
 }
 
-/// A key of the dictionary `dict`; none — the abbreviation (for inline and XObject, E13).
+/// A key of the dictionary `dict` of an `inline` image or a stream, or its abbreviation (E13), in
+/// the order of [`entry`].
 pub(crate) fn get(
     doc: &Document,
     dict: &Dict,
+    inline: bool,
     long: &[u8],
     short: &[u8],
 ) -> Result<Option<Item>, Error> {
-    match dict.get(long).or_else(|| dict.get(short)) {
+    match entry(dict, inline, long, short) {
         Some(object) => resolve(doc, object),
         None => Ok(None),
     }
+}
+
+/// The notes of a `/Mask` or `/SMask` stream (`what`) for the abbreviations of `keys` (full name,
+/// abbreviation) read for an absent full name: they are for inline images only (ISO 32000-2
+/// 8.9.7).
+pub(crate) fn abbreviations(dict: &Dict, what: &str, keys: &[(&str, &str)]) -> Vec<String> {
+    keys.iter()
+        .filter(|(long, short)| {
+            dict.get(long.as_bytes()).is_none() && dict.get(short.as_bytes()).is_some()
+        })
+        .map(|(long, short)| {
+            format!(
+                "{what}: the abbreviation /{short} is for inline images only (ISO 32000-2 8.9.7): \
+                 read as /{long}"
+            )
+        })
+        .collect()
+}
+
+/// Whether the dictionary is that of an inline image.
+pub(crate) fn is_inline(src: &Src) -> bool {
+    matches!(src, Src::Inline(_))
 }
 
 /// The event's image dictionary.

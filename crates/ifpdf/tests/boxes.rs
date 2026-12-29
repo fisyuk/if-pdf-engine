@@ -221,9 +221,10 @@ fn proof_choice() {
     );
 }
 
-/// Side 0 (`edge` — no area in MediaBox, `thin` — narrower than a pixel) — `switch.unsupported`
-/// with the name of the selected key before the render, no files, on the colour proof, `tiffsep`,
-/// `inkcov`; a broken selected box (`bad`) — the same error as with one key.
+/// A selected box without area in MediaBox (`edge`) is `switch.unsupported` with the name of its
+/// key before the render, no files; a box narrower than a pixel (`thin`) leaves its page out of the
+/// run; a broken selected box (`bad`) — the same error as with one key. All on the colour proof,
+/// `tiffsep` and `inkcov`. `txtwrite` has no pixels: it reads the page of `thin`.
 #[test]
 fn side_zero_and_broken() {
     let d = inputs("p7-side");
@@ -237,8 +238,6 @@ fn side_zero_and_broken() {
             ("edge.pdf", &[T][..]),
             ("edge.pdf", &[T, CR]),
             ("edge.pdf", &[CR, T]),
-            ("thin.pdf", &[T]),
-            ("thin.pdf", &[T, CR]),
         ] {
             let mut args = vec!["-q", "-r72"];
             args.extend_from_slice(device);
@@ -253,6 +252,15 @@ fn side_zero_and_broken() {
             );
             assert!(written(&d).is_empty(), "{args:?}: {:?}", written(&d));
         }
+        for keys in [&[T][..], &[T, CR]] {
+            let args = [&["-q", "-r72"][..], device, keys, &["thin.pdf"]].concat();
+            let o = run(&d, &args);
+            let err = stderr(&o);
+            assert_eq!(code(&o), 0, "{args:?}: {err}");
+            let skipped = err.matches("Warning: pages.too_small: ").count();
+            assert_eq!(skipped, 1, "{args:?}: {err}");
+            assert!(written(&d).is_empty(), "{args:?}: {:?}", written(&d));
+        }
         let mut single = vec!["-q", "-r72"];
         single.extend_from_slice(device);
         let mut pair = single.clone();
@@ -265,6 +273,11 @@ fn side_zero_and_broken() {
         assert_eq!(stderr(&o), stderr(&alone), "{pair:?}");
         assert!(written(&d).is_empty(), "{pair:?}");
     }
+    let o = run(
+        &d,
+        &["-q", "-sDEVICE=txtwrite", "-o", "out/o.txt", T, "thin.pdf"],
+    );
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
 }
 
 /// CMYK raster: `tiffsep` — by precedence and on each page; `inkcov` — a line per
@@ -288,9 +301,11 @@ fn raster_choice() {
     assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 2);
 }
 
-/// The side-0 check gets the canvas the page render gets. With `-g200x100 -dFIXEDMEDIA` the
-/// plate is the fixed canvas, so the thin TrimBox of `thin.pdf` (refused at `-r72` without a
-/// canvas, `side_zero_and_broken`) is not refused.
+/// The check of an empty raster gets the canvas the page render gets. With `-g200x100 -dFIXEDMEDIA`
+/// the plate is the fixed canvas, so the page of the thin TrimBox of `thin.pdf` (left out at `-r72`
+/// without a canvas, `side_zero_and_broken`) is drawn. An ordinary page on a canvas narrower than
+/// half a pixel is left out.
+///
 #[test]
 fn side_with_fixed_media() {
     let d = inputs("p7-fixed");
@@ -298,6 +313,24 @@ fn side_with_fixed_media() {
         tiffsep(&d, &["-g200x100", "-dFIXEDMEDIA", T, "thin.pdf"]),
         [(200, 100)]
     );
+    let o = run(
+        &d,
+        &[
+            "-q",
+            "-sDEVICE=tiffsep",
+            "-r72",
+            "-dDEVICEWIDTHPOINTS=0.3",
+            "-dDEVICEHEIGHTPOINTS=50",
+            "-dFIXEDMEDIA",
+            "-o",
+            "out/o%d.tif",
+            "crop.pdf",
+        ],
+    );
+    let err = stderr(&o);
+    assert_eq!(code(&o), 0, "{err}");
+    assert!(err.contains(" is 0 × 50 pixels; "), "{err}");
+    assert!(written(&d).is_empty(), "{:?}", written(&d));
 }
 
 /// `/MediaBox` of the pages of the `pdfwrite` output (W × H) and the remaining boxes.

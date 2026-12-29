@@ -11,7 +11,7 @@ use ifpdf_model::{
 
 use crate::census::Feature;
 use crate::color::{Color, ColorSpace, PatternRef, SizeSkip, Src};
-use crate::content::{Content, EndSearch, InlineEnd, Row, inline_end, length_key};
+use crate::content::{Content, EndSearch, InlineEnd, Row, inline_end, inline_id, length_place};
 use crate::events::{Caller, FormRegion, OcValue, Outer, PaintKind, StreamRef};
 use crate::font::{Font, Refusal, Unloaded};
 use crate::image::{DictKeys, DictNote, Image, Masks, NoteKind, Shape, Skip, check_dict};
@@ -540,6 +540,9 @@ const TILING_NOT_STREAM: &str =
     "tiling pattern is not a stream (ISO 32000-2 8.7.3.1: defined by a content stream)";
 const PAINT_TYPE: &str = "pattern /PaintType is neither 1 nor 2 (ISO 32000-2 Table 74: 1 or 2)";
 const PATTERN_TYPE: &str = "/PatternType is neither 1 nor 2 (ISO 32000-2 8.7.2: 1 or 2)";
+/// The clause of the records of the paints a refused shading pattern leaves without it, where its
+/// text names none: the shading dictionaries.
+const SHADING: &str = "ISO 32000-2 8.7.4.3";
 const NO_SHADING: &str = "shading pattern has no /Shading (ISO 32000-2 Table 75: required)";
 
 /// The result of checking a device parameter.
@@ -1681,7 +1684,7 @@ impl<'i, 'd> Run<'i, 'd> {
         if category == Category::Pattern {
             // The colour stays without a pattern: its paints are left out.
             let stroke = operator.contains("SCN");
-            self.pattern_omitting(stroke, "resource_missing", |run| {
+            self.pattern_omitting(stroke, "resource_missing", None, |run| {
                 result = run.missing_note(operator, category, name, text, at);
             });
             return result;
@@ -1920,15 +1923,20 @@ impl<'i, 'd> Run<'i, 'd> {
             Gone::Entry(text) => {
                 match category {
                     Category::Pattern => {
-                        self.pattern_omitting(operator == b"SCN", "resource_missing", |run| {
-                            run.drawn_repair(
-                                format!(
-                                    "{op}: {text}: the fill or stroke with the pattern paints \
+                        self.pattern_omitting(
+                            operator == b"SCN",
+                            "resource_missing",
+                            None,
+                            |run| {
+                                run.drawn_repair(
+                                    format!(
+                                        "{op}: {text}: the fill or stroke with the pattern paints \
                                      nothing"
-                                ),
-                                at,
-                            );
-                        });
+                                    ),
+                                    at,
+                                );
+                            },
+                        );
                     }
                     Category::ColorSpace => self.skip(operator, "resource_missing", |run| {
                         run.stop_repair(
@@ -2991,6 +2999,11 @@ impl<'i, 'd> Run<'i, 'd> {
             };
             let omit = Omit {
                 whole,
+                clause: fault
+                    .is_none()
+                    .then_some(gone.as_ref())
+                    .flatten()
+                    .and_then(|gone| gone.clause),
                 ..Omit::part(kind, reason)
                     .bounds(Bounds::Page(bounds()))
                     .object(object)
@@ -3611,15 +3624,19 @@ impl<'i, 'd> Run<'i, 'd> {
                     gs_differs = differs;
                     pattern = Some(set);
                 }
-                // gs skips the operator of a shading pattern whose shading has a colour space of
-                // an unknown family; the colour, its space and its pattern stay; never a stop,
-                // also inside a soft mask group (`pt_maskb`).
+                // gs skips the operator of a shading pattern whose shading has a colour space of an
+                // unknown family; the colour, its space and its pattern stay; never a stop, also
+                // inside a soft mask group (`pt_maskb`). The paints with the colour left without a
+                // pattern birth their records, and those of a pattern set before keep the mark of
+                // the skipped operator.
                 Some(Err((refusal, ShadingRefusal::UnknownFamily))) => {
                     self.skip(name, "value", |run| {
-                        run.drawn_repair(
-                            format!("{}: shading pattern: {refusal}: skipped", quoted(name)),
-                            at.from,
-                        );
+                        run.pattern_omitting(!fill, "colour", Some(SHADING), |run| {
+                            run.drawn_repair(
+                                format!("{}: shading pattern: {refusal}: skipped", quoted(name)),
+                                at.from,
+                            );
+                        });
                     });
                     return Ok(());
                 }
@@ -3629,7 +3646,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 //
                 //
                 Some(Err((refusal, _))) if refusal == SHADING_PATTERN_SPACE => {
-                    self.pattern_omitting(!fill, "colour", |run| {
+                    self.pattern_omitting(!fill, "colour", Some(SHADING), |run| {
                         run.content(
                             format!(
                                 "{}: shading pattern: {SHADING_PATTERN_NOTE}: skipped",
@@ -3641,11 +3658,12 @@ impl<'i, 'd> Run<'i, 'd> {
                     return Ok(());
                 }
                 // A CIE fault of H2 (drawn before H2) takes only its object, as the Table 77 arm
-                // above: `scn` is skipped with a `pdf.content` note naming the clause, the
-                // colour before stays; never a stop.
+                // above: `scn` is skipped with a `pdf.content` note naming the clause, the colour
+                // before stays; never a stop. The paints left without a pattern birth their
+                // records.
                 //
                 Some(Err((refusal, _))) if crate::space::cal_alternate(&refusal) => {
-                    self.skip(name, "value", |run| {
+                    self.pattern_omitting(!fill, "colour", Some(SHADING), |run| {
                         run.content(
                             format!("{}: shading pattern: {refusal}: skipped", quoted(name)),
                             at.from,
@@ -3666,7 +3684,7 @@ impl<'i, 'd> Run<'i, 'd> {
                     } else {
                         "shading pattern"
                     };
-                    self.pattern_omitting(!fill, "colour", |run| {
+                    self.pattern_omitting(!fill, "colour", Some(SHADING), |run| {
                         run.content(
                             format!("{}: {what}: {refusal}: skipped", quoted(name)),
                             at.from,
@@ -9541,6 +9559,20 @@ fn written_cie(space: &ColorSpace) -> bool {
     }
 }
 
+/// The `pdf.content` note of a special colour space written in an inline image. A lost plate has
+/// the capacity note of its own beside it.
+const INLINE_SPECIAL: &str = "BI: a Separation or DeviceN colour space, or an Indexed over one, written in the inline image (ISO 32000-2 8.9.7: a device space, an Indexed over one or a /ColorSpace resource name): drawn as that space";
+
+/// Whether a space written in an inline image is a Separation, a DeviceN or an Indexed over one
+/// (outside ISO 32000-2 8.9.7).
+fn written_special(space: &ColorSpace) -> bool {
+    match space {
+        ColorSpace::Separation { .. } | ColorSpace::DeviceN { .. } => true,
+        ColorSpace::Indexed { base, .. } => written_special(base),
+        _ => false,
+    }
+}
+
 /// The note of an image or inline image with `/ImageMask true` and `/ColorSpace` (ISO 32000-2
 /// Table 87: not permitted for an image mask). gs draws it with an error: a mask with one bit and
 /// no `/Mask`, else an ordinary image; the engine draws the same (measure `p3d`, `img.*`: gs
@@ -10262,7 +10294,7 @@ fn widget_font(run: &mut Run<'_, '_>, value: &Value, font: &[u8]) -> Result<bool
     Ok(run.resolve_in(context, 0, Category::Font, font)?.is_some())
 }
 
-/// An inline image key: the abbreviation and the full name (Table 93).
+/// An inline image key: the abbreviation and the full name (Table 91).
 fn inline_get<'o>(dict: &'o ifpdf_model::Dict, short: &[u8], long: &[u8]) -> Option<&'o Object> {
     dict.get(short).or_else(|| dict.get(long))
 }
@@ -10296,15 +10328,7 @@ pub(crate) fn inline_image(
         run.content("extra operands before BI (class 2)", bi);
     }
     // The dictionary up to `ID`.
-    let mut lexer = Lexer::new(bytes, dict_start);
-    let id_token = loop {
-        match lexer.next() {
-            Ok(Some(token)) if token.is_word(bytes, b"ID") => break Some(token),
-            Ok(Some(_)) => continue,
-            Ok(None) | Err(_) => break None,
-        }
-    };
-    let Some(id_token) = id_token else {
+    let Some((id_token, refuses)) = inline_id(content, dict_start) else {
         if let Some(frame) = run.frame_mut() {
             frame.pos = bytes.len();
         }
@@ -10406,7 +10430,7 @@ pub(crate) fn inline_image(
         id_end
     };
     let Some(Object::Dict(dict)) = parsed else {
-        let end = image_end(run, content, bi, data_start, None, None, false).next;
+        let end = image_end(run, content, refuses, data_start, None, None, false).next;
         if let Some(frame) = run.frame_mut() {
             frame.pos = end;
         }
@@ -10540,14 +10564,22 @@ pub(crate) fn inline_image(
         extra.push(image_mask_space(run.it.gs_stop));
     }
     // A CIE-based space written in the inline image, or an Indexed over one, is outside 8.9.7;
-    // drawn, with a `pdf.content` note (R7).
+    // drawn, with a `pdf.content` note (R7). A Separation, a DeviceN or an Indexed over one
+    // likewise.
     //
-    if written_space && space.as_deref().is_some_and(written_cie) {
-        extra.push(DictNote {
-            omit: None,
-            kind: NoteKind::Content,
-            text: INLINE_CIE.into(),
-        });
+    //
+    let written = space.as_deref().filter(|_| written_space);
+    for (outside, text) in [
+        (written.is_some_and(written_cie), INLINE_CIE),
+        (written.is_some_and(written_special), INLINE_SPECIAL),
+    ] {
+        if outside {
+            extra.push(DictNote {
+                omit: None,
+                kind: NoteKind::Content,
+                text: text.into(),
+            });
+        }
     }
     if !stencil && space.is_none() && refusal.is_none() && !jpx {
         // E12: gs draws an inline image without `/ColorSpace` as DeviceRGB.
@@ -10616,10 +10648,10 @@ pub(crate) fn inline_image(
     } = image_end(
         run,
         content,
-        bi,
+        refuses,
         data_start,
         expected,
-        length_key(&dict),
+        length_place(bytes, &dict, data_start),
         glued,
     );
     if let Some(frame) = run.frame_mut() {
@@ -10698,15 +10730,13 @@ pub(crate) fn inline_image(
         return Ok(());
     }
     if in_path {
-        run.omitting(
-            Some(Omit::whole(Painted::InlineImage, "misplaced")),
-            |run| {
-                run.repair("BI inside path construction: skipped", bi);
-            },
+        // ISO 32000-2 8.2, Figure 9 allows no inline image here; gs draws it in place silently and
+        // keeps the path and a pending `W`.
+        run.content(
+            "BI inside path construction (Figure 9, class 2): executed, the path stays",
+            bi,
         );
-        return Ok(());
-    }
-    if in_text {
+    } else if in_text {
         //
         //
         run.content("BI inside a text object: executed (class 2)", bi);
@@ -10762,15 +10792,15 @@ pub(crate) fn inline_image(
 fn image_end(
     run: &mut Run<'_, '_>,
     content: &Content,
-    bi: usize,
+    refuses: usize,
     data_start: usize,
     expected: Option<u128>,
-    length: Option<usize>,
+    stop: Option<usize>,
     glued: bool,
 ) -> InlineEnd {
     let mut none = EndSearch::default();
     let search = run.frame_mut().map_or(&mut none, |frame| &mut frame.ends);
-    inline_end(content, search, bi, data_start, expected, length, glued)
+    inline_end(content, search, refuses, data_start, expected, stop, glued)
 }
 
 /// The image filters and the census features for them.

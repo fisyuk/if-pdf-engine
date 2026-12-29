@@ -8354,7 +8354,7 @@ fn first_user_of_a_mask_outside() {
     let pdf = drawn_page((144, 108), &content);
     check_windows("after the note", &pdf, &plain, &[window]);
     // A `d1` glyph whose frame misses the window; its paints are not searched for a note.
-    let content = "/M gs BT /T3 0.3 Tf 7 Tr 30 60 Td (e) Tj ET q 40 0 0 20 10 536 cm /I9 Do Q";
+    let content = "/M gs BT /T3 0.3 Tf 0 Tr 30 60 Td (e) Tj ET q 40 0 0 20 10 536 cm /I9 Do Q";
     let window = Window {
         x: 0,
         y: 100,

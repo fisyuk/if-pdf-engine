@@ -286,6 +286,8 @@ struct Frame {
     /// or inherited) and their copies per `q` level.
     cs: [Option<Span>; 2],
     saved: Vec<Saved>,
+    /// A path is under construction: an inline image here is executed inside it.
+    path: bool,
 }
 
 /// The frame state at `q`: `cs`/`CS` and series per channel.
@@ -299,6 +301,7 @@ impl Frame {
             series: [None, None],
             cs: [None, None],
             saved: Vec::new(),
+            path: false,
         }
     }
 }
@@ -757,6 +760,16 @@ impl<'d> Black<'d> {
         }
     }
 
+    /// A stencil inline image inside path construction: the new colour of a fill is written at
+    /// the start of the path, so the stencil would take it too; the run is refused, whether or
+    /// not a series is open and however the path ends.
+    fn stencil_in_path(&mut self, at: Span) {
+        if self.options.vector {
+            self.out
+                .refuse("stencil inline image inside a path", place_of(&at));
+        }
+    }
+
     /// What to return the series' colour with (T10).
     fn restore(&mut self, series: &Series, ch: usize) -> Result<Restore, &'static str> {
         let fill = ch == 0;
@@ -983,6 +996,9 @@ impl Black<'_> {
                 // Only a stencil mask is painted with the fill colour (T10); another image
                 // does not need the previous colour.
                 if image.masks.stencil {
+                    if image.inline() && self.frames.last().is_some_and(|f| f.path) {
+                        self.stencil_in_path(first);
+                    }
                     self.close(0, first.from);
                 }
                 false
@@ -1037,6 +1053,10 @@ impl Black<'_> {
             }
             b"sc" | b"scn" => self.close(0, span.from),
             b"SC" | b"SCN" => self.close(1, span.from),
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => frame.path = true,
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
+                frame.path = false;
+            }
             b"Do" => {
                 self.close(0, span.from);
                 self.close(1, span.from);
@@ -1698,7 +1718,14 @@ impl<'d> Black<'d> {
                     }
                 }
                 // An inline image (a stencil — with the fill colour) ends the fill series.
-                b"BI" => self.close(0, span.from),
+                b"BI" => {
+                    let dict = record.inline.as_ref().and_then(|i| i.dict.as_ref());
+                    let mask = dict.and_then(|d| d.get(b"IM").or_else(|| d.get(b"ImageMask")));
+                    if path.is_some() && mask == Some(&Object::Bool(true)) {
+                        self.stencil_in_path(span);
+                    }
+                    self.close(0, span.from);
+                }
                 b"Do" => {
                     if let Some(form) = operand
                         .and_then(|n| res(Category::XObject, n))

@@ -595,6 +595,9 @@ pub(crate) struct Device<'d> {
     /// The call's phase-A workers of image draws ([`crate::ahead`]), their test parameters (from
     /// [`AHEAD`]) and counters.
     pub(crate) ahead: crate::ahead::Call,
+    /// The test switch from [`BY_SPAN`].
+    #[cfg(test)]
+    pub(crate) by_span: bool,
     /// The last cut composed path's cut runs are empty and its search found its uncut runs
     /// nonempty, for [`Device::compose_look`] (taken there; reset by each path site).
     pub(crate) uncut: bool,
@@ -1577,6 +1580,8 @@ impl<'d> Device<'d> {
             fonts: None,
             image_cut: ImageCut::new(g.width, g.height),
             ahead: crate::ahead::Call::new(AHEAD.with(std::cell::Cell::get)),
+            #[cfg(test)]
+            by_span: BY_SPAN.with(std::cell::Cell::get),
             uncut: false,
             region: None,
             wide: None,
@@ -6033,6 +6038,13 @@ thread_local! {
     /// The counters each call adds here at its end, on the calling thread.
     pub(crate) static AHEAD_COUNTS: std::cell::Cell<crate::ahead::Counts> =
         const { std::cell::Cell::new(crate::ahead::Counts::ZERO) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The images of the devices made on this thread are drawn span by span: no row commands,
+    /// no raw values, no runs of a mask. [`Device::new`] copies it, phase A reads it.
+    pub(crate) static BY_SPAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]

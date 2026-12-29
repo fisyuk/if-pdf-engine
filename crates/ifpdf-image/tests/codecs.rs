@@ -2203,3 +2203,51 @@ fn jpx_division_before_sycc() {
     assert_eq!(one.rows, two.rows);
     assert_eq!(plain.rows, divided.rows);
 }
+
+/// A key beside its abbreviation (measures `inline`, `k_d_*`, `k_dp_*`, and `rare`,
+/// `m_image_both`): an inline image reads the abbreviation, an image XObject the full name (ISO
+/// 32000-2 8.9.7), whatever their order; `/D` by the reader past a reference chain, `/DP` by the
+/// other one.
+#[test]
+fn a_key_beside_its_abbreviation() {
+    let read = |inline: bool, keys: &str, data: &[u8]| {
+        let base = "/Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+        let dict = format!("{base} {keys}");
+        let content = [b"BI ", dict.as_bytes(), b" ID ", data, b"\nEI"].concat();
+        let bytes = if inline {
+            common::pdf(&content, b"<<>>", &[])
+        } else {
+            let dict = format!("/Type /XObject /Subtype /Image {dict}");
+            let object = common::stream(dict.as_bytes(), data);
+            let resources = b"<</XObject <</Im1 11 0 R>>>>";
+            common::pdf(b"/Im1 Do", resources, &[(11, object)])
+        };
+        let doc = common::open(&bytes);
+        let image = common::images(&doc).remove(0);
+        let limits = Limits::default();
+        let mut work = Work::new(usize::MAX);
+        let opened =
+            ifpdf_image::open(&doc, &image, image.inline_data(), &limits, &mut work).unwrap();
+        let decode = format!("{:?}", opened.decode());
+        (decode, common::rows_of(&doc, &image, &limits).unwrap().rows)
+    };
+    let flate = common::zlib(&[1, 1]);
+    for (rest, long, short, data) in [
+        ("", "/Decode [0 1]", "/D [1 0]", &[1u8, 1][..]),
+        (
+            "/Filter /FlateDecode ",
+            "/DecodeParms <</Predictor 2 /Columns 2>>",
+            "/DP <</Predictor 1>>",
+            &flate,
+        ),
+    ] {
+        for inline in [true, false] {
+            let alone = [long, short].map(|key| read(inline, &format!("{rest}{key}"), data));
+            assert_ne!(alone[0], alone[1], "{short}");
+            for both in [format!("{long} {short}"), format!("{short} {long}")] {
+                let got = read(inline, &format!("{rest}{both}"), data);
+                assert_eq!(got, alone[usize::from(inline)], "{both}, inline {inline}");
+            }
+        }
+    }
+}

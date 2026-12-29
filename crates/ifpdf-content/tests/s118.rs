@@ -499,6 +499,42 @@ fn moved_reports_every_clause() {
     );
 }
 
+/// Type 3 text in mode 7 is hidden by ISO 32000-2 9.3.6 and gs, which draws it, advances the same
+/// way: the show gives its own clause, not that of mode 3 (§9.4.4), and tells no earlier shift; the
+/// width of a code outside `/FirstChar`…`/LastChar` (Table 112) stays a shift the next visible
+/// glyph tells.
+#[test]
+fn type3_in_mode_7_reports_its_clause() {
+    let resources = b"<</Font <</F <</Type /Font /Subtype /TrueType /BaseFont /X /FirstChar 32 /LastChar 66 /Widths [278 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 556 667] /FontDescriptor 30 0 R>> /T <</Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs <</a 21 0 R>> /Encoding <</Type /Encoding /Differences [65 /a /a]>> /FirstChar 65 /LastChar 65 /Widths [1000] /FontDescriptor 31 0 R /Resources <<>>>>>>>>";
+    let (mode, shift, width) = ("9.3.6", "§9.4.4", "Table 112");
+    for (content, want) in [
+        ("/T 10 Tf 7 Tr (A) Tj /F 10 Tf (B) Tj", vec![mode]),
+        ("/T 10 Tf 7 Tr (B) Tj /F 10 Tf (B) Tj", vec![mode, width]),
+        ("/F 10 Tf 3 Tr (A) Tj /T 10 Tf 7 Tr (A) Tj", vec![mode]),
+    ] {
+        let page = Page::new(format!("BT 10 10 Td {content} ET").as_bytes(), resources)
+            .obj(
+                21,
+                b"<</Length 32>>\nstream\n1000 0 d0 100 100 600 600 re f  \nendstream",
+            )
+            .obj(30, DESCRIPTOR)
+            .obj(
+                31,
+                b"<</Type /FontDescriptor /FontName /T /Flags 4 /MissingWidth 500>>",
+            )
+            .bytes();
+        let (outcome, _) = probe_with(&page, Options::default(), None);
+        let told: Vec<&str> = [mode, shift, width]
+            .into_iter()
+            .filter(|clause| {
+                (outcome.warnings.iter())
+                    .any(|w| w.code == ifpdf_content::BY_STANDARD && w.text.contains(clause))
+            })
+            .collect();
+        assert_eq!(told, want, "{content}: {:?}", outcome.warnings);
+    }
+}
+
 /// The `/Widths` width of Type 1 and CFF is the vector length w₀·FontMatrix·(1, 0), w₀ = f32(W·k),
 /// k = 0.001/|FontMatrix·(1, 0)|: both components enter the length. A slanted FontMatrix (xy ≠ 0)
 /// gives the same step as an upright one, W/1000·fs (ISO 32000-1 Table 111: 1000 units are 1 text

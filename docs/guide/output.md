@@ -248,8 +248,9 @@ the block instead (see 1-bit output below).
   plates.
 - N is a whole number from 1 to 8 written as one (`2`, not `2.0`), and the resolution
   divided by N is at least 1 on both axes; otherwise the run stops with `switch.value`,
-  exit code 1, before anything is written. A page narrower or lower than N pixels stops
-  with `separate.size`.
+  exit code 1, before anything is written. A page with a side of 1 to N - 1 pixels
+  stops the run with `separate.size`, also before anything is written; a page with a side
+  of 0 pixels is left out of the run with the warning `pages.too_small`.
 - TIFF files record the resolution divided by N. A PSD file records the resolution
   multiplied by the output side and divided by the rendered side, so the physical size
   of the rendered page is kept.

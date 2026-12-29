@@ -597,6 +597,24 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - A text whose `/DA` font is a Type 0 font of an unknown CMap, under a name the engine's
   font map holds, is drawn in the face of that name, as in Ghostscript; before, it was left
   out.
+- A page whose raster has a side of 0 pixels no longer stops a run on a raster device with
+  `separate.size`: as in Ghostscript, it is left out with the new warning `pages.too_small`,
+  and the other pages are numbered without a gap, in `%d`, in the pages of one TIFF and in
+  the `inkcov` lines. The need for `%d` in the output name counts only the drawn pages. A
+  run of such pages alone writes no file and exits with 0. Unlike in
+  Ghostscript, the progress lines name the drawn pages only: no `Page N` for a page left
+  out, and `Processing pages` gives the first and the last drawn page.
+- Under `-dPDFSTOPONERROR` before the input such a page still stops the run with
+  `separate.size` before anything is written, where Ghostscript keeps the files of the pages
+  before it. The message now points to `-sPageList`.
+- With `-dDownScaleFactor=N` a page side of 1 to N - 1 pixels still stops the run with
+  `separate.size`, now before any page is rendered on every device the factor acts on,
+  `tiffscaled8` and `tiffscaled24` included, and the message points to `-sPageList`.
+  Ghostscript writes a broken file there and exits with 0.
+- A box chosen with `-dUseCropBox`, `-dUseTrimBox`, `-dUseBleedBox` or `-dUseArtBox` that
+  has an area, but a raster side of 0 pixels, is no longer refused with
+  `switch.unsupported`: a raster device leaves the page out as above, and `txtwrite` reads
+  it. A box with no area inside MediaBox is still refused; the message now says only that.
 
 #### ifpdf-content
 
@@ -633,6 +651,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `AnnotationChoice` (were `bool`): `true` is `Print`, `false` is `None`.
 - A box of `Sink::marked` that is not finite now means a failed gauge, whose text is not
   drawn; before, it was also the answer for a large glyph, which now has its finite box.
+- An inline image inside path construction is drawn in place and the path stays, with a
+  `pdf.content` note, as in Ghostscript. It was skipped, and refused the page under
+  `-dPDFSTOPONERROR`.
+- A Separation or DeviceN space, or an Indexed over one, written in an inline image has a
+  `pdf.content` note; the drawing does not change.
+- Type 3 text in text rendering mode 7 gives a `pdf.by_standard` note (ISO 32000-2, 9.3.6).
 
 #### ifpdf-cos
 
@@ -663,6 +687,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `stream` is `None` where the annotation has no appearance stream and no object number.
 - The detection of transparency sees the second of two shading patterns written in the
   resources without objects of their own, where one form is painted with each in turn.
+- Type 3 text in mode 7 is no paint for the detection of transparency, as in mode 3.
 
 #### ifpdf-font
 
@@ -725,6 +750,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   with end rows that do not grow. They were left out as `unmodelled`.
 - The notes on JBIG2 table segments and refinement regions are given only where Ghostscript does
   not draw them.
+- An inline image with both `/D` and `/Decode`, or `/DP` and `/DecodeParms`, takes the
+  abbreviation, as Ghostscript does and as the engine did for the other keys. An image XObject
+  keeps the full name.
 
 #### ifpdf-info
 
@@ -869,6 +897,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   as in `ifpdf-render`. So the preview of a page with such a CropBox may have another size than
   before with no option set; the result then has a `pdf.by_standard` warning.
 - Breaking: `FileOptions::annotations` is an `AnnotationChoice` (was `bool`).
+- A page image at the size of its raster (`k` = 1) without alpha is made faster, with the
+  same bytes.
 
 #### ifpdf-render
 
@@ -918,6 +948,25 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   decoded on one thread only, a `Limits::codec_memory` below the thread count times one decoder's
   working set, and, for a page record, a `Limits::image_work` that leaves less than one more
   decode. `docs/guide/embedding.md` ("Repeated renders") gives the rules.
+- An upright image of one component and at most 8 bits a sample, such as a black-and-white
+  or gray scan, an `Indexed` image or an image mask, is drawn faster, often several times,
+  in whole pages and in windows. The pixels and omissions are the same.
+- Such an image turned by 90 or 270 degrees is faster too on `pnggray`, `png16m` and other
+  gray or RGB output, and on a page with transparency. On `tiffsep` and other plate output
+  it is drawn as before unless the page needs compositing, as a page with transparency
+  does. A turned image mask is drawn as before.
+- Images of 16 bits or of several components, images turned by other angles, images
+  smoothed by `/Interpolate`, images with a `/Mask` image and image masks filled with a
+  tiling pattern gain little or nothing.
+- An image that is drawn faster converts each sample value at most once in a draw, so the
+  counts of `Spent::color` can be lower than before, and a page that ran over the
+  `function_ops` limit of `ifpdf_render::ColorLimits` on such an image may now be drawn.
+- For the same reason the number at the end of three `pdf.by_standard` warnings can be lower
+  than before, and so can `Spent::color_gs_differs`: the colour events whose mode
+  `/UseBlackPtComp` changed, those at Perceptual or Saturation, and those in a group with a
+  CIE-based blending space. No warning appears or disappears.
+- Type 3 text in text rendering mode 7 is not drawn (ISO 32000-2, 9.3.6), where Ghostscript
+  draws it.
 
 #### ifpdf-separate
 
@@ -976,6 +1025,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   needs a new colour space `/CV<n>` converts in a file with a PDF/X or PDF/A claim, or with
   claims that cannot be identified: `false` refuses with `transform.context`; `true`
   converts, and the conformance guard judges the result.
+- `-dBlackVector` refuses a stencil mask written as an inline image inside path construction
+  (`transform.context`), since the new colour of the path would paint it too.
+- A colour conversion that would change an inline image with a boundary of the `/Contents` parts
+  inside it stops by name (`transform.not_ready`).
 
 #### ifpdf-version
 
@@ -1185,11 +1238,32 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - The time of a page no longer grows with the square of its size on content built for that: many
   missing resource names beside a large resource dictionary in the page object, many `gs`
   operators with a long `/BM` array, many `sh` operators under many clips.
+- An inline image with a boundary of the `/Contents` parts between the tokens of its dictionary,
+  or before `ID`, is drawn (ISO 32000-2, Table 31), as in Ghostscript. It was left out. One with
+  the boundary inside a string of the dictionary, right after `ID` or inside its data stays left
+  out.
+- The data of an inline image with a filter end where `/L` or `/Length` says, if an `EI` stands
+  there (ISO 32000-2, 8.9.7); an `EI` inside the data no longer cuts them. Without a length that
+  holds they end at the first `EI`, as before.
+- A fill or stroke left without its pattern by a shading pattern whose colour space is of an
+  unknown family or has a broken CalRGB or CalGray process space has an omission record, and the
+  records of the paints a refused shading pattern leaves out name a clause.
+- An integer beyond 64 bits that is itself an operand in a content stream no longer stops an
+  edit of that stream.
 
 #### ifpdf-cos
 
 - The total decompression budget (`Work`) also counts what a stream that breaks off or passes
   a limit had unpacked; before, it cost nothing.
+
+#### ifpdf-downsample
+
+- Inline images inside path construction are downsampled. One with a boundary of the `/Contents`
+  parts inside it stops the run by name if it would change (`transform.image_kept`); before,
+  both were left as written without a message.
+- A downsampled image XObject, `/Mask` or `/SMask` that had abbreviations of inline images (`/W`,
+  `/H`, `/BPC`, `/DP`) is written with the full names alone. The old values stayed beside the new
+  ones, and Ghostscript, which takes the abbreviation, drew the file wrong.
 
 #### ifpdf-font
 
@@ -1204,6 +1278,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   11.6 s, now 0.01 s. What it answers is unchanged.
 - `PageGeometry` places the text of a `FreeText` without `/AP` as the render does; it
   stood one line off.
+
+#### ifpdf-image
+
+- `/W`, `/H` and `/BPC` of an `/SMask` are read where the full name is absent; the image was left
+  out. Every abbreviation read in a `/Mask` (`pdf.image`) or an `/SMask` (`pdf.content`) has a
+  note.
 
 #### ifpdf-info
 

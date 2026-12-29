@@ -8408,7 +8408,6 @@ fn texts() -> Vec<Case> {
         .complaint(),
     );
     // A text clip: `Tr` 7 and 4 with a fill under it.
-    //
     for (name, render, ca) in [("tr7", 7, None), ("tr4-ca", 4, Some("0.5"))] {
         add(
             name,

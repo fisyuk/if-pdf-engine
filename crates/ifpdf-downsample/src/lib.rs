@@ -212,8 +212,8 @@ pub enum Reason {
     SMaskInData,
     /// Damaged: decompression gave `repairs` or `not_ready`, or it did not open (T17). Also an
     /// inline image that is to change and whose bytes cannot be replaced as one span: `EI` not at
-    /// its W·H bytes, or in the next part of `/Contents`; the second is valid (Table 31), so its
-    /// text does not say "damaged".
+    /// its W·H bytes, or a boundary of the `/Contents` parts inside it; the second is valid
+    /// (Table 31), so its text does not say "damaged".
     Damaged(String),
     /// Drawn on a page with an incomplete run (T1).
     IncompleteRun,
@@ -251,8 +251,8 @@ impl Reason {
     }
 }
 
-/// The text of [`Reason::Damaged`] for an inline image whose `EI` is in the next part of
-/// `/Contents`: shown alone, since the image is not damaged.
+/// The text of [`Reason::Damaged`] for an inline image with a boundary of the
+/// `/Contents` parts inside it (before its `ID` or its `EI`): shown alone, since the image is not damaged.
 pub(crate) const TWO_PARTS: &str = "inline image lies in two parts of /Contents";
 
 impl fmt::Display for Reason {

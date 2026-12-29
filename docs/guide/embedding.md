@@ -683,7 +683,11 @@ Upright and quarter-turned draws there are walked on the calling thread, but the
 workers convert the colors of their rows ahead, so one window over a page of images uses
 more of the threads it is given. This applies to draws that paint at least 32,768 image
 samples, whose decoded rows are already in memory (`Options::kept` holds them), in a gray,
-RGB, CMYK or ICC-based space or an `Indexed` space over one. The calling thread converts
+RGB, CMYK or ICC-based space or an `Indexed` space over one. An image of one component and at
+most 8 bits a sample needs no such workers: a draw of it converts each sample value at most
+once. Its colors are still converted ahead where it has a `/Mask` image, where it is a JPX
+image with a color key over its coded values, and where it is quarter-turned on a page drawn
+without compositing, which only a `Process::Cmyk` render does. The calling thread converts
 images in Separation, DeviceN or Lab (an ICC-based space with a Lab profile or a `/Range`
 other than [0 1] too), `Indexed` images with a short table, 8-bit
 `Indexed` DeviceRGB images screened to `tiffsep1` plates (`Options::screen`), images smoothed

@@ -931,9 +931,15 @@ fn compress(
     }
 }
 
-/// The new dictionary: dimensions, output bit depth, filter; `/DL` removed; JPX — T9.
+/// The new dictionary: dimensions, output bit depth, filter; `/DL` removed; JPX — T9. The
+/// abbreviations of the keys written go too: a stream must not have them (ISO 32000-2 8.9.7), and
+/// beside the full name gs takes the abbreviation, the old value. `/F` of a stream is a file
+/// specification (Table 5) and stays.
 fn new_dict(dict: &Dict, f: &Facts, shape: &Shape, enc: &Encoded, report: &mut Report) -> Dict {
     let mut d = dict.clone();
+    for short in [&b"W"[..], b"H", b"BPC", b"DP"] {
+        d.remove(short);
+    }
     d.insert(Name::new("Width"), Object::Int(i64::from(shape.width)));
     d.insert(Name::new("Height"), Object::Int(i64::from(shape.height)));
     d.insert(

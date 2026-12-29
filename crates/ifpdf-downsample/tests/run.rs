@@ -343,6 +343,35 @@ fn smask_own_class_and_ppi() {
     assert_eq!(int(&dict(&doc, 6).unwrap(), b"Width"), Some(75));
 }
 
+/// An `/SMask` read by the abbreviations of an inline image is written with the full names
+/// alone: gs takes an abbreviation left beside them, with the size before downsampling.
+#[test]
+fn smask_abbreviations_leave_the_new_dictionary() {
+    let img = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R";
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::new(6));
+    z.write_all(&gray(150, 150)).unwrap();
+    let mask = (
+        6,
+        stream(
+            "/Type /XObject /Subtype /Image /W 150 /H 150 /ColorSpace /DeviceGray /BPC 8 /Filter /FlateDecode /DP << /Predictor 1 >>",
+            &z.finish().unwrap(),
+        ),
+    );
+    let mut doc = image_page(img, &rgb(300, 300), &[mask]);
+    let mut p = plan(72.0);
+    p.gray = rule(54.0, Kind::Subsample);
+    run(&mut doc, &p, &Limits::default()).unwrap();
+    let d = dict(&doc, 6).unwrap();
+    // The size of `smask_own_class_and_ppi`, whose mask has the full names.
+    assert_eq!(
+        [&b"Width"[..], b"Height", b"BitsPerComponent"].map(|k| int(&d, k)),
+        [Some(75), Some(75), Some(8)]
+    );
+    for short in [&b"W"[..], b"H", b"BPC", b"DP"] {
+        assert!(d.get(short).is_none(), "{}", String::from_utf8_lossy(short));
+    }
+}
+
 /// T5, Table 143: `/SMask` with `/Matte` — the mask size = the parent size after writing.
 #[test]
 fn matte_follows_parent() {

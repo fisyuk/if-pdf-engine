@@ -101,15 +101,34 @@ fn one_page_is_the_file_of_the_page() {
     }
 }
 
-/// An error on page 2 leaves no file with page 1 in it.
+/// A page smaller than a pixel is no page of the file, neither by the directories nor by the
+/// count of PageNumber.
+#[test]
+fn a_page_under_a_pixel_is_not_counted() {
+    let d = dir("s1386_count");
+    let sizes = [(72, 36), (2, 2), (72, 72)];
+    std::fs::write(d.join("three.pdf"), sizes_pdf(&sizes)).unwrap();
+    for device in ["tiff32nc", "tiff24nc"] {
+        let (code, err) = run(&d, device, &["-r10", "-o", "x.tif", "three.pdf"]);
+        assert_eq!(code, Some(0), "{device}: {err}");
+        let numbers: Vec<_> = pages(&files(&d, "x")["x.tif"])
+            .into_iter()
+            .map(|page| page.tags[&297].clone())
+            .collect();
+        assert_eq!(numbers, [[0, 2], [1, 2]], "{device}");
+    }
+}
+
+/// An error on page 2, a MediaBox without a width, after page 1 is written leaves no file with
+/// page 1 in it.
 #[test]
 fn an_error_leaves_no_file() {
     let d = dir("s1346_error");
-    std::fs::write(d.join("small.pdf"), sizes_pdf(&[(72, 36), (2, 2)])).unwrap();
+    std::fs::write(d.join("small.pdf"), sizes_pdf(&[(72, 36), (0, 36)])).unwrap();
     for device in ["tiff32nc", "tiff24nc"] {
         let (code, err) = run(&d, device, &["-r10", "-o", "x.tif", "small.pdf"]);
         assert_eq!(code, Some(1), "{device}: {err}");
-        assert!(!err.contains("output.template"), "{device}: {err}");
+        assert!(err.contains("Error: pdf.malformed: "), "{device}: {err}");
         let left = files(&d, "x");
         assert!(left.is_empty(), "{device}: {:?}", left.keys());
     }

@@ -2,10 +2,10 @@
 //! operators and their places, inline images by length or `inline_end`. The scanner does not read
 //! fonts and other resources: the caller gives the components of the named inline image space.
 //!
-use ifpdf_cos::lexer::{Lexer, TokenKind, whitespace};
+use ifpdf_cos::lexer::{Lexer, NUMBER_DROPPED, REFERENCE_BEYOND, TokenKind, whitespace};
 use ifpdf_model::{Category, Dict, Name, Object};
 
-use crate::content::{Content, EndSearch, Row, inline_end, length_key};
+use crate::content::{Content, EndSearch, Row, inline_end, inline_id, length_place};
 use crate::events::Span;
 
 /// A resource operand name and the place of its operator (from the first operand to the end of the
@@ -310,11 +310,25 @@ impl Pass<'_> {
     }
 
     /// An operand onto the stack; the position after it. A truncated array or dictionary is the
-    /// end.
+    /// end. A number is read as the interpreter reads it under the gs reading (an integer beyond 64
+    /// bits is a real), but where that drops operands the scan ends: its list would not be the
+    /// interpreter's.
     fn operand(&mut self, mut lexer: Lexer<'_>, token: ifpdf_cos::lexer::Token) -> usize {
         let start = token.span.start;
-        match ifpdf_cos::operand(&mut lexer, token, self.limits) {
-            Ok((object, _)) => {
+        let read = if token.kind == TokenKind::Number {
+            Object::operand_gs(&mut lexer, token, self.limits)
+        } else {
+            ifpdf_cos::operand(&mut lexer, token, self.limits)
+        };
+        let dropped = |warnings: &[ifpdf_model::Warning]| {
+            warnings.iter().any(|warning| {
+                warning.code == crate::run::GS_REPAIR
+                    && (warning.text.ends_with(NUMBER_DROPPED)
+                        || warning.text.ends_with(REFERENCE_BEYOND))
+            })
+        };
+        match read {
+            Ok((object, warnings)) if !dropped(&warnings) => {
                 if self.first.is_none() {
                     self.first = Some(start);
                 }
@@ -324,7 +338,7 @@ impl Pass<'_> {
                 self.operands.push(object);
                 lexer.position()
             }
-            Err(_) => {
+            _ => {
                 self.scan.broken = true;
                 self.content.bytes.len()
             }
@@ -450,32 +464,26 @@ impl Pass<'_> {
 
     /// `BI … ID data EI`: the position after `EI`; no end gives `None` (truncated). The dictionary,
     /// the space and the data length are as in the interpreter (`ops.rs`, `inline_image`): the
-    /// dictionary is the tokens up to `ID` as one `<< … >>`, the length is after `check_dict`.
+    /// dictionary is the tokens up to `ID` as one `<< … >>` under the gs reading
+    /// (`ifpdf_cos::Object::inline_dict_gs`), the length is after `check_dict`.
     fn inline_image(&mut self, bi: usize, after_bi: usize) -> Option<usize> {
         let bytes: &[u8] = &self.content.bytes;
         // The operands before `BI` do not go to the operator (as in the interpreter).
         self.operands.clear();
         self.first = None;
-        let mut lexer = Lexer::new(bytes, after_bi);
-        let id_token = loop {
-            match lexer.next() {
-                Ok(Some(token)) if token.is_word(bytes, b"ID") => break token,
-                Ok(Some(_)) => continue,
-                Ok(None) | Err(_) => {
-                    self.scan.broken = true;
-                    return None;
-                }
-            }
+        let Some((id_token, refuses)) = inline_id(self.content, after_bi) else {
+            self.scan.broken = true;
+            return None;
         };
         let region = bytes.get(after_bi..id_token.span.start).unwrap_or_default();
-        let mut synthetic = Vec::with_capacity(region.len() + 4);
+        let mut synthetic = Vec::with_capacity(region.len() + 5);
         synthetic.extend_from_slice(b"<<");
         synthetic.extend_from_slice(region);
-        synthetic.extend_from_slice(b">>");
+        synthetic.extend_from_slice(b" >>");
         let mut dict_lexer = Lexer::new(&synthetic, 0);
         let parsed = match dict_lexer.next() {
             Ok(Some(token)) if token.kind == TokenKind::DictOpen => {
-                match ifpdf_cos::operand(&mut dict_lexer, token, self.limits) {
+                match Object::inline_dict_gs(&mut dict_lexer, token, self.limits) {
                     Ok((Object::Dict(dict), _)) if dict_lexer.position() == synthetic.len() => {
                         Some(dict)
                     }
@@ -511,10 +519,12 @@ impl Pass<'_> {
         let end = inline_end(
             self.content,
             &mut self.ends,
-            bi,
+            refuses,
             data_start,
             expected,
-            parsed.as_ref().and_then(length_key),
+            parsed
+                .as_ref()
+                .and_then(|dict| length_place(bytes, dict, data_start)),
             true,
         );
         // An operator glued to `EI` runs after the image but stands in its span: an edit of the

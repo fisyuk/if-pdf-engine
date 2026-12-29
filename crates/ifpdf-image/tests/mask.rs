@@ -98,6 +98,31 @@ fn mask_rows_equal_stencil_rows() {
     }
 }
 
+/// The abbreviations of an inline image in a `/Mask` (measure `rare`, `m_mask_*`) read as their
+/// full names, each with its image note naming 8.9.7.
+#[test]
+fn abbreviations_read_with_a_note_each() {
+    let read = |dict: &[u8]| {
+        let bytes = pdf(b"", b"<<>>", &[(12, stream(dict, &[0b0100_0000]))]);
+        let doc = open(&bytes);
+        let id = ifpdf_model::ObjId { num: 12, r#gen: 0 };
+        let src = Src::Value(doc.value(id).unwrap().unwrap());
+        let mut work = Work::new(usize::MAX);
+        let mut opened = ifpdf_image::open_mask(&doc, &src, &Limits::default(), &mut work).unwrap();
+        let shape = (opened.layout(), format!("{:?}", opened.decode()));
+        let notes = opened.rows(&mut work, |_, _| Flow::Continue).unwrap();
+        (shape, notes.warnings)
+    };
+    let (short, notes) = read(b"/W 2 /Height 1 /D [1 0]");
+    let (full, none) = read(b"/Width 2 /Height 1 /Decode [1 0]");
+    assert_eq!(short, full);
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    for (note, key) in notes.iter().zip(["/W ", "/D "]) {
+        assert!(note.contains(key) && note.contains("8.9.7"), "{note}");
+    }
+}
+
 /// 'Opens' is the number 0 by `/Decode`: with [1 0] the ones open.
 #[test]
 fn decode_inverts_open_samples() {

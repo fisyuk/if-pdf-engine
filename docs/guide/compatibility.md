@@ -480,6 +480,10 @@ what the engine did; what Ghostscript does is listed on this page.
   font kind. Ghostscript shows nothing and does not move, so the later glyphs of the same
   text object stand elsewhere. The page reports `pdf.by_standard` when such a glyph
   follows a move.
+- Type 3 text in text rendering mode 7 (ISO 32000-2, 9.3.6: with mode 3 or 7 it "shall not be
+  rendered"): the glyphs are not drawn, and the position moves as in Ghostscript, which draws
+  them at 7 and hides them at 3 (measure `rare`, `t_*_7_g`: 1344 pixels). The page reports
+  `pdf.by_standard`.
 - `txtwrite`, the Unicode of a glyph (ISO 32000-2, 9.10.2 and 9.10.3; Unicode 3.9). The
   engine writes Unicode scalar values where Ghostscript writes UTF-16 units:
   - a `/ToUnicode` surrogate pair such as `<D83DDE00>` is one character, U+1F600;
@@ -1388,11 +1392,20 @@ what the engine did; what Ghostscript does is listed on this page.
     reads the key and fills them with the content after `EI` (`i_short_l36`, 576 pixels).
     An image whose W·H bytes a boundary of the `/Contents` parts cuts is left out, where
     Ghostscript draws it with other bytes mixed in (`b_cut`, 384 pixels). `pdfwrite` does
-    not write back an image with bytes before `EI`, with no `EI` or with its `EI` in the next
-    part of `/Contents`: downsampling that would change the image stops with
+    not write back an image with bytes before `EI`, with no `EI` or with a boundary of the
+    `/Contents` parts inside it: downsampling that would change the image stops with
     `transform.image_kept`, and a colour conversion that would change it with
     `transform.not_ready`; with `-difPDFKeepUnconverted=true` it is left as written, with a
-    warning. An image neither of them changes passes.
+    warning. An image neither of them changes passes. `-dBlackVector` refuses the page
+    (`pdf.unsupported`) when it has to change the content part in which an inline image, filtered
+    or not, begins and the image ends in a later part.
+  - An inline image with a filter: where `/L` or `/Length` holds, that is, an `EI` stands after
+    that many bytes, the data end there (ISO 32000-2, 8.9.7), and the picture is that of
+    Ghostscript, but for RunLength data with bytes after their end inside that length, which
+    Ghostscript draws and the engine leaves out (`l_rl_junk`); elsewhere they end at the first
+    `EI`. Ghostscript never reads the key and
+    ends the data where the filter does, so an `EI` inside data without a length that holds
+    cuts the picture here only (measure `inline`, `l_*`: 768 to 1152 pixels).
   - Fonts the engine cannot draw: the show is left out with a record of the reason `font`
     (or `font_missing` for a non-embedded font missing from the environment). Among them is
     a Type0 font whose CMap, with its `/UseCMap` chain, takes more than 129 streams
@@ -1621,7 +1634,9 @@ what the engine did; what Ghostscript does is listed on this page.
   take a slot it did not count; ISO 32000-2 8.9.7 allows there only a device space, an
   Indexed over one or a `/ColorSpace` resource name): no plate on `tiffsep`, no channel on
   `psdcmyk`, painted
-  through its alternate on a composite device, with one `pdf.gs_reading` note per colourant
+  through its alternate on a composite device, with one `pdf.content` note per colourant,
+  beside the one each image with such a space has at any count ("BI: a Separation or DeviceN
+  colour space, or an Indexed over one, written in the inline image"),
   and no stop under `-dPDFSTOPONERROR` (measured); a colourant beyond the count that an inline image reaches
   through a resource name given as its `/CS` keeps its own plate and `pdf.gs_limit` note, as
   above (measure `inl_res_beyond`).
@@ -1683,12 +1698,23 @@ what the engine did; what Ghostscript does is listed on this page.
   of pages of the run, where Ghostscript writes 0 as that number (measured; TIFF 6.0
   gives 0 for a total that is not available). A file of one page has neither
   NewSubfileType nor PageNumber, where Ghostscript writes both (measured).
-- `-dDownScaleFactor` above 8, a resolution below the factor and a page side shorter
-  than the factor in pixels stop the run before anything is written; Ghostscript writes
-  a garbage page, a TIFF resolution of 0 or a broken file there, with exit code 0.
+- `-dDownScaleFactor` above 8, a resolution below the factor and a page side of at least 1
+  pixel but shorter than the factor stop the run before anything is written; Ghostscript
+  writes a garbage page, a TIFF resolution of 0 or a broken file there, with exit code 0.
+  A side of 0 pixels leaves the page out (the next item).
 - A page whose raster is empty (a side that rounds to 0 pixels at the resolution of the
-  run) stops the run with `separate.size`, and the run leaves no output files; Ghostscript
-  leaves the page out and exits with 0.
+  run) is left out on the raster devices with the warning `pages.too_small`, and the other
+  pages are numbered without a gap, as in Ghostscript. A run of such pages alone writes no
+  file and exits with 0. The differences left:
+  - under `-dPDFSTOPONERROR` before the input the run stops with `separate.size` and leaves
+    no output files, where Ghostscript keeps the files of the pages before;
+  - the progress lines name the drawn pages only: no `Page N` for the page left out, and
+    `Processing pages` gives the first and the last drawn page (no such line when no page is
+    drawn); Ghostscript counts the page left out in both.
+
+  A switch supported only for some inputs (`-dMaxSpots`, `-sFONTPATH`, `-dNOCACHE` and the
+  like) is checked on every selected page, a page left out included. The library
+  (`ifpdf-separate`) refuses such a page with `separate.size`.
 - `-dDownScaleFactor` above 1 on `jpegcmyk` is refused with `switch.unsupported`:
   Ghostscript reduces the page there otherwise than on `tiffscaled32`, and that way is
   not measured yet.

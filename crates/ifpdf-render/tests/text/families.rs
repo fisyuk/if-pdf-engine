@@ -11,8 +11,8 @@ use crate::build::{
 };
 use crate::cases::{
     CID_NOTDEF, CLIP_NO_GLYPHS, Case, Expect, MAC_OS_ROMAN, MISSING_WIDTH, NEGATIVE_FIT, OC_HIDDEN,
-    T1_BUILTIN, T1_NOTDEF, T3_NO_PROC, T3_WIDTH, TEXT_STROKE, TR3_ADVANCE, TT_ENCODING, advance,
-    case, cid2, codes, line, ls_font, one_code, round6, tj, tt_with,
+    T1_BUILTIN, T1_NOTDEF, T3_NO_PROC, T3_WIDTH, TEXT_STROKE, TR3_ADVANCE, TR7_TYPE3, TT_ENCODING,
+    advance, case, cid2, codes, line, ls_font, one_code, round6, tj, tt_with,
 };
 use crate::common::Lcg;
 
@@ -1099,6 +1099,8 @@ fn o() -> Vec<Case> {
             Expect::Match,
         ),
     ];
+    let space = rows.iter().find(|row| row.0 == "z2-space").unwrap();
+    let space = Page::new(100.0, 100.0, space.1.clone(), space.2.clone());
     for (name, fonts, content, expect) in rows {
         let page = Page::new(100.0, 100.0, fonts.clone(), content);
         let c = case(format!("О-{name}"), &page, &[], expect);
@@ -1112,6 +1114,10 @@ fn o() -> Vec<Case> {
                 format!("q 0 0 100 100 re f Q {after_q}"),
             );
             c.standard(&equivalent, CLIP_NO_GLYPHS)
+        } else if name == "z2-after-type3" {
+            // The Type 3 glyph is hidden (ISO 32000-2 9.3.6; gs draws it), and the change from 7 to
+            // 0 is an implicit `ET` with an empty clip, as after the space of `z2-space`.
+            c.standard(&space, TR7_TYPE3)
         } else {
             c
         });

@@ -53,8 +53,8 @@ pub enum Soft {
     /// note names the clause (`pdf.content`).
     Forbidden(String),
     /// The mask image (DeviceGray), `/Matte` as numbers and the notes of a forbidden key read as
-    /// gs reads it: `/BitsPerComponent` absent ([`SMASK_NO_BPC`]), `/Matte` read as absent
-    /// ([`MATTE_ITEMS`], [`MATTE_TYPE`]).
+    /// gs reads it: an abbreviation of an inline image (8.9.7), `/BitsPerComponent` absent
+    /// ([`SMASK_NO_BPC`]), `/Matte` read as absent ([`MATTE_ITEMS`], [`MATTE_TYPE`]).
     Image(Box<Image>, Option<Vec<f64>>, Vec<String>),
 }
 
@@ -160,8 +160,11 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
     let Some(sdict) = stream.dict() else {
         return Ok(Soft::Ignored);
     };
-    let number = |key: &[u8]| -> Result<Option<f64>, Error> {
-        Ok(match sdict.get(key) {
+    // The abbreviations of an inline image, which 8.9.7 forbids here, are read for an absent full
+    // name as gs reads them (measure `rare`, `m_smask_*`).
+    let entry = |long: &[u8], short: &[u8]| sdict.get(long).or_else(|| sdict.get(short));
+    let number = |long: &[u8], short: &[u8]| -> Result<Option<f64>, Error> {
+        Ok(match entry(long, short) {
             Some(object) => match resolve(object)? {
                 Some(Object::Int(n)) => Some(n as f64),
                 Some(Object::Real(r)) => Some(r.value()),
@@ -200,10 +203,10 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
     if sdict.get(b"Mask").is_some() {
         return forbidden("a /Mask of its own", "Table 143");
     }
-    let Some(width) = number(b"Width")? else {
+    let Some(width) = number(b"Width", b"W")? else {
         return forbidden("/Width is absent or not a number", "Table 87");
     };
-    let Some(height) = number(b"Height")? else {
+    let Some(height) = number(b"Height", b"H")? else {
         return forbidden("/Height is absent or not a number", "Table 87");
     };
     // Table 143: `/BitsPerComponent` is required. gs reads a mask without it at 1 bit, no message,
@@ -211,8 +214,7 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
     // non-number is outside 1, 2, 4, 8, 16 (Table 87).
     //
     let mut notes = Vec::new();
-    let bits = match sdict
-        .get(b"BitsPerComponent")
+    let bits = match entry(b"BitsPerComponent", b"BPC")
         .map(&resolve)
         .transpose()?
         .flatten()
@@ -249,6 +251,17 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
             Some(_) => return forbidden(FILTER, "Table 5"),
         }
     }
+    let mut keys = vec![
+        ("Width", "W"),
+        ("Height", "H"),
+        ("BitsPerComponent", "BPC"),
+        ("Decode", "D"),
+    ];
+    if !filters.is_empty() {
+        keys.push(("DecodeParms", "DP"));
+    }
+    notes.extend(dict::abbreviations(sdict, "image /SMask", &keys));
+
     // Table 144: `/Matte` is an array of numbers. One holding another item, or that is no array,
     // is read as absent, as the gs measures draw it (`matte_bad.type`; D2); null is absent
     // (7.3.9).
@@ -283,7 +296,7 @@ pub fn read(doc: &Document, image: &Image) -> Result<Soft, Error> {
     smask.bits = Some(bits as i64);
     smask.masks = ifpdf_content::Masks::default();
     smask.filters = filters.into();
-    smask.decode = sdict.get(b"Decode").is_some();
+    smask.decode = entry(b"Decode", b"D").is_some();
     smask.interpolate = matches!(sdict.get(b"Interpolate"), Some(Object::Bool(true)));
     smask.data = None;
     // The parent's: a mask is DeviceGray, whatever space the parent declares (Table 143). A renderer

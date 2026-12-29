@@ -44,8 +44,8 @@ use super::joined::{self, Joined};
 use super::output::Output;
 use super::plan::Plan;
 use super::raster::{
-    created, downscale_factor, emit, last, min_feature, onebit_compression, profiles, put,
-    remove_user_units, resources,
+    created, downscale_factor, emit, last, leave_out_tiny, min_feature, onebit_compression,
+    profiles, put, resources,
 };
 use super::switches::Kind;
 use crate::CliError;
@@ -444,6 +444,8 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         .output
         .as_ref()
         .ok_or_else(|| CliError::new("output.none", "the device needs an output file"))?;
+    // Before `total`: a page left out takes no number.
+    leave_out_tiny(plan, opened, factor, report)?;
     let total: usize = opened
         .iter()
         .filter(|o| o.doc.is_some())
@@ -473,7 +475,6 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         alpha(plan)
     };
     report.warnings.extend(warning);
-    remove_user_units(plan, opened)?;
     let device = (samples, format, (factor, feature));
     let cancel = report.cancel.clone();
     created(&cancel, |created| {
@@ -484,21 +485,12 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
     })
 }
 
-/// The page image downscaled by `n`, with or without the print proof: the render is unchanged.
-/// An empty output is `separate.size`, as on the CMYK devices.
+/// The page image downscaled by `n`, with or without the print proof: the render is
+/// unchanged. A page with a side under `n` is refused before the render
+/// ([`leave_out_tiny`]).
 fn scaled(image: Image, n: u32, label: &str, number: u32) -> Result<Image, CliError> {
     if n < 2 {
         return Ok(image);
-    }
-    let (w, h) = (image.width / n, image.height / n);
-    if w == 0 || h == 0 {
-        return Err(CliError::new(
-            "separate.size",
-            format!(
-                "{label}: page {number}: render raster {} × {} at downscale {n}: the output {w} × {h} is empty; exclude the page with pages or lower the factor",
-                image.width, image.height
-            ),
-        ));
     }
     image
         .downscale(n)
@@ -631,27 +623,13 @@ fn pages(
                     CliError::new("pages.not_found", format!("{}: page {number}", o.label))
                 })?
                 .map_err(|e| model(&o.label, number, e))?;
-            // The box on every page; the selected one with a check of side 0 on the same render
-            // parameters.
+            // The box on every page; the selected one with a check of its area on the same
+            // render parameters.
             let chosen = boxes::choose(&source.keys.boxes, |kind| boxes::drawn(&page, kind));
             options.render.page_box = chosen.kind;
             if let Some(name) = chosen.name {
                 let label = format!("{}: page {number}", o.label);
                 boxes::side(&page, &options.render, name, &label)?;
-            }
-            // A page under one pixel is `separate.size` with the text of the CMYK devices,
-            // before the render; gs 10.08 draws no page there (measure `p3d_tiny`), and the
-            // encoders refuse an empty file.
-            if let Ok(read) = ifpdf_render::geometry(&page, &options.render)
-                && (read.value.width == 0 || read.value.height == 0)
-            {
-                return Err(CliError::new(
-                    "separate.size",
-                    format!(
-                        "{}: page {number}: raster {} × {} is empty; exclude the page with the pages field",
-                        o.label, read.value.width, read.value.height
-                    ),
-                ));
             }
             // The pass budget by the banding switches and the output bitmap.
             let bitmap = output_bitmap(
@@ -723,11 +701,7 @@ fn pages(
             };
             let bytes = match halftone {
                 Some(halftone) => {
-                    // The empty output is checked as on `tiffscaled8`; the diffusion sums the
-                    // blocks of the full-size image itself.
-                    if factor > 1 && (image.width / factor == 0 || image.height / factor == 0) {
-                        scaled(image.clone(), factor, &o.label, number)?;
-                    }
+                    // The diffusion sums the blocks of the full-size image itself.
                     onebit_file(&image, halftone, format, &file, compression1)
                 }
                 None => {

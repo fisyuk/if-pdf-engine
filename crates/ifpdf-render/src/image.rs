@@ -27,7 +27,7 @@ use ifpdf_model::filter::Work as Data;
 use ifpdf_model::{Document, Object};
 use ifpdf_raster::image::{
     Axis, Branch, Context, Depth, Filter, FilterRules, FilterSpec, Interpolation, Kind,
-    Orientation, Placement, PortraitPlan, Rules, Target,
+    Orientation, Placement, Rules, Target,
 };
 use ifpdf_raster::{Area, PixelRect};
 
@@ -3072,7 +3072,8 @@ fn draw_opened(
     let taken = matches!(dev.target, crate::list::Target::List(_))
         && !dev.composing()
         && !dev.tiling_collecting()
-        && open.is_none();
+        && open.is_none()
+        && !by_span(dev);
     let mut rows = if taken {
         Rows::new(&placement, held, area, colors.planes)
     } else {
@@ -3089,21 +3090,20 @@ fn draw_opened(
         .map_or(0, |&i| i as usize + 1);
     // One paint order for the rows of phase B and those by span: a row ahead serves both.
     debug_assert!(
-        rows.as_ref().is_none_or(|rows| rows.len == len
-            && rows
-                .samples()
-                .eq(order.as_deref().unwrap_or_default().iter().copied())),
+        rows.as_ref()
+            .is_none_or(|rows| rows.full.len() == order.as_deref().unwrap_or_default().len()),
         "`Rows` paints in another order"
     );
     // Under the compositor with the fill list, a `Portrait` or `Landscape` row goes to the bands
     // as one command; not with a `/Mask` stream or while a tiling region is collected.
     //
-    let mut composed = if dev.composing() && !dev.tiling_collecting() && open.is_none() {
-        dev.compose_row_frame()
-            .and_then(|frame| Composed::new(&placement, held, area, frame, order.as_deref()?))
-    } else {
-        None
-    };
+    let mut composed =
+        if dev.composing() && !dev.tiling_collecting() && open.is_none() && !by_span(dev) {
+            dev.compose_row_frame()
+                .and_then(|frame| Composed::new(&placement, held, area, frame, order.as_deref()?))
+        } else {
+            None
+        };
     let planes = colors.planes;
     let mut failure: Option<Error> = None;
     // The rows that may paint over `held`; another one charges and leaves nothing. A `Skew` row
@@ -3147,15 +3147,36 @@ fn draw_opened(
     };
     // On the one-band target the walks of the per-span rows over `held` go ahead on workers; not
     // for a row command or a Flate restart index (its rows are skipped). On the fill list and
-    // under a window `Skew` draws go too, per span or under the compositor (`skew`).
+    // under a window `Skew` draws go too, per span or under the compositor (`skew`). The draw by
+    // raw values. A turned one only under the compositor, where its rows go in blocks (D5): its
+    // rows one by one as commands of values are so small that the list of a window stays short,
+    // and one thread paints it all. The choice does not read the target, so a page counts its
+    // colours alike with one thread and with all.
     //
+    let raw = upright
+        && comps == 1
+        && layout.bits <= 8
+        && !color_key.as_ref().is_some_and(|key| key.is_coded())
+        && (dev.composing() || placement.orientation == Orientation::Portrait)
+        && open.is_none()
+        && !dev.tiling_collecting()
+        && !by_span(dev);
+    let raw_place = raw::Place {
+        placement: &placement,
+        vis: &held,
+        area,
+        order: order.as_deref().unwrap_or_default(),
+        len,
+    };
+    let mut raw = (raw && order.is_some())
+        .then(|| raw::ByValue::new(layout.bits, &raw_place, planes, composed.is_some()));
     let ahead_ok = rows.is_none() && composed.is_none() && opened.index.is_none();
     let mut ahead = ahead_ok
         .then(|| crate::ahead::start(dev, &placement, held, (j0, j1)))
         .flatten();
     // The record whose rows the workers read, taken where the row colours of this draw may go
     // ahead.
-    let mut record = (upright && dev.ahead_workers() > 0 && !dev.ahead_band())
+    let mut record = (upright && raw.is_none() && dev.ahead_workers() > 0 && !dev.ahead_band())
         .then(|| opened.replay(work))
         .flatten();
     let mut painted: Option<crate::ahead::colors::Ahead<RowColors>> = None;
@@ -3189,9 +3210,7 @@ fn draw_opened(
         if colors.plain.is_some()
             && let Some(kept) = record.take()
         {
-            let form = composed
-                .as_ref()
-                .and_then(|c| Some((Arc::clone(&c.draw), dev.compose_entry_form()?)));
+            let form = composed.as_ref().and_then(|_| dev.compose_entry_form());
             painted = RowColors::start(
                 dev,
                 &colors,
@@ -3203,10 +3222,23 @@ fn draw_opened(
             );
         }
         let left = dev.limits.work.saturating_sub(dev.spent.work);
+        // A row that paints, of a draw by raw values.
+        if let Some(raw) = raw.as_mut()
+            && placement.row_paints(j, &vis)
+        {
+            let with = (&mut colors, &mut sampler);
+            let composed = composed.as_mut();
+            if let Err(error) = raw.row(dev, with, (row, j), &raw_place, composed, left) {
+                failure = Some(error);
+                return Flow::Stop;
+            }
+            return Flow::Continue;
+        }
         if let Some(rows) = rows.as_mut()
             && let Some(extent) = placement.row_extent(j, &vis)
             && rows.fits(dev, extent, left)
         {
+            let order = order.as_deref().unwrap_or_default();
             let palette = match RowColors::take(dev, &mut sampler, painted.as_mut(), j) {
                 Some(palette) => palette,
                 None => Palette::build(
@@ -3214,13 +3246,13 @@ fn draw_opened(
                     &mut colors,
                     &mut sampler,
                     (row, j),
-                    rows.samples(),
-                    rows.len,
+                    order.iter().copied(),
+                    len,
                     planes,
                 ),
             };
             RowColors::met(&colors, painted.as_mut());
-            if let Err(error) = rows.paint(dev, palette, &placement, j, extent, left) {
+            if let Err(error) = rows.paint(dev, palette, &placement, order, j, extent, left) {
                 failure = Some(error);
                 return Flow::Stop;
             }
@@ -3318,6 +3350,10 @@ fn draw_opened(
         }
         Flow::Continue
     });
+    // The block still open, also after an error or a cancel.
+    if let (Some(raw), Some(composed)) = (raw.as_mut(), composed.as_mut()) {
+        raw.close(dev, composed);
+    }
     crate::ahead::end(dev, ahead, skew.is_some());
     crate::ahead::colors::end(dev, painted);
     // The served rows of a cut `Skew` draw after the last one delivered.
@@ -3554,6 +3590,23 @@ fn wanted_rows(
         }
         None => Some(None),
     }
+}
+
+mod edges;
+mod raw;
+
+pub(crate) use edges::Edges;
+pub(crate) use raw::Table;
+
+/// The draw takes the per-span path, by the test switch
+/// (`crate::device::BY_SPAN`); phase A alone asks.
+#[cfg(test)]
+fn by_span(dev: &Device<'_>) -> bool {
+    dev.by_span
+}
+#[cfg(not(test))]
+fn by_span(_: &Device<'_>) -> bool {
+    false
 }
 
 /// The colour outcome of one sample in the sample loop of [`draw_opened`].
@@ -3857,9 +3910,9 @@ impl Palette {
 
     /// The objects of the entries, each given to `entry` with its values and drawn flags, and the
     /// index of the row's command: the command's entry of each painted sample, by the sample's
-    /// place in the paint order of `draw`; [`NO_ENTRY`] where its object marks nothing. `None`
+    /// place in the paint order `order`; [`NO_ENTRY`] where its object marks nothing. `None`
     /// where `entry` cannot keep one.
-    fn entries(&self, draw: &ImageDraw, entry: &mut MakeEntry<'_>) -> Option<Vec<u32>> {
+    fn entries(&self, order: &[u32], entry: &mut MakeEntry<'_>) -> Option<Vec<u32>> {
         let planes = self.planes.max(1);
         let entries = self.values.len() / planes;
         let mut kept = Vec::with_capacity(entries);
@@ -3867,17 +3920,17 @@ impl Palette {
             let values = self.values.get(k * planes..(k + 1) * planes)?;
             kept.push(entry(values, self.drawn(k))?.unwrap_or(NO_ENTRY));
         }
-        let mut index = vec![NO_ENTRY; draw.order];
-        for (i, &k) in self.index.iter().enumerate() {
-            if k == NO_ENTRY {
-                continue;
-            }
-            let place = draw.place.get(i).copied().unwrap_or(NO_ENTRY);
-            if let Some(slot) = index.get_mut(place as usize) {
-                *slot = kept.get(k as usize).copied().unwrap_or(NO_ENTRY);
-            }
-        }
-        Some(index)
+        Some(self.by_place(order, |k| kept.get(k as usize).copied().unwrap_or(NO_ENTRY)))
+    }
+
+    /// The index by the places of `order`: `entry` of the palette entry of each place's sample,
+    /// [`NO_ENTRY`] where it has none.
+    fn by_place(&self, order: &[u32], entry: impl Fn(u32) -> u32) -> Vec<u32> {
+        let of = |&i: &u32| match self.index.get(i as usize) {
+            None | Some(&NO_ENTRY) => NO_ENTRY,
+            Some(&k) => entry(k),
+        };
+        order.iter().map(of).collect()
     }
 
     /// Image row `j` as one command under the compositor's fill list: its work charged, the
@@ -3896,22 +3949,7 @@ impl Palette {
         if self.failed.is_some() {
             return None;
         }
-        let draw = Arc::clone(&composed.draw);
-        let (rows, work, extent) = match &composed.plan {
-            ComposedPlan::Portrait(plan) => {
-                let rows = draw.placement.portrait_rows(j, &draw.vis)?;
-                (rows, plan.work(rows), (0, 0))
-            }
-            ComposedPlan::Landscape { y0, samples } => {
-                let extent = draw.placement.row_extent(j, &draw.vis)?;
-                let end = i32::try_from(samples.len()).ok()?.checked_add(*y0)?;
-                let work = samples.iter().filter(|i| i.is_some()).count() as u64;
-                ((*y0, end), work, extent)
-            }
-        };
-        if work == 0 || work > left {
-            return None;
-        }
+        let at = composed.at(j, left)?;
         let entries = self.values.len() / self.planes.max(1);
         if composed.frame.image_op && (1..entries).any(|k| self.drawn(k) != self.drawn(0)) {
             return None;
@@ -3921,7 +3959,7 @@ impl Palette {
         let made = self.made.take();
         let made = made.and_then(|(index, inks)| composed.inks.adopt(inks).then_some(index));
         let index = made.or_else(|| {
-            self.entries(&draw, &mut |values, drawn| {
+            self.entries(&composed.order, &mut |values, drawn| {
                 dev.compose_entry(values, drawn, &mut composed.inks)
             })
         });
@@ -3929,31 +3967,10 @@ impl Palette {
             composed.inks.abandon();
             return None;
         };
-        let passes = |i: u32| {
-            draw.place
-                .get(i as usize)
-                .and_then(|&place| index.get(place as usize))
-                .is_some_and(|&k| k != NO_ENTRY)
-        };
-        // The pieces that mark, by device row: whether any does, and the frame of those inside the
-        // top level's frame (the 16-bit `bbox`, the base level's first event).
-        let spans = match &composed.plan {
-            ComposedPlan::Portrait(plan) => RowSpans::Shared(&plan.spans),
-            ComposedPlan::Landscape { y0, samples } => RowSpans::One {
-                y0: *y0,
-                samples,
-                extent,
-            },
-        };
-        let (any, inside) = row_marks(
-            &draw.area,
-            rows,
-            composed.frame.top,
-            &|y| draw.window.of(y),
-            spans,
-            &passes,
-        );
-        if let Err(error) = charge(dev, work) {
+        let (any, inside) = composed.marks(&at, &|k| {
+            index.get(k as usize).is_some_and(|&k| k != NO_ENTRY)
+        });
+        if let Err(error) = charge(dev, at.work) {
             composed.inks.abandon();
             return Some(Err(error));
         }
@@ -3961,38 +3978,11 @@ impl Palette {
             composed.inks.abandon();
             return Some(Ok(()));
         }
-        // The draw's own data (the clip runs, the sample places) counted with its first command.
-        let first = match (composed.sent, &*draw.area) {
-            (true, _) => 0,
-            (false, Area::Runs(runs) | Area::Cut { runs, .. }) => {
-                runs.memory() as usize + draw.place.len() * 4
-            }
-            (false, Area::Rect(_)) => draw.place.len() * 4,
-        };
         let (inks, kept, fresh) = composed.inks.take();
-        let bytes = (std::mem::size_of::<ImageRow>() + index.len() * 4)
-            .saturating_add(kept)
-            .saturating_add(first);
-        // The allocator's blocks of the draw's own data with its first command, its clip area
-        // apart, and of the templates the row made.
-        let blocks = fresh
-            + match composed.sent {
-                true => 0,
-                false => {
-                    crate::kept::arc_block::<ImageDraw>()
-                        + crate::kept::block_of::<u32>(draw.place.len())
-                }
-            };
-        let row = ImageRow {
-            draw,
-            j,
-            rows,
-            marks: RowMarks::Index(crate::kept::boxed(index)),
-            inks,
-        };
+        let bytes = (index.len() * 4).saturating_add(kept);
         let shared = composed.frame.image_op.then(|| self.drawn(0));
-        dev.compose_image_row(row, inside, shared, bytes, blocks, !composed.sent);
-        composed.sent = true;
+        let marks = RowMarks::Index(crate::kept::boxed(index));
+        composed.send(dev, at, (marks, inks), (bytes, fresh), (shared, inside));
         Some(Ok(()))
     }
 }
@@ -4186,19 +4176,28 @@ fn row_marks(
 struct Composed {
     draw: Arc<ImageDraw>,
     plan: ComposedPlan,
+    /// The sample of each place: the paint order of a row ([`Placement::row_samples`]).
+    order: Vec<u32>,
     frame: RowFrame,
     inks: EntryBuilder,
     /// A command of the draw is in the list (the clip runs are counted with the first one).
     sent: bool,
 }
 
-/// The spans of a device row: a `Portrait` placement's are the same on every device row of an
-/// image row ([`Placement::portrait_plan`], whose [`PortraitPlan::work`] C2 charges); a `Landscape`
-/// one's are one span over the image row's columns with the sample of the device row
-/// ([`Placement::row_plan`]).
+/// The places of a device row ([`Edges`]): a `Portrait` placement's are the same on every device
+/// row of an image row; a `Landscape` one's are one span over the image row's columns with the
+/// place of the device row.
 enum ComposedPlan {
-    Portrait(PortraitPlan),
-    Landscape { y0: i32, samples: Vec<Option<u32>> },
+    Portrait(Vec<(i32, i32, u32)>),
+    Landscape { y0: i32, places: Vec<Option<u32>> },
+}
+
+/// Where an image row's command marks: its device rows, the work [`Placement::row_spans`] charges
+/// for it, the device columns of a `Landscape` one.
+struct RowAt {
+    rows: (i32, i32),
+    work: u64,
+    cols: (i32, i32),
 }
 
 impl Composed {
@@ -4211,38 +4210,122 @@ impl Composed {
         frame: RowFrame,
         order: &[u32],
     ) -> Option<Composed> {
+        let edges = Edges::new(placement, &vis)?;
+        debug_assert_eq!(edges.places(), order.len(), "a place a painted sample");
+        let mut spans = Vec::new();
+        let _ = edges.pieces::<()>((i32::MIN, i32::MAX), |a, b, k| {
+            spans.push((a, b, k as u32));
+            Ok(())
+        });
         let plan = match placement.orientation {
-            Orientation::Portrait => ComposedPlan::Portrait(placement.portrait_plan(&vis)?),
-            Orientation::Landscape => {
-                let plan = placement.row_plan(&vis)?;
-                ComposedPlan::Landscape {
-                    y0: plan.y0,
-                    samples: plan.samples,
-                }
-            }
-            Orientation::Skew => return None,
+            Orientation::Portrait => ComposedPlan::Portrait(spans),
+            _ => ComposedPlan::Landscape {
+                y0: edges.extent().0,
+                places: (spans.iter())
+                    .flat_map(|&(a, b, k)| (a..b).map(move |_| Some(k)))
+                    .collect(),
+            },
         };
-        let len = order.iter().max().map_or(0, |&i| i as usize + 1);
-        let mut place = vec![NO_ENTRY; len];
-        for (at, &i) in order.iter().enumerate() {
-            if let Some(slot) = place.get_mut(i as usize) {
-                *slot = u32::try_from(at).ok()?;
-            }
-        }
         Some(Composed {
             draw: Arc::new(ImageDraw {
                 placement: placement.clone(),
                 vis,
                 area: Arc::clone(area),
                 window: frame.window,
-                place: crate::kept::boxed(place),
-                order: order.len(),
+                edges,
             }),
             plan,
+            order: order.to_vec(),
             frame,
             inks: EntryBuilder::default(),
             sent: false,
         })
+    }
+
+    /// Image row `j`; `None`: it does not paint, or its work would cross `left`.
+    fn at(&self, j: u32, left: u64) -> Option<RowAt> {
+        let draw = &self.draw;
+        let at = match &self.plan {
+            ComposedPlan::Portrait(spans) => {
+                let rows = draw.placement.portrait_rows(j, &draw.vis)?;
+                let count = u64::from(rows.1.abs_diff(rows.0));
+                RowAt {
+                    rows,
+                    work: (spans.len() as u64).saturating_mul(count),
+                    cols: (0, 0),
+                }
+            }
+            ComposedPlan::Landscape { places, .. } => RowAt {
+                rows: draw.edges.extent(),
+                work: places.len() as u64,
+                cols: draw.placement.row_extent(j, &draw.vis)?,
+            },
+        };
+        (at.work > 0 && at.work <= left).then_some(at)
+    }
+
+    /// The pieces that mark, of the places `passes` keeps, by device row: whether any does, and the
+    /// frame of those inside the top level's frame (the 16-bit `bbox`, the base level's first
+    /// event).
+    fn marks(&self, at: &RowAt, passes: &dyn Fn(u32) -> bool) -> (bool, Option<PixelRect>) {
+        let spans = match &self.plan {
+            ComposedPlan::Portrait(spans) => RowSpans::Shared(spans),
+            ComposedPlan::Landscape { y0, places } => RowSpans::One {
+                y0: *y0,
+                samples: places,
+                extent: at.cols,
+            },
+        };
+        let window = |y| self.draw.window.of(y);
+        row_marks(
+            &self.draw.area,
+            at.rows,
+            self.frame.top,
+            &window,
+            spans,
+            passes,
+        )
+    }
+
+    /// The command of a row that marks: `bytes` and `blocks` are those of its marks and inks, to
+    /// which the draw's own come with its first command; `shared` and `inside` as
+    /// [`Device::compose_image_row`] takes them.
+    fn send(
+        &mut self,
+        dev: &mut Device<'_>,
+        at: RowAt,
+        (marks, inks): (RowMarks, EntryInks),
+        (bytes, blocks): (usize, u64),
+        (shared, inside): (Option<&[bool]>, Option<PixelRect>),
+    ) {
+        let draw = Arc::clone(&self.draw);
+        // The draw's own data (the clip runs, the edges) counted with its first command, its clip
+        // area's blocks apart.
+        let (first, own) = match self.sent {
+            true => (0, 0),
+            false => {
+                let runs = match &*draw.area {
+                    Area::Runs(runs) | Area::Cut { runs, .. } => runs.memory() as usize,
+                    Area::Rect(_) => 0,
+                };
+                (
+                    runs + draw.edges.bytes(),
+                    crate::kept::arc_block::<ImageDraw>() + draw.edges.block(),
+                )
+            }
+        };
+        let bytes = std::mem::size_of::<ImageRow>()
+            .saturating_add(bytes)
+            .saturating_add(first);
+        let row = ImageRow {
+            draw,
+            rows: at.rows,
+            cols: at.cols,
+            marks,
+            inks,
+        };
+        dev.compose_image_row(row, inside, shared, bytes, blocks + own, !self.sent);
+        self.sent = true;
     }
 }
 
@@ -4253,10 +4336,8 @@ pub(crate) struct ImageDraw {
     vis: PixelRect,
     area: Arc<Area>,
     window: ObjectWindow,
-    /// The place of each sample in the paint order of a row over `vis`; [`NO_ENTRY`] — not in it.
-    place: Box<[u32]>,
-    /// The samples of that order.
-    order: usize,
+    /// The plan of an upright draw's row; none of a `Skew` one.
+    edges: Edges,
 }
 
 /// An image row under the compositor's fill list: phase A evaluated its samples, charged its work
@@ -4284,6 +4365,12 @@ impl ImageRow {
         crate::kept::block(std::mem::size_of::<ImageRow>() as u64)
             + match &self.marks {
                 RowMarks::Index(index) => crate::kept::block_of::<u32>(index.len()),
+                // The table is counted by the row that made it.
+                RowMarks::Values(bytes, _) => crate::kept::block_of::<u8>(bytes.len()),
+                RowMarks::Block(bytes, cols, _) => {
+                    crate::kept::block_of::<u8>(bytes.len())
+                        + crate::kept::block_of::<(i32, i32)>(cols.len())
+                }
                 RowMarks::Paints(paints) => crate::kept::block_of::<SkewPaint>(paints.len()),
             }
             + self.inks.blocks()
@@ -4292,10 +4379,10 @@ impl ImageRow {
 
 pub(crate) struct ImageRow {
     draw: Arc<ImageDraw>,
-    /// The image row.
-    j: u32,
     /// Its own device rows, [start, end) (the routing to the bands).
     rows: (i32, i32),
+    /// The device columns of a `Landscape` row.
+    cols: (i32, i32),
     marks: RowMarks,
     /// The objects of the entries.
     inks: EntryInks,
@@ -4303,9 +4390,15 @@ pub(crate) struct ImageRow {
 
 /// What an [`ImageRow`] marks.
 enum RowMarks {
-    /// A `Portrait` or `Landscape` row: the entry of each sample of the draw's paint order
-    /// ([`ImageDraw::place`]); [`NO_ENTRY`] — no paint, or its object marks nothing.
+    /// A `Portrait` or `Landscape` row: the entry of each place ([`Edges`]); [`NO_ENTRY`] — no
+    /// paint, or its object marks nothing.
     Index(Box<[u32]>),
+    /// A `Portrait` row of a draw by raw values: the value of each place and the table of the
+    /// draw's values, whose entries it takes ([`ImageRow::inks`] is empty).
+    Values(Box<[u8]>, Arc<Table<EntryInks>>),
+    /// Rows of a turned draw by raw values: the values of the places of each, one row after
+    /// another in either order of the columns, and the device columns of each.
+    Block(Box<[u8]>, Box<[(i32, i32)]>, Arc<Table<EntryInks>>),
     /// A `Skew` row: the paints of [`Placement::row_spans`] in its order whose object marks,
     /// each with its entry.
     Paints(Box<[SkewPaint]>),
@@ -4356,8 +4449,7 @@ impl SkewComposed {
                 vis: held,
                 area: Arc::clone(area),
                 window: frame.window,
-                place: crate::kept::boxed(Vec::new()),
-                order: 0,
+                edges: Edges::none(),
             }),
             frame,
             inks: EntryBuilder::default(),
@@ -4571,10 +4663,7 @@ impl SkewComposed {
         let blocks = fresh
             + match self.sent {
                 true => 0,
-                false => {
-                    crate::kept::arc_block::<ImageDraw>()
-                        + crate::kept::block_of::<u32>(draw.place.len())
-                }
+                false => crate::kept::arc_block::<ImageDraw>() + draw.edges.block(),
             };
         let shared = self
             .frame
@@ -4582,8 +4671,8 @@ impl SkewComposed {
             .then(|| drawn(&self.mask, 0, planes).unwrap_or_default());
         let row = ImageRow {
             draw: Arc::clone(&draw),
-            j,
             rows,
+            cols: (0, 0),
             marks: RowMarks::Paints(crate::kept::boxed(marking)),
             inks,
         };
@@ -4618,8 +4707,8 @@ impl ImageRow {
 }
 
 /// Phase B of an image row command: `mark(y, x, src)` for each piece the per-span path marks on
-/// the device rows `[r0, r1)`, in its order (by device row, then x): the spans of
-/// [`Placement::row_spans`], their clip pieces, cut to the object's window. The first error stops.
+/// the device rows `[r0, r1)`, in its order (by device row, then x): the places of the draw
+/// ([`Edges`]), their clip pieces, cut to the object's window. The first error stops.
 ///
 /// The pieces of a `Portrait` row that touch and differ in their ink alone are one mark
 /// ([`Joined`], which holds the open run's ink in `ink`), where the row's ink has the `channels` of
@@ -4631,8 +4720,26 @@ pub(crate) fn image_row_marks(
     mut mark: impl FnMut(u32, (u32, u32), &Source<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let draw = &row.draw;
-    let index = match &row.marks {
-        RowMarks::Index(index) => index,
+    match &row.marks {
+        RowMarks::Index(index) => {
+            let entry = |k| (k != NO_ENTRY).then_some(k);
+            row_pieces(
+                row,
+                (r0, r1),
+                index,
+                entry,
+                &row.inks,
+                (channels, ink),
+                mark,
+            )
+        }
+        RowMarks::Values(bytes, table) => {
+            let (entry, inks) = (|v| table.entry(v), &table.entries);
+            row_pieces(row, (r0, r1), bytes, entry, inks, (channels, ink), mark)
+        }
+        RowMarks::Block(bytes, cols, table) => {
+            block_pieces(row, (r0, r1), (bytes, cols, table), (channels, ink), mark)
+        }
         // A `Skew` row's paints on the band's rows, in their order, each cut to the object's
         // window and through the clip pieces.
         RowMarks::Paints(paints) => {
@@ -4652,52 +4759,106 @@ pub(crate) fn image_row_marks(
                     mark(p.y as u32, (a as u32, b as u32), &src)
                 })?;
             }
-            return Ok(());
+            Ok(())
         }
-    };
-    let band_vis = PixelRect {
-        y0: draw.vis.y0.max(i32::try_from(r0).unwrap_or(i32::MAX)),
-        y1: draw.vis.y1.min(i32::try_from(r1).unwrap_or(i32::MAX)),
-        ..draw.vis
-    };
-    if band_vis.is_empty() {
-        return Ok(());
     }
-    let mut joined = Joined::new(&row.inks, channels, ink);
-    let mut failed: Option<Error> = None;
-    // A `Portrait` or `Landscape` placement with no work limit: `row_spans` gives no error.
-    let _ = draw
-        .placement
-        .row_spans(row.j, &band_vis, u64::MAX, |y, x0, x1, i| {
-            if failed.is_some() {
-                return;
-            }
-            let Some(k) = draw
-                .place
-                .get(i as usize)
-                .and_then(|&place| index.get(place as usize).copied())
-                .filter(|&k| k != NO_ENTRY)
-            else {
-                return;
+}
+
+/// The pieces of a block of turned rows for [`image_row_marks`]: by device row, within it by
+/// ascending column, so that the pieces of the image rows touch and [`Joined`] has them.
+fn block_pieces(
+    row: &ImageRow,
+    (r0, r1): (u32, u32),
+    (bytes, cols, table): (&[u8], &[(i32, i32)], &Table<EntryInks>),
+    (channels, ink): (usize, &mut JoinedInk),
+    mut mark: impl FnMut(u32, (u32, u32), &Source<'_>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let draw = &row.draw;
+    let rows = (
+        row.rows.0.max(i32::try_from(r0).unwrap_or(i32::MAX)),
+        row.rows.1.min(i32::try_from(r1).unwrap_or(i32::MAX)),
+    );
+    let places = draw.edges.places();
+    let back = cols.first() > cols.last();
+    let mut joined = Joined::new(&table.entries, channels, ink);
+    // The runs of equal values at a place, across the image rows.
+    let mut runs: Vec<(i32, i32, u8)> = Vec::with_capacity(cols.len());
+    draw.edges.pieces::<Error>(rows, |y0, y1, k| {
+        runs.clear();
+        for n in 0..cols.len() {
+            let n = if back { cols.len() - 1 - n } else { n };
+            let (Some(&v), Some(&(a, b))) = (bytes.get(n * places + k), cols.get(n)) else {
+                continue;
             };
+            match runs.last_mut() {
+                Some((_, end, last)) if *last == v && *end == a => *end = b,
+                _ => runs.push((a, b, v)),
+            }
+        }
+        for y in y0..y1 {
             let Some((lo, hi)) = draw.window.of(y) else {
-                return;
+                continue;
             };
-            let (a, b) = (x0.max(lo), x1.min(hi));
-            if a >= b {
-                return;
+            for &(a, b, v) in &runs {
+                let (a, b) = (a.max(lo), b.min(hi));
+                if a < b
+                    && let Some(k) = table.entry(v)
+                {
+                    clip_pieces(&draw.area, y, a, b, |p, q| {
+                        joined.piece(y as u32, (p as u32, q as u32), k, &mut mark)
+                    })?;
+                }
             }
-            let written = clip_pieces(&draw.area, y, a, b, |p, q| {
-                joined.piece(y as u32, (p as u32, q as u32), k, &mut mark)
-            });
-            if let Err(error) = written {
-                failed = Some(error);
+        }
+        Ok(())
+    })?;
+    joined.end(&mut mark)
+}
+
+/// The pieces of an upright row command for [`image_row_marks`]: `samples` — what each place holds,
+/// `entry` — its entry of `inks`, where it marks.
+fn row_pieces<T: Copy + PartialEq>(
+    row: &ImageRow,
+    (r0, r1): (u32, u32),
+    samples: &[T],
+    entry: impl Fn(T) -> Option<u32>,
+    inks: &EntryInks,
+    (channels, ink): (usize, &mut JoinedInk),
+    mut mark: impl FnMut(u32, (u32, u32), &Source<'_>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let draw = &row.draw;
+    let rows = (
+        row.rows.0.max(i32::try_from(r0).unwrap_or(i32::MAX)),
+        row.rows.1.min(i32::try_from(r1).unwrap_or(i32::MAX)),
+    );
+    let mut joined = Joined::new(inks, channels, ink);
+    let mut piece = |y: i32, a: i32, b: i32, v: T| match entry(v) {
+        None => Ok(()),
+        Some(k) => clip_pieces(&draw.area, y, a, b, |p, q| {
+            joined.piece(y as u32, (p as u32, q as u32), k, &mut mark)
+        }),
+    };
+    if draw.placement.orientation == Orientation::Portrait {
+        for y in rows.0..rows.1 {
+            if let Some(cut) = draw.window.of(y) {
+                draw.edges.runs(cut, samples, |a, b, v| piece(y, a, b, v))?;
             }
-        });
-    match failed {
-        Some(error) => Err(error),
-        None => joined.end(&mut mark),
+        }
+    } else {
+        draw.edges.runs::<T, Error>(rows, samples, |y0, y1, v| {
+            for y in y0..y1 {
+                let Some((lo, hi)) = draw.window.of(y) else {
+                    continue;
+                };
+                let (a, b) = (row.cols.0.max(lo), row.cols.1.min(hi));
+                if a < b {
+                    piece(y, a, b, v)?;
+                }
+            }
+            Ok(())
+        })?;
     }
+    joined.end(&mut mark)
 }
 
 /// The image rows of a draw painted in phase B: phase A evaluates the samples of an image row once
@@ -4706,19 +4867,16 @@ pub(crate) fn image_row_marks(
 /// takes the per-span path, which refuses at the same paint.
 struct Rows {
     draw: Arc<RowDraw>,
-    /// The device rows of the plan.
-    y: (i32, i32),
-    /// The paints of an image row: the `Some` entries of the plan.
+    /// The visible pixels of the image.
+    vis: PixelRect,
+    /// The paints of an image row: the device rows of the plan.
     work: u64,
-    /// The samples in paint order (the `Some` entries of the plan in y order, an entry equal to the
-    /// one before skipped), each with its number of full clip rows.
-    order: Vec<(u32, u64)>,
-    /// The partial clip rows (not full, with at least one piece): the sample and the range of its
+    /// The number of full clip rows of each place ([`Edges`]).
+    full: Vec<u64>,
+    /// The partial clip rows (not full, with at least one piece): the place and the range of its
     /// pieces in `pieces`.
-    partial: Vec<(u32, usize, usize)>,
+    partial: Vec<(usize, usize, usize)>,
     pieces: Vec<(i32, i32)>,
-    /// The length of the outcome table: the largest sample of the plan + 1.
-    len: usize,
     /// A command of the draw is in the list (the clip runs are counted with the first one).
     sent: bool,
 }
@@ -4728,58 +4886,44 @@ impl Rows {
     /// device row of the plan is full when its clip pieces within the columns of `vis` are one piece
     /// equal to them (the columns of every image row lie within them).
     fn new(placement: &Placement, vis: PixelRect, area: &Arc<Area>, planes: usize) -> Option<Rows> {
-        let plan = placement.row_plan(&vis)?;
-        let end = i32::try_from(plan.samples.len())
-            .ok()
-            .and_then(|n| plan.y0.checked_add(n))?;
-        let mut rows = Rows {
+        if placement.orientation != Orientation::Landscape {
+            return None;
+        }
+        let edges = Edges::new(placement, &vis)?;
+        let (mut full, mut partial, mut pieces) = (vec![0; edges.places()], Vec::new(), Vec::new());
+        let _ = edges.pieces::<Error>((i32::MIN, i32::MAX), |y0, y1, place| {
+            for y in y0..y1 {
+                let from = pieces.len();
+                clip_pieces(area, y, vis.x0, vis.x1, |a, b| {
+                    pieces.push((a, b));
+                    Ok(())
+                })?;
+                let to = pieces.len();
+                if to == from + 1 && pieces.last() == Some(&(vis.x0, vis.x1)) {
+                    pieces.truncate(from);
+                    if let Some(full) = full.get_mut(place) {
+                        *full += 1;
+                    }
+                } else if to > from {
+                    partial.push((place, from, to));
+                }
+            }
+            Ok(())
+        });
+        let (y0, y1) = edges.extent();
+        Some(Rows {
             draw: Arc::new(RowDraw {
-                placement: placement.clone(),
-                vis,
+                edges,
                 area: Arc::clone(area),
                 planes,
             }),
-            y: (plan.y0, end),
-            work: 0,
-            order: Vec::new(),
-            partial: Vec::new(),
-            pieces: Vec::new(),
-            len: 0,
+            vis,
+            work: u64::from(y1.abs_diff(y0)),
+            full,
+            partial,
+            pieces,
             sent: false,
-        };
-        let mut previous: Option<u32> = None;
-        for (y, sample) in (plan.y0..end).zip(&plan.samples) {
-            let Some(i) = *sample else {
-                continue;
-            };
-            rows.work += 1;
-            rows.len = rows.len.max(i as usize + 1);
-            if previous != Some(i) {
-                rows.order.push((i, 0));
-                previous = Some(i);
-            }
-            let from = rows.pieces.len();
-            let pieces = &mut rows.pieces;
-            let _ = clip_pieces(area, y, vis.x0, vis.x1, |a, b| {
-                pieces.push((a, b));
-                Ok(())
-            });
-            let to = rows.pieces.len();
-            if to == from + 1 && rows.pieces.last() == Some(&(vis.x0, vis.x1)) {
-                rows.pieces.truncate(from);
-                if let Some((_, full)) = rows.order.last_mut() {
-                    *full += 1;
-                }
-            } else if to > from {
-                rows.partial.push((i, from, to));
-            }
-        }
-        Some(rows)
-    }
-
-    /// The samples of a row in paint order.
-    fn samples(&self) -> impl Iterator<Item = u32> {
-        self.order.iter().map(|&(i, _)| i)
+        })
     }
 
     /// Whether an image row with the columns `extent` goes to the bands; else it takes the per-span
@@ -4791,14 +4935,17 @@ impl Rows {
         self.work <= left && dev.spent.pixels.saturating_add(coarse) <= dev.limits.pixels
     }
 
-    /// Image row `j` with the columns `extent` and its palette: its work, pixels and command.
+    /// Image row `j` with the columns `extent` and its palette over the paint order `order`: its
+    /// work, pixels and command.
+    #[allow(clippy::too_many_arguments)]
     fn paint(
         &mut self,
         dev: &mut Device<'_>,
         mut palette: Palette,
         placement: &Placement,
+        order: &[u32],
         j: u32,
-        (e0, e1): (i32, i32),
+        extent: (i32, i32),
         left: u64,
     ) -> Result<(), Error> {
         if palette.failed.is_some() {
@@ -4807,25 +4954,36 @@ impl Rows {
             // its work not charged.
             let draw = Arc::clone(&self.draw);
             return palette
-                .paint(dev, placement, j, &draw.vis, left, &draw.area, None, None)
+                .paint(dev, placement, j, &self.vis, left, &draw.area, None, None)
                 .map(|_| ());
         }
-        let Palette {
-            index,
-            values,
-            mask,
-            ..
-        } = palette;
+        let index = palette.by_place(order, |k| k);
+        let exact = self.exact(extent, |place| {
+            index.get(place).is_some_and(|&k| k != NO_ENTRY)
+        });
+        let Palette { values, mask, .. } = palette;
+        let bytes = index.len() * 4 + values.len() * 2 + mask.len();
+        let row = SourceRow {
+            draw: Arc::clone(&self.draw),
+            cols: extent,
+            index: crate::kept::boxed(index),
+            values: crate::kept::boxed(values),
+            mask: crate::kept::boxed(mask),
+        };
+        self.send(dev, exact, row, bytes)
+    }
+
+    /// The pixels an image row with the columns `(e0, e1)` paints over the places `painted` keeps.
+    fn exact(&self, (e0, e1): (i32, i32), painted: impl Fn(usize) -> bool) -> u64 {
         let width = u64::from(e1.abs_diff(e0));
-        let painted = |i: u32| index.get(i as usize).is_some_and(|&k| k != NO_ENTRY);
         let mut exact = 0u64;
-        for &(i, full) in &self.order {
-            if painted(i) {
+        for (place, &full) in self.full.iter().enumerate() {
+            if painted(place) {
                 exact = exact.saturating_add(width.saturating_mul(full));
             }
         }
-        for &(i, from, to) in &self.partial {
-            if !painted(i) {
+        for &(place, from, to) in &self.partial {
+            if !painted(place) {
                 continue;
             }
             for &(a, b) in self.pieces.get(from..to).unwrap_or_default() {
@@ -4835,6 +4993,18 @@ impl Rows {
                 }
             }
         }
+        exact
+    }
+
+    /// The row's `exact` pixels and work charged, and its command of `bytes` bytes, the draw's own
+    /// with the first one; a row without a pixel has none.
+    fn send(
+        &mut self,
+        dev: &mut Device<'_>,
+        exact: u64,
+        row: SourceRow,
+        bytes: usize,
+    ) -> Result<(), Error> {
         if exact > 0 {
             pixels(dev, exact)?;
         }
@@ -4842,79 +5012,56 @@ impl Rows {
         if exact == 0 {
             return Ok(());
         }
-        let runs = match (self.sent, &*self.draw.area) {
-            (true, _) | (false, Area::Rect(_)) => 0,
-            (false, Area::Runs(runs) | Area::Cut { runs, .. }) => runs.memory() as usize,
+        let crate::list::Target::List(sink) = &mut dev.target else {
+            return Ok(());
         };
-        let bytes = (index.len() * 4 + values.len() * 2 + mask.len()).saturating_add(runs);
-        if let (false, crate::list::Target::List(sink)) = (self.sent, &mut dev.target) {
+        let mut own = 0;
+        if !self.sent {
+            own = self.draw.edges.bytes()
+                + match &*self.draw.area {
+                    Area::Rect(_) => 0,
+                    Area::Runs(runs) | Area::Cut { runs, .. } => runs.memory() as usize,
+                };
             // The draw's own blocks with its first command.
-            sink.charge(0, crate::kept::arc_block::<RowDraw>());
+            let edges = self.draw.edges.block();
+            sink.charge(0, crate::kept::arc_block::<RowDraw>() + edges);
             sink.charge_area(&self.draw.area);
         }
-        let cmd = Cmd::SourceRow(Box::new(SourceRow {
-            draw: Arc::clone(&self.draw),
-            j,
-            y: self.y,
-            index: crate::kept::boxed(index),
-            values: crate::kept::boxed(values),
-            mask: crate::kept::boxed(mask),
-        }));
-        if let crate::list::Target::List(sink) = &mut dev.target {
-            sink.push(cmd, bytes);
-        }
+        sink.push(Cmd::SourceRow(Box::new(row)), bytes.saturating_add(own));
         self.sent = true;
         Ok(())
     }
 }
 
-/// Phase B of an image row: the paints of [`Placement::row_spans`] on the rows of `band`, each with
+/// Phase B of an image row: the paints of its places ([`Edges`]) on the rows of `band`, each with
 /// its palette entry, through the clip pieces and the columns of [`write`] — the [`Band::span`]
 /// calls of the per-span commands it replaces, in their order. The first error stops.
 pub(crate) fn paint_rows(band: &mut Band, row: &SourceRow) -> Result<(), Error> {
     let draw = &row.draw;
     let rows = band.rows();
-    let band_vis = PixelRect {
-        y0: draw
-            .vis
-            .y0
-            .max(i32::try_from(rows.start).unwrap_or(i32::MAX)),
-        y1: draw.vis.y1.min(i32::try_from(rows.end).unwrap_or(i32::MAX)),
-        ..draw.vis
-    };
-    if band_vis.is_empty() {
-        return Ok(());
-    }
+    let rows = (
+        i32::try_from(rows.start).unwrap_or(i32::MAX),
+        i32::try_from(rows.end).unwrap_or(i32::MAX),
+    );
     let planes = draw.planes;
-    let mut failed: Option<Error> = None;
-    // A `Landscape` placement with no work limit: `row_spans` gives no error.
-    let _ = draw
-        .placement
-        .row_spans(row.j, &band_vis, u64::MAX, |y, x0, x1, i| {
-            if failed.is_some() {
-                return;
-            }
-            let Some(&k) = row.index.get(i as usize) else {
-                return;
-            };
-            if k == NO_ENTRY {
-                return;
-            }
-            let at = (k as usize).saturating_mul(planes);
-            let end = at.saturating_add(planes);
-            let (Some(values), Some(mask)) = (row.values.get(at..end), row.mask.get(at..end))
-            else {
-                return;
-            };
-            let written = clip_pieces(&draw.area, y, x0, x1, |a, b| match columns(y, a, b) {
+    let (x0, x1) = row.cols;
+    draw.edges.pieces(rows, |y0, y1, place| {
+        let Some(k) = row.index.get(place).copied().filter(|&k| k != NO_ENTRY) else {
+            return Ok(());
+        };
+        let at = (k as usize).saturating_mul(planes);
+        let end = at.saturating_add(planes);
+        let (Some(values), Some(mask)) = (row.values.get(at..end), row.mask.get(at..end)) else {
+            return Ok(());
+        };
+        for y in y0..y1 {
+            clip_pieces(&draw.area, y, x0, x1, |a, b| match columns(y, a, b) {
                 Some((a, b)) => band.span(y, a, b, values, mask, None),
                 None => Ok(()),
-            });
-            if let Err(error) = written {
-                failed = Some(error);
-            }
-        });
-    failed.map_or(Ok(()), Err)
+            })?;
+        }
+        Ok(())
+    })
 }
 
 /// The result of the image rows: a pass error — a page refusal; the kinds — into the page count.
@@ -5905,7 +6052,7 @@ struct RowColors {
     len: usize,
     /// Of a draw whose rows go as commands of the compositor ([`Composed`]): what their entries
     /// and index are made from (V3).
-    form: Option<(Arc<ImageDraw>, EntryForm)>,
+    form: Option<EntryForm>,
     /// The settings of the draw's map, and its places.
     colors: Colors,
     slots: usize,
@@ -5931,7 +6078,7 @@ impl RowColors {
         sampler: &Sampler<'_>,
         kept: Arc<Kept>,
         (order, len): (Vec<u32>, usize),
-        form: Option<(Arc<ImageDraw>, EntryForm)>,
+        form: Option<EntryForm>,
         (placement, vis, rows): (&Placement, &PixelRect, (u32, u32)),
     ) -> Option<crate::ahead::colors::Ahead<RowColors>> {
         if colors.plain != Some(true) || colors.palette.is_some() {
@@ -5946,7 +6093,7 @@ impl RowColors {
             row: (len as u64)
                 .saturating_mul(4)
                 .saturating_add(samples.saturating_mul(3 * colors.planes as u64))
-                .saturating_add(form.as_ref().map_or(0, |(_, form)| {
+                .saturating_add(form.as_ref().map_or(0, |form| {
                     form.row_bytes(samples)
                         .saturating_add(samples.saturating_mul(8))
                 })),
@@ -6042,9 +6189,9 @@ impl crate::ahead::colors::Make for RowColors {
                 self.order.iter().copied(),
             )
             .ok()?;
-        if let Some((draw, form)) = &self.form {
+        if let Some(form) = &self.form {
             let entries = palette.values.len() / self.colors.planes.max(1);
-            palette.made = form.row(entries, |entry| palette.entries(draw, entry));
+            palette.made = form.row(entries, |entry| palette.entries(&self.order, entry));
         }
         Some(RowPalette {
             palette,
@@ -6752,6 +6899,10 @@ fn stencil(
         );
     }
     let vis = window_part(dev, visible.intersect(&placement.bounds()));
+    // The runs of an upright mask; not while a tiling region is collected.
+    let runs = (!collecting && !by_span(dev) && !vis.is_empty())
+        .then(|| raw::MaskRuns::new(&placement, &vis, layout.bits, &decode))
+        .flatten();
     let mut failure: Option<Error> = None;
     opened.room(dev);
     let notes = opened.rows(work, |j, row| {
@@ -6764,8 +6915,14 @@ fn stencil(
             failure = Some(Error::Cancelled);
             return Flow::Stop;
         }
-        let result = stencil_row(dev, &placement, j, &vis, area, &values, &mask, |i| {
-            paints(row, i)
+        let by_runs = runs.as_ref().and_then(|runs| {
+            let at = (&placement, &vis, area);
+            runs.row(dev, at, (row, j), (&values, &mask))
+        });
+        let result = by_runs.unwrap_or_else(|| {
+            stencil_row(dev, &placement, j, &vis, area, &values, &mask, |i| {
+                paints(row, i)
+            })
         });
         if let Err(error) = result {
             failure = Some(error);
@@ -7207,6 +7364,9 @@ impl MaskPart {
 type Unexpected = Features;
 
 #[cfg(test)]
+mod sweep;
+
+#[cfg(test)]
 mod held_tests {
     use super::{HELD_SPACES_BYTES, HeldSpaces};
     use ifpdf_content::ColorSpace;
@@ -7284,8 +7444,9 @@ mod marks_tests {
     use ifpdf_raster::{Area, PixelRect, Runs};
 
     use super::{
-        Arc, Branch, Context, EntryInks, ImageDraw, ImageRow, JoinedInk, Kind, NO_ENTRY,
-        ObjectWindow, Placement, RowMarks, RowSpans, Rules, edge_piece, image_row_marks, row_marks,
+        Arc, Branch, Context, Edges, EntryInks, ImageDraw, ImageRow, JoinedInk, Kind, NO_ENTRY,
+        ObjectWindow, Placement, RowMarks, RowSpans, Rules, Table, edge_piece, image_row_marks,
+        row_marks,
     };
     use crate::device::compose::{JOINED_PIECE, JOINED_PIXELS, Source};
 
@@ -7588,17 +7749,17 @@ mod marks_tests {
                 x1: width,
                 y1: height,
             };
+            let edges = Edges::new(&placement, &vis).expect("a plan");
             let row = ImageRow {
                 draw: Arc::new(ImageDraw {
                     placement,
                     vis,
                     area: Arc::new(self.area.clone()),
                     window: ObjectWindow::whole(width, height),
-                    place: (0..samples).collect(),
-                    order: samples as usize,
+                    edges,
                 }),
-                j: 0,
                 rows: (0, height),
+                cols: (0, 0),
                 marks: RowMarks::Index(self.index.clone().into_boxed_slice()),
                 inks: EntryInks::of_entries(sixteen, &self.entries),
             };
@@ -7639,6 +7800,60 @@ mod marks_tests {
             })
             .collect();
         Area::Runs(Runs::from_bitmap(0, 0, 8, rows.len() as u32, 1, &bits))
+    }
+
+    /// The marks of a flat block of rows turned by 90, either way, are one a device row: the pieces
+    /// of the image rows touch.
+    #[test]
+    fn a_flat_block_is_a_mark_a_row() {
+        let vis = PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 12,
+            y1: 20,
+        };
+        for ctm in [
+            [0.0, 20.0, -12.0, 0.0, 12.0, 0.0],
+            [0.0, -20.0, 12.0, 0.0, 0.0, 20.0],
+        ] {
+            let placement = Placement::new(
+                &ctm,
+                10,
+                6,
+                Branch::Mono,
+                Kind::Image,
+                Context::Page,
+                &Rules::default(),
+            );
+            let edges = Edges::new(&placement, &vis).expect("a plan");
+            let cols: Vec<_> = (0..6)
+                .map(|j| placement.row_extent(j, &vis).expect("columns"))
+                .collect();
+            let bytes = vec![0; edges.places() * cols.len()];
+            let inks = EntryInks::of_entries(false, &[(255, vec![1, 2, 3, 4])]);
+            let row = ImageRow {
+                draw: Arc::new(ImageDraw {
+                    placement,
+                    vis,
+                    area: Arc::new(Area::Rect(vis)),
+                    window: ObjectWindow::whole(12, 20),
+                    edges,
+                }),
+                rows: (0, 20),
+                cols: (0, 12),
+                marks: RowMarks::Block(bytes.into(), cols.into(), Arc::new(Table::of([0], inks))),
+                inks: EntryInks::none(),
+            };
+            let mut marks = Vec::new();
+            let mut ink = JoinedInk::default();
+            image_row_marks(&row, (0, 20), (4, &mut ink), |y, at, _| {
+                marks.push((y, at));
+                Ok(())
+            })
+            .expect("marks");
+            let want: Vec<_> = (0..20).map(|y| (y, (0, 12))).collect();
+            assert_eq!(marks, want, "{ctm:?}");
+        }
     }
 
     /// The marks of joined pieces cover the pixels the pieces cover, in order, each with its

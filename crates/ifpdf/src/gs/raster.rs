@@ -454,11 +454,10 @@ pub(super) fn profiles(plan: &Plan, doc: &Document) -> Result<ifpdf_render::Prof
 }
 
 /// Box of page `number` by the input keys (R5; the choice on the page — [`boxes`]) and a check of
-/// side 0 of the selected box before the render ([`boxes::side`]). Without keys the page is not
-/// read; if the page cannot be read the path is as before, the render gives the error. The side
-/// check gets the `ppi`, `resolution` and `media` of `plan`, the same values the page render gets,
-/// so `-g`, `-dFIXEDMEDIA` and a fractional `-r` size the box as the render does.
-///
+/// the area of the selected box before the render ([`boxes::side`]). Without keys the page is not
+/// read; if the page cannot be read the path is as before, the render gives the error. The check
+/// gets the `ppi`, `resolution` and `media` of `plan`, the same values the page render gets, so on
+/// a canvas (`-g`, `-dFIXEDMEDIA`) the canvas counts.
 pub(super) fn page_box(
     keys: &InputKeys,
     doc: &Document,
@@ -701,6 +700,77 @@ pub(super) fn remove_user_units(plan: &Plan, opened: &mut [Opened]) -> Result<()
     Ok(())
 }
 
+/// The pages of the raster devices before anything is counted or drawn: the user units are removed
+/// ([`remove_user_units`]), then every page of [`Opened::pages`] is measured with the options of
+/// its render, downscale factor `factor`.
+///
+/// - A raster side of 0 pixels: the page leaves the run with one `pages.too_small` line, as gs
+///   leaves it out, so no counter sees it; with `-dPDFSTOPONERROR` before the input it is
+///   `separate.size`.
+/// - A side of 1 to `factor` - 1 pixels: `separate.size` (gs writes a broken file, `s1386_scale`).
+/// - A page that cannot be read or measured stays: the render gives its error.
+pub(super) fn leave_out_tiny(
+    plan: &Plan,
+    opened: &mut [Opened],
+    factor: u32,
+    report: &mut Report,
+) -> Result<(), CliError> {
+    remove_user_units(plan, opened)?;
+    let [x, y] = plan.resolution.unwrap_or([f64::from(plan.ppi); 2]);
+    let ppi = if x == y {
+        x.to_string()
+    } else {
+        format!("{x}x{y}")
+    };
+    for (source, o) in plan.inputs.iter().zip(opened.iter_mut()) {
+        let Some(doc) = &o.doc else { continue };
+        let mut drawn = Vec::with_capacity(o.pages.len());
+        for &number in &o.pages {
+            let label = format!("{}: page {number}", o.label);
+            let mut options = ifpdf_render::Options::new(plan.ppi);
+            options.resolution = plan.resolution;
+            options.media = plan.media;
+            options.page_box = page_box(&source.keys, doc, number, plan, &label)?;
+            let raster = match doc.page(number as usize) {
+                Some(Ok(page)) => ifpdf_render::geometry(&page, &options)
+                    .ok()
+                    .map(|read| (read.value.width, read.value.height)),
+                _ => None,
+            };
+            let Some((width, height)) = raster else {
+                drawn.push(number);
+                continue;
+            };
+            if width == 0 || height == 0 {
+                if source.keys.stop {
+                    return Err(CliError::new(
+                        "separate.size",
+                        format!(
+                            "{label}: raster {width} × {height} is empty; exclude the page with -sPageList"
+                        ),
+                    ));
+                }
+                report.warnings.push(format!(
+                    "Warning: pages.too_small: {label}: the raster at {ppi} ppi is {width} × {height} pixels; the page is skipped"
+                ));
+                continue;
+            }
+            let (w, h) = (width / factor, height / factor);
+            if w == 0 || h == 0 {
+                return Err(CliError::new(
+                    "separate.size",
+                    format!(
+                        "{label}: render raster {width} × {height} at downscale {factor}: the output {w} × {h} is empty; exclude the page with -sPageList or lower the factor"
+                    ),
+                ));
+            }
+            drawn.push(number);
+        }
+        o.pages = drawn;
+    }
+    Ok(())
+}
+
 /// Execute the CMYK device over the inputs already opened and checked (R7).
 pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(), CliError> {
     let dev = Dev::of(plan.device.name)?;
@@ -715,6 +785,8 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         .output
         .as_ref()
         .ok_or_else(|| CliError::new("output.none", "the device needs an output file"))?;
+    // Before `total`: a page left out takes no number.
+    leave_out_tiny(plan, opened, downscale, report)?;
     let total: usize = opened
         .iter()
         .filter(|o| o.doc.is_some())
@@ -722,7 +794,6 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         .sum();
     // R7: before the render; the pages of `tiff32nc` and its kin go into one file.
     let one_file = joined::path(plan.device.name, output, total)?;
-    remove_user_units(plan, opened)?;
     // The values and the files of the colour keys, before any file is written.
     //
     super::keys::color(&plan.switches)?;

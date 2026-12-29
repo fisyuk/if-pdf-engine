@@ -357,6 +357,7 @@ fn from_model(error: ifpdf_model::Error, what: &'static str, limit: u64) -> Erro
 fn parms_list(
     doc: &Document,
     dict: &Dict,
+    inline: bool,
     count: usize,
     external: bool,
     notes: &mut Notes,
@@ -366,8 +367,8 @@ fn parms_list(
         return Ok(out);
     }
     let item = match external {
-        true => dict::get(doc, dict, b"FDecodeParms", b"FDecodeParms")?,
-        false => dict::get(doc, dict, b"DecodeParms", b"DP")?,
+        true => dict::get(doc, dict, inline, b"FDecodeParms", b"FDecodeParms")?,
+        false => dict::get(doc, dict, inline, b"DecodeParms", b"DP")?,
     };
     let Some(item) = item else {
         return Ok(out);
@@ -617,9 +618,9 @@ pub(crate) fn opacity<'a>(
 
 /// A `/Mask` as a stream: a one-bit image with its own `/Width`, `/Height`, `/Decode` and filters,
 /// a sample 0 opens (with `/Decode [1 0]` — 1). `src` is the mask stream: its `/F` is a file
-/// specification (Table 5), the abbreviation of `/Filter` is for inline images only (§8.9.7). BPC
-/// other than 1 — [`Error::Forbidden`] (Table 87: an image mask).
-///
+/// specification (Table 5), the abbreviation of `/Filter` is for inline images only (§8.9.7); the
+/// other abbreviations are read as gs reads them, with a note each. BPC other than 1 —
+/// [`Error::Forbidden`] (Table 87: an image mask).
 pub(crate) fn open_mask<'a>(
     doc: &'a Document,
     src: &'a Src,
@@ -628,7 +629,7 @@ pub(crate) fn open_mask<'a>(
 ) -> Result<Opened<'a>, Error> {
     let dict = dict::of(src).ok_or_else(|| not_ready("/Mask: not a stream"))?;
     let number = |long: &[u8], short: &[u8]| -> Result<Option<f64>, Error> {
-        Ok(dict::get(doc, dict, long, short)?
+        Ok(dict::get(doc, dict, false, long, short)?
             .as_ref()
             .and_then(dict::Item::object)
             .and_then(dict::number))
@@ -664,6 +665,16 @@ pub(crate) fn open_mask<'a>(
             Some(_) => return Err(not_ready("/Mask: /Filter is neither a name nor an array")),
         }
     }
+    let mut keys = vec![
+        ("Width", "W"),
+        ("Height", "H"),
+        ("BitsPerComponent", "BPC"),
+        ("Decode", "D"),
+    ];
+    if !filters.is_empty() {
+        keys.push(("DecodeParms", "DP"));
+    }
+    let abbreviated = dict::abbreviations(dict, "/Mask", &keys);
     let info = Info {
         src,
         width: width.max(0.0).trunc(),
@@ -674,7 +685,11 @@ pub(crate) fn open_mask<'a>(
         space: None,
         opacity: false,
     };
-    open_info(doc, &info, None, limits, work, true).map(Opened::marked_mask)
+    let mut opened = open_info(doc, &info, None, limits, work, true)?;
+    for note in abbreviated {
+        opened.notes.warn(note);
+    }
+    Ok(opened.marked_mask())
 }
 
 fn open_info<'a>(
@@ -700,7 +715,14 @@ fn open_info<'a>(
     // The filter chain: for external data the names are `/FFilter` (`ifpdf-content` reads them).
     let external = external_data(doc, image.src, dict, inline.is_some(), &mut notes, work)?;
     let mut names: Vec<&[u8]> = image.filters.iter().map(|n| n.as_bytes()).collect();
-    let mut parms = parms_list(doc, dict, names.len(), external.is_some(), &mut notes)?;
+    let mut parms = parms_list(
+        doc,
+        dict,
+        dict::is_inline(image.src),
+        names.len(),
+        external.is_some(),
+        &mut notes,
+    )?;
     crypt_identity(doc, &mut names, &mut parms, &mut notes)?;
     // The data decoded here, not by `Document::decode`: inline or external.
     let here = inline.or(external.as_deref());
@@ -839,7 +861,8 @@ fn open_info<'a>(
     let jpx_decode = codec == Codec::Jpx && !stencil && space.is_none();
     // Past a reference chain. Without it the default pairs are the `/Decode`: only then do
     // they wait for an ICCBased profile's header.
-    let written = dict::get_end(doc, dict, b"Decode", b"D")?.filter(|_| !jpx_decode);
+    let written = dict::get_end(doc, dict, dict::is_inline(image.src), b"Decode", b"D")?
+        .filter(|_| !jpx_decode);
     let defaults = written.is_none();
     let mut pairs = match space {
         Some(ColorSpace::Indexed { .. }) => vec![(0.0, (n - 1) as f32); components],
@@ -856,7 +879,10 @@ fn open_info<'a>(
             _ => vec![(0.0, 1.0); components],
         },
     };
-    if jpx_decode && !image.opacity && dict::get(doc, dict, b"Decode", b"D")?.is_some() {
+    if jpx_decode
+        && !image.opacity
+        && dict::get(doc, dict, dict::is_inline(image.src), b"Decode", b"D")?.is_some()
+    {
         notes.by_standard("JPX: /Decode has no effect without /ColorSpace (ISO 32000-2 §7.4.9)");
     }
     // Pairs as written (double) — for the `Indexed` index by the standard (§8.6.6.3).
@@ -1772,7 +1798,7 @@ pub(crate) fn default_pairs(
         let Some(dict) = dict::of(src) else {
             return Ok(None);
         };
-        let Some(item) = dict::get(doc, dict, b"Range", b"Range")? else {
+        let Some(item) = dict::get(doc, dict, false, b"Range", b"Range")? else {
             return Ok(None);
         };
         Ok(dict::numbers(doc, &item)?.and_then(|list| list.into_iter().collect()))

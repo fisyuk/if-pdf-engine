@@ -3,14 +3,26 @@
 //! names.
 mod common;
 
-use common::{Page, has, open, run};
+use common::{Page, Recorder, has, open, run};
 use ifpdf_content::edit::{Scan, scan};
+use ifpdf_content::{Interpreter, Options, Outcome};
 use ifpdf_model::Category;
 
 fn scanned(page: &Page) -> Scan {
     let doc = open(&page.bytes());
     let first = doc.page(1).unwrap().unwrap();
     scan(&doc, &first).unwrap()
+}
+
+/// The outcome of page 1 under the gs reading.
+fn run_gs(bytes: &[u8]) -> Outcome {
+    let doc = open(bytes);
+    let read = Interpreter::new(&doc, Options::default()).expect("interpreter");
+    let mut interpreter = read.value;
+    interpreter.set_gs_reading(true);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let outcome = interpreter.run(&page, &mut Recorder::default());
+    outcome.expect("a run without a refusal")
 }
 
 fn names(scan: &Scan) -> Vec<(Category, String)> {
@@ -216,7 +228,7 @@ fn unknown_operators_and_parts() {
 /// cuts the data at the first ' EI '), without a panic.
 #[test]
 fn inline_length_matches_the_interpreter() {
-    let dicts: [&str; 9] = [
+    let dicts: [&str; 10] = [
         "/W 2 /H 1 /CS /RGB /BPC 8",
         "/W 2 /H 1 /CS /RGB /BPC 3",
         "/W 2 /H 1 /CS /RGB /BPC 0",
@@ -226,12 +238,18 @@ fn inline_length_matches_the_interpreter() {
         "/W 100000000000000 /H 100000000000000 /CS /CMYK /BPC 16",
         "/W 2 /H 1 /IM true",
         "/W 48 /H 1 /IM true /BPC 1",
+        // `/L` holds at the second `EI`; the stray `]` is passed over by the gs reading only.
+        "/W 2 /H 1 /CS /RGB /BPC 8 ] /F /RL /L 6",
     ];
     for dict in dicts {
         let content = format!("BI {dict} ID a EI z EI 0 g");
         let page = Page::new(content.as_bytes(), b"<< >>");
         let scan = scanned(&page);
-        let (outcome, _) = run(&page.bytes());
+        let outcome = if dict.contains(']') {
+            run_gs(&page.bytes())
+        } else {
+            run(&page.bytes()).0
+        };
         let split = has(&outcome, "pdf.content", "unknown operator z")
             || has(&outcome, "pdf.gs_repair", "unknown operator z")
             || has(&outcome, "pdf.gs_reading", "unknown operator z");
@@ -324,5 +342,21 @@ fn trailing_comment() {
     for (parts, comment) in cases {
         let scan = scanned(&Page::parts(parts, b"<< >>"));
         assert_eq!(scan.comment, comment, "{parts:?}");
+    }
+}
+
+/// An integer beyond 64 bits, which the interpreter reads as a real, does not end the scan: the
+/// operators after it are read. A reference beyond the gs range, where the interpreter drops the
+/// operands before it, ends it.
+#[test]
+fn integer_beyond_64_bits_does_not_end_the_scan() {
+    let long = "9".repeat(39);
+    for (operand, broken) in [(long.clone(), false), (format!("{long} 0 R"), true)] {
+        let content = format!("q {operand} w /Im Do");
+        let page = Page::new(content.as_bytes(), b"<<>>");
+        let scan = scanned(&page);
+        assert_eq!(scan.broken, broken, "{scan:?}");
+        let used = [(Category::XObject, "Im".to_string())];
+        assert_eq!(names(&scan), used[usize::from(broken)..], "{scan:?}");
     }
 }

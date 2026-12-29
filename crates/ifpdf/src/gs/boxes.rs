@@ -94,31 +94,24 @@ pub fn declared(page: &Page<'_>, kind: BoxKind) -> bool {
     })
 }
 
-/// The raster side of the chosen box is not less than a pixel: the size is from
-/// `ifpdf_render::geometry` with the same parameters that go to the render. Side 0 —
-/// `switch.unsupported` with the key name; an error of `geometry` — the path is as before (the
-/// render gives it), warnings are not printed.
-///
+/// The chosen box has an area inside MediaBox: a side of 0 pt of the page box of
+/// `ifpdf_render::geometry` is `switch.unsupported` with the key name, as on `pdfwrite`; gs stops
+/// there too. A box with an area under a pixel is no refusal: a raster device leaves the page out
+/// (`raster::leave_out_tiny`), `txtwrite` reads it. On a canvas the sides are those of the canvas,
+/// so nothing is refused; an error of `geometry` — the path is as before (the render gives it),
+/// warnings are not printed.
 pub fn side(
     page: &Page<'_>,
     options: &ifpdf_render::Options,
     name: &str,
     label: &str,
 ) -> Result<(), CliError> {
-    match ifpdf_render::geometry(page, options) {
-        Ok(read) if read.value.width == 0 || read.value.height == 0 => {
-            // The resolution the render uses: `-rXxY` when given, else the whole ppi.
-            let at = match options.resolution {
-                Some([x, y]) => format!("{x}x{y}"),
-                None => options.ppi.to_string(),
-            };
-            Err(CliError::new(
-                "switch.unsupported",
-                format!(
-                    "-d{name}: {label}: the box is less than one pixel wide or high at {at} ppi"
-                ),
-            ))
-        }
+    let media = ifpdf_render::geometry(page, options).map(|read| read.value.media);
+    match media {
+        Ok(Some(media)) if media.size.contains(&0.0) => Err(CliError::new(
+            "switch.unsupported",
+            format!("-d{name}: {label}: the box has no area inside MediaBox"),
+        )),
         _ => Ok(()),
     }
 }

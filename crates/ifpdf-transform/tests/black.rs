@@ -377,6 +377,36 @@ fn restore_before_stencil_only() {
     }
 }
 
+/// The new colour of a fill stands at the start of its path, so a stencil inline image inside the
+/// path would take it; no series is open there. The page goes through `on_paint`, the form nothing
+/// calls through `walk`. A gray image takes no fill colour.
+#[test]
+fn stencil_inside_a_path_refuses_vector() {
+    let page = |mask: &str| {
+        format!("0.05 0.05 0.05 rg 10 10 50 50 re BI /W 1 /H 1 {mask} ID x EI f").into_bytes()
+    };
+    let stencil = page("/IM true /BPC 1");
+    let uncalled = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 100]",
+        &stencil,
+    );
+    let cases = [
+        ("page", doc("", &[&stencil], vec![]), false),
+        (
+            "form",
+            doc("/XObject << /Fm0 5 0 R >>", &[b"q Q"], vec![uncalled]),
+            false,
+        ),
+        ("gray", doc("", &[&page("/CS /G /BPC 8")], vec![]), true),
+    ];
+    for (name, mut doc, runs) in cases {
+        match run(&mut doc, &plan(false, true), &Limits::default()) {
+            Ok(_) => assert!(runs, "{name}: not refused"),
+            Err(error) => assert!(!runs && error.code == code::CONTEXT, "{name}: {error:?}"),
+        }
+    }
+}
+
 #[test]
 fn restore_across_contents_parts() {
     // T10, M5: the parts of `/Contents` are one stream; the return by a copy in the second part.

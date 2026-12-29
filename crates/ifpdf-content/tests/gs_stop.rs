@@ -998,14 +998,15 @@ fn colours(pdf: &[u8], stop: bool, repair: Repair, stroke: bool) -> (Outcome, Ve
     (outcome, got)
 }
 
-/// `scn` of a shading pattern whose shading has a colour space of an unknown family is skipped
-/// with a drawn note, never a stop; an unknown family as a Separation alternate is skipped by the
-/// arm of every other pattern refusal (one `pdf.content` note, no refusal, in both readings). Each
-/// row: the shading space, the class without and with the switch (`None`: the `pdf.content` note).
-/// Then the relation (`pt_keep`): a valid shading pattern `/Pg` set before the broken one is the
-/// colour of the fill, as with `/Pg` alone. Catches the kind not passed (the refusal stays), the
-/// stop variant, the alternate row noted as the unknown family row, and the broken pattern set as
-/// the colour (the relation).
+/// `scn` of a shading pattern whose shading has a colour space of an unknown family is skipped with
+/// a drawn note, never a stop; an unknown family as a Separation alternate is skipped by the arm of
+/// every other pattern refusal (one `pdf.content` note, no refusal, in both readings). Each row:
+/// the shading space, the class without and with the switch (`None`: the `pdf.content` note). Then
+/// the relation (`pt_keep`): a valid shading pattern `/Pg` set before the broken one is the colour
+/// of the fill, as with `/Pg` alone. The omission record of the fill: one with the clause of the
+/// shading dictionaries without `/Pg`, none after it. Catches the kind not passed (the refusal
+/// stays), the stop variant, the alternate row noted as the unknown family row, and the broken
+/// pattern set as the colour (the relation).
 #[test]
 fn unknown_family_shading_pattern_is_skipped() {
     const TEXT: &str = "unknown colour space";
@@ -1063,7 +1064,12 @@ fn unknown_family_shading_pattern_is_skipped() {
     };
     let both = page(b"/Pattern cs /Pg scn /P scn 0 0 100 100 re f");
     let alone = page(b"/Pattern cs /Pg scn 0 0 100 100 re f");
+    let none = page(b"/Pattern cs /P scn 0 0 100 100 re f");
     for stop in [false, true] {
+        let got = [&none, &both].map(|pdf| fill_omissions(pdf, stop));
+        if got != [vec![Some("ISO 32000-2 8.7.4.3")], Vec::new()] {
+            wrong.push(format!("the records of the fill (switch {stop}): {got:?}"));
+        }
         let (_, got) = colours(&both, stop, Repair::off(), false);
         let (_, want) = colours(&alone, stop, Repair::off(), false);
         if got != want || want != [("Pattern", Vec::new(), Some(7))] {
@@ -2088,6 +2094,38 @@ fn spaces(pdf: &[u8], stop: bool, gs: bool) -> (Outcome, Vec<String>) {
     (outcome, record)
 }
 
+/// The clauses of the omission records of the fills of page 1 left out whole, under the gs reading
+/// (its stop variant if `stop`).
+fn fill_omissions(pdf: &[u8], stop: bool) -> Vec<Option<&'static str>> {
+    #[derive(Default)]
+    struct Fills(Vec<Option<&'static str>>);
+    impl ifpdf_content::Sink for Fills {
+        fn omitted(&mut self, record: ifpdf_content::Omitted) {
+            if record.kind == ifpdf_model::Painted::Fill && record.whole {
+                self.0.push(record.clause);
+            }
+        }
+        fn paint(&mut self, _: &ifpdf_content::Paint<'_>) -> ifpdf_content::Flow {
+            ifpdf_content::Flow::Continue
+        }
+    }
+    let bytes = Bytes::from(pdf.to_vec());
+    let doc = if stop {
+        Document::open_gs_reading_stop(bytes, &Limits::default(), Repair::off())
+    } else {
+        Document::open_gs_reading(bytes, &Limits::default(), Repair::off())
+    }
+    .expect("the file opens");
+    let mut interpreter = Interpreter::new(&doc, Options::default())
+        .expect("interpreter")
+        .value;
+    interpreter.set_gs_reading(true);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let mut sink = Fills::default();
+    interpreter.run(&page, &mut sink).expect("a run");
+    sink.0
+}
+
 /// A type 2 function of one input with `n` outputs, 0 to 1.
 fn ramp(n: usize) -> String {
     let (zeros, ones) = (vec!["0"; n].join(" "), vec!["1"; n].join(" "));
@@ -2877,9 +2915,10 @@ fn inline_inks(pdf: &[u8], gs: bool) -> (Outcome, Vec<String>) {
 /// one `pdf.content` note naming §8.9.7 where the `pdf.gs_limit` note of the reading off is;
 /// without the gs reading, and for a `/CS` that names a resource, the colourant keeps its plate.
 /// Catches no drop, the feature or the note missing or of another code ((a) on), the drop outside
-/// the gs reading ((a) off), the drop keyed on any inline image ((b)), the drop before the
-/// capacity test ((b), whose `/Other` is written inline within it) and "written" keyed on no
-/// resource name inside the space ((d)).
+/// the gs reading ((a) off), the drop keyed on any inline image ((b)), the drop before the capacity
+/// test ((b), whose `/Other` is written inline within it) and "written" keyed on no resource name
+/// inside the space ((d)).
+///
 ///
 ///
 #[test]
@@ -2888,15 +2927,16 @@ fn inline_written_spot_beyond_the_capacity_is_dropped_under_the_gs_reading() {
     let held = format!("/CS0 {SEP}");
     let after = |second: &str| [member_inline(&other), member_inline(second)].join(&b' ');
     let inl_ix = Page::new(&member_inline(&format!("[/I {SEP} 0 <ff>]")), b"<< >>").bytes();
-    let rows: [(&str, Vec<u8>, bool, [&str; 5]); 4] = [
+    let rows: [(&str, Vec<u8>, bool, &[&str]); 4] = [
         (
             "inl_ix on",
             inl_ix.clone(),
             true,
-            [
+            &[
                 "spots []",
                 "dropped [Spot]",
                 "ink drop true",
+                "pdf.content - 8.9.7",
                 "pdf.content Spot 8.9.7",
                 "held notes 0",
             ],
@@ -2905,10 +2945,11 @@ fn inline_written_spot_beyond_the_capacity_is_dropped_under_the_gs_reading() {
             "inl_ix off",
             inl_ix.clone(),
             false,
-            [
+            &[
                 "spots [Spot]",
                 "dropped []",
                 "ink drop false",
+                "pdf.content - 8.9.7",
                 "pdf.gs_limit Spot -",
                 "held notes 0",
             ],
@@ -2917,10 +2958,11 @@ fn inline_written_spot_beyond_the_capacity_is_dropped_under_the_gs_reading() {
             "inl_res_beyond on",
             member_page(&after("/CS0"), &held, "", &[]),
             true,
-            [
+            &[
                 "spots [Other Spot]",
                 "dropped []",
                 "ink drop false",
+                "pdf.content - 8.9.7",
                 "pdf.gs_limit Spot -",
                 "held notes 0",
             ],
@@ -2929,10 +2971,12 @@ fn inline_written_spot_beyond_the_capacity_is_dropped_under_the_gs_reading() {
             "inl_ixres_beyond on",
             member_page(&after("[/I /CS0 0 <ff>]"), &held, "", &[]),
             true,
-            [
+            &[
                 "spots [Other]",
                 "dropped [Spot]",
                 "ink drop true",
+                "pdf.content - 8.9.7",
+                "pdf.content - 8.9.7",
                 "pdf.content Spot 8.9.7",
                 "held notes 1",
             ],
@@ -2941,7 +2985,7 @@ fn inline_written_spot_beyond_the_capacity_is_dropped_under_the_gs_reading() {
     let mut wrong = Vec::new();
     for (name, pdf, gs, want) in &rows {
         let (_, got) = inline_inks(pdf, *gs);
-        if got != want {
+        if got != *want {
             wrong.push(format!("{name}: {got:?} against {want:?}"));
         }
     }
@@ -2955,7 +2999,7 @@ fn inline_written_spot_beyond_the_capacity_is_dropped_under_the_gs_reading() {
             .find(|note| note.code == code && note.text.contains(text))
             .map(|note| (note.object, note.offset))
     };
-    let on = place(true, "pdf.content", "8.9.7");
+    let on = place(true, "pdf.content", "spot colourant");
     let off = place(false, "pdf.gs_limit", "Spot");
     if on.is_none() || on != off {
         wrong.push(format!("inl_ix place: {on:?} against {off:?}"));
@@ -4094,6 +4138,28 @@ fn clipped_paints(pdf: &[u8]) -> (Outcome, Vec<String>, Vec<String>) {
     drop(recorder);
     let (paths, texts) = seen.borrow().clone();
     (outcome, paths, texts)
+}
+
+/// An inline image inside path construction is drawn in place with one class-2 note and no refusal
+/// under the switch; it ends neither the path nor the pending `W`, whose clip the fill after `n`
+/// has.
+#[test]
+fn inline_image_inside_a_path_is_drawn_in_place() {
+    const PAGE: &[u8] = b"10 10 30 30 re W BI /W 1 /H 1 /CS /G /BPC 8 ID x EI n 0 0 99 99 re f";
+    let (outcome, paths, others) = clipped_paints(&Page::new(PAGE, b"<< >>").bytes());
+    assert_eq!(others, ["other clip []"]);
+    // The paint of `n`, then the fill.
+    assert_eq!(
+        paths,
+        ["None false clip []", "Some(NonZero) false clip [path]"]
+    );
+    assert!(outcome.repairs.is_empty(), "{:?}", outcome.repairs);
+    let notes: Vec<_> = outcome.warnings.iter().map(|w| (w.code, &w.text)).collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].0 == "pdf.content" && notes[0].1.starts_with("BI inside path construction"),
+        "{notes:?}"
+    );
 }
 
 /// Under the switch path painting inside a text object of the page is drawn in place with D1's
@@ -5339,6 +5405,7 @@ fn shading_pattern_over_a_broken_cal_process_space_takes_only_its_object() {
             let (out, record) = spaces(&pdf, stop, true);
             (
                 content_note(&out, "Table 71"),
+                fill_omissions(&pdf, stop),
                 out.features.contains(&Feature::GsRepair),
                 record
                     .iter()
@@ -5349,7 +5416,8 @@ fn shading_pattern_over_a_broken_cal_process_space_takes_only_its_object() {
         .collect();
     assert_eq!(
         got,
-        vec![(true, false, 0); 2],
+        // The record's clause is the first the note names: the fault of the CalRGB itself.
+        vec![(true, vec![Some("ISO 32000-2 Table 63")], false, 0); 2],
         "without, then with the switch"
     );
 }

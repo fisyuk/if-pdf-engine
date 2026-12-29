@@ -1069,6 +1069,16 @@ impl EntryInks {
         Some(self.templates.get(t)?.with(ink))
     }
 
+    /// Of a row whose entries are the draw's.
+    pub(crate) fn none() -> EntryInks {
+        EntryInks {
+            templates: Box::new([]),
+            of: Box::new([]),
+            width: 0,
+            ink: EntryInk::D8(Box::new([])),
+        }
+    }
+
     /// Its heap: the buffers and the template pointers (a template's own heap is counted once, by
     /// the row that made it: [`EntryBuilder::take`]).
     fn heap(&self) -> usize {
@@ -1329,6 +1339,29 @@ impl EntryBuilder {
         let fresh = std::mem::take(&mut self.fresh_blocks);
         self.abandon();
         (inks, bytes, fresh)
+    }
+
+    /// The heap of the entries pushed, as [`EntryBuilder::share`] copies them.
+    pub(crate) fn heap(&self) -> usize {
+        let ink = self.ink8.len() + self.ink16.len() * 2;
+        ink + self.of.len() + self.templates.len() * std::mem::size_of::<usize>()
+    }
+
+    /// A copy of the entries pushed so far, for the rows of the draw to share; the bytes and
+    /// the allocator's blocks of the templates made since the last copy.
+    pub(crate) fn share(&mut self) -> (EntryInks, usize, u64) {
+        let (width, sixteen) = self.width.unwrap_or((0, false));
+        let inks = EntryInks {
+            templates: self.templates.as_slice().into(),
+            of: self.of.as_slice().into(),
+            width,
+            ink: match sixteen {
+                false => EntryInk::D8(self.ink8.as_slice().into()),
+                true => EntryInk::D16(self.ink16.as_slice().into()),
+            },
+        };
+        let fresh = std::mem::take(&mut self.fresh);
+        (inks, fresh, std::mem::take(&mut self.fresh_blocks))
     }
 
     /// The row being built dropped (its templates stay with the draw).

@@ -616,7 +616,8 @@ fn p3_plate_names() {
 }
 
 /// `-dNoUserUnit` on a raster: a page with `/UserUnit 2` is drawn as the same page without
-/// it (R5); without the key — twice as large.
+/// it (R5); without the key — twice as large. A page of 0.4 pt is 1 px wide with it and has no
+/// pixel without it, so it is left out.
 #[test]
 fn p3_no_user_unit() {
     let d = dir("p3_uu");
@@ -642,6 +643,13 @@ fn p3_no_user_unit() {
     assert!(String::from_utf8_lossy(&with[..60]).contains("WIDTH 144"));
     assert_eq!(pam(&["-dNoUserUnit", "uu.pdf"]), pam(&["plain.pdf"]));
     assert_eq!(pam(&["-dNoUserUnit=false", "uu.pdf"]), with);
+    std::fs::write(
+        d.join("thin.pdf"),
+        common::boxed(0.0, 0.0, 0.4, 50.0, "/UserUnit 2", Some(content)),
+    )
+    .expect("input");
+    assert!(String::from_utf8_lossy(&pam(&["thin.pdf"])).contains("WIDTH 1\n"));
+    assert!(pam(&["-dNoUserUnit", "thin.pdf"]).is_empty());
 }
 
 /// A page: DeviceRGB on the left, DeviceCMYK on the right; output intents — (profile, N, name).

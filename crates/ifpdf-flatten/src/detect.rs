@@ -578,7 +578,8 @@ impl Probe<'_, '_> {
                 let fill = matches!(render, 0 | 2 | 4 | 6);
                 let stroke = matches!(render, 1 | 2 | 5 | 6);
                 let painting = if font.type3.is_some() {
-                    render != 3
+                    // Hidden at 3 and 7 (ISO 32000-2 9.3.6).
+                    !matches!(render, 3 | 7)
                 } else {
                     fill || stroke
                 };

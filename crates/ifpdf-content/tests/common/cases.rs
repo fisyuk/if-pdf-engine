@@ -2449,6 +2449,18 @@ pub fn o1() -> Vec<Case> {
             ]),
             One,
         ),
+        // The parts divided inside the dictionary and before `EI`; `/L` ends the data after an
+        // inner `EI`.
+        Case::new(
+            "inline_dict_across_streams",
+            t,
+            parts(&[
+                &cat(&[C, b"q 20 0 0 20 40 40 cm BI /W 8 /H 1 /BPC 8"]),
+                b"/CS /G /F /RL /L 10 ID \x07ab EI zc\x80",
+                b"EI Q",
+            ]),
+            One,
+        ),
         Case::new("unclosed_string", t, p(&cat(&[C, M, b"(abc"])), Two)
             .note("pdf.content", "unclosed string", 4, Some(b"(abc")),
         Case::new("unclosed_array", t, p(&cat(&[C, M, b"[1 2 "])), Two)

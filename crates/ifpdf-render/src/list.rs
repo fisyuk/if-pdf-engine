@@ -18,8 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use ifpdf_raster::image::Placement;
-use ifpdf_raster::{Area, PixelRect, Runs};
+use ifpdf_raster::{Area, Runs};
 
 use crate::band::Band;
 use crate::device::compose::{BlendCmd, Replay};
@@ -396,16 +395,14 @@ impl Cmd {
     }
 }
 
-/// An image row painted in phase B: phase A evaluated its samples and charged its work and
-/// pixels; a band paints the spans of [`Placement::row_spans`] on its rows with the palette
-/// entries of their samples, through the clip.
+/// An image row painted in phase B: phase A evaluated its samples and charged its work and pixels;
+/// a band paints the places of the draw on its rows with their palette entries, through the clip.
+///
 pub(crate) struct SourceRow {
     pub(crate) draw: Arc<RowDraw>,
-    /// The image row.
-    pub(crate) j: u32,
-    /// The device rows of the draw's plan, [start, end) (the routing to the bands).
-    pub(crate) y: (i32, i32),
-    /// The palette entry of each sample; `u32::MAX` — no paint.
+    /// Its device columns.
+    pub(crate) cols: (i32, i32),
+    /// The palette entry of each place; `u32::MAX` — no paint.
     pub(crate) index: Box<[u32]>,
     /// The palette: `planes` values and drawn flags per entry.
     pub(crate) values: Box<[u16]>,
@@ -414,9 +411,8 @@ pub(crate) struct SourceRow {
 
 /// The draw of the image rows of [`SourceRow`] (one per draw).
 pub(crate) struct RowDraw {
-    pub(crate) placement: Placement,
-    /// The visible pixels of the image.
-    pub(crate) vis: PixelRect,
+    /// The device rows of each place of an image row.
+    pub(crate) edges: crate::image::Edges,
     /// The clip.
     pub(crate) area: Arc<Area>,
     pub(crate) planes: usize,
@@ -2053,7 +2049,7 @@ impl Pipeline {
             | Cmd::Pixels { y, .. }
             | Cmd::Linear { y, .. } => (i64::from(*y), i64::from(*y) + 1),
             Cmd::Blend(BlendCmd::Mark { y, .. }) => (i64::from(*y), i64::from(*y) + 1),
-            Cmd::SourceRow(row) => (i64::from(row.y.0), i64::from(row.y.1)),
+            Cmd::SourceRow(row) => row.draw.edges.rows(),
             Cmd::Spans(run) => run.strip.rows(),
             Cmd::Blend(cmd) => match cmd.rows() {
                 Some(rows) => rows,

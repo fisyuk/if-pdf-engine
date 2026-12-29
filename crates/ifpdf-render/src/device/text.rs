@@ -2854,8 +2854,8 @@ impl Device<'_> {
         Ok(TextClip::Path(path))
     }
 
-    /// Entry into a Type 3 glyph (§14, §11.3): in mode 3 — a skip. The glyph record is set also on
-    /// a skip: `leave` always comes.
+    /// Entry into a Type 3 glyph (§14, §11.3): in modes 3 and 7 — a skip (ISO 32000-2 9.3.6; gs
+    /// draws at 7). The glyph record is set also on a skip: `leave` always comes.
     pub(super) fn enter_glyph(&mut self, render: u8) -> bool {
         if let Some(compose) = self.compose.as_mut() {
             compose.next_glyph();
@@ -2874,7 +2874,7 @@ impl Device<'_> {
                 cached: false,
             });
         }
-        render != 3
+        !matches!(render, 3 | 7)
     }
 
     /// The end of a Type 3 glyph: the accumulated fills of a glyph with a cache — as one object

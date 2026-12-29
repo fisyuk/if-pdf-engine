@@ -211,7 +211,7 @@ impl Node {
 }
 
 /// A family by name without resources: `DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `Pattern`; for an
-/// inline image also the abbreviations `G`, `RGB`, `CMYK` (Table 93).
+/// inline image also the abbreviations `G`, `RGB`, `CMYK` (Table 92).
 pub(crate) fn device(name: &[u8], inline: bool) -> Option<ColorSpace> {
     Some(match name {
         b"DeviceGray" => ColorSpace::DeviceGray,

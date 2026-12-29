@@ -8,7 +8,9 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use common::{GS, bin, boxed, call, dir, psd_1005, raw, stream_bytes, tiff_resolution, without_gs};
+use common::{
+    GS, bin, boxed, call, dir, psd_1005, raw, sizes_pdf, stream_bytes, tiff_resolution, without_gs,
+};
 
 /// Process fills of 0.2 steps (their N = 1 rasters equal gs) on a 73 × 37 pt page;
 /// edges off the 2, 3 and 8 pixel grid at `-r72`.
@@ -500,9 +502,10 @@ fn k4_cli() {
 }
 
 /// K4: `tiffscaled32` without the switch writes the bytes of `tiff32nc`: one page and five
-/// pages with `%d` (five files) and without it (one file), also with `-sCompression=lzw`; a page
-/// side shorter than N is `separate.size` with no file left.
+/// pages with `%d` (five files) and without it (one file), also with `-sCompression=lzw`. A page
+/// side of 1 to N - 1 px is `separate.size` before any page is rendered, on both device paths.
 /// Without `-r` `tiffscaled32` renders at 600 ppi, so `tiff32nc` takes `-r600`.
+///
 ///
 #[test]
 fn k4_tiffscaled32_is_tiff32nc() {
@@ -529,20 +532,25 @@ fn k4_tiffscaled32_is_tiff32nc() {
             assert_eq!(a.1.replace("tiffscaled32", "tiff32nc"), b.1, "{case}");
         }
     }
-    std::fs::write(
-        d.join("thin.pdf"),
-        boxed(0.0, 0.0, 1.0, 40.0, "", Some("0 0 0 1 k 0 0 1 40 re f")),
-    )
-    .expect("input");
-    let (code, err, files) = run(
-        &bin(),
-        &d,
-        "thin",
-        "tiffscaled32",
-        &["-r72", "-dDownScaleFactor=2"],
-        "thin.pdf",
-    );
-    assert_eq!(code, Some(1), "{err}");
-    assert!(err.contains("separate.size"), "{err}");
-    assert!(files.is_empty(), "{:?}", files.keys());
+    std::fs::write(d.join("thin.pdf"), sizes_pdf(&[(72, 36), (1, 40)])).expect("input");
+    for device in ["tiffscaled32", "tiffscaled8"] {
+        let w = d.join(format!("thin-{device}"));
+        std::fs::create_dir_all(&w).expect("folder");
+        let device_arg = format!("-sDEVICE={device}");
+        let line = [
+            "-r72",
+            "-dDownScaleFactor=2",
+            "-o",
+            "o%d.tif",
+            "../thin.pdf",
+        ];
+        let out = call(&bin(), &[&[&device_arg[..]][..], &line].concat(), &w);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{device}: {err}");
+        assert!(err.contains("Error: separate.size: "), "{device}: {err}");
+        let shown = String::from_utf8_lossy(&out.stdout);
+        assert!(!shown.contains("Page 1"), "{device}: {shown}");
+        let left = std::fs::read_dir(&w).expect("folder").count();
+        assert_eq!(left, 0, "{device}");
+    }
 }

@@ -215,3 +215,30 @@ fn mask_dict_outside_table_143_reads_as_the_render() {
         (Some(1), vec![SMASK_NO_BPC.to_string()])
     );
 }
+
+/// The abbreviations of an inline image in an `/SMask` (measure `rare`, `m_smask_*`) read as
+/// their full names, each with its note naming 8.9.7; `/BPC` is no absent key.
+#[test]
+fn abbreviations_read_with_a_note_each() {
+    let data = [10, 20, 30, 40];
+    let read_as = |dict: &str| {
+        let doc = open(&file(dict, &data));
+        let parent = images(&doc).remove(0);
+        let Ok(Soft::Image(mask, None, notes)) = read(&doc, &parent) else {
+            panic!("{dict}: the mask image");
+        };
+        let opened = mask_rows(&doc, &parent).expect(dict);
+        let size = (mask.width, mask.height, mask.bits, mask.decode);
+        (size, opened.got.rows, opened.decode, notes)
+    };
+    let short = read_as("/W 2 /H 2 /ColorSpace /DeviceGray /BPC 8 /D [1 0]");
+    let full =
+        read_as("/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Decode [1 0]");
+    assert_eq!((&short.0, &short.1, &short.2), (&full.0, &full.1, &full.2));
+    assert!(full.3.is_empty(), "{:?}", full.3);
+    let keys = ["/W ", "/H ", "/BPC ", "/D "];
+    assert_eq!(short.3.len(), keys.len(), "{:?}", short.3);
+    for (note, key) in short.3.iter().zip(keys) {
+        assert!(note.contains(key) && note.contains("8.9.7"), "{note}");
+    }
+}

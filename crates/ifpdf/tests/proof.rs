@@ -3,10 +3,11 @@
 //! run; K8 with the `gsref` side — `tests/proof_k8.rs`.
 mod common;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use common::{bin, boxed, call, dir, raw_pdf, stream, synth};
+use common::{bin, call, dir, raw_pdf, sizes_pdf, stream, synth, tiff_tags};
 use ifpdf_host::Resources;
 use ifpdf_model::{BoxKind, Bytes, Document, Limits};
 use ifpdf_preview::{FileProfile, PreviewOptions, preview_max_k};
@@ -462,50 +463,89 @@ fn rgb_switches_act() {
     assert!(!d.join("w.png").exists());
 }
 
-/// A page under one pixel on the `png16m` writer is `separate.size` with the text of the CMYK
-/// devices, never `internal.encode`: gs 10.08 draws no page for a 2 × 2 pt page at `-r10`.
+/// A page whose raster has a side of 0 pixels leaves the run, as in gs: pages of 72 x 36, 2 x 2 and
+/// 72 x 72 pt at `-r10` (0.28 px a side on page 2) are files 1 and 2 of `%d` with the sizes of
+/// pages 1 and 3, on the two device paths. `-dPDFSTOPONERROR` stops the run before anything is
+/// written; a run of such pages alone writes nothing and is no error.
 ///
-///
-///
-/// The census shape, 2 × 2 pt at `-r10` (0.28 px a side): `png16m` and `tiffsep` give the same
-/// code and text, exit 1, and no file; at `-r72` (2 px a side) `png16m` writes its file.
 #[test]
-fn page_under_one_pixel_on_png16m() {
-    let d = dir("s252-tiny");
-    std::fs::write(
-        d.join("tiny.pdf"),
-        boxed(0.0, 0.0, 2.0, 2.0, "", Some("0 0 1 rg 0 0 2 2 re f")),
-    )
-    .expect("input");
-    let run = |device: &str, ppi: &str, out: &str| {
-        let output = format!("-sOutputFile={out}");
-        let device = format!("-sDEVICE={device}");
-        let o = call(
-            &bin(),
-            &[
-                "-q",
-                "-dNOPAUSE",
-                "-dBATCH",
-                &device,
-                ppi,
-                &output,
-                "tiny.pdf",
-            ],
-            &d,
-        );
-        let err = String::from_utf8_lossy(&o.stderr).into_owned();
-        (o.status.code(), err, d.join(out).exists())
-    };
-    let tail = "page 1: raster 0 × 0 is empty; exclude the page with the pages field";
-    let png = run("png16m", "-r10", "tiny.png");
-    let sep = run("tiffsep", "-r10", "tiny.tif");
-    for (name, (code, err, file)) in [("png16m", &png), ("tiffsep", &sep)] {
-        assert_eq!(*code, Some(1), "{name}: {err}");
-        assert!(err.contains("separate.size: "), "{name}: {err}");
-        assert!(err.contains(tail), "{name}: {err}");
-        assert!(!file, "{name}: a file is left");
+fn page_under_one_pixel_is_skipped() {
+    let d = dir("s1386-tiny");
+    for (name, sizes) in [
+        ("three.pdf", &[(72, 36), (2, 2), (72, 72)][..]),
+        ("tiny.pdf", &[(2, 2), (2, 2)]),
+        ("one.pdf", &[(2, 2)]),
+    ] {
+        std::fs::write(d.join(name), sizes_pdf(sizes)).expect("input");
     }
-    let drawn = run("png16m", "-r72", "drawn.png");
-    assert_eq!(drawn.0, Some(0), "{}", drawn.1);
-    assert!(drawn.2, "png16m at -r72: no file");
+    // The exit code, stderr and the files of a run by name, in its own empty folder.
+    let run = |case: &str, args: &[&str], input: &str| {
+        let w = d.join(case);
+        std::fs::create_dir_all(&w).expect("folder");
+        let input = format!("../{input}");
+        let o = call(&bin(), &[&["-q"][..], args, &[&input]].concat(), &w);
+        let files: BTreeMap<String, Vec<u8>> = std::fs::read_dir(&w)
+            .expect("folder")
+            .map(|e| {
+                let e = e.expect("entry");
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name, std::fs::read(e.path()).expect("file"))
+            })
+            .collect();
+        (code(&o), stderr(&o), files)
+    };
+    let skipped = |err: &str| err.matches("Warning: pages.too_small: ").count();
+
+    let (png, sep) = (["-sDEVICE=png16m", "-o", "o%d.png"], "-sDEVICE=tiffsep");
+    let (code, err, files) = run("png", &[&["-r10"][..], &png].concat(), "three.pdf");
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(skipped(&err), 1, "{err}");
+    assert!(
+        err.contains(": page 2: the raster at 10 ppi is 0 × 0 pixels; "),
+        "{err}"
+    );
+    let size = |(name, png): (&String, &Vec<u8>)| {
+        let (w, h, _) = ihdr(png);
+        (name.clone(), w, h)
+    };
+    let sizes: Vec<_> = files.iter().map(size).collect();
+    let want = [("o1.png", 10, 5), ("o2.png", 10, 10)];
+    assert_eq!(sizes, want.map(|(name, w, h)| (name.to_owned(), w, h)));
+
+    let (code, err, files) = run("sep", &["-r10", sep, "-o", "o%d.tif"], "three.pdf");
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(skipped(&err), 1, "{err}");
+    assert!(
+        err.contains(": page 2: the raster at 10 ppi is 0 × 0 pixels; "),
+        "{err}"
+    );
+    let side = |name: &str| {
+        let tags = tiff_tags(&files[name]);
+        (tags[&256].2, tags[&257].2)
+    };
+    assert_eq!((side("o1.tif"), side("o2.tif")), ((10, 5), (10, 10)));
+    assert!(!files.contains_key("o3.tif"), "{:?}", files.keys());
+
+    let (code, err, files) = run(
+        "stop",
+        &[&["-r10", "-dPDFSTOPONERROR"][..], &png].concat(),
+        "three.pdf",
+    );
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("Error: separate.size: "), "{err}");
+    assert!(files.is_empty(), "{:?}", files.keys());
+
+    let (code, err, files) = run("all", &[&["-r10"][..], &png].concat(), "tiny.pdf");
+    assert_eq!((code, skipped(&err)), (0, 2), "{err}");
+    assert!(!err.contains("pages.none"), "{err}");
+    assert!(files.is_empty(), "{:?}", files.keys());
+
+    // 2 pt are 2 px at the 72 ppi of the x axis and 0 px at the 10 ppi of the y axis.
+    let (code, err, files) = run("axes", &["-r72x10", sep, "-o", "o%d.tif"], "one.pdf");
+    assert_eq!((code, skipped(&err)), (0, 1), "{err}");
+    assert!(
+        err.contains("the raster at 72x10 ppi is 2 × 0 pixels; "),
+        "{err}"
+    );
+    assert!(files.is_empty(), "{:?}", files.keys());
 }

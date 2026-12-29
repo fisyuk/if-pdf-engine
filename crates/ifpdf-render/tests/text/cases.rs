@@ -269,6 +269,8 @@ pub const TEXT_STROKE: &str = "9.3.6, glyphs stroked one at a time";
 /// The clause of the standard: a show in mode 3 shifts the position by the glyph widths, `Tc` and
 /// `Tw` (gs 10.08.0 does not shift).
 pub const TR3_ADVANCE: &str = "ISO 32000-1 §9.4.4";
+/// Type 3 text in mode 7 is hidden; gs draws it.
+pub const TR7_TYPE3: &str = "ISO 32000-2 9.3.6";
 
 /// The shift of the show `text` in the font `font` of size `size` without `Tc`, `Tw` and `Tz`: the
 /// number for `Td` of the equivalent file (the widths from `/Widths`, ISO 32000-1 §9.4.4).
@@ -1007,21 +1009,21 @@ fn e7() -> Vec<Case> {
         let c = case(format!("§19-{n}"), &page, &[72], expect);
         v.push(if check.ppi == 0 { c } else { c.check(check) });
     }
-    // 125: `7 Tr` in a Type 3: the glyph is drawn, there is no clip (ISO 32000-1 §9.3.6; gs has an
-    // empty clip, C 0): the C rectangle after `ET` is the whole 100 × 100 pt page and knocks out
-    // the K of the glyph. The equivalent file is `0 Tr`.
-    let c_rect = "1 0 0 0 k 0 0 100 100 re f";
+    // 125: `7 Tr` in a Type 3: the glyph is hidden and there is no clip (ISO 32000-2 9.3.6; gs
+    // draws the glyph, K 576, and has an empty clip, C 0). The C rectangle after `ET` stands beside
+    // the glyph, so each shows by itself. The equivalent file is `3 Tr`.
+    let c_rect = "1 0 0 0 k 60 60 40 40 re f";
     let (n, original) = show(125, "40", "10", "20", "", "7 Tr (A) Tj", c_rect);
-    let (_, equivalent) = show(n, "40", "10", "20", "", "0 Tr (A) Tj", c_rect);
+    let (_, equivalent) = show(n, "40", "10", "20", "", "3 Tr (A) Tj", c_rect);
     v.push(
         case(format!("§19-{n}"), &original, &[72], Expect::Match)
             .check(Check {
                 ppi: 72,
                 k: Some(0),
-                c: Some(10_000),
+                c: Some(1600),
                 ..Check::default()
             })
-            .standard(&equivalent, CLIP_NO_GLYPHS),
+            .standard(&equivalent, TR7_TYPE3),
     );
     // 126: mode 3 shifts the position (ISO 32000-1 §9.4.4); the equivalent file is a second 'A' by
     // an explicit `Td` by the width of the first.

@@ -68,7 +68,12 @@ const ZERO_ADVANCE: Clause = Clause {
     bit: 1 << 7,
     text: "showing at font size 0 or Tz 0 moves the position by Tc and Tw (ISO 32000-2 Table 103, 9.4.4)",
 };
-const CLAUSES: [Clause; 8] = [
+/// Type 3 text in mode 7 is hidden as in mode 3; gs draws it (measure `rare`, `t_*_7`).
+const TR7_TYPE3: Clause = Clause {
+    bit: 1 << 8,
+    text: "Type 3 text in mode 7 is not drawn (ISO 32000-2 9.3.6)",
+};
+const CLAUSES: [Clause; 9] = [
     TR3_ADVANCE,
     HIDDEN_ADVANCE,
     HIDDEN_CLIP,
@@ -77,19 +82,20 @@ const CLAUSES: [Clause; 8] = [
     CLIP_EMPTY,
     CMAP_CODE,
     ZERO_ADVANCE,
+    TR7_TYPE3,
 ];
 
 /// A `pdf.by_standard` item of text reading: a bit in the set [`Clauses`] and the record text.
 #[derive(Clone, Copy, Debug)]
 struct Clause {
-    bit: u8,
+    bit: u16,
     text: &'static str,
 }
 
 /// A set of text reading items without memory allocation: the ones said on the page (`Run::said`)
 /// and the position shifts that gs does not have (`TextObject::moved`).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Clauses(u8);
+pub(crate) struct Clauses(u16);
 
 impl Clauses {
     /// Add an item; `true`: it was not there.
@@ -1683,7 +1689,12 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             .and_then(|frame| frame.text.as_ref())
             .map(|object| object.moved)
             .unwrap_or_default();
-        if visible && render != 3 {
+        // Hidden by the mode: 3, and 7 for a Type 3 font (ISO 32000-2 9.3.6).
+        let unseen = render == 3 || (type3 && render == 7);
+        if visible && type3 && render == 7 {
+            by_standard(run, TR7_TYPE3);
+        }
+        if visible && !unseen {
             for clause in moved.iter() {
                 by_standard(run, clause);
             }
@@ -1692,7 +1703,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             by_standard(run, HIDDEN_CLIP);
         }
         if visible
-            && render != 3
+            && !unseen
             && font
                 .type3
                 .as_ref()
@@ -1943,7 +1954,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             run.deferred.1 += weight;
             // The show's own repair records, before the operators of its first glyph: its causes
             // open the fold its glyphs' records go by.
-            if render != 3 && !degenerate && !std::mem::replace(&mut show.told, true) {
+            if !unseen && !degenerate && !std::mem::replace(&mut show.told, true) {
                 let omit = Omit::part(Painted::Text, "").within(outer.clone());
                 mend_font(run, &font);
                 run.state_repairs(&omit, Use::Glyphs, None, at.from);

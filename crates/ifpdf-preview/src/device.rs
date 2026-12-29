@@ -79,6 +79,8 @@ impl Averager {
         };
         self.raster_w = rows.width as usize;
         let width = self.raster_w;
+        // The average of one sample is the sample.
+        let plain = self.k == 1 && !self.alpha;
         let mut line = vec![0u8; width * need];
         for j in 0..rows.height as usize {
             let r = i64::from(y0) + j as i64 - self.d;
@@ -91,6 +93,12 @@ impl Averager {
             }
             while self.next < i {
                 self.close(out)?;
+            }
+            if plain {
+                self.plain(planes, j);
+                self.next += 1;
+                out.row(&self.data)?;
+                continue;
             }
             for (p, plane) in planes.iter().enumerate() {
                 let dst = line.get_mut(p * width..(p + 1) * width).unwrap_or_default();
@@ -114,6 +122,29 @@ impl Averager {
             self.add(&line);
         }
         Ok(())
+    }
+
+    /// Row `j` of `planes` as the output row at k = 1 without alpha: its samples side by side, the
+    /// high byte of 16 bits. The raster has the width of the output there.
+    fn plain(&mut self, planes: &[ifpdf_render::Plane], j: usize) {
+        let (width, colors) = (self.raster_w, self.colors);
+        self.data.clear();
+        self.data.resize(self.sums.len(), 0);
+        for (p, plane) in planes.iter().enumerate() {
+            let pixels = self.data.chunks_exact_mut(colors);
+            let to = pixels.filter_map(|pixel| pixel.get_mut(p));
+            let row = j * width..(j + 1) * width;
+            match &plane.samples {
+                Plane::U8(v) => {
+                    let from = v.get(row).unwrap_or_default();
+                    to.zip(from).for_each(|(d, &s)| *d = s);
+                }
+                Plane::U16(v) => {
+                    let from = v.get(row).unwrap_or_default();
+                    to.zip(from).for_each(|(d, &s)| *d = (s >> 8) as u8);
+                }
+            }
+        }
     }
 
     /// A raster row (planes in a row by `raster_w`) — into the sums of the output row.
