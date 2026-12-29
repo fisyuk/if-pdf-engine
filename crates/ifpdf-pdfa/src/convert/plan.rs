@@ -3,13 +3,14 @@
 //!
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use ifpdf_conform::{Error, Finding, Level, Limits, Note, Report, RuleSet, Scope, Strength};
+use ifpdf_conform::{Error, Finding, Level, Limits, Note, Place, Report, Scope, Strength};
 use ifpdf_cos::{Entry, ObjId, Object};
 use ifpdf_model::Document;
 
+use super::direct::{self, Directs};
 use super::fields::{self, Fields, Spot};
 use super::xmp::{self, State};
-use super::{CANNOT_CONFORM, KEPT, OTHER_CLAIM, PdfaTarget, Policy, SIGNED, VERSION};
+use super::{CANNOT_CONFORM, KEPT, PdfaTarget, Policy, SIGNED, VERSION};
 use crate::chain::Ends;
 use crate::rules::{Class, Entry as Row, Field};
 
@@ -28,6 +29,11 @@ const PACKET_ONE: [&str; 5] = ["6.7.2-1", "6.7.2-2", "6.7.5-1", "6.7.5-2", "6.7.
 /// The rule "property predefined or described" (row 45, T106).
 fn described(one: bool) -> &'static str {
     if one { "6.7.9-2" } else { "6.6.2.3.1-1" }
+}
+
+/// [`described`] by the full id of a rule of part `number`.
+pub(crate) fn is_described(number: u8, id: &str) -> bool {
+    local(id) == described(number == 1)
 }
 
 /// The rule of a top property whose value does not fit its type (row 45).
@@ -75,8 +81,8 @@ pub(crate) struct Plan {
     pub layer_states: bool,
     /// Embedded file specifications and streams to fix (row 48).
     pub files: BTreeMap<ObjId, Vec<super::files::Fix>>,
-    /// Key edits of one object (rows 22, 31, 38).
-    pub keys: BTreeMap<ObjId, BTreeSet<super::keys::Fix>>,
+    /// Key edits of one object (rows 22, 31, 38), each with the way of its dictionary.
+    pub keys: BTreeMap<ObjId, BTreeSet<(super::removals::Path, super::keys::Fix)>>,
     /// LZW streams decoded and laid plain (row 6).
     pub lzw: BTreeSet<ObjId>,
     /// Part 1 `CIDSet` streams built from the program, by font descriptor (T14).
@@ -89,10 +95,18 @@ pub(crate) struct Plan {
     pub defaults: BTreeMap<Spot, u8>,
     /// Keys of class `Remove` taken out under `Remove`, by object.
     pub cuts: BTreeMap<ObjId, BTreeSet<super::removals::Cut>>,
+    /// Keys that refer to null, which a rule counts as present: taken out at any policy.
+    pub nulls: BTreeMap<ObjId, BTreeSet<super::removals::Cut>>,
+    /// Halftone keys taken out where the halftone is complete without them (row 21).
+    pub halftones: BTreeSet<super::halftones::Change>,
     /// Banned actions are removed under `Remove` (row 42).
     pub banned: bool,
     /// Annotations removed under `Remove` (rows 36–39, 48; T107).
     pub annots: BTreeSet<ObjId>,
+    /// The direct annotations the plan names, and those of them it edits or removes under the
+    /// policy: [`Plan::lift`] makes them objects.
+    pub directs: Directs,
+    pub lifted: BTreeSet<ObjId>,
     /// Catalog packet properties without description (T106) or with a value outside
     /// their type (row 45) removed under `Remove`.
     pub drop: Vec<(String, String)>,
@@ -109,6 +123,75 @@ pub(crate) struct Plan {
     pub kept: Vec<Note>,
 }
 
+impl Plan {
+    /// Make the direct annotations of the plan objects and name them by their numbers in it; returns
+    /// how many.
+    pub(crate) fn lift(&mut self, doc: &mut Document) -> Result<usize, Error> {
+        fn renamed<T>(
+            held: &mut BTreeMap<ObjId, T>,
+            lifted: &BTreeMap<ObjId, ObjId>,
+        ) -> BTreeMap<ObjId, T> {
+            let named = std::mem::take(held).into_iter();
+            named
+                .map(|(id, value)| (lifted.get(&id).copied().unwrap_or(id), value))
+                .collect()
+        }
+        if self.lifted.is_empty() {
+            return Ok(0);
+        }
+        let lifted = super::batch(doc, |batch| {
+            direct::lift(batch, &self.directs, &self.lifted)
+        })?;
+        self.keys = renamed(&mut self.keys, &lifted);
+        self.cuts = renamed(&mut self.cuts, &lifted);
+        self.nulls = renamed(&mut self.nulls, &lifted);
+        self.annots = std::mem::take(&mut self.annots)
+            .into_iter()
+            .map(|id| lifted.get(&id).copied().unwrap_or(id))
+            .collect();
+        Ok(lifted.len())
+    }
+
+    /// The direct annotations to lift under `policy`: a fix, a cut or a removal names them, they
+    /// refer to an annotation of `leaving`, or an action of theirs is banned.
+    fn mark_lifted(
+        &mut self,
+        doc: &Document,
+        number: u8,
+        policy: Policy,
+        leaving: &BTreeSet<ObjId>,
+    ) {
+        let mut wanted: BTreeSet<ObjId> =
+            self.keys.keys().chain(self.nulls.keys()).copied().collect();
+        if policy == Policy::Remove {
+            wanted.extend(self.cuts.keys());
+            wanted.extend(leaving);
+            if !leaving.is_empty() {
+                wanted.extend(super::annotations::referrers(
+                    doc,
+                    &mut self.directs,
+                    leaving,
+                ));
+            }
+            if self.banned {
+                let mut found = Vec::new();
+                direct::each(doc, &mut |entry, annotation| {
+                    if super::actions::bans(doc, annotation, number) {
+                        found.push(entry);
+                    }
+                });
+                wanted.extend(
+                    found
+                        .into_iter()
+                        .filter_map(|entry| self.directs.add(doc, entry)),
+                );
+            }
+        }
+        wanted.retain(|id| self.directs.holds(*id));
+        self.lifted = wanted;
+    }
+}
+
 /// Rows of the table by rule id.
 pub(crate) fn rows() -> HashMap<&'static str, &'static Row> {
     crate::RULES.iter().map(|row| (row.rule.id, row)).collect()
@@ -119,9 +202,8 @@ fn local(id: &str) -> &str {
     id.split_once(':').map_or(id, |(_, rest)| rest)
 }
 
-/// Refusals at any policy, before any edit: PDF 2.0, a signed file (T16), a PDF/X claim (T26).
-///
-pub(crate) fn refusals(doc: &Document, limits: &Limits) -> Result<(), Error> {
+/// Refusals at any policy, before any edit: PDF 2.0, a signed file (T16).
+pub(crate) fn refusals(doc: &Document) -> Result<(), Error> {
     let header = doc.store().header();
     let version = doc.catalog().get(b"Version");
     let catalog = match version.and_then(|version| crate::chain::object(doc, version)) {
@@ -134,22 +216,11 @@ pub(crate) fn refusals(doc: &Document, limits: &Limits) -> Result<(), Error> {
     if header.major >= 2 || catalog.is_some_and(|major| major >= 2) {
         return Err(Error::new(
             VERSION,
-            "the file is PDF 2.0: ISO 19005-1, -2, -3 build on earlier versions",
+            "the file is PDF 2.0: ISO 19005-1, -2, -3 build on earlier versions; \
+             ifpdf_version::lower writes it as one",
         ));
     }
-    signed(doc)?;
-    if let Ok(claims) = ifpdf_pdfx::SET.claims(doc, limits)
-        && let Some(claim) = claims.first()
-    {
-        return Err(Error::new(
-            OTHER_CLAIM,
-            format!(
-                "the file claims {}: conversion would break the claim",
-                claim.part.name
-            ),
-        ));
-    }
-    Ok(())
+    signed(doc)
 }
 
 /// The refusal of a signed file, at any policy and before any edit: also for an input that
@@ -226,35 +297,40 @@ struct Leaving {
 }
 
 impl Leaving {
-    fn of(doc: &Document, before: &Report, number: u8) -> Self {
+    fn of(doc: &Document, directs: &mut Directs, before: &Report, number: u8) -> Self {
         let rule = super::annotations::POPUP;
         let findings = || {
             let errors = before.findings.iter();
             errors
                 .filter(|finding| finding.level == Level::Error)
-                .filter_map(|finding| Some((local(finding.rule), finding.place.object?)))
+                .filter_map(|finding| {
+                    Some((local(finding.rule), finding.place.object?, &finding.place))
+                })
         };
         let popups: BTreeSet<ObjId> = findings()
-            .filter(|(found, _)| *found == rule)
-            .filter_map(|(_, id)| super::keys::fix_for(doc, number, rule, id))
+            .filter(|(found, ..)| *found == rule)
+            .filter_map(|(_, _, place)| {
+                let place = directs.place(doc, place);
+                super::keys::fix_for(doc, directs, number, rule, &place)
+            })
             .map(|(id, _)| id)
             .collect();
         let objects = if popups.is_empty() {
             BTreeSet::new()
         } else {
-            let named = findings().map(|(_, id)| id).collect();
-            super::annotations::appearances(doc, &popups, &named)
+            let named = findings().map(|(_, id, _)| id).collect();
+            super::annotations::appearances(doc, directs, &popups, &named)
         };
         Self { popups, objects }
     }
 
-    /// Whether `finding` is about such an `/AP`. A byte finding is not: R1 reads the bytes of the
+    /// Whether `finding` at `place` is about such an `/AP`. A byte finding is not: R1 reads the bytes of the
     /// input again ([`blockers`]).
-    fn holds(&self, finding: &Finding, scope: Scope) -> bool {
-        let Some(id) = finding.place.object else {
+    fn holds(&self, finding: &Finding, place: &Place, scope: Scope) -> bool {
+        let Some(id) = place.object else {
             return false;
         };
-        let key = finding.place.key.as_deref() == Some("AP");
+        let key = place.key.as_deref() == Some("AP");
         scope != Scope::Bytes
             && (self.objects.contains(&id)
                 || key
@@ -304,8 +380,12 @@ pub(crate) fn plan(
         intent: false,
         defaults: BTreeMap::new(),
         cuts: BTreeMap::new(),
+        nulls: BTreeMap::new(),
+        halftones: BTreeSet::new(),
         banned: false,
         annots: BTreeSet::new(),
+        directs: Directs::default(),
+        lifted: BTreeSet::new(),
         drop: Vec::new(),
         schemas: Vec::new(),
         flatten: false,
@@ -321,6 +401,8 @@ pub(crate) fn plan(
     let mut wanted = Vec::new();
     // `ExtGState` `/HT` holders of the document, scanned once for the halftone rules.
     let mut halftones = None;
+    // The uses of the halftones, scanned once for the fixes of their keys.
+    let mut screens = None;
     let mut unread = Vec::new();
     // Wrong extension schema descriptions named by the findings (row 45).
     let mut descriptions = BTreeSet::new();
@@ -328,7 +410,7 @@ pub(crate) fn plan(
     // findings: class `Remove` unless the removal is refused.
     let mut listed = None;
     let mut annotated = Vec::new();
-    let leaving = Leaving::of(doc, before, number);
+    let popups = Leaving::of(doc, &mut plan.directs, before, number);
     for finding in before
         .findings
         .iter()
@@ -337,11 +419,18 @@ pub(crate) fn plan(
         let Some(row) = rows.get(finding.rule) else {
             continue;
         };
-        if leaving.holds(finding, row.rule.scope) {
+        // A key of a direct annotation, by the number it stands in for.
+        let place = plan.directs.place(doc, &finding.place);
+        if popups.holds(finding, &place, row.rule.scope) {
             continue;
         }
         let rule = local(finding.rule);
         let object = finding.place.object;
+        // Class `Cannot`, in part 1 the flatten field, for what the edit of the array cannot do.
+        if let Some((id, fix)) = super::keys::blend_for(doc, number, rule, &finding.place) {
+            plan.keys.entry(id).or_default().insert(fix);
+            continue;
+        }
         match row.class {
             Class::Writer | Class::Claim => {}
             Class::Fix if bytes_rules.contains(&rule) => {
@@ -427,10 +516,24 @@ pub(crate) fn plan(
             Class::Field(Field::Flatten) if target.flatten.is_some() => plan.flatten = true,
             Class::Field(Field::Fonts) if target.fonts.is_some() => plan.fonts = true,
             Class::Field(Field::Flatten) if one && rule == super::annotations::OPACITY => {
-                annotation(doc, &mut plan, &mut listed, &mut annotated, finding);
+                annotation(
+                    doc,
+                    &mut plan,
+                    &mut listed,
+                    &mut annotated,
+                    finding,
+                    place.object,
+                );
             }
             Class::Remove if super::annotations::rules(number).contains(&rule) => {
-                annotation(doc, &mut plan, &mut listed, &mut annotated, finding);
+                annotation(
+                    doc,
+                    &mut plan,
+                    &mut listed,
+                    &mut annotated,
+                    finding,
+                    place.object,
+                );
             }
             Class::Remove if !one && rule == "6.9-4" && object.is_none() => {
                 plan.layer_states = true;
@@ -445,9 +548,33 @@ pub(crate) fn plan(
                     || super::removals::is_graphics(number, rule)
                     || super::removals::is_halftone(number, rule) =>
             {
-                match super::removals::cuts_for(doc, number, rule, &finding.place, &mut halftones) {
+                if super::removals::is_halftone(number, rule)
+                    && let Some(fixes) =
+                        super::halftones::fix_for(doc, rule, &finding.place, &mut screens)
+                {
+                    plan.halftones.extend(fixes);
+                    continue;
+                }
+                match super::removals::cuts_for(
+                    doc,
+                    &plan.directs,
+                    number,
+                    rule,
+                    &place,
+                    &mut halftones,
+                ) {
                     Ok(found) => {
-                        for (id, cut) in found {
+                        let (nulls, cuts): (Vec<_>, Vec<_>) =
+                            found.into_iter().partition(|(id, cut)| {
+                                super::removals::is_null(doc, &plan.directs, *id, cut)
+                            });
+                        for (id, cut) in nulls {
+                            plan.nulls.entry(id).or_default().insert(cut);
+                        }
+                        if cuts.is_empty() {
+                            continue;
+                        }
+                        for (id, cut) in cuts {
                             plan.cuts.entry(id).or_default().insert(cut);
                         }
                         plan.remove.push(Item {
@@ -464,15 +591,45 @@ pub(crate) fn plan(
                             && object
                                 .is_some_and(|id| super::annotations::is_attachment(doc, id)) =>
                     {
-                        annotation(doc, &mut plan, &mut listed, &mut annotated, finding);
+                        annotation(
+                            doc,
+                            &mut plan,
+                            &mut listed,
+                            &mut annotated,
+                            finding,
+                            place.object,
+                        );
                     }
-                    Err(reason) => plan.cannot.push(Item {
-                        rule: finding.rule,
-                        object,
-                        reason,
-                    }),
+                    Err(reason) => {
+                        let direct = object
+                            .filter(|_| one && rule == super::annotations::FILE)
+                            .and_then(|id| direct::attachments(doc, id));
+                        match direct {
+                            Some(entries) => {
+                                for entry in entries {
+                                    let id = plan.directs.add(doc, entry);
+                                    annotation(
+                                        doc,
+                                        &mut plan,
+                                        &mut listed,
+                                        &mut annotated,
+                                        finding,
+                                        id,
+                                    );
+                                }
+                            }
+                            None => plan.cannot.push(Item {
+                                rule: finding.rule,
+                                object,
+                                reason,
+                            }),
+                        }
+                    }
                 }
             }
+            // A PDF/X claim: judged after the steps, no loss the policy decides on.
+            Class::Remove
+                if rule == described(one) && super::claims::carrier(&state, finding).is_some() => {}
             Class::Remove if rule == described(one) || rule == typed(one) => {
                 let property = match (&state, finding.place.span.as_ref()) {
                     (State::Within { id, packet }, Some(span)) if Some(*id) == object => packet
@@ -540,7 +697,7 @@ pub(crate) fn plan(
                 });
             }
             Class::Fix if super::keys::rules(number).contains(&rule) => {
-                match object.and_then(|id| super::keys::fix_for(doc, number, rule, id)) {
+                match super::keys::fix_for(doc, &plan.directs, number, rule, &place) {
                     Some((id, fix)) => {
                         plan.keys.entry(id).or_default().insert(fix);
                     }
@@ -559,7 +716,7 @@ pub(crate) fn plan(
                         plan.keys
                             .entry(id)
                             .or_default()
-                            .insert(super::keys::Fix::Channels(n));
+                            .insert((Vec::new(), super::keys::Fix::Channels(n)));
                     }
                     Err(reason) => plan.cannot.push(Item {
                         rule: finding.rule,
@@ -572,8 +729,7 @@ pub(crate) fn plan(
                 plan.catalog = true;
                 plan.reconcile = true;
             }
-            // Other `Fix` steps, removals and fields land later: class `Cannot` until then.
-            //
+            // No step edits it: class `Cannot`.
             _ => plan.cannot.push(Item {
                 rule: finding.rule,
                 object,
@@ -592,21 +748,24 @@ pub(crate) fn plan(
         let labels = super::schemas::labels(packet, &descriptions);
         plan.schemas = descriptions.into_iter().zip(labels).collect();
     }
+    let mut leaving = BTreeSet::new();
     if !plan.annots.is_empty() {
         let listed = listed.unwrap_or_default();
-        match super::annotations::refusal(doc, &listed, &plan.annots) {
-            None => {
+        match super::annotations::removal(doc, &plan.directs, &listed, &plan.annots) {
+            Ok(found) => {
+                leaving = found;
                 plan.remove.extend(annotated);
                 // An annotation that leaves every page is on no second one, and a shared array whose
                 // annotations all leave lists none (own rule 5.1-2).
                 let shared = format!("pdfa{number}:{}", super::annotations::SHARED);
                 let ends = Ends::default();
                 plan.cannot.retain(|item| {
-                    let gone = |id| super::annotations::gone(doc, &ends, id, &plan.annots);
+                    let directs = &plan.directs;
+                    let gone = |id| super::annotations::gone(doc, &ends, directs, id, &leaving);
                     item.rule != shared || !item.object.is_some_and(gone)
                 });
             }
-            Some(refused) => {
+            Err(refused) => {
                 plan.annots.clear();
                 plan.cannot.extend(annotated.into_iter().map(|item| Item {
                     reason: format!("{}; {refused}", item.reason),
@@ -685,23 +844,25 @@ pub(crate) fn plan(
         }
         Policy::Remove | Policy::Fail => {}
     }
+    plan.mark_lifted(doc, number, policy, &leaving);
     Ok(plan)
 }
 
-/// An annotation finding of class `Remove` (rows 36–39, 48): the annotation some page
-/// lists is removed with its links (T107); a direct annotation or an object no page lists
-/// is class `Cannot`.
+/// An annotation finding of class `Remove` (rows 36–39, 48): the annotation `id` some page
+/// lists, or a direct one, is removed with its links (T107); an object no page lists is class
+/// `Cannot`.
 fn annotation(
     doc: &Document,
     plan: &mut Plan,
     listed: &mut Option<super::annotations::Listed>,
     found: &mut Vec<Item>,
     finding: &Finding,
+    id: Option<ObjId>,
 ) {
     let object = finding.place.object;
     let listed = listed.get_or_insert_with(|| super::annotations::listed(doc));
-    match object {
-        Some(id) if listed.contains_key(&id) => {
+    match id {
+        Some(id) if plan.directs.holds(id) || listed.contains_key(&id) => {
             plan.annots.insert(id);
             found.push(Item {
                 rule: finding.rule,
@@ -712,7 +873,7 @@ fn annotation(
         _ => plan.cannot.push(Item {
             rule: finding.rule,
             object,
-            reason: format!("{}; not an indirect annotation of a page", finding.text),
+            reason: format!("{}; not an annotation of a page", finding.text),
         }),
     }
 }

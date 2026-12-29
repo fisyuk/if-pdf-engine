@@ -8,11 +8,13 @@
 //!
 //! Runs on every converted file, after the fields: a shading pattern (`/PatternType 2`) named in
 //! the `/Pattern` resources of a resource dictionary whose `/ColorSpace` holds the `/Default*` of
-//! the family of the shading's device `/ColorSpace`. The shading is edited in place when every use
+//! the family of the shading's device `/ColorSpace`; the pattern is an object or a direct dictionary,
+//! known by its object and the way in it. Two resource dictionaries can name one `/Pattern` dictionary
+//! (a page with its copy of an inherited `/Resources`): its names count once. The shading is edited in place when every use
 //! of the pattern is under equal `/Default*` values and the shading has no other use; a shared
 //! shading dictionary is copied (copy on write) and the pattern names the copy. Anything else (a
 //! pattern also used without that `/Default*` or under another one, a shared shading stream, a
-//! direct pattern, a device space inside an `Indexed`, `Separation` or `DeviceN` space of the
+//! device space inside an `Indexed`, `Separation` or `DeviceN` space of the
 //! shading) keeps the claim back: the device colour rule of the family, class `Cannot`.
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +23,7 @@ use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Parsed, Put, Store};
 use ifpdf_model::{Batch, Document};
 
 use super::plan::Item;
+use super::removals::{Sets, Spot, dict_of, set, walk};
 use crate::chain;
 
 /// Device family names and their `/Default*` keys (ISO 32000-1, 8.6.5.6).
@@ -55,6 +58,25 @@ fn dict_at(doc: &Document, object: &Object) -> Option<Dict> {
         },
         _ => None,
     }
+}
+
+/// The dictionary `value`, the entry `name` of the one at `base`: the object at the end of its
+/// references, or the way one step longer.
+fn below(doc: &Document, base: &Spot, name: &Name, value: &Object) -> Spot {
+    chain::id(doc, value).map_or_else(
+        || {
+            let mut way = base.1.clone();
+            way.push(name.clone());
+            (base.0, way)
+        },
+        |id| (id, Vec::new()),
+    )
+}
+
+/// The dictionary at `spot`.
+fn dict_there(doc: &Document, spot: &Spot) -> Option<Dict> {
+    let held = doc.get(spot.0).ok()??;
+    Some(walk(dict_of(&held)?, &spot.1)?.clone())
 }
 
 /// The colour space `space` with its reference, or those of its items, named by the ends of the
@@ -96,6 +118,8 @@ fn inner_families(doc: &Document, items: &[Object]) -> BTreeSet<usize> {
 struct Uses {
     family: usize,
     defaults: Vec<Option<Object>>,
+    /// The names of the pattern: each `/Pattern` dictionary with the name there.
+    names: BTreeSet<Spot>,
 }
 
 /// References to each of `ids` from the live objects of `doc`, through chains too: a link of a chain
@@ -158,7 +182,7 @@ fn counted(store: &Store, names: &BTreeMap<ObjId, ObjId>) -> (BTreeMap<ObjId, us
 pub(crate) fn run(doc: &mut Document, number: u8) -> Result<(usize, Vec<Item>), Error> {
     let store = doc.store();
     let mut blocked = Vec::new();
-    let mut uses: BTreeMap<ObjId, Uses> = BTreeMap::new();
+    let mut uses: BTreeMap<Spot, Uses> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for num in 1..store.next_id().num {
         let Some(r#gen) = store.live_gen(num) else {
@@ -187,9 +211,14 @@ pub(crate) fn run(doc: &mut Document, number: u8) -> Result<(usize, Vec<Item>), 
         let Some(resources) = dict_at(doc, value) else {
             continue;
         };
-        let Some(patterns) = resources.get(b"Pattern").and_then(|p| dict_at(doc, p)) else {
+        let Some(listed) = resources.get(b"Pattern") else {
             continue;
         };
+        let Some(patterns) = dict_at(doc, listed) else {
+            continue;
+        };
+        let own = below(doc, &(holder, Vec::new()), &Name::new(*b"Resources"), value);
+        let own = below(doc, &own, &Name::new(*b"Pattern"), listed);
         let colour = resources
             .get(b"ColorSpace")
             .and_then(|c| dict_at(doc, c))
@@ -199,7 +228,7 @@ pub(crate) fn run(doc: &mut Document, number: u8) -> Result<(usize, Vec<Item>), 
                 .get(family)
                 .and_then(|(_, key)| Some(at_ends(doc, colour.get(key)?)))
         };
-        for (_, entry) in patterns.iter() {
+        for (name, entry) in patterns.iter() {
             let Some(pattern) = dict_at(doc, entry) else {
                 continue;
             };
@@ -213,38 +242,28 @@ pub(crate) fn run(doc: &mut Document, number: u8) -> Result<(usize, Vec<Item>), 
             let space = shading
                 .get(b"ColorSpace")
                 .and_then(|space| chain::object(doc, space));
-            let object = chain::id(doc, entry);
-            match (space, object) {
-                (Some(Object::Name(name)), Some(id)) => {
+            let spot = below(doc, &own, name, entry);
+            let mut named = own.clone();
+            named.1.push(name.clone());
+            match space {
+                Some(Object::Name(name)) => {
                     let Some(family) = family_of(name.as_bytes()) else {
                         continue;
                     };
-                    uses.entry(id)
-                        .or_insert_with(|| Uses {
-                            family,
-                            defaults: Vec::new(),
-                        })
-                        .defaults
-                        .push(defaulted(family));
+                    let found = uses.entry(spot).or_insert_with(|| Uses {
+                        family,
+                        defaults: Vec::new(),
+                        names: BTreeSet::new(),
+                    });
+                    found.defaults.push(defaulted(family));
+                    found.names.insert(named);
                 }
-                (Some(Object::Name(name)), None) => {
-                    if let Some(family) = family_of(name.as_bytes())
-                        && defaulted(family).is_some()
-                    {
-                        blocked.push(Item {
-                            rule: rule(number, family),
-                            object: Some(key),
-                            reason: "a direct shading pattern with a device space under /Default*"
-                                .into(),
-                        });
-                    }
-                }
-                (Some(Object::Array(items)), _) => {
+                Some(Object::Array(items)) => {
                     for family in inner_families(doc, &items) {
                         if defaulted(family).is_some() {
                             blocked.push(Item {
                                 rule: rule(number, family),
-                                object: object.or(Some(key)),
+                                object: Some(spot.0),
                                 reason: "a device space inside the shading space of a pattern \
                                          under /Default*"
                                     .into(),
@@ -257,33 +276,34 @@ pub(crate) fn run(doc: &mut Document, number: u8) -> Result<(usize, Vec<Item>), 
         }
     }
     // Patterns every use of which is under one `/Default*` value.
-    let mut fixes: Vec<(ObjId, Object)> = Vec::new();
-    let patterns: BTreeSet<ObjId> = uses.keys().copied().collect();
+    let mut fixes: Vec<(Spot, Object)> = Vec::new();
+    let objects = uses.keys().filter(|(_, way)| way.is_empty());
+    let patterns: BTreeSet<ObjId> = objects.map(|(id, _)| *id).collect();
     let counts = references(doc, &patterns);
-    for (&id, found) in &uses {
+    for (spot, found) in &uses {
         if found.defaults.iter().all(Option::is_none) {
             continue;
         }
         let first = found.defaults.first().cloned().flatten();
         let one = found.defaults.iter().all(|value| *value == first);
+        // A direct pattern has the one name it stands under.
+        let known = !spot.1.is_empty() || counts.get(&spot.0) == Some(&found.names.len());
         match first {
-            Some(value) if one && counts.get(&id) == Some(&found.defaults.len()) => {
-                fixes.push((id, value));
-            }
+            Some(value) if one && known => fixes.push((spot.clone(), value)),
             _ => blocked.push(Item {
                 rule: rule(number, found.family),
-                object: Some(id),
+                object: Some(spot.0),
                 reason: "a shading pattern used under different /Default* spaces or elsewhere"
                     .into(),
             }),
         }
     }
     // Shadings by reference: edited in place when the fixed patterns are all their uses.
-    let mut by_shading: BTreeMap<ObjId, Vec<(ObjId, Object)>> = BTreeMap::new();
+    let mut by_shading: BTreeMap<ObjId, Vec<(Spot, Object)>> = BTreeMap::new();
     let mut direct = Vec::new();
     for (pattern, value) in fixes {
-        let shading = dict_at(doc, &Object::Ref(pattern))
-            .and_then(|pattern| chain::id(doc, pattern.get(b"Shading")?));
+        let shading =
+            dict_there(doc, &pattern).and_then(|pattern| chain::id(doc, pattern.get(b"Shading")?));
         match shading {
             Some(shading) => {
                 by_shading
@@ -297,7 +317,7 @@ pub(crate) fn run(doc: &mut Document, number: u8) -> Result<(usize, Vec<Item>), 
     let shadings: BTreeSet<ObjId> = by_shading.keys().copied().collect();
     let shading_counts = references(doc, &shadings);
     let mut edits: Vec<(ObjId, Object)> = Vec::new();
-    let mut copies: Vec<(ObjId, Dict)> = Vec::new();
+    let mut copies: Vec<(Spot, Dict)> = Vec::new();
     for (shading, users) in by_shading {
         let Some(value) = users.first().map(|(_, value)| value.clone()) else {
             continue;
@@ -319,7 +339,7 @@ pub(crate) fn run(doc: &mut Document, number: u8) -> Result<(usize, Vec<Item>), 
                 for (pattern, _) in users {
                     blocked.push(Item {
                         rule: rule(number, uses.get(&pattern).map_or(1, |u| u.family)),
-                        object: Some(pattern),
+                        object: Some(pattern.0),
                         reason: "a shared shading stream of a pattern under /Default*".into(),
                     });
                 }
@@ -330,44 +350,25 @@ pub(crate) fn run(doc: &mut Document, number: u8) -> Result<(usize, Vec<Item>), 
         return Ok((0, blocked));
     }
     let changed = super::batch(doc, |batch: &mut Batch<'_>| {
-        let mut changed = 0;
-        let set = |dict: &mut Dict, value: &Object| {
-            dict.insert(Name::new("ColorSpace"), value.clone());
-        };
-        for (shading, value) in &edits {
-            edit_dict(batch, *shading, |dict| set(dict, value))?;
-            changed += 1;
+        let (space, shading) = (Name::new(*b"ColorSpace"), Name::new(*b"Shading"));
+        let changed = edits.len() + 2 * copies.len() + direct.len();
+        let mut sets = Sets::new();
+        for (id, value) in edits {
+            let sets = sets.entry(id).or_default();
+            sets.push((Vec::new(), space.clone(), Some(value)));
         }
-        for (pattern, copy) in copies {
-            let id = batch.add(Put::Object(Object::Dict(copy)))?;
-            edit_dict(batch, pattern, |dict| {
-                dict.insert(Name::new("Shading"), Object::Ref(id));
-            })?;
-            changed += 2;
+        for ((id, way), copy) in copies {
+            let copy = Object::Ref(batch.add(Put::Object(Object::Dict(copy)))?);
+            let sets = sets.entry(id).or_default();
+            sets.push((way, shading.clone(), Some(copy)));
         }
-        for (pattern, value) in &direct {
-            edit_dict(batch, *pattern, |dict| {
-                if let Some(Object::Dict(shading)) = dict.get(b"Shading") {
-                    let mut shading = shading.clone();
-                    set(&mut shading, value);
-                    dict.insert(Name::new("Shading"), Object::Dict(shading));
-                }
-            })?;
-            changed += 1;
+        for ((id, mut way), value) in direct {
+            way.push(shading.clone());
+            let sets = sets.entry(id).or_default();
+            sets.push((way, space.clone(), Some(value)));
         }
+        set(batch, sets)?;
         Ok(changed)
     })?;
     Ok((changed, blocked))
-}
-
-/// Edit the dictionary of object `id` (a stream's dictionary for a stream).
-fn edit_dict(batch: &mut Batch<'_>, id: ObjId, edit: impl FnOnce(&mut Dict)) -> Result<(), Error> {
-    batch.edit(id, |put| {
-        match put {
-            Put::Object(Object::Dict(dict)) | Put::Stream { dict, .. } => edit(dict),
-            Put::Object(_) => {}
-        }
-        Ok(())
-    })?;
-    Ok(())
 }

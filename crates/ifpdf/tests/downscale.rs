@@ -1,8 +1,9 @@
-//! `-dDownScaleFactor`, `tiffscaled32` and `-sNupControl` of the gs CLI. K1: equal to gs,
-//! an external program, as in `geometry.rs`; K3 (CLI): resolution tags; K4: the CLI rules.
-//! The averaging itself against the engine's own N = 1 plates is K2 of
-//! `ifpdf-separate/tests/downscale.rs`. `tiffscaled8` and `tiffscaled24`: K1 against gs and
-//! K2 refusals here, K7 in [`k3_tags`].
+//! `-dDownScaleFactor`, `tiffscaled32` and `-sNupControl` of the gs CLI. K1: equal to gs, an
+//! external program, as in `geometry.rs`; K3 (CLI): resolution tags; K4: the CLI rules. The
+//! averaging itself against the engine's own N = 1 plates is K2 of
+//! `ifpdf-separate/tests/downscale.rs`. `tiffscaled8` and `tiffscaled24`: K1 against gs and K2
+//! refusals here, K7 in [`k3_tags`]. The PNG and JPEG devices: [`k1_png_and_jpeg`], [`k3_tags`];
+//! the fitted canvas on them: [`fitted_canvas_on_rgb`].
 mod common;
 
 use std::collections::BTreeMap;
@@ -55,7 +56,8 @@ fn inputs(d: &Path) {
 fn out_name(device: &str) -> &'static str {
     match device {
         "psdcmyk" | "psdcmyk16" => "o.psd",
-        "jpegcmyk" => "o.jpg",
+        "jpegcmyk" | "jpeg" | "jpeggray" => "o.jpg",
+        "png16m" | "pngalpha" | "png16malpha" | "pnggray" => "o.png",
         "pamcmyk32" => "o.pam",
         "inkcov" | "ink_cov" => "o.txt",
         _ => "o.tif",
@@ -350,26 +352,131 @@ fn k1_gray_rgb_equal_gs() {
     }
 }
 
-/// On `tiffscaled8` the CMYK value check, code 1 `switch.value` and no file; `pnggray` keeps
-/// its refusal.
+/// The data of the first PNG chunk `name` (PNG 3rd ed., 5.3).
+fn png_chunk<'a>(b: &'a [u8], name: &[u8; 4]) -> &'a [u8] {
+    let mut at = 8;
+    loop {
+        let len = u32::from_be_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+        if &b[at + 4..at + 8] == name {
+            return &b[at + 8..at + 8 + len];
+        }
+        at += 12 + len;
+    }
+}
+
+/// The two numbers at the start of the PNG chunk `name`: the sides in `IHDR`, the densities in
+/// `pHYs`.
+fn png_pair(b: &[u8], name: &[u8; 4]) -> (u32, u32) {
+    let data = png_chunk(b, name);
+    let at = |k: usize| u32::from_be_bytes(data[k..k + 4].try_into().unwrap());
+    (at(0), at(4))
+}
+
+/// The segment of a JPEG after `marker`, without its length (ITU-T T.81, B.1.1.4).
+fn jpeg_segment(b: &[u8], marker: u8) -> &[u8] {
+    let mut at = 2;
+    loop {
+        let len = usize::from(u16::from_be_bytes([b[at + 2], b[at + 3]]));
+        if b[at + 1] == marker {
+            return &b[at + 4..at + 2 + len];
+        }
+        at += 2 + len;
+    }
+}
+
+/// The columns and rows of a baseline JPEG (SOF0, B.2.2).
+fn jpeg_size(b: &[u8]) -> (u32, u32) {
+    let sof = jpeg_segment(b, 0xC0);
+    let at = |k: usize| u32::from(u16::from_be_bytes([sof[k], sof[k + 1]]));
+    (at(3), at(1))
+}
+
+/// The channels of an RGB PNG as inks, 255 − v.
+fn png_inks(b: &[u8]) -> (u32, u32, [Vec<u8>; 3]) {
+    match gsref::read::png(b, MAX_PIXELS).expect("PNG") {
+        gsref::read::PngImage::Rgb {
+            width,
+            height,
+            channels,
+        } => (width, height, channels),
+        gsref::read::PngImage::Gray(_) => panic!("a gray PNG"),
+    }
+}
+
+/// The PNG and JPEG devices average the blocks of `-dDownScaleFactor`, by the rule of
+/// `tiffscaled24`, which [`k1_gray_rgb_equal_gs`] holds to gs; `tiff24nc` has no such key in gs
+/// and keeps its bytes at any value.
+#[test]
+fn k1_png_and_jpeg() {
+    let d = dir("s1389-k1");
+    std::fs::write(d.join("img.pdf"), image_pdf("/DeviceRGB", 3)).expect("input");
+    let ours = |device: &str, args: &[&str]| -> Vec<u8> {
+        let files = written(&bin(), &d, "k1", device, args, "img.pdf");
+        files.into_values().next().expect("one file")
+    };
+    let half = ["-r144", "-dDownScaleFactor=2"];
+    for device in ["pngalpha", "png16malpha", "pnggray"] {
+        let size = png_pair(&ours(device, &half), b"IHDR");
+        assert_eq!(size, (100, 100), "{device}");
+    }
+    for device in ["jpeg", "jpeggray"] {
+        assert_eq!(jpeg_size(&ours(device, &half)), (100, 100), "{device}");
+    }
+    let (w, h, inks) = png_inks(&ours("png16m", &half));
+    let scaled = tiff_raster(&ours("tiffscaled24", &half));
+    let rgb: Vec<u8> = (0..inks[0].len())
+        .flat_map(|at| [0, 1, 2].map(|c| 255 - inks[c][at]))
+        .collect();
+    assert_eq!((w, h), (100, 100));
+    assert!(rgb == scaled.3, "png16m is not tiffscaled24");
+    let base = ours("tiff24nc", &["-r144"]);
+    for v in ["2", "0", "true"] {
+        let factor = format!("-dDownScaleFactor={v}");
+        assert!(ours("tiff24nc", &["-r144", &factor]) == base, "{factor}");
+    }
+}
+
+/// `-g` with `-dPDFFitPage` on an RGB device places a turned page where `pamcmyk32` does.
+///
+#[test]
+fn fitted_canvas_on_rgb() {
+    let d = dir("s1389-fit");
+    let page = boxed(
+        0.0,
+        0.0,
+        73.0,
+        37.0,
+        "/Rotate 90",
+        Some("0 0 0 1 k 5 3 41 19 re f"),
+    );
+    std::fs::write(d.join("in.pdf"), page).expect("input");
+    let args = ["-r72", "-g200x100", "-dPDFFitPage"];
+    // The first and last column and row with ink, on a raster of 200 columns.
+    let painted = |ink: Vec<bool>| -> [usize; 4] {
+        assert_eq!(ink.len(), 200 * 100);
+        let at = || (0..ink.len()).filter(|&at| ink[at]);
+        let (columns, rows) = (|| at().map(|at| at % 200), || at().map(|at| at / 200));
+        [columns().min(), columns().max(), rows().min(), rows().max()].map(|v| v.expect("ink"))
+    };
+    let pam = &written(&bin(), &d, "pam", "pamcmyk32", &args, "in.pdf")["o.pam"];
+    let pam = &pam[pam.len() - 200 * 100 * 4..];
+    let cmyk = painted(pam.chunks(4).map(|p| p[3] > 0).collect());
+    let (_, _, inks) = png_inks(&written(&bin(), &d, "png", "png16m", &args, "in.pdf")["o.png"]);
+    assert_eq!(painted(inks[0].iter().map(|&v| v > 0).collect()), cmyk);
+}
+
+/// On `tiffscaled8` the CMYK value check, code 1 `switch.value` and no file; `pnggray` has
+/// it too.
 #[test]
 fn k2_gray_rgb_refusals() {
     let d = dir("p5a-k2");
     inputs(&d);
-    for v in ["9", "2.0"] {
-        refused(
-            &d,
-            "tiffscaled8",
-            &[&format!("-dDownScaleFactor={v}")],
-            "switch.value",
-        );
+    for device in ["tiffscaled8", "pnggray"] {
+        for v in ["9", "2.0"] {
+            let factor = format!("-dDownScaleFactor={v}");
+            refused(&d, device, &[&factor], "switch.value");
+        }
     }
-    refused(
-        &d,
-        "pnggray",
-        &["-dDownScaleFactor=2"],
-        "switch.unsupported",
-    );
 }
 
 /// K3 (CLI): TIFF `-r72` N = 2 is 36/1, as gs; `-r100.5x50` N = 2 is the fraction of
@@ -398,6 +505,15 @@ fn k3_tags() {
     let r100 = ["-r100", "-dDownScaleFactor=3"];
     let scaled8 = written(&bin(), &d, "tags8", "tiffscaled8", &r100, "fills.pdf");
     assert_eq!(tiff_resolution(&scaled8["o.tif"]), tiff(&bin(), &r100));
+    // 50.25 and 25 ppi are 1978 and 984 pixels per metre in a PNG, 50 and 25 in the whole numbers
+    // of a JFIF; 73 × 37 pt are 102 × 26 px before the factor.
+    let axes = ["-r100.5x50", "-dDownScaleFactor=2"];
+    let png = &written(&bin(), &d, "tags_png", "png16m", &axes, "fills.pdf")["o.png"];
+    assert_eq!(png_pair(png, b"IHDR"), (51, 13));
+    assert_eq!(png_pair(png, b"pHYs"), (1978, 984));
+    let jpeg = &written(&bin(), &d, "tags_jpg", "jpeg", &axes, "fills.pdf")["o.jpg"];
+    assert_eq!(jpeg_size(jpeg), (51, 13));
+    assert_eq!(jpeg_segment(jpeg, 0xE0)[7..12], [1, 0, 50, 0, 25]);
     if without_gs("k3_tags") {
         return;
     }
@@ -420,8 +536,8 @@ fn k3_tags() {
 }
 
 /// K4: N = 1 is the output without the switch on the applying devices; values outside
-/// the rule are `switch.value` there and no effect elsewhere; `jpegcmyk` above 1 is
-/// refused; RGB and gray devices refuse as before.
+/// the rule are `switch.value` there and no effect elsewhere; `jpegcmyk` above 1 is refused; the
+/// print proof takes the factor on RGB and gray.
 #[test]
 fn k4_cli() {
     let d = dir("p2b-k4");
@@ -485,12 +601,9 @@ fn k4_cli() {
     }
     for device in ["png16m", "pnggray"] {
         let proof = format!("-d{}Proof", ifpdf::PREFIX);
-        refused(
-            &d,
-            device,
-            &[&proof, "-dDownScaleFactor=2"],
-            "switch.unsupported",
-        );
+        let args = [proof.as_str(), "-r72", "-dDownScaleFactor=2"];
+        let png = &ours(device, &args, "spot.pdf")["o.png"];
+        assert_eq!(png_pair(png, b"IHDR"), (36, 18), "{device}");
     }
     for device in ["tiffsep", "psdcmyk", "tiff32nc"] {
         let base = ours(device, &[], "spot.pdf");

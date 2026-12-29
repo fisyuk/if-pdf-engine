@@ -17,4 +17,6 @@ mod tests;
 
 pub use filter::{Axis, Depth, FRAC_ONE, Filter, FilterRules, FilterSpec, Taps, Target, blend};
 pub use interp::{Interpolation, mask_upscale_on};
-pub use place::{Branch, Context, Kind, Orientation, Placement, PortraitPlan, RowPlan, Rules};
+pub use place::{
+    Branch, Context, Joint, Kind, Orientation, Placement, PortraitPlan, RowPlan, Rules,
+};

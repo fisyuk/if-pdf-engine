@@ -84,7 +84,7 @@ use ifpdf_model::{Batch, Bytes, Document};
 
 pub use convert::{
     CANNOT_CONFORM, Class, Converted, FIXED, Field, Item, Judged, KEPT, Mode, NO_CLAIM, PdfxIntent,
-    PdfxTarget, Policy, REMOVED, Step, VERSION, class, convert, lzw,
+    PdfxTarget, Policy, REMOVED, Step, VERSION, class, convert, halftone_incomplete, lzw,
 };
 pub use registry::{registry_date, registry_names};
 pub use rules::RULES;

@@ -10,24 +10,27 @@
 //!   annotation holding a direct file specification with `/EF` (6.1.11-1, row 48);
 //! - a removed markup annotation takes along the `Popup` annotation its `/Popup` names.
 //!
-//! The finding names the annotation by its object. An annotation written as a direct dictionary in
-//! `/Annots`, or an object no page lists, is class `Cannot`. The annotation leaves every `/Annots`
-//! that lists it; its object is not freed. A removal `unlink` refuses (a widget with `/Kids`, a
+//! The finding names the annotation by its object. A direct dictionary in `/Annots` is made an object
+//! first (`direct.rs`); an object no page lists is class `Cannot`. The annotation leaves every
+//! `/Annots` that lists it; its object is not freed. A removal `unlink` refuses (a widget with `/Kids`, a
 //! staying widget that would lose its field) makes the annotation findings class `Cannot`.
 //!
-//! An object that stays and still refers to a removed annotation (`/IRT`; `/Parent` of a `Popup`
-//! the annotation's `/Popup` does not name) keeps it reachable: `write` copies it and R1 still
-//! judges what a walk of the objects finds in it. For a part 1 `FileAttachment` whose direct file
-//! specification holds `/EF` (6.1.11-1) such a file is refused as `pdfa.cannot_conform` after the
-//! steps; no claim is written.
+//! An annotation that stays loses its links to a removed one: `/IRT` with `/RT` (ISO 32000-2,
+//! 12.5.6.2 wants both annotations on one page), and a pop-up its `/Parent`.
+//!
+//! Any other object that stays and refers to a removed annotation (a structure element, say) keeps it
+//! reachable: `write` copies it and R1 still judges what a walk of the objects finds in it. For a
+//! part 1 `FileAttachment` whose direct file specification holds `/EF` (6.1.11-1) such a file is
+//! refused as `pdfa.cannot_conform` after the steps; no claim is written.
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::Error;
 use ifpdf_content::edit::annots::{Unlinked, unlink};
-use ifpdf_cos::{Body, Dict, ObjId, Object};
+use ifpdf_cos::{Body, Dict, Name, ObjId, Object};
 use ifpdf_model::Document;
 
-use super::CANNOT_CONFORM;
+use super::direct::{self, Directs, Entry};
+use super::{CANNOT_CONFORM, removals};
 use crate::chain::{self, Ends};
 use crate::checks::objects::refs;
 
@@ -82,14 +85,6 @@ pub(crate) fn listed(doc: &Document) -> Listed {
     out
 }
 
-/// The dictionary of object `id`.
-fn dict(doc: &Document, id: ObjId) -> Option<Dict> {
-    match &doc.get(id).ok()??.body {
-        Body::Object(Object::Dict(dict)) => Some(dict.clone()),
-        _ => None,
-    }
-}
-
 /// Whether the `/Subtype` of `dict`, at the end of its references, is `name`.
 fn subtype_is(doc: &Document, dict: &Dict, name: &[u8]) -> bool {
     dict.get(b"Subtype")
@@ -99,22 +94,31 @@ fn subtype_is(doc: &Document, dict: &Dict, name: &[u8]) -> bool {
 
 /// Whether object `id` is a `FileAttachment` annotation.
 pub(crate) fn is_attachment(doc: &Document, id: ObjId) -> bool {
-    dict(doc, id).is_some_and(|dict| subtype_is(doc, &dict, b"FileAttachment"))
+    Directs::default()
+        .with(doc, id, |dict| subtype_is(doc, dict, b"FileAttachment"))
+        .unwrap_or(false)
 }
 
 /// The annotations of `wanted` some page lists, each markup annotation with the listed
 /// `Popup` annotation its `/Popup` names.
-fn leaving(doc: &Document, listed: &Listed, wanted: &BTreeSet<ObjId>) -> BTreeSet<ObjId> {
+fn leaving(
+    doc: &Document,
+    directs: &Directs,
+    listed: &Listed,
+    wanted: &BTreeSet<ObjId>,
+) -> BTreeSet<ObjId> {
     let mut out = BTreeSet::new();
-    for id in wanted.iter().filter(|id| listed.contains_key(id)) {
+    let is_popup = |dict: &Dict| subtype_is(doc, dict, b"Popup");
+    let known = |id: &&ObjId| directs.holds(**id) || listed.contains_key(id);
+    for id in wanted.iter().filter(known) {
         out.insert(*id);
-        if let Some(annotation) = dict(doc, *id)
-            && !subtype_is(doc, &annotation, b"Popup")
-            && let Some(popup) = annotation
-                .get(b"Popup")
-                .and_then(|popup| chain::id(doc, popup))
+        let popup = directs.with(doc, *id, |annotation| {
+            let popup = annotation.get(b"Popup").filter(|_| !is_popup(annotation))?;
+            chain::id(doc, popup)
+        });
+        if let Some(popup) = popup.flatten()
             && listed.contains_key(&popup)
-            && dict(doc, popup).is_some_and(|dict| subtype_is(doc, &dict, b"Popup"))
+            && directs.with(doc, popup, is_popup) == Some(true)
         {
             out.insert(popup);
         }
@@ -136,16 +140,68 @@ fn pairs(listed: &Listed, leaving: &BTreeSet<ObjId>) -> Vec<(usize, ObjId)> {
         .collect()
 }
 
+/// The keys by which `annotation`, which stays, refers to one of `leaving`, with `/RT`, which has no
+/// meaning without `/IRT`.
+fn links(doc: &Document, annotation: &Dict, leaving: &BTreeSet<ObjId>) -> Vec<&'static [u8]> {
+    let refers = |key: &[u8]| {
+        let end = annotation.get(key).and_then(|value| chain::id(doc, value));
+        end.is_some_and(|id| leaving.contains(&id))
+    };
+    let mut keys: Vec<&[u8]> = Vec::new();
+    if refers(b"IRT") {
+        keys.extend([b"IRT".as_slice(), b"RT"]);
+    }
+    if refers(b"Parent") && subtype_is(doc, annotation, b"Popup") {
+        keys.push(b"Parent");
+    }
+    keys
+}
+
+/// The direct annotations that stay and refer to one of `leaving`: they are lifted for the edit.
+pub(crate) fn referrers(
+    doc: &Document,
+    directs: &mut Directs,
+    leaving: &BTreeSet<ObjId>,
+) -> BTreeSet<ObjId> {
+    let mut found = Vec::new();
+    direct::each(doc, &mut |entry, annotation| {
+        let popup = annotation.get(b"Popup");
+        let popup = popup.and_then(|popup| chain::id(doc, popup));
+        if popup.is_some_and(|id| leaving.contains(&id))
+            || !links(doc, annotation, leaving).is_empty()
+        {
+            found.push(entry);
+        }
+    });
+    let ids = found
+        .into_iter()
+        .filter_map(|entry| directs.add(doc, entry));
+    ids.filter(|id| !leaving.contains(id)).collect()
+}
+
 /// Whether nothing of object `id`, an annotation or an `/Annots` array, is left once `leaving` are
-/// removed: a direct annotation of an array stays. `ends` is one for all the objects asked about.
-pub(crate) fn gone(doc: &Document, ends: &Ends, id: ObjId, leaving: &BTreeSet<ObjId>) -> bool {
+/// removed. `ends` is one for all the objects asked about.
+pub(crate) fn gone(
+    doc: &Document,
+    ends: &Ends,
+    directs: &Directs,
+    id: ObjId,
+    leaving: &BTreeSet<ObjId>,
+) -> bool {
     leaving.contains(&id)
         || doc.get(id).ok().flatten().is_some_and(|parsed| {
             let Body::Object(Object::Array(items)) = &parsed.body else {
                 return false;
             };
-            items.iter().all(|item| {
-                let id = ends.id(doc.store(), item);
+            items.iter().enumerate().all(|(index, item)| {
+                let direct = || {
+                    directs.id(Entry {
+                        holder: id,
+                        page: false,
+                        index,
+                    })
+                };
+                let id = ends.id(doc.store(), item).or_else(direct);
                 id.is_some_and(|id| leaving.contains(&id))
             })
         })
@@ -155,9 +211,29 @@ pub(crate) fn gone(doc: &Document, ends: &Ends, id: ObjId, leaving: &BTreeSet<Ob
 /// `cut`; `None` — an object on the way cannot be read.
 fn reached(
     doc: &Document,
+    directs: &Directs,
     mut queue: Vec<ObjId>,
     cut: &BTreeSet<ObjId>,
 ) -> Option<BTreeSet<ObjId>> {
+    let apart: BTreeSet<Entry> = cut.iter().filter_map(|id| directs.entry(*id)).collect();
+    let holders: BTreeSet<ObjId> = apart.iter().map(|entry| entry.holder).collect();
+    // The entries of the `/Annots` in `holder`, the ones of `apart` without their `/AP`.
+    let entries = |holder: ObjId, page: bool, items: &[Object], queue: &mut Vec<ObjId>| {
+        for (index, item) in items.iter().enumerate() {
+            let entry = Entry {
+                holder,
+                page,
+                index,
+            };
+            match item {
+                Object::Dict(annotation) if apart.contains(&entry) => {
+                    let kept = annotation.iter().filter(|(key, _)| key.as_bytes() != b"AP");
+                    kept.for_each(|(_, value)| refs(value, queue));
+                }
+                item => refs(item, queue),
+            }
+        }
+    };
     let mut seen = BTreeSet::new();
     while let Some(id) = queue.pop() {
         if !seen.insert(id) {
@@ -169,14 +245,22 @@ fn reached(
         let dict = match &parsed.body {
             Body::Object(Object::Dict(dict)) => dict,
             Body::Stream(stream) => &stream.dict,
+            Body::Object(Object::Array(items)) if holders.contains(&id) => {
+                entries(id, false, items, &mut queue);
+                continue;
+            }
             Body::Object(object) => {
                 refs(object, &mut queue);
                 continue;
             }
         };
         for (key, value) in dict.iter() {
-            if key.as_bytes() != b"AP" || !cut.contains(&id) {
-                refs(value, &mut queue);
+            match value {
+                Object::Array(items) if key.as_bytes() == b"Annots" && holders.contains(&id) => {
+                    entries(id, true, items, &mut queue);
+                }
+                _ if key.as_bytes() != b"AP" || !cut.contains(&id) => refs(value, &mut queue),
+                _ => {}
             }
         }
     }
@@ -188,16 +272,19 @@ fn reached(
 /// file is walked only for an object of `named` that an `/AP` reaches; what cannot be read keeps all.
 pub(crate) fn appearances(
     doc: &Document,
+    directs: &Directs,
     popups: &BTreeSet<ObjId>,
     named: &BTreeSet<ObjId>,
 ) -> BTreeSet<ObjId> {
     let mut queue = Vec::new();
     for id in popups {
-        if let Some(appearance) = dict(doc, *id).as_ref().and_then(|dict| dict.get(b"AP")) {
-            refs(appearance, &mut queue);
-        }
+        directs.with(doc, *id, |annotation| {
+            if let Some(appearance) = annotation.get(b"AP") {
+                refs(appearance, &mut queue);
+            }
+        });
     }
-    let Some(mut leaving) = reached(doc, queue, popups) else {
+    let Some(mut leaving) = reached(doc, directs, queue, popups) else {
         return BTreeSet::new();
     };
     leaving.retain(|id| named.contains(id));
@@ -206,7 +293,7 @@ pub(crate) fn appearances(
         for (_, value) in doc.store().trailer().iter() {
             refs(value, &mut queue);
         }
-        match reached(doc, queue, popups) {
+        match reached(doc, directs, queue, popups) {
             Some(stays) => leaving.retain(|id| !stays.contains(id)),
             None => leaving.clear(),
         }
@@ -214,25 +301,50 @@ pub(crate) fn appearances(
     leaving
 }
 
-/// Why `unlink` refuses the removal of `wanted`, if it does; read on the plan, no edit.
-pub(crate) fn refusal(doc: &Document, listed: &Listed, wanted: &BTreeSet<ObjId>) -> Option<String> {
-    let leaving = leaving(doc, listed, wanted);
-    unlink(doc, &pairs(listed, &leaving))
-        .err()
-        .map(|error| format!("annotation removal refused: {}", error.message))
+/// What leaves with `wanted`, or why `unlink` refuses the removal; read on the plan, no edit. A direct
+/// annotation is on no list of `unlink`: no field tree and no `/Popup` can name it.
+pub(crate) fn removal(
+    doc: &Document,
+    directs: &Directs,
+    listed: &Listed,
+    wanted: &BTreeSet<ObjId>,
+) -> Result<BTreeSet<ObjId>, String> {
+    let leaving = leaving(doc, directs, listed, wanted);
+    match unlink(doc, &pairs(listed, &leaving)) {
+        Ok(_) => Ok(leaving),
+        Err(error) => Err(format!("annotation removal refused: {}", error.message)),
+    }
+}
+
+/// What [`run`] did.
+#[derive(Default)]
+pub(crate) struct Removed {
+    /// The annotations, popups taken along included.
+    pub gone: Vec<ObjId>,
+    pub links: Unlinked,
+    /// The links the staying annotations lost.
+    pub keys: Vec<(ObjId, Vec<String>)>,
 }
 
 /// Remove the annotations of `wanted` the pages still list (an earlier step may have taken
-/// some): their entries leave `/Annots`, `unlink` edits the form and the `/Popup` keys.
-/// Returns the annotations removed, popups taken along included, and what `unlink` did.
-pub(crate) fn run(
-    doc: &mut Document,
-    wanted: &BTreeSet<ObjId>,
-) -> Result<(Vec<ObjId>, Unlinked), Error> {
+/// some): their entries leave `/Annots`, `unlink` edits the form and the `/Popup` keys, the staying
+/// annotations lose their other links to them.
+pub(crate) fn run(doc: &mut Document, wanted: &BTreeSet<ObjId>) -> Result<Removed, Error> {
     let listed = listed(doc);
-    let leaving = leaving(doc, &listed, wanted);
+    let directs = Directs::default();
+    let leaving = leaving(doc, &directs, &listed, wanted);
     if leaving.is_empty() {
-        return Ok((Vec::new(), Unlinked::default()));
+        return Ok(Removed::default());
+    }
+    let mut cuts: BTreeMap<ObjId, BTreeSet<removals::Cut>> = BTreeMap::new();
+    for id in listed.keys().filter(|id| !leaving.contains(id)) {
+        let keys = directs.with(doc, *id, |annotation| {
+            self::links(doc, annotation, &leaving)
+        });
+        for key in keys.unwrap_or_default() {
+            let list = cuts.entry(*id).or_default();
+            list.insert((Vec::new(), Name::new(key)));
+        }
     }
     let pairs = pairs(&listed, &leaving);
     let links = unlink(doc, &pairs).map_err(|error| {
@@ -261,5 +373,10 @@ pub(crate) fn run(
         }
         links.commit(edit)
     })?;
-    Ok((leaving.into_iter().collect(), report))
+    let keys = super::batch(doc, |batch| removals::run(batch, &cuts))?;
+    Ok(Removed {
+        gone: leaving.into_iter().collect(),
+        links: report,
+        keys,
+    })
 }

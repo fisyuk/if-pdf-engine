@@ -335,9 +335,10 @@ fn text_and_stencil() -> Vec<Case> {
     out
 }
 
-/// An image in the cell follows the rule of the pattern accumulator (`Context::Pattern`: fitting of
-/// all sides of an orthogonal image to the grid): 1 × 1 and 2 × 2, TT 1 in the constant-step mode
-/// with scale and TT 2 with a fractional phase.
+/// An image in the cell lies by the pixel centres (ISO 32000-2, 10.7.4), in the gs mode by the rule
+/// of the pattern accumulator (`Context::Pattern`: fitting of all sides of an orthogonal image to
+/// the grid): 1 × 1 and 2 × 2, TT 1 in the constant-step mode with scale and TT 2 with a fractional
+/// phase.
 ///
 fn images() -> Vec<Case> {
     let mut out = Vec::new();
@@ -395,7 +396,9 @@ fn images() -> Vec<Case> {
         ),
         &[72, 300],
     ));
-    out
+    // gs fits the image to whole pixels, as the gs mode does.
+    let rec = Expect::StandardRec("image_cell_fit");
+    out.into_iter().map(|case| case.expect(rec)).collect()
 }
 
 /// A `/Matrix` rotation by 90° (xx = yy = 0 on the device: the pattern axes swap) and an uncoloured
@@ -1363,6 +1366,301 @@ fn text_fill_stroke_per_glyph() {
                 common::plates_hash(&reference),
                 "Tr {tr}: gs mode = gs"
             );
+        }
+    }
+}
+
+// ---------------------------------------------------------------- joints
+
+/// Which of the first 100 pixels of an axis an image leaves unpainted, by the file: the lattice
+/// starts at the pixel `start` and goes by `step`, the cell is [0, `width`) from there and the image
+/// [`near`, `far`). A tile is drawn at whole pixels: at ⌊k·step⌋, or with `period` at k·period; the
+/// centre of the first pixel past the drawn cell has its true place in the cell at k·step
+/// (ISO 32000-2, 10.7.4: the pixels whose centres lie inside).
+struct Lattice {
+    start: f64,
+    step: f64,
+    period: Option<f64>,
+    width: f64,
+    near: f64,
+    far: f64,
+}
+
+impl Lattice {
+    fn bare(&self) -> Vec<usize> {
+        let drawn = |k: i32| match self.period {
+            Some(p) => self.start + f64::from(k) * p,
+            None => self.start + (f64::from(k) * self.step).floor(),
+        };
+        (0..100)
+            .filter(|&pixel| {
+                // The tile a pixel belongs to is the last one that starts at it or before it.
+                let k = (-120..=120)
+                    .filter(|&k| drawn(k) <= pixel as f64)
+                    .max_by(|&a, &b| drawn(a).total_cmp(&drawn(b)))
+                    .expect("a tile");
+                let place = pixel as f64 + 0.5 - drawn(k);
+                let held = |u: f64| self.near <= u && u < self.far;
+                let true_place = match self.period {
+                    Some(p) => place * self.step.abs() / p,
+                    None => place - (f64::from(k) * self.step - (drawn(k) - self.start)),
+                };
+                let first_past = place >= self.width && place - 1.0 < self.width;
+                !(held(place) || first_past && true_place < self.width && held(true_place))
+            })
+            .collect()
+    }
+}
+
+/// The unpainted columns (from the left) and rows (from the top) of a page of 100 × 100 px filled
+/// with the pattern; the painted pixels must be all the others.
+fn bare_of(name: &str, p: &Pat, extra: &[Vec<u8>]) -> (Vec<usize>, Vec<usize>) {
+    let page = pdf(
+        "/Pattern cs /P scn 0 0 100 100 re f",
+        "/Pattern << /P 4 0 R >>",
+        &[&[p.object()], extra].concat(),
+        (100, 100),
+    );
+    let (r, _) = own_with(&page, false, ifpdf_render::Rollback::default());
+    let painted = |x: usize, y: usize| cyan_at(&r, x as u32, 99 - y as u32) != 0;
+    let columns: Vec<usize> = (0..100)
+        .filter(|&x| !(0..100).any(|y| painted(x, y)))
+        .collect();
+    let rows: Vec<usize> = (0..100)
+        .filter(|&y| !(0..100).any(|x| painted(x, y)))
+        .collect();
+    for y in 0..100 {
+        for x in 0..100 {
+            assert_eq!(
+                painted(x, y),
+                !columns.contains(&x) && !rows.contains(&y),
+                "{name}: ({x}, {y})"
+            );
+        }
+    }
+    (columns, rows)
+}
+
+fn cyan_image(side: usize, keys: &str) -> Vec<u8> {
+    let samples: Vec<u8> = (0..side * side)
+        .flat_map(|at| [255 - 5 * at as u8, 0, 0, 0])
+        .collect();
+    common::stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {side} /Height {side} /BitsPerComponent 8 \
+             /ColorSpace /DeviceCMYK {keys}"
+        ),
+        &samples,
+    )
+}
+
+/// An image or a stencil mask in a cell whose step is not whole paints the pixel that the tile
+/// lost by being drawn at whole pixels, where its centre lies in the image at the true place of
+/// the tile, and no gap of the file.
+#[test]
+fn cell_images_have_no_joints() {
+    const IM: &str = "/XObject << /Im 5 0 R >>";
+    const SIGN: &str = "/XObject << /Im 5 0 R >> /ExtGState << /G << /ca 0.5 >> >>";
+    let cell = |cm: &str, width: f64, step: &str, res: &str| {
+        pat(&format!("{C}q {cm} cm /Im Do Q"))
+            .tt(2)
+            .bbox(&format!("0 0 {width} {width}"))
+            .step(step, step)
+            .res(res)
+    };
+    // In y the file runs up and the device down: the cell at the foot of the page starts at the
+    // whole pixel nearest to 100 − `width`, the step is negative.
+    let axes = |width: f64, step: f64, x: [f64; 2], y: [f64; 2]| {
+        let lattice = |start, step, [near, far]: [f64; 2]| Lattice {
+            start,
+            step,
+            period: None,
+            width,
+            near,
+            far,
+        };
+        let down = [width - y[1], width - y[0]];
+        (
+            lattice(0.0, step, x).bare(),
+            lattice((100.0 - width).round(), -step, down).bare(),
+        )
+    };
+    let none = (Vec::new(), Vec::new());
+    let one = || cyan_image(1, "");
+
+    // (a) As wide as the cell.
+    let full = "10.3 0 0 10.3 0 0";
+    let expected = axes(10.3, 10.3, [0.0, 10.3], [0.0, 10.3]);
+    assert_eq!(expected, none, "(a) by the rule");
+    let mask = common::stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1",
+        &[0],
+    );
+    let masked = cyan_image(1, "/Mask 6 0 R");
+    for (name, res, objects) in [
+        ("(a) opaque", IM, vec![one()]),
+        ("(a) with a sign", SIGN, vec![one()]),
+        ("(a) stencil mask", IM, vec![mask.clone()]),
+        ("(a) with a `/Mask`", IM, vec![masked, mask]),
+    ] {
+        assert_eq!(
+            bare_of(name, &cell(full, 10.3, "10.3", res), &objects),
+            none,
+            "{name}"
+        );
+    }
+
+    // (d) A gap of the file, the same in every tile.
+    let expected = axes(9.3, 10.0, [0.0, 9.3], [0.0, 9.3]);
+    let ninth: Vec<usize> = (0..100).filter(|x| x % 10 == 9).collect();
+    assert_eq!(expected.0, ninth);
+    let got = bare_of("(d)", &cell("9.3 0 0 9.3 0 0", 9.3, "10", IM), &[one()]);
+    assert_eq!(got, expected, "(d)");
+
+    // (b) From 2 px after the near edge, (c) to 2 px before the far one, on the device.
+    for (name, cm, x, y) in [
+        ("(b)", "8.3 0 0 8.3 2 0", [2.0, 10.3], [0.0, 8.3]),
+        ("(c)", "8.3 0 0 8.3 0 2", [0.0, 8.3], [2.0, 10.3]),
+    ] {
+        let expected = axes(10.3, 10.3, x, y);
+        assert!(expected.0.len() >= 20, "{name}: {expected:?}");
+        let got = bare_of(name, &cell(cm, 10.3, "10.3", IM), &[one()]);
+        assert_eq!(got, expected, "{name}");
+    }
+
+    // (e) The step rounded to a whole period: 10.5 px to 11.
+    let lattice = |start, step: f64, period, far| Lattice {
+        start,
+        step,
+        period: Some(period),
+        width: 10.5,
+        near: 0.0,
+        far,
+    };
+    let expected = (
+        lattice(0.0, 10.5, 11.0, 10.5).bare(),
+        lattice(90.0, -30.0, 30.0, 10.5).bare(),
+    );
+    assert_eq!(expected.0, Vec::<usize>::new());
+    let p = cell("10.5 0 0 10.5 0 0", 10.5, "10.5", IM)
+        .tt(1)
+        .step("10.5", "30");
+    assert_eq!(bare_of("(e)", &p, &[one()]), expected, "(e)");
+
+    // (f) The `/Interpolate` filter keeps its rectangle: as the gs mode draws it.
+    let smooth = cyan_image(5, "/Interpolate true");
+    let p = cell(full, 10.3, "10.3", IM);
+    assert_eq!(
+        bare_of("(f)", &p, std::slice::from_ref(&smooth)),
+        none,
+        "(f)"
+    );
+    let page = pdf(
+        "/Pattern cs /P scn 0 0 100 100 re f",
+        "/Pattern << /P 4 0 R >>",
+        &[p.object(), smooth],
+        (100, 100),
+    );
+    let [own, gs] = [false, true].map(|gs_mode| {
+        let (r, records) = own_with(&page, gs_mode, ifpdf_render::Rollback::default());
+        assert!(records.is_empty(), "(f): {records:?}");
+        common::plates_hash(&r)
+    });
+    assert_eq!(own, gs, "(f): the raster of the filter");
+
+    // (g) A strip that holds no centre in the tile as it is drawn, beside a fill.
+    let p = pat(&format!(
+        "{C}0 0 9.6 10.3 re f q 0.7 0 0 10.3 9.6 0 cm /Im Do Q"
+    ))
+    .tt(2)
+    .bbox("0 0 10.3 10.3")
+    .step("10.3", "10.3")
+    .res(IM);
+    assert_eq!(bare_of("(g)", &p, &[one()]), none, "(g)");
+
+    // (h) The image sticks out of `/BBox` by less than a pixel: the gaps of the file stay.
+    let expected = axes(9.25, 10.3, [0.0, 9.45], [0.0, 9.45]);
+    assert_eq!(expected.0, [9, 40, 50, 71, 81]);
+    let got = bare_of(
+        "(h)",
+        &cell("9.45 0 0 9.45 0 0", 9.25, "10.3", IM),
+        &[one()],
+    );
+    assert_eq!(got, expected, "(h)");
+}
+
+/// A stencil mask of one sample at 6.7 to 9.3 in a Type 3 glyph paints its centres and does not
+/// grow, in both modes, also where the glyph lies in a cell that names transparency, holds such a
+/// cell, or is shown under a soft mask of the state that another object used before: as gs does.
+///
+#[test]
+fn stencil_in_a_glyph_grows_nowhere() {
+    const IM: &str = "/XObject << /Im 4 0 R >>";
+    const SIGN: &str = "/ExtGState << /G << /ca 0.5 >> >>";
+    const DRAW: &str = "q 2.6 0 0 2.6 6.7 6.7 cm /Im Do Q";
+    const SHOW: &str = "BT /T 100 Tf (a) Tj ET";
+    const FILL: &str = "/Pattern cs /P scn 0 0 100 100 re f";
+    let stencil = common::stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1",
+        &[0],
+    );
+    let glyph = |content: &str| common::stream("", format!("100 0 d0 {content}").as_bytes());
+    let font = |res: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] \
+             /CharProcs << /a 5 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> \
+             /FirstChar 97 /LastChar 97 /Widths [100] /Resources << {IM} {res} >> >>"
+        )
+        .into_bytes()
+    };
+    let cell = |content: &str, res: &str| {
+        pat(&format!("{C}{content}"))
+            .bbox("0 0 100 100")
+            .step("100", "100")
+            .res(&format!("{res} {SIGN}"))
+            .object()
+    };
+    let white = common::stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 100] \
+         /Group << /S /Transparency /CS /DeviceGray >>",
+        b"1 g 0 0 100 100 re f",
+    );
+    let (t, p) = ("/Font << /T 6 0 R >>", "/Pattern << /P 7 0 R >>");
+    let mask = "/ExtGState << /M << /SMask << /S /Luminosity /G 7 0 R >> >> >>";
+    let under = format!("{C}/M gs 50 50 1 1 re f {SHOW}");
+    for (name, content, res, objects) in [
+        (
+            "a glyph in a cell",
+            FILL,
+            p.to_string(),
+            [stencil.clone(), glyph(DRAW), font(""), cell(SHOW, t)],
+        ),
+        (
+            "a cell in a glyph",
+            SHOW,
+            t.to_string(),
+            [stencil.clone(), glyph(FILL), font(p), cell(DRAW, IM)],
+        ),
+        (
+            "a glyph under a used mask",
+            &under,
+            format!("{t} {mask}"),
+            [stencil.clone(), glyph(DRAW), font(""), white],
+        ),
+    ] {
+        let page = pdf(content, &res, &objects, (100, 100));
+        for gs_mode in [false, true] {
+            let (r, records) = own_with(&page, gs_mode, ifpdf_render::Rollback::default());
+            let painted: Vec<(u32, u32)> = (0..20)
+                .flat_map(|y| (0..20).map(move |x| (x, y)))
+                .filter(|&(x, y)| cyan_at(&r, x, y) != 0)
+                .collect();
+            assert_eq!(
+                painted,
+                [(7, 7), (8, 7), (7, 8), (8, 8)],
+                "{name}, gs mode {gs_mode}"
+            );
+            assert!(records.is_empty(), "{name}: {records:?}");
         }
     }
 }
@@ -2969,19 +3267,20 @@ fn gray_image(side: usize) -> Vec<u8> {
     )
 }
 
-/// The images of a cell whose resources name transparency, used or not, also in a form of the
-/// cell, lie as the same content on the page; without a sign (a `/BM` array is none), or in an
-/// opaque cell of a transparent one, by the rule of the pattern accumulator. Catches a cell
-/// placed by what is drawn in it, by its own ExtGStates alone, by the outer cell, or by a soft
-/// mask around the pattern.
+/// The images of a cell whose resources name transparency, used or not, also in a form of the cell,
+/// lie as the same content on the page; without a sign (a `/BM` array is none), or in an opaque
+/// cell of a transparent one, so by the standard, in the gs mode by the rule of the pattern
+/// accumulator. Catches a cell placed by what is drawn in it, by its own ExtGStates alone, by the
+/// outer cell, or by a soft mask around the pattern, and the fit of gs left by the standard.
+///
 #[test]
 fn images_of_a_transparent_cell_lie_as_on_the_page() {
     const HALF: &str = "/ExtGState << /G << /ca 0.5 >> >>";
     let draw = "q 12.6 0 0 12.6 3.3 3.3 cm /I Do Q";
     let cell = |more: &str| pat(draw).res(&format!("/XObject << /I 5 0 R /Fm 6 0 R >> {more}"));
-    let hash = |page: &[u8]| common::plates_hash(&own(page, 72, false, false).0);
     // Reduced, enlarged.
-    for side in [40, 3] {
+    for (side, gs_mode) in [(40, false), (3, false), (40, true), (3, true)] {
+        let hash = |page: &[u8]| common::plates_hash(&own(page, 72, gs_mode, false).0);
         let form = |res: &str| {
             let dict = "/Type /XObject /Subtype /Form /BBox [0 0 9 9]";
             common::stream(&format!("{dict} /Resources << {res} >>"), b"")
@@ -3007,7 +3306,11 @@ fn images_of_a_transparent_cell_lie_as_on_the_page() {
         assert_eq!(page(HALF, "", true), flat, "{side}: in an opaque cell");
 
         let opaque = page("", "", false);
-        assert_ne!(opaque, flat, "{side}: an opaque cell");
+        assert_eq!(
+            opaque != flat,
+            gs_mode,
+            "{side}, gs mode {gs_mode}: an opaque cell"
+        );
         let outer = pat("/Pattern cs /Q scn 0 0 20 20 re f")
             .res(&format!("/Pattern << /Q 6 0 R >> {HALF}"));
         let inner = pat(draw).res("/XObject << /I 5 0 R >>").object();
@@ -3083,9 +3386,9 @@ fn image_under_a_mask_of_a_cell_keeps_its_pixels() {
 /// columns and rows 4 to 31, not 3 to 32 as fitted to whole pixels. So does its `/Mask` stream, and
 /// a stencil mask of one sample, painted with a tiling pattern too; that one also after the `Q` of
 /// an object that used the mask of the state, which stays (8.4.2, 11.6.4.3; noted). After an
-/// `/SMask /None`, and in the gs mode, where that `Q` loses the mask, it is fitted, as on a page
-/// without a mask. Catches a fit left in one of these places, and one taken from an object under no
-/// mask.
+/// `/SMask /None` it lies so as well, as on a page without a mask. In the gs mode, where that `Q`
+/// loses the mask, it is fitted. Catches a fit left in one of these places.
+///
 #[test]
 fn images_under_a_state_mask_lie_by_their_centres() {
     let image = |keys: &str, side: usize, data: &[u8]| {
@@ -3139,7 +3442,7 @@ fn images_under_a_state_mask_lie_by_their_centres() {
         ("/Pattern cs /P scn /S", "page", options(), 4..32),
         ("/Pattern cs /P scn /S", "after Q", options(), 4..32),
         ("/Pattern cs /P scn /S", "after Q", gs, 3..33),
-        ("/Pattern cs /P scn /S", "none", options(), 3..33),
+        ("/Pattern cs /P scn /S", "none", options(), 4..32),
     ] {
         let (r, warnings) = with_warnings(&page(draw, place), &options);
         assert_eq!(
@@ -3183,8 +3486,8 @@ fn with_warnings(pdf: &[u8], options: &ifpdf_render::Options) -> (gsref::Rendere
 /// reduced where an opaque cell has it, a stencil mask on a composite device only; a mode after
 /// another sign of the same sub-dictionary does not count. An opaque cell places an image with a
 /// `/Mask` stream as gs does on the page under that mask, reduced too in a group under it, but not
-/// under the mask of an outer cell. The engine follows both in the gs mode; by the standard both
-/// lie by the pixel centres, as on the page. Catches a blend mode taken for any other sign, and the
+/// under the mask of an outer cell. The engine follows both in the gs mode; by the standard all lie
+/// by the pixel centres, as on the page. Catches a blend mode taken for any other sign, and the
 /// reverse, and the fit of gs left.
 #[test]
 fn images_of_a_cell_under_a_mask_around_the_pattern() {
@@ -3195,6 +3498,8 @@ fn images_of_a_cell_under_a_mask_around_the_pattern() {
     let plates = options();
     let mut composite = options();
     composite.contone_samples = true;
+    let (mut gs, mut gs_composite) = (options(), composite.clone());
+    (gs.gs_mode, gs_composite.gs_mode) = (true, true);
     // The cell with `signs`, or without them its content in tiles on the page: as it is, under a
     // mask that hides nothing (`M`), in a group form under it (`Z`); in an outer cell as it is (`o`)
     // and under the mask (`O`).
@@ -3257,43 +3562,43 @@ fn images_of_a_cell_under_a_mask_around_the_pattern() {
         "/Type /XObject /Subtype /Image /ImageMask true /Width 1 /Height 1 /BitsPerComponent 1",
         &[0],
     );
-    let mut gs = options();
-    gs.gs_mode = true;
-    // `kept`: gs keeps the accumulator's place, and so does the engine (a stencil mask on a
-    // composite device).
+    // `kept`: gs keeps the accumulator's place, and so does the gs mode: an image that is not
+    // reduced, a stencil mask on a composite device.
     for (what, image, place, options, kept) in [
         ("enlarged", &gray_image(3), wide, &plates, false),
         ("reduced", &gray_image(40), wide, &plates, false),
         ("stencil", &stencil, narrow, &plates, false),
-        ("stencil, composite", &stencil, narrow, &composite, true),
+        ("stencil, composite", &stencil, narrow, &composite, false),
+        ("enlarged", &gray_image(3), wide, &gs, true),
+        ("reduced", &gray_image(40), wide, &gs, false),
+        ("stencil", &stencil, narrow, &gs, false),
+        ("stencil, composite", &stencil, narrow, &gs_composite, true),
     ] {
+        let what = format!("{what}, gs mode {}", options.gs_mode);
         let page = |how: char, signs: Option<&str>| page(how, signs, place, image, options);
         let (flat, opaque) = (page(' ', None), page(' ', Some("")));
-        assert_ne!(opaque, flat, "{what}");
+        assert_eq!(opaque != flat, options.gs_mode, "{what}: an opaque cell");
         for how in ['M', 'Z'] {
             let placed = if kept { &opaque } else { &flat };
             assert_eq!(&page(how, Some(BLEND)), placed, "{what}, {how}");
             assert_eq!(page(how, Some(AFTER)), flat, "{what}, {how}: after");
         }
         assert_eq!(page(' ', Some(BLEND)), flat, "{what}: no mask");
-        // The record only where the place of gs gives other pixels: not without a mask, and not for
-        // a stencil mask, which lies as in gs.
-        assert_eq!(
-            noted('M', Some(BLEND), place, image),
-            what == "enlarged",
-            "{what}: record"
-        );
-        assert!(
-            !noted(' ', Some(BLEND), place, image),
-            "{what}: record without a mask"
-        );
-    }
-    // In the gs mode an image that is not reduced lies there as gs lays it, by the accumulator.
-    let page_gs = |how: char, signs: Option<&str>| page(how, signs, wide, &gray_image(3), &gs);
-    let (flat, opaque) = (page_gs(' ', None), page_gs(' ', Some("")));
-    assert_ne!(opaque, flat, "gs mode");
-    for how in ['M', 'Z'] {
-        assert_eq!(page_gs(how, Some(BLEND)), opaque, "gs mode, {how}");
+        // The record only where the place of gs gives other pixels: in an opaque cell and under the
+        // mask for the enlarged image, without a sign alone for the reduced one, and with one for
+        // the stencil mask, which gs fits there and not in an opaque cell.
+        if !options.gs_mode {
+            let stencil = what.starts_with("stencil");
+            let records = [
+                (' ', "", !stencil),
+                (' ', BLEND, stencil),
+                ('M', BLEND, stencil || what.starts_with("enlarged")),
+            ];
+            for (how, signs, record) in records {
+                let noted = noted(how, Some(signs), place, image);
+                assert_eq!(noted, record, "{what}, {how:?} {signs}: record");
+            }
+        }
     }
     for side in [3, 40] {
         let dict = format!(
@@ -3344,7 +3649,7 @@ fn images_of_a_cell_under_a_mask_around_the_pattern() {
 /// page names a sign first, so its own walk ends at once. What the walks read, also past the limit,
 /// is work of the page: `Limits::work` ends a page of endless walks. Catches the limit summed over
 /// the cells, a refusal by it, the dictionary read anew for every pattern that shares it, and walks
-/// that no limit bounds.
+/// that no limit bounds. In the gs mode, where the sign moves the image.
 #[test]
 fn sign_of_a_cell_is_found_within_its_own_limit() {
     let place = "q 12.6 0 0 12.6 3.3 3.3 cm /I Do Q";
@@ -3392,6 +3697,7 @@ fn sign_of_a_cell_is_found_within_its_own_limit() {
             (200, 100),
         );
         let mut options = options();
+        options.gs_mode = true;
         options.content.items = items;
         options.limits.work = work;
         let doc = common::open(&page);

@@ -2,21 +2,25 @@
 //!
 //! [`convert`] edits the document in memory and never writes a claim: R0 checks the input by the
 //! target part, the plan refuses before any edit, then the steps run, each in its own
-//! `Document::batch`, and R1 checks the result. [`write`](crate::write) writes the file, with the
-//! claim when R1 allows it.
+//! `Document::batch`, the PDF/X claims of the file are judged on the result (`claims`), and R1
+//! checks it. [`write`](crate::write) writes the file, with the claim when R1 allows it.
 //!
-//! Steps of this landing: the earlier `pdfaid` is dropped, the XMP packet is written anew from its
-//! model (T105; a packet from `/Info` when there is none), the `date` field, the other `Fix` steps
-//! (embedded files, key edits of one object, LZW streams, actions of unknown type, part 1
-//! `CIDSet`, one profile stream, optional content), the fields `output_intent` and
-//! `device_defaults`, and last the rewrite by value of live objects with byte violations. Removals
-//! and the fields of neighbours are class `Cannot` until their landing.
+//! Steps: the direct annotations the plan edits become objects, the earlier `pdfaid` is dropped,
+//! the XMP packet is written anew from its model (T105; a packet from `/Info` when there is
+//! none), the `date` field, the other `Fix` steps (embedded files, key edits of one object, LZW
+//! streams, actions of unknown type, part 1 `CIDSet`, one profile stream, optional content), the
+//! fields `output_intent` and `device_defaults`, and last the rewrite by value of live objects
+//! with byte violations. Under `Policy::Remove` the steps of class `Remove` run among them:
+//! annotations, actions, keys, XMP properties. What no step can edit stays class `Cannot`.
 //!
 mod actions;
 mod annotations;
 mod cidset;
+mod claims;
+mod direct;
 mod fields;
 mod files;
+mod halftones;
 mod intents;
 mod keys;
 mod layers;
@@ -27,7 +31,7 @@ mod schemas;
 mod shadings;
 pub(crate) mod xmp;
 
-use ifpdf_conform::{Date, Error, Limits, Note, Options, Part, Report, Verdict};
+use ifpdf_conform::{Date, Error, Limits, Note, Options, Part, Report, Verdict, WRITER};
 use ifpdf_cos::ErrorKind;
 use ifpdf_model::{Batch, Document};
 
@@ -40,8 +44,6 @@ pub const TARGET: &str = "pdfa.target";
 pub const VERSION: &str = "pdfa.version";
 /// The input is signed.
 pub const SIGNED: &str = "pdfa.signed";
-/// The input claims PDF/X.
-pub const OTHER_CLAIM: &str = "pdfa.other_claim";
 /// The file cannot conform under the policy.
 pub const CANNOT_CONFORM: &str = "pdfa.cannot_conform";
 /// Warning: a violation kept under `Keep`.
@@ -114,7 +116,8 @@ pub struct Converted {
     pub before: Report,
     /// R1: the document after the steps (R0 when nothing changed).
     pub after: Report,
-    /// The input already conforms and claims the part: the document is not changed.
+    /// The input already conforms and claims the part, and earns every PDF/X claim it makes: the
+    /// document is not changed.
     pub unchanged: bool,
     pub fixed: Vec<Step>,
     pub removed: Vec<Step>,
@@ -122,6 +125,8 @@ pub struct Converted {
     pub kept: Vec<Item>,
     /// R1 allows the claim.
     pub claimable: bool,
+    /// The PDF/X claims that stay, each as the report of its part on the converted document.
+    pub pdfx: Vec<Report>,
     pub warnings: Vec<Note>,
 }
 
@@ -153,7 +158,7 @@ fn target(part: &'static Part) -> Result<u8, Error> {
 /// and a level the target's identification rule accepts (D2: `A` under a U target).
 ///
 ///
-fn claims_target(part: &Part, claim: &Part) -> bool {
+pub(crate) fn claims_target(part: &Part, claim: &Part) -> bool {
     let level = crate::parts::conformance(part);
     if level == crate::parts::Conformance::B {
         return claim == part;
@@ -205,7 +210,8 @@ fn grouped(doc: &Document, page: &ifpdf_cos::Dict) -> bool {
 }
 
 /// The `flatten` field (T109): the part limit on channels, part 1 pages with a
-/// transparency group forced; the number of pages flattened.
+/// transparency group forced; the number of objects changed: the pages flattened, the objects with
+/// a key neutralized, the annotations dropped.
 fn flatten_field(
     doc: &mut Document,
     flatten: &ifpdf_flatten::Flatten,
@@ -232,7 +238,18 @@ fn flatten_field(
             format!("flatten: {}: {}", error.code, error.text),
         )
     })?;
-    Ok(report.pages.len())
+    // Page numbers from 0. A direct annotation is counted by its place.
+    let pages = report.pages.iter().filter_map(|page| {
+        let number = usize::try_from(page.page).ok()?;
+        doc.page(number + 1)?.ok()?.id()
+    });
+    let dropped = report.dropped_annotations.iter();
+    let direct = dropped.clone().filter(|at| at.id.is_none()).count();
+    let objects: std::collections::BTreeSet<ifpdf_cos::ObjId> = pages
+        .chain(report.neutralized.iter().map(|(id, _)| *id))
+        .chain(dropped.filter_map(|at| at.id))
+        .collect();
+    Ok(objects.len() + direct)
 }
 
 /// Convert the document to `target.part` in memory. A refusal on the plan leaves the
@@ -280,29 +297,55 @@ pub fn convert(
         .claims
         .iter()
         .any(|claim| claims_target(part, claim.part));
+    let mut claims = claims::Claims::of(doc, target.date);
     if before.verdict == Verdict::Conforms && claimed {
         // A signed input is refused also when there is nothing to change.
         plan::signed(doc)?;
+        let unchanged = claims.untouched(doc, limits)?;
+        let after = if unchanged {
+            before.clone()
+        } else {
+            crate::check(doc, &options)?
+        };
+        // The PDF/A claim is in the packet already.
+        if let Some(item) = plan::blockers(doc, &after, number).first() {
+            return Err(Error::new(
+                WRITER,
+                format!(
+                    "the PDF/X claims of the file changed and it conforms to {} no more: {}: {}",
+                    part.name, item.rule, item.reason
+                ),
+            ));
+        }
         return Ok(Converted {
             part,
             policy: target.policy,
-            after: before.clone(),
             before,
-            unchanged: true,
+            after,
+            unchanged,
             fixed: Vec::new(),
             removed: Vec::new(),
             kept: Vec::new(),
             claimable: true,
-            warnings: Vec::new(),
+            warnings: std::mem::take(&mut claims.notes),
+            pdfx: claims.reports(),
         });
     }
     // 2. The plan: refusals before any edit.
-    plan::refusals(doc, limits)?;
+    plan::refusals(doc)?;
     let checked = fields::check(target, number)?;
-    let plan = plan::plan(doc, &before, number, target, &checked, limits)?;
+    let mut plan = plan::plan(doc, &before, number, target, &checked, limits)?;
     let mut warnings = plan.kept.clone();
     let mut fixed = Vec::new();
     let mut removed = Vec::new();
+    // The direct annotations the plan edits or removes become objects: the steps work by object.
+    let lifted = plan.lift(doc)?;
+    if lifted > 0 {
+        fixed.push(Step {
+            kind: "direct_annotations",
+            objects: lifted,
+        });
+    }
     // 3. The earlier claim is dropped.
     for claim in &before.claims {
         batch(doc, |batch| crate::claim::drop_pdfaid(batch, claim))?;
@@ -323,10 +366,10 @@ pub fn convert(
     if plan.flatten
         && let Some(flatten) = &target.flatten
     {
-        let pages = flatten_field(doc, flatten, number)?;
+        let objects = flatten_field(doc, flatten, number)?;
         fixed.push(Step {
             kind: "flatten",
-            objects: pages,
+            objects,
         });
     }
     if plan.fonts
@@ -368,6 +411,7 @@ pub fn convert(
             reconcile: plan.reconcile || matches!(state, xmp::State::Missing),
             date: target.date.as_ref(),
             claim: None,
+            apart: false,
             drop: &plan.drop,
             schemas: &gone,
         };
@@ -444,7 +488,7 @@ pub fn convert(
         });
     }
     // Fields: the intent first, then one profile stream for every intent; `/Default*`
-    // before the key edits, which copy an inherited `/Resources` into its page.
+    // before the step that copies an inherited `/Resources` into its page.
     let mut profile = plan.profile;
     if let Some(intent) = target.output_intent.as_ref().filter(|_| plan.intent) {
         if fields::run_intent(doc, intent)? {
@@ -467,10 +511,11 @@ pub fn convert(
         });
     }
     if !plan.keys.is_empty() {
-        let objects = batch(doc, |batch| keys::run(batch, &plan.keys))?;
+        batch(doc, |batch| keys::run(batch, &plan.keys))?;
+        // With the pages `keys::resources` edits below.
         fixed.push(Step {
             kind: "keys",
-            objects,
+            objects: plan.keys.len(),
         });
     }
     if !plan.lzw.is_empty() {
@@ -482,7 +527,7 @@ pub fn convert(
     }
     // Annotations of class `Remove` (rows 36–39, 48; T107), before the walk of the actions.
     if target.policy == Policy::Remove && !plan.annots.is_empty() {
-        let (gone, links) = annotations::run(doc, &plan.annots)?;
+        let annotations::Removed { gone, links, keys } = annotations::run(doc, &plan.annots)?;
         let mut note = |text: String| {
             warnings.push(Note {
                 code: REMOVED,
@@ -502,6 +547,14 @@ pub fn convert(
             note(format!(
                 "/Popup removed from object {} {}",
                 id.num, id.r#gen
+            ));
+        }
+        for (id, keys) in &keys {
+            note(format!(
+                "{} removed from object {} {}: a removed annotation",
+                keys.join(", "),
+                id.num,
+                id.r#gen
             ));
         }
         if links.acroform_removed {
@@ -540,6 +593,20 @@ pub fn convert(
         } else {
             fixed.push(step);
         }
+    }
+    if !plan.nulls.is_empty() {
+        let cut = batch(doc, |batch| removals::run(batch, &plan.nulls))?;
+        fixed.push(Step {
+            kind: "null_keys",
+            objects: cut.len(),
+        });
+    }
+    if !plan.halftones.is_empty() {
+        let objects = batch(doc, |batch| halftones::run(batch, &plan.halftones))?;
+        fixed.push(Step {
+            kind: "halftones",
+            objects,
+        });
     }
     // Keys of class `Remove` (rows 9, 40, 43, 49, 50, 51).
     if target.policy == Policy::Remove && !plan.cuts.is_empty() {
@@ -605,6 +672,10 @@ pub fn convert(
             });
         }
     }
+    // The inherited `/Resources` of a page, once every edit of a value in it is made.
+    if !plan.keys.is_empty() {
+        batch(doc, |batch| keys::resources(batch, &plan.keys))?;
+    }
     // Shadings of shading patterns under a `/Default*` (T132): on every converted file.
     let (objects, shading_blocked) = shadings::run(doc, number)?;
     if objects > 0 {
@@ -638,8 +709,13 @@ pub fn convert(
             text: format!("{}: {} object(s)", step.kind, step.objects),
         });
     }
-    // 8. R1 and claimability.
-    let after = crate::check(doc, &options)?;
+    // 8. The PDF/X claims, R1 and claimability.
+    claims.settle(doc, limits)?;
+    let mut after = crate::check(doc, &options)?;
+    while shading_blocked.is_empty() && claims.yielded(doc, &after, number, limits)? {
+        after = crate::check(doc, &options)?;
+    }
+    warnings.append(&mut claims.notes);
     let mut blockers = plan::blockers(doc, &after, number);
     blockers.extend(shading_blocked);
     let claimable = blockers.is_empty() && !matches!(state, xmp::State::Outside { .. });
@@ -671,6 +747,7 @@ pub fn convert(
         removed,
         kept,
         claimable,
+        pdfx: claims.reports(),
         warnings,
     })
 }

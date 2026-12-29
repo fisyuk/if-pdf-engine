@@ -1591,13 +1591,33 @@ impl<'d> Device<'d> {
         };
         if let Some(crop) = &layout.crop {
             let path = crop.path();
-            let base = Arc::clone(&device.base);
+            // On the finished picture, then times k: the matrix turns by right angles only, so the
+            // area is a rectangle.
+            let k = crop.times;
+            let (base, frame) = if k == 1 {
+                (Arc::clone(&device.base), device.frame)
+            } else {
+                let by = i32::from(k);
+                let r = layout.clip;
+                let page = ifpdf_raster::PixelRect {
+                    x0: r.x0 / by,
+                    y0: r.y0 / by,
+                    x1: r.x1 / by,
+                    y1: r.y1 / by,
+                };
+                let (w, h) = (g.width / u32::from(k), g.height / u32::from(k));
+                let frame = Frame::new(w, h).unwrap_or(device.frame);
+                (Arc::new(Area::Rect(page)), frame)
+            };
             let limits = device.raster_limits();
-            let result = clip(&base, &path, Rule::NonZero, 1.0, &device.frame, &limits)
+            let result = clip(&base, &path, Rule::NonZero, 1.0, &frame, &limits)
                 .map_err(|e| device.raster_error(e))?;
             if let Some((area, work)) = result {
                 device.account(&work)?;
-                device.base = Arc::new(area);
+                device.base = Arc::new(match area {
+                    area if k == 1 => area,
+                    area => Area::Rect(crate::geometry::finer(area.outer(), k)),
+                });
             }
         }
         Ok(device)

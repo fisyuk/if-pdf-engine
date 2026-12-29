@@ -146,12 +146,10 @@ same synthetic files, recorded in the repository:
   past the box is; on the page raster its own clip of the unmoved page stays as well
   (measured: `png16m`, `pnggray`, `pngalpha` and the `tiffsep` plates,
   also on a `/Rotate 90` page). The print proof (`-difPDFProof`) takes the same canvas
-  and offset (test `offset_as_gs`). With anti-aliasing (`pngalpha`, or `-dGraphicsAlphaBits` on
-  `png16m` and `pnggray`) the pixels a moved side ends inside are smoothed, where
-  Ghostscript inks them fully, as on a page side inside a pixel without the offset: the
-  anti-aliasing departure of the RGB and gray devices under
-  [Differs by decision](#differs-by-decision) (measured
-  `alpha6`).
+  and offset (test `offset_as_gs`);
+- the sides of the page under anti-aliasing (`pngalpha`, or `-dGraphicsAlphaBits`): a pixel
+  that a side of the page, of its canvas, of a moved page or of the CropBox ends inside is
+  painted whole or not at all, as without anti-aliasing (measured).
 - A name of the `/ColorSpace` resources given as the `/ColorSpace` of a shading (at `sh` or
   in a shading pattern) or of an image XObject, or as the group `/CS` of the page or of a
   form, where the document is read as Ghostscript reads it (rendering, previews, `info`,
@@ -213,7 +211,7 @@ same synthetic files, recorded in the repository:
   `/Interpolate true` and without it, under transparency too (measured:
   `tiffsep`, `tiff32nc`, `pnggray`, `png16m`, `tiffsep1` and `pngmono`).
   On the page itself, in a glyph with `d0` and in a larger one with `d1` the key filters the
-  mask; an image, unlike a mask, is filtered where a cell reduces it. With anti-aliasing the
+  mask; an image, unlike a mask, is filtered by the key in a cell too. With anti-aliasing the
   size of the glyph counts at k times the resolution here, at the output resolution in
   Ghostscript. Own drawing: Ghostscript filters a mask with `/Interpolate true` in a cell whose
   raster is over 10,000,000 bytes (width × height × channels; for `tiff32nc` a square of 1,582
@@ -469,11 +467,34 @@ what the engine did; what Ghostscript does is listed on this page.
   Such an image is therefore up to one pixel larger at each edge in Ghostscript and takes
   other samples inside. The page reports `pdf.by_standard` where the pixels of an image
   differ, also for a stencil mask one sample wide or high, which Ghostscript grows when it is
-  a later object under a mask of the state. Ghostscript's placement, grown to whole pixels,
-  is kept for images in tiling pattern cells where Ghostscript grows them (unless the cell
-  itself sets the soft mask, the image has a stream `/Mask`, or the cell's resources name
-  transparency: there the pixel centres count, as on a page, also under a soft mask), and for
-  a stencil mask one sample wide or high away from a soft mask.
+  a later object under a mask of the state.
+- Images and stencil masks, on a page and under a soft mask (ISO 32000-2, 10.7.4: "only those
+  pixels whose centres lie within the region shall be painted"). Four cases differ from
+  Ghostscript, each by up to one pixel at an edge:
+  - A stencil mask one sample wide or high covers the pixels whose centres lie inside it.
+    Ghostscript grows it to whole pixels on a page, in a form and in a tiling pattern cell
+    whose resources name transparency: one sample of 2.6 pixels a side at 6.7 paints 2 × 2
+    pixels here and 4 × 4 there (measure `s393_centres`, `s_pg_1x1`). Under a soft mask see
+    the item above.
+  - An image or a stencil mask narrower than a pixel paints nothing where it covers no centre.
+    Ghostscript moves one with a single sample across that side to the nearest centre
+    (`t_*_out`). A rule drawn as such an image 0.4 pixels high is therefore missing at 6
+    places of 10. Draw such a rule as a fill or a stroke, which always paints, or print at a
+    higher resolution.
+  - Where an outer edge of an image falls exactly on pixel centres, the pixels of the edge at
+    the smaller device coordinate are painted and those of the other edge are not.
+    Ghostscript does the opposite along the rows of some kinds of images (`e_*`). An edge
+    between two samples on a centre is not settled by the standard, and the sample is that of
+    Ghostscript.
+  - A tiling pattern cell along the device axes whose step is not a whole number of pixels: an
+    upright image that reaches the far edge of the cell paints there the pixel whose centre it
+    covers at the true place of the cell. Ghostscript leaves it bare at `TilingType` 2 in a
+    cell whose resources name transparency: 494 pixels of 100 × 100 at a step of 10.3
+    (`c_2_103_i_a`).
+
+  The page reports `pdf.by_standard` where Ghostscript's placement gives other pixels, also
+  when the image paints none. Ghostscript's placement is kept inside a Type 3 glyph, whose scan
+  conversion 10.7.4 leaves open, and for an image that the filter of `/Interpolate true` draws.
 - Text at font size 0 or with `Tz 0` (ISO 32000-2, table 103 and 9.4.4): no glyph is
   drawn or clips, and the text position moves by the character and word spacing as 9.4.4
   gives it (vertically also by the glyph's vertical displacement at `Tz 0`), for every
@@ -1406,8 +1427,9 @@ what the engine did; what Ghostscript does is listed on this page.
     `EI`. Ghostscript never reads the key and
     ends the data where the filter does, so an `EI` inside data without a length that holds
     cuts the picture here only (measure `inline`, `l_*`: 768 to 1152 pixels).
-  - Fonts the engine cannot draw: the show is left out with a record of the reason `font`
-    (or `font_missing` for a non-embedded font missing from the environment). Among them is
+  - Fonts the engine cannot draw: the show is left out with a record of the reason `unmodelled`
+    where the engine does not draw the kind yet, `font` where the standard forbids the font input
+    (or `font_missing` for a non-embedded font missing from the environment). Of the first kind is
     a Type0 font whose CMap, with its `/UseCMap` chain, takes more than 129 streams
     (`render.unmodelled`; the chains of 40 and 100 that Ghostscript draws are read, measured). Font input the standard forbids is left out the
     same way, with a `pdf.content` note
@@ -1423,7 +1445,7 @@ what the engine did; what Ghostscript does is listed on this page.
     unknown-position cause without such a refusal stays `unmodelled`. An annotation
     Ghostscript draws by its own means (a `Square` without `/AP`, a print `Link`, an open
     `Popup`) that the engine does not draw: left out with a record of the reason
-    `annotation_appearance`.
+    `unmodelled`.
   - `/BM` of an annotation is applied in every PDF version (ISO 32000-2, Table 166, 12.5.5):
     to an appearance stream, to what the engine draws of an annotation without `/AP` and to
     the border of a `Link`, each composited as one group. A name outside Tables 134 and 135
@@ -1511,11 +1533,12 @@ what the engine did; what Ghostscript does is listed on this page.
   engine gives 128; measure `m6_tile`). The page reports `pdf.by_standard` (a tiling pattern
   under transparency). A cell with no transparency, or one that sets its own `/ca`, equals
   Ghostscript. Other blend modes under a mask are not measured.
-- An image with a `/Mask` stream in a tiling pattern cell, and any image in a cell whose
-  resources name transparency, paints the pixels whose centres lie inside it (ISO 32000-2,
-  10.7.4), also under a soft mask; the page reports `pdf.by_standard` where Ghostscript's
-  placement gives other pixels (256 to 592 pixels in the three measured cases on `tiff32nc`;
-  measure `m6_fit`).
+- An image or a stencil mask in a tiling pattern cell paints the pixels whose centres lie
+  inside it (ISO 32000-2, 10.7.4), also under a soft mask, but inside a Type 3 glyph and where
+  the filter of `/Interpolate true` draws it; the page reports `pdf.by_standard` where
+  Ghostscript's placement gives other pixels (256 to 592 pixels in the three measured cases on
+  `tiff32nc`; measure `m6_fit`). Ghostscript grows an image to whole pixels there, unless the
+  resources of the cell name transparency, and averages the samples of one it reduces.
 - `pdfwrite` with `-sColorConversionStrategy=Gray` or `=RGB`, also under `-dPDFA`: the
   `/Process` of a DeviceN space whose colour space is neither the Device space of the
   strategy nor an ICC profile equal to the output profile (DeviceCMYK included) is removed,
@@ -1601,7 +1624,7 @@ what the engine did; what Ghostscript does is listed on this page.
   `transform.not_ready`, which names the objects, and Ghostscript writes the file without the
   image (measured, 10.08.0). With `-difPDFKeepUnconverted=true` the image is left as written,
   with a warning.
-- `-dPrinted=false` together with `-dBlackText` or `-dBlackVector` on the CMYK devices is
+- `-dPrinted=false` together with `-dBlackText` or `-dBlackVector` on the raster devices is
   refused (`switch.unsupported`) where the print and the screen draw another page: the black
   step edits the annotations of a print. A page with a `Link` without `/AP` that the screen
   shows is refused too, although print and screen both draw it when its Print flag is set. The
@@ -1665,10 +1688,11 @@ what the engine did; what Ghostscript does is listed on this page.
   `tiffsep1` and `tiffscaled`.
 - RGB and gray devices (`png16m`, `jpeg`, `pnggray` and the others marked `*` in the
   help) without `-difPDFProof` follow the standard where Ghostscript departs from it:
-  - anti-aliasing averages k × k samples of everything, images, shadings and clip edges
-    too; Ghostscript has its own formula and smooths only fills, strokes and text. Straight
-    horizontal and vertical strokes under `/SA true` are adjusted to the pixels of the finished
-    picture (10.7.5; the thin-lines rule above names what stays), in Ghostscript to the samples;
+  - anti-aliasing averages k × k samples of everything, images, shadings and the edges of the
+    clips of the content too, but not the sides of the page and of its CropBox; Ghostscript has
+    its own formula and smooths only fills, strokes and text. Straight horizontal and vertical
+    strokes under `/SA true` are adjusted to the pixels of the finished picture (10.7.5; the
+    thin-lines rule above names what stays), in Ghostscript to the samples;
   - shadings are interpolated in full precision; Ghostscript rounds the vertex colours to
     8 bits first, a few levels inside a shading;
   - with a profile switch, the device space of the device family stays as it is
@@ -1692,6 +1716,18 @@ what the engine did; what Ghostscript does is listed on this page.
   reduced fraction (100.7 ppi is 1007/10), Ghostscript writes its whole part (100/1);
   TIFF 6.0 defines the tag as the number of pixels per resolution unit. The same holds
   for the resolution divided by `-dDownScaleFactor`.
+- The JFIF density of `jpeg` and `jpeggray` is the density of the picture in the file: the
+  resolution of each axis, divided by `-dDownScaleFactor`, to the nearest whole number; a
+  density above 65,535 is left out (units 0, 1 × 1). Ghostscript writes the whole part of
+  `-r`, not divided by the factor and modulo 65,536: another density than in the PNG of the
+  same run (measured). `pHYs` in PNG equals Ghostscript.
+- `-dDownScaleFactor` on `pngalpha` and `png16malpha`: the colour of a block is the mean
+  weighted by alpha, and 255, 255, 255 where the alpha of the block is 0. Ghostscript averages the
+  colours without the weight, so the black or white it keeps in transparent pixels enters the
+  edge of every object: red beside nothing becomes 128, 0, 0 at half alpha, where its own
+  anti-aliasing writes 255, 0, 0 (measured). PNG asks for a colour not multiplied by the alpha
+  (PNG Third Edition, 6.2), so such a pixel would say that the object is dark. The alpha itself
+  equals Ghostscript.
 - TIFF pages (`tiff32nc`, `tiff64nc`, `tiffscaled32`, `tiffscaled4`, `tiff24nc`,
   `tiffgray`, `tiffscaled24`, `tiffscaled8`, `tiffscaled` without a number in the output
   name): in a file of several pages PageNumber holds the page index from 0 and the number
@@ -1725,8 +1761,11 @@ what the engine did; what Ghostscript does is listed on this page.
   object wherever it stands on the page; Ghostscript treats one that follows text as
   text. On a page with transparency the engine applies a kind profile to the objects of
   that kind; Ghostscript converts the whole composited page once more.
-- `-dFILTERIMAGE` on `tiffsep` keeps text; Ghostscript drops it on that device, though
-  not on `tiff32nc`.
+- `-dFILTERIMAGE` on `tiffsep` and `pngmono` keeps text; Ghostscript drops it on those
+  devices, though not on `tiff32nc`.
+- `-dFILTERVECTOR` leaves out fills and strokes at every anti-aliasing. With
+  `-dGraphicsAlphaBits` above 1, the default of `pngalpha`, Ghostscript leaves out shadings only
+  (measured), so the switch would mean another thing on `pngalpha` than on `png16m`.
 - `-sProofProfile`: with overprint mode 1 a component the object does not paint keeps
   what lies under it on every device, as Ghostscript does on `tiffsep`; on `tiff32nc`
   Ghostscript mixes the converted colour into it bit by bit. A colour whose profile is
@@ -1833,6 +1872,17 @@ what the engine did; what Ghostscript does is listed on this page.
   ISO 32000-1, 12.5.2 forbids, write that one annotation for both pages and, unless the
   conversion removes it, no PDF/A claim (`pdfa2:5.1-2`, `pdfa3:5.1-2`); Ghostscript writes
   a copy of the annotation for each page and claims PDF/A-2b (measured).
+- `-dPDFA` on a file that claims PDF/X: one file may conform to both standards (ISO 19005-2,
+  6.6.3, note), so the engine checks each PDF/X claim on the converted file and keeps one it
+  still earns, with new dates (ISO 15930-7, 6.10.5); any other claim is dropped with
+  `conform.dropped`, under every `-dPDFACompatibilityPolicy`. Ghostscript drops every PDF/X
+  claim and its output intent (measured).
+- `-dPDFA` on a PDF 2.0 file writes PDF 1.7 (ISO 19005-2, 6.1.2 wants the header `%PDF-1.n`),
+  for each part; Ghostscript writes 1.4 with `=1` (measured). An explicit
+  `-dCompatibilityLevel=2.0` stops the run with `pdfa.version`.
+- `-dPDFA=2` and `=3` with `-dPDFACompatibilityPolicy=1` remove what PDF/A forbids also from an
+  annotation written directly in `/Annots`, and every key of `/AP` but `/N`; Ghostscript leaves
+  both as they are and claims PDF/A-2b (measured).
 - `-dPDFA=2` and `=3` do not embed a font that only hidden optional content uses: when the
   input does not embed it, the file gets no PDF/A claim (`pdfa2:6.2.11.4.1-1`,
   `pdfa3:6.2.11.4.1-1`). Ghostscript embeds such a font of a hidden form and claims

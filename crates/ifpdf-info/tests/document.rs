@@ -876,3 +876,233 @@ fn limit_note_survives_the_cap() {
     assert_eq!(codes.last(), Some(&"info.messages"));
     assert_eq!(codes.len(), 102);
 }
+
+/// The pages of one file that lose content, each by one defect, with the reasons their note
+/// `info.content_lost` names, and the pages that are drawn whole.
+#[test]
+fn lost_content_has_its_code() {
+    const DRAW: &str = "0 0 10 10 re f ";
+    let absent = 9999;
+    let cut = format!("{DRAW}(abc");
+    let drawn = |tail: &str| format!("{DRAW}{tail}");
+    // One stored block of RFC 1951, 3.2.4, cut after its second fill of four: the text read ends
+    // between two operators.
+    let four = DRAW.repeat(4);
+    let size = four.len() as u16;
+    let mut packed = vec![0x78, 0x01, 1];
+    packed.extend(size.to_le_bytes());
+    packed.extend((!size).to_le_bytes());
+    packed.extend(four.as_bytes());
+    let short = packed[..7 + 2 * DRAW.len()].to_vec();
+    let image = |size: usize, more: &str, data: &str| {
+        format!("BI /W {size} /H {size} /BPC 8 /CS /G {more}ID {data} ")
+    };
+    let flate = |data: &[u8]| stream("/Filter /FlateDecode", data);
+    let plain = |content: String| (String::from("# 0 R"), vec![stream("", content.as_bytes())]);
+    let draw = || stream("", DRAW.as_bytes());
+
+    // The reasons of the note (none: no note), the case, `/Contents` (`#`: the number of the next
+    // stream), its streams.
+    type Case = (&'static str, &'static str, (String, Vec<Vec<u8>>));
+    let cases: Vec<Case> = vec![
+        ("truncated", "L1 string", plain(cut.clone())),
+        ("truncated", "L3 array", plain(drawn("[1 2"))),
+        ("truncated", "L3 operand", plain(drawn("<</A"))),
+        ("truncated", "L4 operands", plain(drawn("0 0 10"))),
+        ("truncated", "L5 path", plain(drawn("0 0 m 10 10 l"))),
+        ("truncated", "L6 operator", plain(drawn("0 0 10 10 r"))),
+        (
+            "truncated",
+            "L7 image without EI",
+            plain(drawn("BI /W 4 /H 4 /BPC 8 /CS /G ID abc")),
+        ),
+        (
+            "image_data",
+            "L11 image past EI",
+            plain(image(40, "", "abcd EI") + DRAW),
+        ),
+        (
+            "image_data",
+            "L12 short image",
+            plain(image(4, "/L 4 ", "abcd EI") + DRAW),
+        ),
+        (
+            "operands",
+            "Tj without operand",
+            plain("BT /T 10 Tf Tj ET".into()),
+        ),
+        ("operands", "re with three", plain("0 0 10 re f".into())),
+        ("truncated", "form", plain("/Cut Do".into())),
+        (
+            "truncated",
+            "cell",
+            plain("/Pattern cs /Cell scn 0 0 50 50 re f".into()),
+        ),
+        ("truncated", "glyph", plain("BT /T 10 Tf (a) Tj ET".into())),
+        (
+            "truncated",
+            "L2 string cut by a part",
+            (
+                "[# 0 R # 0 R]".into(),
+                vec![stream("", cut.as_bytes()), draw()],
+            ),
+        ),
+        (
+            "stream_data",
+            "unknown filter",
+            (
+                "[# 0 R # 0 R]".into(),
+                vec![stream("/Filter /Foo", DRAW.as_bytes()), draw()],
+            ),
+        ),
+        (
+            "",
+            "Flate cut between two operators",
+            ("# 0 R".into(), vec![flate(&short)]),
+        ),
+        (
+            "resource_kind",
+            "L9 absent item",
+            (format!("[# 0 R {absent} 0 R]"), vec![draw()]),
+        ),
+        (
+            "resource_kind",
+            "L10 absent /Contents",
+            (format!("{absent} 0 R"), vec![]),
+        ),
+        ("", "J j M", plain("3 J 4 j 0.5 M 0 0 m 10 10 l S".into())),
+        ("", "sc", plain(format!("/Spot cs 1 sc {DRAW}"))),
+        ("", "form of zero width", plain("/Flat Do".into())),
+        ("", "surplus Q", plain(format!("Q {DRAW}"))),
+        ("", "open q", plain(format!("q {DRAW}"))),
+        ("", "unknown operator", plain(format!("xy {DRAW}"))),
+        ("", "unknown last word", plain(drawn("xy"))),
+        (
+            "",
+            "word ended by white-space",
+            plain(drawn("0 0 10 10 r\n")),
+        ),
+        ("", "m last", plain(drawn("0 0 m"))),
+        ("", "clip path last", plain(drawn("0 0 10 10 re W"))),
+        ("", "BT without ET", plain(drawn("BT"))),
+        ("", "null item", ("[null # 0 R]".into(), vec![draw()])),
+        (
+            "",
+            "Flate without checksum",
+            ("# 0 R".into(), vec![flate(&packed)]),
+        ),
+        (
+            "",
+            "image without EI",
+            plain(image(4, "", "abcdefghijklmnop") + DRAW),
+        ),
+        (
+            "",
+            "annotation not drawn yet",
+            ("# 0 R /Annots [90 0 R]".into(), vec![draw()]),
+        ),
+    ];
+    let box50 = "/Type /XObject /Subtype /Form /BBox [0 0 50 50]";
+    let cell = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] \
+                /XStep 9 /YStep 9 /Resources <<>>";
+    let font = "<</Type /Font /Subtype /Type3 /FontBBox [0 0 500 500] /FontMatrix [0.001 0 0 0.001 \
+                0 0] /FirstChar 97 /LastChar 97 /Widths [500] /Encoding <</Type /Encoding \
+                /Differences [97 /a]>> /CharProcs <</a 82 0 R>> /Resources <<>>>>";
+    let mut doc = Doc::new(Vec::new())
+        .obj(80, &stream(box50, cut.as_bytes()))
+        .obj(81, &stream(cell, cut.as_bytes()))
+        .obj(82, &stream("", format!("500 0 d0 {cut}").as_bytes()))
+        .obj(83, font.as_bytes())
+        .obj(
+            84,
+            &stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 0 50]",
+                DRAW.as_bytes(),
+            ),
+        )
+        .obj(
+            85,
+            format!(
+                "<</XObject <</Cut 80 0 R /Flat 84 0 R>> /Pattern <</Cell 81 0 R>> /Font \
+                 <</T 83 0 R>> /ColorSpace <</Spot {}>>>>",
+                sep("Ink")
+            )
+            .as_bytes(),
+        )
+        .obj(
+            90,
+            b"<</Type /Annot /Subtype /Link /Rect [60 10 90 30] /F 4 /Border [0 0 1 [3] 0 0]>>",
+        );
+    let (mut kids, mut number) = (Vec::new(), 100);
+    for (_, _, (contents, streams)) in &cases {
+        let mut contents = contents.clone();
+        for body in streams {
+            contents = contents.replacen('#', &number.to_string(), 1);
+            doc = doc.obj(number, body);
+            number += 1;
+        }
+        let page = format!(
+            "<</Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources 85 0 R \
+             /Contents {contents}>>"
+        );
+        doc = doc.obj(number, page.as_bytes());
+        kids.push(format!("{number} 0 R"));
+        number += 1;
+    }
+    let tree = format!(
+        "<</Type /Pages /Count {} /Kids [{}]>>",
+        kids.len(),
+        kids.join(" ")
+    );
+    let bytes = doc.obj(2, tree.as_bytes()).bytes();
+    let model = Document::open_gs_reading(
+        Bytes::from(bytes),
+        &ifpdf_model::Limits::default(),
+        Repair::off(),
+    )
+    .expect("the file opens");
+    let report = info(&model, &Limits::default()).expect("info");
+    assert!(report.data.unread.is_empty(), "{:?}", report.notes);
+    let found: Vec<(&str, String)> = (cases.iter().zip(1..))
+        .map(|((_, name, _), page)| {
+            let mut notes = (report.notes.iter())
+                .filter(|note| note.page == Some(page) && note.code == "info.content_lost");
+            let reasons = notes.next().map_or(String::new(), |note| {
+                let (_, rest) = note.text.split_once('(').expect("the reasons");
+                rest.split_once(')').expect("the reasons").0.to_owned()
+            });
+            assert!(notes.next().is_none(), "{name}: two notes");
+            (*name, reasons)
+        })
+        .collect();
+    let wanted: Vec<(&str, String)> = (cases.iter())
+        .map(|(reasons, name, _)| (*name, (*reasons).to_owned()))
+        .collect();
+    assert_eq!(found, wanted, "{:#?}", report.notes);
+}
+
+/// 150 harmless notes of one code push out neither the lost content of a later page nor the first
+/// note of another code; one more of their code is counted.
+#[test]
+fn a_new_code_survives_the_cap() {
+    let words: String = (0..150).map(|index| format!("x{index} ")).collect();
+    let report = report(
+        &Doc::new(vec![
+            Page::new(format!("BX {words}EX").as_bytes(), "<<>>"),
+            Page::new(b"q /No Do", "<<>>"),
+        ])
+        .bytes(),
+    );
+    let codes: Vec<&str> = report.notes.iter().map(|note| note.code.as_ref()).collect();
+    let (harmless, rest) = codes.split_at(100);
+    assert!(
+        harmless.iter().all(|code| *code == "pdf.content"),
+        "{codes:?}"
+    );
+    assert_eq!(
+        rest,
+        ["pdf.gs_repair", "info.content_lost", "info.messages"]
+    );
+    let last = report.notes.last().expect("the last note");
+    assert_eq!(last.text, "51 more notes are not shown");
+}

@@ -50,8 +50,7 @@ impl std::error::Error for EncodeError {}
 
 /// Pixels per metre from pixels per inch: ⌊(ppi·10 000 + 127) / 254⌋, as for PNG plates.
 pub fn pixels_per_meter(ppi: u32) -> u32 {
-    let ppm = (u64::from(ppi) * 10_000 + 127) / 254;
-    u32::try_from(ppm).unwrap_or(u32::MAX)
+    ifpdf_plates::pixels_per_meter(f64::from(ppi))
 }
 
 /// PNG samples: RGB or, with alpha, RGBA per pixel.
@@ -79,7 +78,7 @@ pub(crate) fn png_color(
     profile: Option<FileProfile<'_>>,
 ) -> Result<Vec<u8>, EncodeError> {
     let kind = if alpha { Samples::Rgba } else { Samples::Rgb };
-    png_rows(width, height, kind, samples, ppi, profile)
+    png_rows(width, height, kind, samples, [f64::from(ppi); 2], profile)
 }
 
 /// The PNG of a whole image through [`PngRows`], fed row by row.
@@ -88,10 +87,10 @@ pub(crate) fn png_rows(
     height: u32,
     kind: Samples,
     samples: &[u8],
-    ppi: u32,
+    resolution: [f64; 2],
     profile: Option<FileProfile<'_>>,
 ) -> Result<Vec<u8>, EncodeError> {
-    let mut png = PngRows::new(ppi, profile);
+    let mut png = PngRows::at(resolution, profile);
     png.start(width, height, kind)?;
     let row = (width as usize).saturating_mul(kind.channels()).max(1);
     for line in samples.chunks(row) {
@@ -124,8 +123,8 @@ impl std::io::Write for Shared {
 
 /// The PNG writer of the preview's 8-bit images by rows: every 8-bit PNG of this crate comes from
 /// it, so an image written whole and the same image written by rows give the same bytes. Gray is
-/// type 0, RGB type 2, RGBA type 6, 8 bits; `Compression::Fast`, `pHYs` by `ppi`, no `tIME` or
-/// text. Colour chunks by `profile` ([`FileProfile`]): none — no colour chunk;
+/// type 0, RGB type 2, RGBA type 6, 8 bits; `Compression::Fast`, `pHYs` by the resolution, no
+/// `tIME` or text. Colour chunks by `profile` ([`FileProfile`]): none — no colour chunk;
 /// [`FileProfile::Srgb`] — `sRGB` with intent 1 and `gAMA` 45455 (PNG 3rd ed. §11.3.2.5), no
 /// `iCCP` or `cHRM`, and a refusal on gray; [`FileProfile::Icc`] — `iCCP` written by hand before
 /// the image data (`png` 0.18 names the profile `_`). The `png` crate's stream writer with `IDAT`
@@ -151,7 +150,7 @@ impl std::io::Write for Shared {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct PngRows<'p> {
-    ppi: u32,
+    resolution: [f64; 2],
     profile: Option<FileProfile<'p>>,
     out: Shared,
     stream: Option<png::StreamWriter<'static, Shared>>,
@@ -160,7 +159,7 @@ pub struct PngRows<'p> {
 impl fmt::Debug for PngRows<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PngRows")
-            .field("ppi", &self.ppi)
+            .field("resolution", &self.resolution)
             .field("profile", &self.profile)
             .finish_non_exhaustive()
     }
@@ -174,8 +173,14 @@ impl<'p> PngRows<'p> {
     /// A writer of files at `ppi` with the colour chunks of `profile`; no file until
     /// [`PngRows::start`] or [`ImageRows::begin`].
     pub fn new(ppi: u32, profile: Option<FileProfile<'p>>) -> PngRows<'p> {
+        PngRows::at([f64::from(ppi); 2], profile)
+    }
+
+    /// [`PngRows::new`] with a resolution per axis (rx, ry) in ppi: `pHYs` by the rule of the
+    /// PNG plates, `ifpdf_plates::pixels_per_meter`.
+    pub fn at(resolution: [f64; 2], profile: Option<FileProfile<'p>>) -> PngRows<'p> {
         PngRows {
-            ppi,
+            resolution,
             profile,
             out: Shared::default(),
             stream: None,
@@ -198,10 +203,10 @@ impl<'p> PngRows<'p> {
         });
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
-        let ppm = pixels_per_meter(self.ppi);
+        let [xppu, yppu] = self.resolution.map(ifpdf_plates::pixels_per_meter);
         encoder.set_pixel_dims(Some(png::PixelDimensions {
-            xppu: ppm,
-            yppu: ppm,
+            xppu,
+            yppu,
             unit: png::Unit::Meter,
         }));
         let iccp = match self.profile {
@@ -273,8 +278,9 @@ impl ImageRows for PngRows<'_> {
     }
 }
 
-/// JPEG RGB: `ifpdf_jpeg::encode_with_icc`, subsampling `S420`, JFIF density — `ppi`; profile `icc`
-/// — APP2 `ICC_PROFILE` markers (ICC.1:2010, B.4), `None` — none.
+/// JPEG RGB: `ifpdf_jpeg::encode_with_icc`, subsampling `S420`, JFIF density — `ppi` on both axes,
+/// above 65,535 none (units 0, 1 × 1); profile `icc` — APP2 `ICC_PROFILE` markers (ICC.1:2010,
+/// B.4), `None` — none.
 pub(crate) fn jpeg_rgb(
     width: u32,
     height: u32,

@@ -10,8 +10,8 @@ use crate::merge;
 use crate::region::{self, Region as Clip};
 use crate::store::{self, Geometry, LineState, Seg, Stored};
 use crate::{
-    Answer, Edge, Error, Flow, Hit, Kind, Object, PageGeometry, Part, Query, Region, StrokeAs,
-    Warning,
+    Answer, Edge, Error, Flow, Hit, Kind, Object, PageGeometry, Part, Parts, Query, Region,
+    StrokeAs, Warning,
 };
 
 /// The `what` of the raster limit a give-up inside the stroker ends it with.
@@ -313,6 +313,7 @@ struct Run<'g> {
     qp: [f64; 4],
     t: f64,
     strokes: StrokeAs,
+    parts: Parts,
     media: [f64; 4],
     /// Stroke outlines that cannot be made (a matrix to the stroker not finite in single
     /// precision, a singular CTM under text): left out, one `geometry.content` warning.
@@ -854,12 +855,14 @@ impl Run<'_> {
         let mut hits: Vec<(Part, Vec<Edge>, f64)> = Vec::new();
         match (object.kind, &stored.geometry) {
             (Kind::Path, Geometry::Path { segs, fill }) => {
-                if let (Some(_), Some(rule)) = (&object.fill, fill) {
+                if let (true, Some(_), Some(rule)) = (self.parts.fill, &object.fill, fill) {
                     self.geo.meter.reset();
                     let edges = self.path_fill(segs, *rule, clip)?;
                     hits.push((Part::Fill, edges, self.t));
                 }
-                if let (Some(_), Some(stroke)) = (&object.stroke, &stored.stroke) {
+                if let (true, Some(_), Some(stroke)) =
+                    (self.parts.stroke, &object.stroke, &stored.stroke)
+                {
                     self.geo.meter.reset();
                     let mut edges = Vec::new();
                     let t = match self.strokes {
@@ -875,12 +878,14 @@ impl Run<'_> {
                 }
             }
             (Kind::Text, Geometry::Text { glyphs, ctm }) => {
-                if object.fill.is_some() {
+                if self.parts.fill && object.fill.is_some() {
                     self.geo.meter.reset();
                     let edges = self.text_fill(glyphs, clip)?;
                     hits.push((Part::Fill, edges, self.t));
                 }
-                if let (Some(_), Some(stroke)) = (&object.stroke, &stored.stroke) {
+                if let (true, Some(_), Some(stroke)) =
+                    (self.parts.stroke, &object.stroke, &stored.stroke)
+                {
                     self.geo.meter.reset();
                     let mut edges = Vec::new();
                     let mut t = self.t;
@@ -914,7 +919,9 @@ impl Run<'_> {
                     hits.push((Part::Stroke, edges, t));
                 }
             }
-            (Kind::Image | Kind::ImageMask | Kind::Shading | Kind::Form, _) => {
+            (Kind::Image | Kind::ImageMask | Kind::Shading | Kind::Form, _)
+                if self.parts.bounds =>
+            {
                 self.geo.meter.reset();
                 let edges = self.bounds(stored)?;
                 hits.push((Part::Bounds, edges, self.t));
@@ -945,8 +952,9 @@ impl PageGeometry {
     /// is off included. Filled paths give the boundary of their fill area, text the boundary of
     /// its glyphs' union; a stroke gives its outline as the renderer paints it, or its path
     /// ([`Query::strokes`]); images, shadings and forms give their clipped bounds. An edge painted
-    /// over stays. Every edge is cut to the region; a subpath of the object's own that the clip,
-    /// the fill rule and the region leave unchanged comes as [`Edge::Curves`].
+    /// over stays. [`Query::parts`] leaves fills, strokes or bounds out, their work included.
+    /// Every edge is cut to the region; a subpath of the object's own that the clip, the fill rule
+    /// and the region leave unchanged comes as [`Edge::Curves`].
     ///
     /// `Flow::Stop` from `out` ends the query ([`Answer::Stopped`]); before a charge that would
     /// pass [`Query::budget`] it gives up ([`Answer::GaveUp`], the hits given are incomplete, the
@@ -1009,6 +1017,7 @@ impl PageGeometry {
             qp,
             t,
             strokes: query.strokes,
+            parts: query.parts,
             media: self.media,
             unmade: 0,
         };

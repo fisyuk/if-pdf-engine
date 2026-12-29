@@ -226,7 +226,7 @@ const PDFX: &str = "PDF/X: =1 PDF/X-1a mode, =3 (also no value, true, false, 2) 
      the file conforms; -dPDFACompatibilityPolicy is the policy; the output intent comes from \
      the definition file";
 const PDFX_VALUES: &str = "-dPDFX takes 0 to 4, true, false or no value";
-const PDFA: &str = "PDF/A-1b, -2b or -3b: level b only; -dPDFACompatibilityPolicy chooses what happens when the file cannot conform; the output intent comes from a pdfmark definition file given as an input before or after the PDF (/DOCINFO, /OBJ, /PUT); without one the PDF/A rules judge device colour";
+const PDFA: &str = "PDF/A-1b, -2b or -3b: level b only; -dPDFACompatibilityPolicy chooses what happens when the file cannot conform; a PDF 2.0 file is written as 1.7 unless -dCompatibilityLevel is given; a PDF/X claim stays when the converted file still conforms to it, else it is dropped with a warning; the output intent comes from a pdfmark definition file given as an input before or after the PDF (/DOCINFO, /OBJ, /PUT); without one the PDF/A rules judge device colour";
 const PDFA_VALUES: &str = "-dPDFA takes 1, 2, 3, true, false or no value (PDF/A-1b, -2b, -3b) and 0 (no PDF/A); another value is refused";
 const PS: &str = "only through -c setdistillerparams, which is not supported";
 

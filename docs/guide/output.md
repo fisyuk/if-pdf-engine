@@ -34,9 +34,8 @@ Resolution is the pixel density of a raster, in ppi (pixels per inch): the densi
 `pHYs` (per metre, converted), TIFF `XResolution` and JFIF `Xdensity`, and the value of
 `-r` (`gs -h`: "pixels/inch resolution").
 
-Raster devices render at `-r<ppi>`. The CMYK devices also take a fractional resolution
-and one value per axis (`-r100.5`, `-r150x300`); the RGB and gray devices take one whole
-number for both axes. Without `-r` the devices render at 72 ppi, `inkcov` and
+Raster devices render at `-r<ppi>`, which may have a fraction and one value per axis
+(`-r100.5`, `-r150x300`). Without `-r` the devices render at 72 ppi, `inkcov` and
 `ink_cov` at 75 ppi, and `tiffscaled32`, `tiffscaled24`, `tiffscaled8`, `tiffscaled` and
 `tiffscaled4` at 600 ppi, as in gs. The raster covers the MediaBox,
 or the box chosen with `-dUseCropBox`, `-dUseTrimBox`, `-dUseBleedBox` or `-dUseArtBox`.
@@ -233,7 +232,8 @@ ifpdf -q -sDEVICE=inkcov -o coverage.txt input.pdf
 ### Downscaling
 
 `-dDownScaleFactor=N` on `tiffsep`, `tiffscaled32`, `psdcmyk` and `psdcmyk16`, and on
-the RGB and gray devices `tiffscaled24` and `tiffscaled8`, renders the page at the
+the RGB and gray devices `tiffscaled24`, `tiffscaled8`, `png16m`, `pngalpha`,
+`png16malpha`, `pnggray`, `jpeg` and `jpeggray`, renders the page at the
 resolution of `-r` and reduces each block of N × N pixels to one pixel. The error
 diffusion devices `tiffscaled`, `pngmonod` and `tiffscaled4` take the same N, but sum
 the block instead (see 1-bit output below).
@@ -241,9 +241,11 @@ the block instead (see 1-bit output below).
 - Each ink of the output pixel is the sum of the ink over the block, plus half of N²
   rounded down, divided by N² and rounded down; 8 and 16 bits alike. Pixels on the right
   and bottom edges that do not fill a block are dropped.
-- On `tiffscaled24` and `tiffscaled8` the same rule takes each channel as the file stores
+- On the RGB and gray devices the same rule takes each channel as the file stores
   it (255 is white), after the page is drawn in the device colour space or, with
-  `-difPDFProof`, after the print proof.
+  `-difPDFProof`, after the print proof. On `pngalpha` and `png16malpha` each colour counts by
+  its alpha, so an edge keeps the colour of its object, and the alpha is the mean of the
+  block, an exact half rounded down.
 - Spot plates are reduced the same way, and the composite is built from the reduced
   plates.
 - N is a whole number from 1 to 8 written as one (`2`, not `2.0`), and the resolution
@@ -251,15 +253,14 @@ the block instead (see 1-bit output below).
   exit code 1, before anything is written. A page with a side of 1 to N - 1 pixels
   stops the run with `separate.size`, also before anything is written; a page with a side
   of 0 pixels is left out of the run with the warning `pages.too_small`.
-- TIFF files record the resolution divided by N. A PSD file records the resolution
+- TIFF, PNG and JPEG files record the resolution divided by N. A PSD file records the resolution
   multiplied by the output side and divided by the rendered side, so the physical size
   of the rendered page is kept.
 - With N = 1 the files are the same as without the switch.
 - On `jpegcmyk` only N = 1 is taken; 2 to 8 stop with `switch.unsupported`, because gs
   reduces the page there otherwise than on `tiffscaled32`, in a way not yet measured.
-- On `tiff32nc`, `tiff64nc`, `pamcmyk32`, `inkcov`, `ink_cov`, `tiffsep1`, `pbmraw` and
-  `pngmono` the switch has no effect at any value, as in gs. The other RGB and gray devices refuse it with
-  `switch.unsupported`.
+- On `tiff32nc`, `tiff64nc`, `pamcmyk32`, `inkcov`, `ink_cov`, `tiffsep1`, `tiff24nc`,
+  `tiffgray`, `pbmraw` and `pngmono` the switch has no effect at any value, as in gs.
 
 ## RGB and gray devices
 
@@ -278,9 +279,10 @@ converted through the print profile to sRGB, or to sGrey on the gray devices. Te
 graphics share one anti-aliasing setting, the larger of `-dTextAlphaBits` and
 `-dGraphicsAlphaBits`; without these switches it is 1 (none), and 4 on `pngalpha`.
 
-PNG and JPEG files record the resolution: PNG in pixels per metre, JPEG as its JFIF density
-in pixels per inch. Without a number in the output name, the PNG or JPEG files of all
-pages follow each other in one file or on standard output.
+PNG and JPEG files record the resolution of the picture per axis: PNG in whole pixels per metre,
+JPEG as its JFIF density in whole pixels per inch (none above 65,535). Without a number in
+the output name, the PNG or JPEG files of all pages follow each other in one file or on
+standard output.
 
 ### `png16m`
 

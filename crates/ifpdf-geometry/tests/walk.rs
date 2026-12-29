@@ -1,5 +1,7 @@
 //! The walk of a page: each object of page S1 with its kind, inks, optional content and
 //! visibility.
+#[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
+mod cpu_time;
 mod support;
 
 use ifpdf_geometry::{Kind, OcEntry, Options, PageGeometry, Paint};
@@ -113,9 +115,9 @@ fn a_deep_marked_content_stack_is_released() {
     assert_eq!(walk.join().expect("no overflow"), (1_000, Some(100_000)));
 }
 
-/// A paint does not walk the neutral entries of the stack: 99 999 nested `BMC`, then 10 000 paints
-/// each in a `BMC` of its own, within 2 s in a debug build (a walk of the stack per paint: 5.8 s).
-///
+/// A paint does not walk the neutral entries of the stack: 99 999 nested `BMC`, then 10 000
+/// paints each in a `BMC` of its own, within 2 s of CPU time in a debug build (a walk of the
+/// stack per paint: 5.8 s).
 #[test]
 fn paints_under_a_deep_neutral_stack() {
     let mut content = "/T BMC\n".repeat(99_999);
@@ -123,9 +125,9 @@ fn paints_under_a_deep_neutral_stack() {
     content.push_str(&"/T BMC 0 0 1 1 re f EMC\n".repeat(10_000));
     let doc = support::with_content(&content);
     let page = doc.page(1).expect("page 1").expect("page");
-    let start = std::time::Instant::now();
+    let start = cpu_time::now();
     let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
-    let took = start.elapsed();
+    let took = cpu_time::now() - start;
     assert_eq!(geometry.objects().len(), 10_000);
     assert!(geometry.objects().iter().all(|object| object.oc.is_empty()));
     assert!(took.as_secs_f64() < 2.0, "the walk took {took:?}");

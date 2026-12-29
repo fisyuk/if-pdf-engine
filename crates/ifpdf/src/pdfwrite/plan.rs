@@ -79,7 +79,7 @@ pub fn apply(
     let mut steps = Steps::default();
     // `Plan` is `#[non_exhaustive]`: fields one at a time.
     let mut plan = ifpdf_transform::Plan::default();
-    plan.black = black(switches, colors.is_some())?;
+    plan.black = black(switches, colors.is_some(), Kind::Cmyk)?;
     plan.annotations = annotations.cloned();
     plan.colors = colors;
     if let Some(scope) = inks(switches, plan.colors.as_ref())? {
@@ -241,8 +241,14 @@ fn is_last_of(switches: &[Switch], switch: &Switch, names: &[&str]) -> bool {
 /// Before the step — the refusal of colour management keys and, without conversion (`converting`),
 /// the check of the profile space: under conversion `-sDefault*Profile` was checked by [`colors`],
 /// P — `run` (`transform.destination`); with a gray and RGB target the step writes in that model.
+/// `kind` is the family the space of `-sOutputICCProfile` is checked for: that of the device on the
+/// raster devices, CMYK on `pdfwrite`.
 ///
-pub(crate) fn black(switches: &[Switch], converting: bool) -> Result<Option<BlackPaint>, CliError> {
+pub(crate) fn black(
+    switches: &[Switch],
+    converting: bool,
+    kind: Kind,
+) -> Result<Option<BlackPaint>, CliError> {
     let (text, vector) = black_paint(switches);
     if !text && !vector {
         return Ok(None);
@@ -273,7 +279,7 @@ pub(crate) fn black(switches: &[Switch], converting: bool) -> Result<Option<Blac
         .filter(|s| !converting && is_last_of(switches, s, &PROFILES))
     {
         if let Some(path) = switch.value.text() {
-            exec::profile(&switch.name, &switch.raw, path, Kind::Cmyk)?;
+            exec::profile(&switch.name, &switch.raw, path, kind)?;
         }
     }
     let threshold = |name: &str, default: f64| {

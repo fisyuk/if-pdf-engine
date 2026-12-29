@@ -370,12 +370,48 @@ fn icc4(space: &ColorSpace) -> Option<Option<ObjId>> {
     }
 }
 
+/// The records of a page that mean lost content ([`ifpdf_model::is_loss`]): their reasons and the
+/// text of the first.
+#[derive(Default)]
+pub struct Lost {
+    reasons: BTreeSet<&'static str>,
+    first: String,
+}
+
+impl Lost {
+    fn add(&mut self, reason: &'static str, text: &str) {
+        if self.reasons.is_empty() {
+            self.first = text.to_string();
+        }
+        self.reasons.insert(reason);
+    }
+
+    /// The text of the page's note; `None` where nothing is lost.
+    pub fn note(&self) -> Option<String> {
+        if self.reasons.is_empty() {
+            return None;
+        }
+        let reasons: Vec<&str> = self.reasons.iter().copied().collect();
+        Some(format!(
+            "content is lost or cannot be read ({}); the first: {}",
+            reasons.join(", "),
+            self.first
+        ))
+    }
+}
+
+/// The text of an inline image painted with fewer data than its samples, which only a render's
+/// `Rendered::repaired` tells beside it.
+const SHORT_DATA: &str = "inline image: its data is shorter than its W·H samples";
+
 /// Census sink of one page.
 pub struct Census<'d> {
     pub reader: Reader<'d>,
     masks: usize,
     annotations: usize,
     hidden: usize,
+    /// What the page leaves out of its file's content.
+    pub lost: Lost,
     pub facts: Facts,
     seen: Seen,
     fonts: BTreeMap<usize, (Arc<Font>, FontKey)>,
@@ -407,6 +443,7 @@ impl<'d> Census<'d> {
             masks: 0,
             annotations: 0,
             hidden: 0,
+            lost: Lost::default(),
             facts: Facts::default(),
             seen: Seen::new(),
             fonts: BTreeMap::new(),
@@ -697,7 +734,11 @@ impl<'d> Census<'d> {
 }
 
 impl ifpdf_content::Sink for Census<'_> {
-    fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+    fn omitted(&mut self, record: ifpdf_content::Omitted) {
+        if ifpdf_model::is_loss(record.reason) {
+            self.lost.add(record.reason, &record.text);
+        }
+    }
 
     /// A form region: its entries are read at the event, its `raw` values do not outlive it.
     ///
@@ -844,6 +885,12 @@ impl ifpdf_content::Sink for Census<'_> {
         // paint below takes it as the space of the dictionary. The list of images tells what
         // the dictionary says.
         let listed = paint;
+        if let PaintKind::Image(image) = &paint.kind
+            && image.short_data
+            && paint.visible
+        {
+            self.lost.add("image_data", SHORT_DATA);
+        }
         let own = match &paint.kind {
             PaintKind::Image(image) if image.space.is_none() && !image.masks.stencil => {
                 self.own(image)

@@ -413,6 +413,9 @@ pub struct Query {
     pub tolerance: f64,
     /// [`StrokeAs::Outline`] by default.
     pub strokes: StrokeAs,
+    /// The parts asked for; all of them by default. A part left out is not computed: it gives no
+    /// [`Hit`] and no work, and changes no hit of the others.
+    pub parts: Parts,
     /// The work, in the units of [`WORK_PER_MS`], within which the query runs or gives up
     /// ([`Answer::GaveUp`]). A charge is made before the work it pays for where its size is known
     /// (candidates, paths fed in, flattening steps, a polygon operation's input with its crossing
@@ -437,6 +440,7 @@ impl Default for Query {
             region: Region::Page,
             tolerance: 0.1,
             strokes: StrokeAs::Outline,
+            parts: Parts::default(),
             budget: Some(DEFAULT_BUDGET),
             cancel: ifpdf_host::Cancel::new(),
         }
@@ -477,6 +481,30 @@ pub struct Hit<'a> {
     pub edges: Vec<Edge>,
     /// The tolerance of the edges in points: the query's, or a large stroke's own (coarser) one.
     pub tolerance: f64,
+}
+
+/// Which parts of the objects an [`PageGeometry::edges`] query gives ([`Query::parts`]); all of
+/// them by default.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Parts {
+    /// [`Part::Fill`]. Its area is a polygon operation over all contours of the fill, so a caller
+    /// who needs only strokes saves most of the time on a page of large fills.
+    pub fill: bool,
+    /// [`Part::Stroke`].
+    pub stroke: bool,
+    /// [`Part::Bounds`].
+    pub bounds: bool,
+}
+
+impl Default for Parts {
+    fn default() -> Parts {
+        Parts {
+            fill: true,
+            stroke: true,
+            bounds: true,
+        }
+    }
 }
 
 /// The part of an object a [`Hit`] gives.

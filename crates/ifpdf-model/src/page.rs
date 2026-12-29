@@ -10,7 +10,7 @@ use crate::document::Document;
 use crate::omitted::{Omissions, Omitted, Painted};
 use crate::read::{
     ABSENT, GS_REPAIR, Got, NullItem, Nulls, Reach, Reader, STOP, Unusable, kind_of, loop_refusal,
-    malformed, number, warning,
+    malformed, missing_note, number, warning,
 };
 use crate::resources::Resources;
 use crate::tree::{
@@ -85,6 +85,12 @@ fn skipped_part(
     ));
     reader.warn(note);
     Ok(true)
+}
+
+/// The record of a content stream the page names and the file does not have, with the note `note`.
+fn absent_stream(note: &Warning, object: Option<ObjId>) -> Omitted {
+    let clause = Some("ISO 32000-2 7.7.3.3");
+    Omitted::read(Painted::Stream, "resource_kind", clause, note, object)
 }
 
 /// A page side outside the gs reference. As in gs, in a `float`: the corners, their difference and
@@ -1124,7 +1130,16 @@ impl<'a> Page<'a> {
                 return Ok(reader.finish(streams));
             }
         };
+        let absent = match got {
+            Got::Missing(target) => Some(target),
+            _ => None,
+        };
         let Some(found) = reader.present_or_stop_got(got, place, "/Contents", false)? else {
+            // The page names a content stream the file does not have: the note is the reader's.
+            if let Some(target) = absent {
+                let note = missing_note(file, place, "/Contents", target, ABSENT);
+                skipped.push(absent_stream(&note, Some(target)));
+            }
             return Ok(reader.finish(streams));
         };
         if found.stream().is_some() {
@@ -1273,6 +1288,13 @@ impl<'a> Page<'a> {
                     ));
                 }
                 Got::Absent => return Err(malformed(file, place, "no /Contents item")),
+            }
+        }
+        // One record for each item without its object, under the one note of the array.
+        if let Some(absent) = nulls.absent(file, place) {
+            for item in 0..absent.count {
+                let object = (item == 0).then_some(absent.first);
+                skipped.push(absent_stream(&absent.note, object));
             }
         }
         nulls.finish(&mut reader, place, None);

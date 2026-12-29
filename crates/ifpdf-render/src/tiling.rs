@@ -68,6 +68,9 @@ pub(crate) struct Axis {
     pub(crate) constant: bool,
     /// The step on the device s is not whole: gs ⌊k·s⌋ and the constant step diverge.
     pub(crate) fractional: bool,
+    /// The width of `BBox` b and the length of the step |s| on the device, before any rounding.
+    pub(crate) width: f64,
+    pub(crate) pitch: f64,
 }
 
 /// The axis input: the elements of the pattern matrix on the device, the step and the `BBox` edges
@@ -163,6 +166,8 @@ pub(crate) fn axis(a: &AxisIn, mode: Mode, constant: bool) -> Option<Axis> {
             cell: false,
             constant: true,
             fractional: s.fract() != 0.0,
+            width: b,
+            pitch: s.abs(),
         });
     }
     let start = round_up(lo);
@@ -191,6 +196,8 @@ pub(crate) fn axis(a: &AxisIn, mode: Mode, constant: bool) -> Option<Axis> {
         cell,
         constant: false,
         fractional: s.fract() != 0.0,
+        width: b,
+        pitch: s.abs(),
     })
 }
 
@@ -215,6 +222,45 @@ impl Axis {
             to = to.min(self.start.saturating_add(self.offset(k + sign)));
         }
         (from, to)
+    }
+
+    /// The first pixel of the tile frame whose centre is past the drawn cell [0, b).
+    fn past(&self) -> i64 {
+        (self.width - 0.5).ceil() as i64
+    }
+
+    /// The pixel that tile k loses because it is drawn at whole pixels (ISO 32000-2, 10.7.4), in
+    /// the tile frame, and the true place of its centre in the cell [0, b): the first one past the
+    /// drawn cell, if its centre lies in the cell all the same and the next tile starts after it.
+    /// At most one, always at the greater coordinate: a tile of [`Step::Floor`] was moved down by
+    /// k·s − ⌊k·s⌋, and with [`Step::Period`] the step itself was rounded, so the centre is taken
+    /// back by |s|/p. In the constant spacing mode the content is scaled to the period and nothing
+    /// is lost.
+    pub(crate) fn joint(&self, k: i64) -> Option<(i64, f64)> {
+        if self.constant {
+            return None;
+        }
+        let pixel = self.past();
+        let centre = pixel as f64 + 0.5;
+        let (centre, length) = match self.step {
+            Step::Floor(s) => {
+                let place = f32_of(k as f64 * s);
+                let next = if s < 0.0 { k - 1 } else { k + 1 };
+                let length = self.offset(next).saturating_sub(self.offset(k));
+                (centre - (place - place.floor()), length)
+            }
+            Step::Period(p) => (centre * self.pitch / p as f64, p),
+        };
+        (centre < self.width && pixel < length).then_some((pixel, centre))
+    }
+
+    /// The pixel of the tile frame that some tile may lose ([`Self::joint`]).
+    pub(crate) fn may_lose(&self) -> Option<i64> {
+        match self.step {
+            Step::Floor(_) if self.constant || !self.fractional => None,
+            Step::Floor(_) => Some(self.past()),
+            Step::Period(_) => self.joint(0).map(|(pixel, _)| pixel),
+        }
     }
 
     /// The numbers of tiles whose clip touches the pixels [lo, hi), in increasing shift; empty —

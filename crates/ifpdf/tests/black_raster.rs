@@ -1,5 +1,6 @@
 //! `-dBlackText`, `-dBlackVector`, `-dBlackThresholdL`, `-dBlackThresholdC` on the CMYK
-//! raster devices (check K10 and the rows of K8 for these keys).
+//! raster devices (check K10 and the rows of K8 for these keys) and on the RGB and gray ones.
+//!
 //!
 //! K10 (h) is a unit test of `src/gs/black.rs`.
 //!
@@ -37,13 +38,17 @@ const BLACKV: Case = Case {
 const BT: &[&str] = &["-dBlackText"];
 const BV: &[&str] = &["-dBlackVector"];
 
-/// The engine with the profiles of the repository at `-r72`: `keys`, then `tail` as it is.
+/// The engine with the profiles of the repository at `-r72`: `keys`, then `tail` as it is. The
+/// output profile, a CMYK one, is left out on an RGB or gray device, and the print proof takes
+/// its own profiles.
 fn ours(d: &Path, device: &str, keys: &[&str], tail: &[&str]) -> std::process::Output {
     let mut args: Vec<String> = vec!["-q".into(), "-r72".into(), format!("-sDEVICE={device}")];
     if device.starts_with("tiff") {
         args.push("-sCompression=none".into());
     }
-    args.extend(profile_keys());
+    let (png, proof) = (device.starts_with("png"), keys.contains(&"-difPDFProof"));
+    let of_run = |key: &String| !png || !(proof || key.starts_with("-sOutputICCProfile="));
+    args.extend(profile_keys().into_iter().filter(of_run));
     args.extend(keys.iter().chain(tail).map(|s| (*s).to_owned()));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     call(&bin(), &args, d)
@@ -291,8 +296,7 @@ fn k10f_refused_together_with_the_step() {
 }
 
 /// K8: a threshold that is not a number — code 1, `switch.value`, no file, with and
-/// without a key; the keys on the RGB and gray families (with `-difPDFProof`) — refused
-/// as before; on `nullpage` — code 0.
+/// without a key, on `png16m` too; on `nullpage` — code 0.
 #[test]
 fn k8_values_and_other_families() {
     let d = dir("k8black");
@@ -301,6 +305,7 @@ fn k8_values_and_other_families() {
         let out = &["-o", "o.tif", "in.pdf"];
         refused(&d, "tiff32nc", &[bad], out, "switch.value");
         refused(&d, "tiff32nc", &["-dBlackText", bad], out, "switch.value");
+        refused(&d, "png16m", &["-dBlackText", bad], out, "switch.value");
     }
     for key in [
         "-dBlackText",
@@ -309,18 +314,49 @@ fn k8_values_and_other_families() {
         "-dBlackThresholdL=80",
         "-dBlackThresholdC=30",
     ] {
-        for device in ["png16m", "pnggray"] {
-            refused(
-                &d,
-                device,
-                &["-difPDFProof", key],
-                &["-o", "o.png", "in.pdf"],
-                "switch.unsupported",
-            );
-        }
         let done = run(&d, false, "nullpage", &[key], "null.out");
         assert_eq!(done.status.code(), Some(0), "{key} on nullpage");
     }
+}
+
+/// On an RGB and a gray device the black is that of the device, with a profile of the command
+/// line too; under the print proof the step acts on the inks.
+#[test]
+fn black_text_on_rgb_and_gray() {
+    const PAGE: Case = Case {
+        name: "opm",
+        resources: "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /ExtGState << /O1 << /OP true /op true /OPM 1 >> >>",
+        content: "/O1 gs 0 0 0 0.5 k BT /F1 100 Tf 1 0 0 1 0 15 Tm (I) Tj ET",
+        extra: &[],
+    };
+    let d = dir("s1389_black");
+    std::fs::write(d.join("in.pdf"), case_pdf(&PAGE)).unwrap();
+    let made = |device: &str, keys: &[&str]| -> Vec<u8> {
+        let done = ours(&d, device, keys, &["-o", "o.png", "in.pdf"]);
+        let err = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert_eq!(done.status.code(), Some(0), "{device} {keys:?}: {err}");
+        read(&d, "o.png")
+    };
+    // The inks, 255 − v, of the pixel in the letter.
+    let probe = |png: &[u8]| -> Vec<u8> {
+        let at = 50 * 240 + 14;
+        match gsref::read::png(png, 1 << 20).expect("PNG") {
+            gsref::read::PngImage::Rgb { channels, .. } => channels.iter().map(|c| c[at]).collect(),
+            gsref::read::PngImage::Gray(gray) => match gray.ink {
+                gsref::Samples::U8(ink) => vec![ink[at]],
+                gsref::Samples::U16(_) => panic!("16 bit"),
+            },
+        }
+    };
+    let rgb = format!(
+        "-sOutputICCProfile={}",
+        repo("crates/ifpdf-color/profiles/sRGB.icc")
+    );
+    assert_eq!(probe(&made("png16m", BT)), [255; 3]);
+    assert_eq!(probe(&made("png16m", &["-dBlackText", &rgb])), [255; 3]);
+    assert_eq!(probe(&made("pnggray", BT)), [255]);
+    let proof = made("png16m", &["-difPDFProof"]);
+    assert!(made("png16m", &["-difPDFProof", "-dBlackText"]) != proof);
 }
 
 /// What the engine draws for an annotation without `/AP` is page content for the black step, as in
@@ -428,6 +464,16 @@ fn s1308_annotations_drawn_by_the_engine_are_content_of_the_black_step() {
         "render.not_ready",
     );
     assert!(err.contains("page 2: "), "{err}");
+    // The page loop of the RGB and gray devices reads the answer of the step too: the same refusal,
+    // the notes of page 1 once each.
+    let tail = ["-o", "p%d.png", "in.pdf"];
+    let err = refused(&d, "png16m", &keys, &tail, "render.not_ready");
+    assert!(err.contains("page 2: "), "{err}");
+    let png = ours(&d, "png16m", &["-dBlackVector", "-sPageList=1"], &tail);
+    let err = String::from_utf8_lossy(&png.stderr).into_owned();
+    assert_eq!(png.status.code(), Some(0), "{err}");
+    assert_eq!(lines(&err, "pdf.gs_repair").len(), 1, "{err}");
+    assert_eq!(lines(&err, "pdf.content").len(), 1, "{err}");
     done("1,2", &["-difPDFDraft=true"], "e");
     done("2", &["-dShowAnnots=false"], "f");
     assert_eq!(frame("e1.pam"), BLACK);

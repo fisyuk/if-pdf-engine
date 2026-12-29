@@ -280,11 +280,11 @@ fn parallel<T: Send>(jobs: &[Job<'_>], f: impl Fn(&Job<'_>) -> T + Sync) -> Vec<
         .collect()
 }
 
-/// The number of `font` records of the own render ([`Expect::LeftOut`]).
+/// The number of records of a refused font of the own render ([`Expect::LeftOut`]).
 fn font_records(pdf: &[u8], options: &Options) -> Result<usize, Error> {
     rendered(pdf, options).map(|r| {
         (r.omitted.list.iter())
-            .filter(|o| o.reason == "font")
+            .filter(|o| matches!(o.reason, "font" | "unmodelled"))
             .count()
     })
 }

@@ -645,3 +645,101 @@ fn merged_lines_within_t_8() {
         }
     }
 }
+
+/// The hits of a query with the parts chosen, in order, and its work.
+fn chosen(
+    geometry: &PageGeometry,
+    strokes: StrokeAs,
+    [fill, stroke, bounds]: [bool; 3],
+) -> (Vec<(u32, Part, Vec<Edge>)>, u64) {
+    let mut query = Query::default();
+    query.region = Region::Rect([15.0, 12.0, 345.0, 280.0]);
+    query.strokes = strokes;
+    query.budget = None;
+    query.parts.fill = fill;
+    query.parts.stroke = stroke;
+    query.parts.bounds = bounds;
+    let mut found = Vec::new();
+    let answer = geometry
+        .edges(&query, &mut |hit: Hit<'_>| {
+            found.push((hit.object.index, hit.part, hit.edges));
+            Flow::Continue
+        })
+        .expect("a query");
+    assert!(matches!(answer, Answer::Done { .. }), "{answer:?}");
+    (found, answer.work())
+}
+
+/// A query with some parts gives the hits of the whole query in those parts, bit for bit and in
+/// the same order, and takes less work.
+#[test]
+fn parts_leave_the_others_as_they_are() {
+    // Fill and stroke of one path and of one text show, beside the objects of S1 and S2.
+    let both = "q /CX cs 1 scn /CY CS 1 SCN 2 w 100 100 60 60 re B \
+                BT 2 Tr /F 24 Tf 200 150 Td (Ab) Tj ET Q";
+    let content = format!(
+        "{}\n{}\n{both}",
+        support::s1_content(),
+        support::s2_content()
+    );
+    let doc = support::with_content(&content);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    for strokes in [StrokeAs::Outline, StrokeAs::Path] {
+        let (all, work) = chosen(&geometry, strokes, [true; 3]);
+        for part in [Part::Fill, Part::Stroke, Part::Bounds] {
+            assert!(all.iter().any(|h| h.1 == part), "no {part:?} on the page");
+        }
+        for bits in 0..7u8 {
+            let parts = [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0];
+            let (some, less) = chosen(&geometry, strokes, parts);
+            let kept: Vec<_> = all
+                .iter()
+                .filter(|h| match h.1 {
+                    Part::Fill => parts[0],
+                    Part::Stroke => parts[1],
+                    _ => parts[2],
+                })
+                .cloned()
+                .collect();
+            assert!(some == kept, "{strokes:?} {parts:?}: other hits");
+            assert!(less < work, "{strokes:?} {parts:?}: {less} of {work}");
+        }
+    }
+}
+
+/// A fill left out takes nothing from the budget, however many contours it has.
+#[test]
+fn a_fill_left_out_costs_no_budget() {
+    let mut content = String::from("/CX cs 1 scn /CX CS 1 SCN 1 w\n");
+    for k in 0..1000 {
+        let d = 0.1 * f64::from(k);
+        let side = 300.0 - 2.0 * d;
+        content.push_str(&format!("{d:.1} {d:.1} {side:.1} {side:.1} re\n"));
+    }
+    content.push_str("f*\n10 20 m 200 20 l S\n");
+    let doc = support::with_content(&content);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    let mut query = Query::default();
+    query.region = Region::Rect([0.0, 0.0, 100.0, 100.0]);
+    query.strokes = StrokeAs::Path;
+    query.budget = Some(10_000);
+    let mut parts = Vec::new();
+    let mut ask = |query: &Query| {
+        parts.clear();
+        let answer = geometry
+            .edges(query, &mut |hit: Hit<'_>| {
+                parts.push(hit.part);
+                Flow::Continue
+            })
+            .expect("a query");
+        (answer, parts.clone())
+    };
+    let (answer, _) = ask(&query);
+    assert!(matches!(answer, Answer::GaveUp { .. }), "{answer:?}");
+    query.parts.fill = false;
+    let (answer, parts) = ask(&query);
+    assert!(matches!(answer, Answer::Done { .. }), "{answer:?}");
+    assert_eq!(parts, [Part::Stroke]);
+}

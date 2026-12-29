@@ -559,7 +559,7 @@ impl<'d> Text<'d> {
             ("font", "pdf.content", forbidden_text(&refused.kind, clause))
         } else {
             (
-                "font",
+                "unmodelled",
                 super::UNMODELLED,
                 super::unmodelled_text(&refused.kind),
             )
@@ -4041,7 +4041,7 @@ mod tests {
         assert!(text.width(valid, u32::from(b'a')).unwrap().is_some());
         text.no_width(valid).unwrap();
         let (reason, code, _, _) = text.take_left().expect("left");
-        assert_eq!(reason, "font");
+        assert_eq!(reason, "unmodelled");
         assert_eq!(code, crate::device::UNMODELLED);
     }
 

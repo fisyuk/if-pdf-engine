@@ -1752,7 +1752,18 @@ impl<'d> Black<'d> {
     }
 }
 
-/// The step's pass without conversion (P is the output profile of `sources`).
+/// The model of the output profile `p` by the colour space of its header (ICC.1:2022, 7.2.6): the
+/// RGB and gray raster devices have an RGB or a gray one.
+fn model_of(p: &[u8]) -> Model {
+    match p.get(16..20) {
+        Some(b"GRAY") => Model::Gray,
+        Some(b"RGB ") => Model::Rgb,
+        _ => Model::Cmyk,
+    }
+}
+
+/// The step's pass without conversion (P is the output profile of `sources`, and the black is
+/// written in its model).
 pub(crate) fn pass_alone(
     doc: &Document,
     options: &BlackPaint,
@@ -1767,7 +1778,7 @@ pub(crate) fn pass_alone(
         },
     )?
     .value;
-    let mut black = Black::new(doc, options, Model::Cmyk, p, limits.work);
+    let mut black = Black::new(doc, options, model_of(&p), p, limits.work);
     for number in 1..=doc.page_count() {
         let Some(page) = doc.page(number) else {
             continue;

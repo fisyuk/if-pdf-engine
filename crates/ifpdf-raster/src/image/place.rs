@@ -40,23 +40,27 @@ pub enum Context {
     ///
     Pattern,
     /// The fit of gs under a soft mask: an image and a `/Mask` stream — on all sides of an orthogonal
-    /// placement, an `ImageMask` — only sides of 1 sample, as on a page. The engine takes it for an
-    /// image with its own `/SMask`, for that mask and, in some tiling pattern cells, under a mask
-    /// around the pattern; under a mask of the state it lays by [`Context::Page`] and
-    /// [`Context::Glyph`], the pixel centres of ISO 32000-2, 10.7.4.
+    /// placement, an `ImageMask` — only sides of 1 sample, as on a page. The engine takes it in the
+    /// gs mode and to tell where gs paints other pixels; by default it lays images under a mask by
+    /// [`Context::Centres`].
     ///
     ///
     ///
     SoftMask,
+    /// By the standard (ISO 32000-2, 10.7.4): the pixels whose centres lie in the region,
+    /// half-open as for fills, and no others, so a side thinner than a pixel may paint none. No
+    /// side is fitted or shifted, a reduction is not averaged by force. Between two samples, where
+    /// the standard is silent, a centre on the edge goes to the sample gs gives it.
+    Centres,
 }
 
 impl Context {
     /// Whether the kind `kind` is fitted to the grid (§2.7). Masks in a pattern — no; in a soft
-    /// mask — all (the sides: `Placement::new`).
+    /// mask — all (the sides: `Placement::new`); by the centres — none.
     pub fn grid_fit(self, kind: Kind) -> bool {
         match (self, kind) {
             (Context::Page, Kind::Stencil) => true,
-            (Context::Page | Context::Glyph, _) => false,
+            (Context::Page | Context::Glyph | Context::Centres, _) => false,
             (Context::Pattern, Kind::Image) => true,
             (Context::Pattern, _) => false,
             (Context::SoftMask, _) => true,
@@ -403,6 +407,56 @@ impl Dda {
     }
 }
 
+/// One device axis of an upright placement: the samples along it (or the rows across it), the edge
+/// rule and the overhang ([`Placement::over`]). Every reader of the painted pixels takes them from
+/// here, so none misses the overhang.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Side {
+    dda: Dda,
+    edge: Edge,
+    /// The pixel past the greater end belongs to the end step too.
+    over: bool,
+}
+
+impl Side {
+    /// The step at the greater device coordinate.
+    fn last(&self) -> i64 {
+        if self.dda.d < 0 { 0 } else { self.dda.n - 1 }
+    }
+
+    /// The cells of step `k`: [x0, x1), empty at x0 ≥ x1.
+    fn cells(&self, k: i64) -> (i64, i64) {
+        let (a, b) = self.dda.cells(k, self.edge);
+        // An end step without a centre of its own is empty at the end of the others.
+        (a, b + i64::from(self.over && k == self.last()))
+    }
+
+    /// The cells of all steps.
+    fn all(&self) -> (i64, i64) {
+        let (a, b) = self.dda.all(self.edge);
+        (a, b + i64::from(self.over))
+    }
+
+    /// The step that paints the cell `x`.
+    fn step_at(&self, x: i64) -> Option<i64> {
+        if self.over && x == self.dda.all(self.edge).1 {
+            return Some(self.last());
+        }
+        self.dda.step_at(x, self.edge)
+    }
+}
+
+/// The pixel that a tiling cell loses at its greater end along a device axis, because its tile is
+/// drawn at whole pixels: the first whose centre is past the drawn cell, while the centre lies in
+/// the cell at the tile's true place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Joint {
+    /// The pixel, in the device coordinates of the placement.
+    pub pixel: i64,
+    /// The true place of its centre in the cell as it is drawn, in the same coordinates.
+    pub centre: f64,
+}
+
 /// The placement of one image (or mask) on the device.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
@@ -417,6 +471,9 @@ pub struct Placement {
     pub width: u32,
     pub height: u32,
     pub(crate) along: Edge,
+    /// The overhang in x and in y ([`Placement::with_joints`]): one pixel more at the greater end,
+    /// painted with the end sample.
+    pub(crate) over: (bool, bool),
     pub(crate) rules: Rules,
     pub(crate) context: Context,
 }
@@ -631,7 +688,8 @@ impl Placement {
             Orientation::Skew
         };
         let mut origin = (floor_fixed(m[4]), floor_fixed(m[5]));
-        if rules.shift && orientation != Orientation::Skew {
+        let centres = context == Context::Centres;
+        if rules.shift && !centres && orientation != Orientation::Skew {
             let portrait = orientation == Orientation::Portrait;
             let thin_x = if portrait { w == 1 } else { h == 1 };
             if thin_x && row.0.abs() + column.0.abs() < 256 {
@@ -646,7 +704,18 @@ impl Placement {
             Kind::Mask { .. } => Branch::Mono,
             _ => branch,
         };
-        let along = match (rules.branches, branch, orientation) {
+        // By the centres the region is [a, b): where an outer edge of the row lies on a pixel
+        // centre, the lower one paints it and the upper one does not. Elsewhere both rules paint
+        // the same pixels, and the branch says which of two samples takes a centre between them.
+        let (from, extent) = match orientation {
+            Orientation::Landscape => (origin.1, row.1),
+            _ => (origin.0, row.0),
+        };
+        let on_centre = |edge: i64| edge.rem_euclid(256) == 128;
+        let outer = centres
+            && orientation != Orientation::Skew
+            && (on_centre(from) || on_centre(from + extent));
+        let along = match (rules.branches && !outer, branch, orientation) {
             (false, _, _) | (_, Branch::Mono, _) | (_, Branch::Frac, Orientation::Landscape) => {
                 Edge::Low
             }
@@ -661,6 +730,7 @@ impl Placement {
             width: if width == 0 || height == 0 { 0 } else { w },
             height: if width == 0 || height == 0 { 0 } else { h },
             along,
+            over: (false, false),
             rules: *rules,
             context,
         }
@@ -677,8 +747,82 @@ impl Placement {
         self
     }
 
+    /// The placement in one tile of a tiling cell whose lost pixels are `x` and `y`: an upright
+    /// image by [`Context::Centres`] paints such a pixel with its end sample, if its own edges
+    /// hold the centre at the tile's true place, near ≤ u < far, and it does not paint the pixel
+    /// already. Any other placement stays as it is.
+    pub fn with_joints(mut self, x: Option<Joint>, y: Option<Joint>) -> Placement {
+        if self.context != Context::Centres || self.orientation == Orientation::Skew || self.empty()
+        {
+            return self;
+        }
+        let [across_x, across_y] = self.device_sides();
+        let holds = |side: &Side, joint: Option<Joint>| {
+            joint.is_some_and(|joint| {
+                let (a, b) = (side.dda.at(0), side.dda.at(side.dda.n));
+                let u = joint.centre * 256.0;
+                side.all().1 == joint.pixel && a.min(b) as f64 <= u && u < a.max(b) as f64
+            })
+        };
+        self.over = (holds(&across_x, x), holds(&across_y, y));
+        self
+    }
+
+    /// Whether some tile of a cell drawn at whole pixels could give this placement the overhang
+    /// ([`Self::with_joints`]) at the pixels `x` or `y`, the first ones whose centres are past the
+    /// drawn cell: the true place of such a centre is up to a pixel below the drawn one.
+    pub fn may_overhang(&self, x: Option<i64>, y: Option<i64>) -> bool {
+        if self.context != Context::Centres || self.orientation == Orientation::Skew || self.empty()
+        {
+            return false;
+        }
+        let [across_x, across_y] = self.device_sides();
+        let may = |side: &Side, pixel: Option<i64>| {
+            pixel.is_some_and(|pixel| {
+                let (a, b) = (side.dda.at(0), side.dda.at(side.dda.n));
+                let centre = i128::from(pixel) * 256 + 128;
+                side.all().1 == pixel
+                    && a != b
+                    && i128::from(a.min(b)) <= centre
+                    && i128::from(a.max(b)) > centre - 256
+            })
+        };
+        may(&across_x, x) || may(&across_y, y)
+    }
+
     fn empty(&self) -> bool {
         self.width == 0 || self.height == 0
+    }
+
+    /// The axes ([`Self::axes`]) with their edge rules and the overhang: along the row, across the
+    /// rows. The painted pixels of an upright placement come from here only.
+    fn sides(&self) -> (Side, Side) {
+        let (along, across) = self.axes();
+        let (over_along, over_across) = match self.orientation {
+            Orientation::Landscape => (self.over.1, self.over.0),
+            _ => self.over,
+        };
+        (
+            Side {
+                dda: along,
+                edge: self.along,
+                over: over_along,
+            },
+            Side {
+                dda: across,
+                edge: Edge::Low,
+                over: over_across,
+            },
+        )
+    }
+
+    /// [`Self::sides`] as the device axes x and y.
+    fn device_sides(&self) -> [Side; 2] {
+        let (along, across) = self.sides();
+        match self.orientation {
+            Orientation::Landscape => [across, along],
+            _ => [along, across],
+        }
     }
 
     /// The DDA of a row (samples i along the row) and of a column (rows j) is by the device
@@ -765,43 +909,38 @@ impl Placement {
 
     /// The axes of a `Landscape` placement with something to paint in `visible`: `None` for another
     /// orientation, an empty image or an empty `visible`.
-    fn landscape(&self, visible: &PixelRect) -> Option<(Dda, Dda)> {
+    fn landscape(&self, visible: &PixelRect) -> Option<(Side, Side)> {
         (self.orientation == Orientation::Landscape && !self.empty() && !visible.is_empty())
-            .then(|| self.axes())
+            .then(|| self.sides())
     }
 
-    /// The device rows of a `Landscape` placement cut to `visible` (`along` from [`Self::axes`]).
-    fn landscape_rows(&self, along: &Dda, visible: &PixelRect) -> (i64, i64) {
-        clip_range(along.all(self.along), visible.y0, visible.y1)
+    /// The device rows of a `Landscape` placement cut to `visible` (`along` from [`Self::sides`]).
+    fn landscape_rows(along: &Side, visible: &PixelRect) -> (i64, i64) {
+        clip_range(along.all(), visible.y0, visible.y1)
     }
 
     /// The device columns of image row `j` of a `Landscape` placement cut to `visible` (`across`
-    /// from [`Self::axes`]).
-    fn landscape_columns(across: &Dda, j: u32, visible: &PixelRect) -> (i64, i64) {
-        clip_range(
-            across.cells(i64::from(j), Edge::Low),
-            visible.x0,
-            visible.x1,
-        )
+    /// from [`Self::sides`]).
+    fn landscape_columns(across: &Side, j: u32, visible: &PixelRect) -> (i64, i64) {
+        clip_range(across.cells(i64::from(j)), visible.x0, visible.x1)
     }
 
     /// The spans `[x0, x1)` of one device row of a `Portrait` placement inside the columns of
-    /// `visible` with the sample each takes, in x order (`along` from [`Self::axes`]): the spans
+    /// `visible` with the sample each takes, in x order (`along` from [`Self::sides`]): the spans
     /// [`Self::row_spans`] paints on every device row of an image row. `span` returns whether to go
     /// on.
     fn portrait_spans(
-        &self,
-        along: &Dda,
+        along: &Side,
         visible: &PixelRect,
         mut span: impl FnMut(i32, i32, u32) -> bool,
     ) {
-        let (xa, xb) = clip_range(along.all(self.along), visible.x0, visible.x1);
+        let (xa, xb) = clip_range(along.all(), visible.x0, visible.x1);
         let mut x = xa;
         while x < xb {
-            let Some(i) = along.step_at(x, self.along) else {
+            let Some(i) = along.step_at(x) else {
                 break;
             };
-            let end = along.cells(i, self.along).1.min(xb);
+            let end = along.cells(i).1.min(xb);
             if end <= x || !span(x as i32, end as i32, i as u32) {
                 break;
             }
@@ -819,16 +958,16 @@ impl Placement {
         if self.empty() || visible.is_empty() {
             return (self.orientation != Orientation::Skew).then_some(samples);
         }
-        let (along, _) = self.axes();
+        let (along, _) = self.sides();
         match self.orientation {
-            Orientation::Portrait => self.portrait_spans(&along, visible, |_, _, i| {
+            Orientation::Portrait => Self::portrait_spans(&along, visible, |_, _, i| {
                 samples.push(i);
                 true
             }),
             Orientation::Landscape => {
-                let (ya, yb) = self.landscape_rows(&along, visible);
+                let (ya, yb) = Self::landscape_rows(&along, visible);
                 for y in ya..yb {
-                    if let Some(i) = along.step_at(y, self.along).map(|i| i as u32)
+                    if let Some(i) = along.step_at(y).map(|i| i as u32)
                         && samples.last() != Some(&i)
                     {
                         samples.push(i);
@@ -847,17 +986,13 @@ impl Placement {
         if self.empty() || j >= self.height || visible.is_empty() {
             return false;
         }
-        let (along, across) = self.axes();
+        let (along, across) = self.sides();
         match self.orientation {
             Orientation::Portrait => {
-                let (y0, y1) = clip_range(
-                    across.cells(i64::from(j), Edge::Low),
-                    visible.y0,
-                    visible.y1,
-                );
+                let (y0, y1) = clip_range(across.cells(i64::from(j)), visible.y0, visible.y1);
                 let mut any = false;
                 if y0 < y1 {
-                    self.portrait_spans(&along, visible, |_, _, _| {
+                    Self::portrait_spans(&along, visible, |_, _, _| {
                         any = true;
                         false
                     });
@@ -866,8 +1001,8 @@ impl Placement {
             }
             Orientation::Landscape => {
                 let (x0, x1) = Self::landscape_columns(&across, j, visible);
-                let (ya, yb) = self.landscape_rows(&along, visible);
-                x0 < x1 && (ya..yb).any(|y| along.step_at(y, self.along).is_some())
+                let (ya, yb) = Self::landscape_rows(&along, visible);
+                x0 < x1 && (ya..yb).any(|y| along.step_at(y).is_some())
             }
             Orientation::Skew => {
                 let mut any = false;
@@ -894,7 +1029,7 @@ impl Placement {
         if visible.is_empty() {
             return (0, 0);
         }
-        let (_, across) = self.axes();
+        let (_, across) = self.sides();
         let (lo, hi) = (i64::from(lo), i64::from(hi));
         // The number of leading rows for which `holds` does: those before `visible`, then those
         // not past it.
@@ -902,14 +1037,14 @@ impl Placement {
             let (mut from, mut to) = (0, self.height);
             while from < to {
                 let j = from + (to - from) / 2;
-                match holds(across.cells(i64::from(j), Edge::Low)) {
+                match holds(across.cells(i64::from(j))) {
                     true => from = j + 1,
                     false => to = j,
                 }
             }
             from
         };
-        let (j0, j1) = if across.d < 0 {
+        let (j0, j1) = if across.dda.d < 0 {
             (leading(&|(a, _)| a >= hi), leading(&|(_, b)| b > lo))
         } else {
             (leading(&|(_, b)| b <= lo), leading(&|(a, _)| a < hi))
@@ -981,7 +1116,7 @@ impl Placement {
     /// placement is `Landscape`, the image is not empty and `visible` is not empty.
     pub fn row_plan(&self, visible: &PixelRect) -> Option<RowPlan> {
         let (along, _) = self.landscape(visible)?;
-        let (ya, yb) = self.landscape_rows(&along, visible);
+        let (ya, yb) = Self::landscape_rows(&along, visible);
         if ya >= yb {
             return Some(RowPlan {
                 y0: visible.y0,
@@ -989,7 +1124,7 @@ impl Placement {
             });
         }
         let samples = (ya..yb)
-            .map(|y| along.step_at(y, self.along).map(|i| i as u32))
+            .map(|y| along.step_at(y).map(|i| i as u32))
             .collect();
         Some(RowPlan {
             y0: ya as i32,
@@ -1015,9 +1150,9 @@ impl Placement {
         if self.orientation != Orientation::Portrait || self.empty() || visible.is_empty() {
             return None;
         }
-        let (along, _) = self.axes();
+        let (along, _) = self.sides();
         let mut spans = Vec::new();
-        self.portrait_spans(&along, visible, |x0, x1, i| {
+        Self::portrait_spans(&along, visible, |x0, x1, i| {
             spans.push((x0, x1, i));
             true
         });
@@ -1035,18 +1170,23 @@ impl Placement {
         {
             return None;
         }
-        let (_, across) = self.axes();
-        let (y0, y1) = clip_range(
-            across.cells(i64::from(j), Edge::Low),
-            visible.y0,
-            visible.y1,
-        );
+        let (_, across) = self.sides();
+        let (y0, y1) = clip_range(across.cells(i64::from(j)), visible.y0, visible.y1);
         (y0 < y1).then_some((y0 as i32, y1 as i32))
     }
 
     /// Whether `other`, the same image placed by another rule, paints the same pixels of `visible`
-    /// with the same samples. The axes are compared one by one: O(w + h) of the painted box.
+    /// with the same samples. Placements of equal numbers do; else the axes are compared one by
+    /// one, each by its own edge rule and overhang: O(w + h) of the painted box.
     pub fn paints_as(&self, other: &Placement, visible: &PixelRect) -> bool {
+        let numbers = |p: &Placement| (p.origin, p.row, p.column, p.along, p.over);
+        if self.m == other.m
+            && numbers(self) == numbers(other)
+            && (self.width, self.height, self.orientation)
+                == (other.width, other.height, other.orientation)
+        {
+            return true;
+        }
         let cut = self.bounds().intersect(visible);
         let theirs = other.bounds().intersect(visible);
         if cut.is_empty() || theirs.is_empty() {
@@ -1065,12 +1205,11 @@ impl Placement {
                     == (other.origin, other.row, other.column);
             }
         };
-        let same = |a: &Dda, b: &Dda, (lo, hi): (i32, i32), edge: Edge| {
-            a == b
-                || (i64::from(lo)..i64::from(hi)).all(|c| a.step_at(c, edge) == b.step_at(c, edge))
+        let same = |a: &Side, b: &Side, (lo, hi): (i32, i32)| {
+            a == b || (i64::from(lo)..i64::from(hi)).all(|c| a.step_at(c) == b.step_at(c))
         };
-        let (ours, others) = (self.axes(), other.axes());
-        same(&ours.0, &others.0, along, self.along) && same(&ours.1, &others.1, across, Edge::Low)
+        let (ours, others) = (self.sides(), other.sides());
+        same(&ours.0, &others.0, along) && same(&ours.1, &others.1, across)
     }
 
     /// The pixels that the image may paint (before cropping).
@@ -1089,10 +1228,10 @@ impl Placement {
             x1: x.1.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
             y1: y.1.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
         };
-        let (along, across) = self.axes();
+        let (along, across) = self.sides();
         match self.orientation {
-            Orientation::Portrait => rect(along.all(self.along), across.all(Edge::Low)),
-            Orientation::Landscape => rect(across.all(Edge::Low), along.all(self.along)),
+            Orientation::Portrait => rect(along.all(), across.all()),
+            Orientation::Landscape => rect(across.all(), along.all()),
             Orientation::Skew => {
                 let corners = [
                     self.corner(0, 0),
@@ -1139,22 +1278,18 @@ impl Placement {
         };
         let clip =
             |(a, b): (i64, i64), lo: i32, hi: i32| (a.max(i64::from(lo)), b.min(i64::from(hi)));
-        let (along, across) = self.axes();
+        let (along, across) = self.sides();
         let mut work = 0u64;
         match self.orientation {
             Orientation::Portrait => {
-                let (y0, y1) = clip(
-                    across.cells(i64::from(j), Edge::Low),
-                    visible.y0,
-                    visible.y1,
-                );
+                let (y0, y1) = clip(across.cells(i64::from(j)), visible.y0, visible.y1);
                 if y0 >= y1 {
                     return Ok(0);
                 }
                 // The spans of a device row depend only on x: computed for the first row, painted
                 // in the same order on every row, each paint charged as before.
                 let mut spans = Vec::new();
-                self.portrait_spans(&along, visible, |x0, x1, i| {
+                Self::portrait_spans(&along, visible, |x0, x1, i| {
                     spans.push((x0, x1, i));
                     true
                 });
@@ -1171,9 +1306,9 @@ impl Placement {
                 if x0 >= x1 {
                     return Ok(0);
                 }
-                let (ya, yb) = self.landscape_rows(&along, visible);
+                let (ya, yb) = Self::landscape_rows(&along, visible);
                 for y in ya..yb {
-                    if let Some(i) = along.step_at(y, self.along) {
+                    if let Some(i) = along.step_at(y) {
                         charge(&mut work, 1)?;
                         paint(y as i32, x0 as i32, x1 as i32, i as u32);
                     }

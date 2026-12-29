@@ -303,6 +303,8 @@ pub struct Carry<'a> {
     values: Option<crate::values::Values>,
     /// The run with every optional content shown of the page read last, for `hidden_spots`.
     second: Option<(Outcome, Facts)>,
+    /// The note of the content the page read last loses: it stands after the page's other notes.
+    lost: Option<String>,
     hidden: Hidden,
 }
 
@@ -1941,6 +1943,7 @@ fn read<'a>(
         notes.push((warning.code, warning.text.clone()));
     }
     notes.extend(layer_note);
+    carry.lost = census.lost.note();
     let found = &outcome.features;
     data.transparency = Some(TRANSPARENCY.iter().any(|f| found.contains(f)));
     data.overprint = Some(found.contains(&Feature::Overprint));
@@ -1999,6 +2002,7 @@ pub fn collect<'a>(
             crate::values::Values::new(values.extent, values.white.zip(values.output), groups)
         }),
         second: None,
+        lost: None,
         hidden: Hidden {
             spent: Work::ZERO,
             said: false,
@@ -2140,6 +2144,9 @@ pub fn collect<'a>(
         }
         if data.error.is_some() {
             push(&mut unread, number);
+        }
+        if let Some(text) = carry.lost.take() {
+            notes.add(Some(number), crate::notes::LOST, &text);
         }
         book.page(number, data);
     }
@@ -2359,6 +2366,7 @@ pub(crate) mod tests {
             shown: None,
             values: None,
             second: None,
+            lost: None,
             hidden: Hidden {
                 spent: Work::ZERO,
                 said: false,

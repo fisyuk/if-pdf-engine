@@ -1,5 +1,7 @@
 //! `write`: the file of a converted document, with the PDF/A claim when R1 allows it.
 //!
+use std::iter;
+
 use ifpdf_conform::{Carrier, Claim, Error, Expect, Limits, RuleSet, WRITER, Written};
 use ifpdf_cos::{Layout, SaveOptions};
 use ifpdf_model::Document;
@@ -20,10 +22,11 @@ fn options(number: u8, layout: Layout) -> SaveOptions {
 
 /// Write the converted document. `converted.claimable`: the claim `pdfaid:part` and
 /// `pdfaid:conformance` with the level letter of the target goes into the catalog packet written
-/// anew from its model (none when the input already claimed the part and `convert` left it
-/// unchanged), then the output is re-read and must conform (`Expect::Conforms`); else the claim is
-/// dropped again and the error is `conform.writer`. Not claimable: the file is written without a
-/// claim, with no violation beyond R1 (`Expect::NoNew`).
+/// anew from its model (none when the packet has it already: the input claimed the part and
+/// conformed), then the output is re-read and must conform to it and to the parts of the PDF/X
+/// claims that stay (`Expect::Conforms`); else the claim is dropped again and the error is
+/// `conform.writer`. Not claimable: the file is written without a claim, with no violation beyond
+/// R1 (`Expect::NoNew`).
 pub fn write(doc: &mut Document, converted: &Converted, limits: &Limits) -> Result<Written, Error> {
     write_with(doc, converted, limits, Layout::Auto)
 }
@@ -71,27 +74,43 @@ pub fn write_with(
         .last()
         .map(|letter| letter.to_ascii_uppercase().to_string())
         .unwrap_or_default();
-    let sets: [&dyn RuleSet; 1] = [&crate::SET];
+    let sets: [&dyn RuleSet; 2] = [&crate::SET, &ifpdf_pdfx::SET];
+    let others = &converted.pdfx;
     if !converted.claimable {
-        let before = std::slice::from_ref(&converted.after);
-        return ifpdf_conform::write_checked(doc, &sets, &Expect::NoNew(before), &options, limits);
+        let before: Vec<_> = iter::once(&converted.after)
+            .chain(others)
+            .cloned()
+            .collect();
+        return ifpdf_conform::write_checked(doc, &sets, &Expect::NoNew(&before), &options, limits);
     }
-    if !converted.unchanged {
+    // The packet of a file that claimed the part already keeps its claim.
+    let claims = crate::claim::claims(doc);
+    let writes = !claims
+        .iter()
+        .any(|claim| convert::claims_target(part, claim.part));
+    if writes {
         let state = xmp::state(doc);
         let digit = number.to_string();
+        // The claim is the catalog's alone: not in a packet another object names too.
+        let apart = match &state {
+            xmp::State::Within { id, .. } => crate::claim::shared(doc, *id),
+            _ => false,
+        };
         let edits = xmp::Edits {
             claim: Some((&digit, &letter)),
+            apart,
             ..xmp::Edits::default()
         };
         convert::batch(doc, |batch| {
             xmp::rewrite_catalog(batch, &state, false, &edits).map(|_| ())
         })?;
     }
-    let parts = [part];
+    let others = others.iter().filter_map(|report| report.part);
+    let parts: Vec<_> = iter::once(part).chain(others).collect();
     match ifpdf_conform::write_checked(doc, &sets, &Expect::Conforms(&parts), &options, limits) {
         Ok(written) => Ok(written),
         Err(error) => {
-            if !converted.unchanged {
+            if writes {
                 let claim = Claim {
                     part,
                     carrier: Carrier::Xmp,

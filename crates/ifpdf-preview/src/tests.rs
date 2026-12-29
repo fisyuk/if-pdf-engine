@@ -538,8 +538,10 @@ fn transparent_page_at_600_ppi_exceeds_operation_memory() {
     let page = doc.page(1).unwrap().unwrap();
     let mut options = ifpdf_render::Options::new(2400);
     options.page_box = ifpdf_model::BoxKind::Crop;
+    options.output_pixel = 4;
     let big = ifpdf_render::geometry(&page, &options).unwrap().value;
     options.ppi = 600;
+    options.output_pixel = 1;
     let size = ifpdf_render::geometry(&page, &options).unwrap().value;
     let area = u64::from(size.width) * u64::from(size.height);
     let own = (4 + 3 + 1 + 4) * area;
@@ -1190,9 +1192,9 @@ fn page_cs_group_kept_on_sheet() {
 
 /// A window of the preview at k = 4 (W2) is the crop of the whole-page preview of the same call,
 /// through the composite averager (`preview_max_k`) and the device averager with alpha
-/// (`device_max_k`, RGB, transparent). The page has a non-zero vertical shift d = H_k − k·H and
-/// fewer k-raster columns than k·W, so its right columns are paper; a pixel past the page is the
-/// pixel of a blank page with the same options.
+/// (`device_max_k`, RGB, transparent). The sides of the page end inside a pixel, and the raster of
+/// k = 4 is 4 pictures all the same, not the page at 4 × ppi; a pixel past the page is the pixel of
+/// a blank page with the same options.
 #[test]
 fn window_preview_k4() {
     let paint = "0 0.7 0.3 0 k 3.3 2.6 40.45 30.35 re f 0.8 0 0.2 0.1 k 20.7 15.2 39.9 35.25 re f \
@@ -1225,18 +1227,18 @@ fn window_preview_k4() {
         blank.page(1).unwrap().unwrap(),
     );
     let base = ifpdf_render::Options::new(72);
-    let size = |ppi: u32| {
-        ifpdf_render::geometry(&page, &ifpdf_render::Options::new(ppi))
-            .unwrap()
-            .value
+    let size = |ppi: u32, k: u8| {
+        let mut options = ifpdf_render::Options::new(ppi);
+        options.output_pixel = k;
+        ifpdf_render::geometry(&page, &options).unwrap().value
     };
-    let (one, four) = (size(72), size(288));
-    assert_ne!(
-        crate::composite::shift(four.height, 4, one.height),
-        0,
-        "d ≠ 0"
+    let (one, four, alone) = (size(72, 1), size(288, 4), size(288, 1));
+    assert_eq!(
+        (four.width, four.height),
+        (4 * one.width, 4 * one.height),
+        "the raster of k = 4"
     );
-    assert!(four.width < 4 * one.width, "paper columns");
+    assert!(alone.width < four.width && alone.height > four.height);
     let (w, h) = (one.width as i32, one.height as i32);
     let windows = [
         (0, 0, 30, 20),

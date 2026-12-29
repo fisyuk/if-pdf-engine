@@ -19,7 +19,8 @@ These are not records:
 
 - what the standard itself makes empty: hidden optional content, a form or appearance whose
   `/BBox` has no area (a `Do` of such a form has a [note](noted.md)), a Separation `/None`, an
-  appearance the standard leaves empty, a path that is not painted;
+  appearance the standard leaves empty, a path that is not painted, but for a path with segments that
+  is open where its content stream ends and no `W` or `W*` waits (`truncated`);
 - what the engine draws otherwise: a state operator skipped, a colour read another way, an object
   drawn as its allowed twin, a substituted font; where that repairs a violation of the standard, the
   object has a record of [its own set](repaired.md);
@@ -77,7 +78,39 @@ warning texts say. A viewer keys its own texts on the id.
 | `unmodelled` | The standard allows the object; the engine does not draw its kind yet. |
 | `limit` | A limit of the engine leaves the object out. |
 | `stream_data` | A content stream's data does not decode in full; the rest of its content is not drawn. |
+| `truncated` | The content stream ends early: inside an operand, an operator, a path or an inline image; what followed is lost. |
 | `pattern` | The tiling pattern cannot run its cell: no object number, a zero step, or a bounding box or matrix that is not numbers. |
+
+## Which records mean a loss
+
+`is_loss(reason)`, exported beside `REASONS`, says whether a record means that content of the file is
+lost or cannot be read. It is `false` for `font_missing`, `matrix`, `cut`, `draft`, `unmodelled` and
+`limit`, where the environment, the device, an option or the engine leaves the object out, and `true`
+for every other reason. It holds for the records of the list and for the counts of `more`. The
+[file report](embedding.md#lost-content) tells of loss without a render, by the note
+`info.content_lost`.
+
+A content stream that ends early gives a record of kind `Stream` (`InlineImage` where it ends inside
+one), left out in part, at the place where the operand, the operator or the path is left; a stream
+that leaves both operands and an open path gives two. An inline image without a filter, and without
+an `/L` or `/Length` that holds, whose `EI` comes before the end of its W·H bytes is `image_data`:
+the operators after the `EI` are read as its samples and are lost. A limit: where the samples are all
+there, hold the letters `EI` between white-space by chance and no `EI` follows them, the record is
+given though nothing is lost.
+
+Hidden optional content gives no record, with one exception. In the page's own content stream, what is
+missing after an early end, or what such an inline image takes for samples, may have held the `EMC` of
+the hidden section and visible content after it: these two give their records there too. A limit: a
+visible form that is cut inside a hidden section of its own gives none.
+
+Two losses leave no record. A stream cut exactly between two operators, or inside an operator so that
+another operator is left (`sc` of `scn`), looks like a whole one, and an operator cut at the end of a
+`/Contents` part that is not the last one is only an unknown operator; where the compressed data ends
+before the last block, the warning `pdf.flate_truncated` says so, but it is given for whole content
+too (an empty form whose data has no byte). And an image whose data are short but whose end is found
+is painted, with its missing samples completed: it has a record of
+[the set of repairs](repaired.md), reason `image_data`. Where such an image is inline and has no
+filter, the file report gives its page `info.content_lost`.
 
 ## The limit
 

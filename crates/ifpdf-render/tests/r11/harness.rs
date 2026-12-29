@@ -45,6 +45,10 @@ pub enum Expect {
     /// equals its own ([`Case::twin_tiffsep_only`]: on `tiffsep`). The line — an item of the
     /// standard.
     Allowed(&'static str),
+    /// By the standard with the record of this code in `GS_MODE_RECORDS`, where no twin is drawn
+    /// alike by gs (as `Expect::StandardRec` of `tests/transparency.rs`): its own hash and the
+    /// record; gs on the input — differently, the gs mode — as gs.
+    StandardRec(&'static str),
     /// Outside the reference (gs fails): its own hash and `pdf.gs_limit`.
     Own,
     /// Read by the standard where gs draws the same picture but prints a refusal line, so `gsref`
@@ -697,6 +701,14 @@ fn ours_standard(pdf: &[u8], options: &Options, psd: bool) -> Result<Own, Error>
     })
 }
 
+/// The text of the record `code` ([`Expect::StandardRec`]).
+fn record_of(code: &str) -> &'static str {
+    (ifpdf_render::GS_MODE_RECORDS.iter())
+        .find(|record| record.code == code)
+        .unwrap_or_else(|| panic!("no record {code}"))
+        .text
+}
+
 fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
     let options = job.options();
     let result = own_seen(&job.case.pdf, &options, job.device == Device::Psd16);
@@ -763,6 +775,15 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
             } else {
                 Err(format!(
                     "by the standard without pdf.by_standard: {codes:?}"
+                ))
+            }
+        }
+        (false, Expect::StandardRec(code), Ok((r, _, texts))) => {
+            if texts.iter().any(|t| t == record_of(code)) {
+                Ok((r.hash.clone(), format!("{}x{}", r.width, r.height)))
+            } else {
+                Err(format!(
+                    "by the standard without the record {code}: {texts:?}"
                 ))
             }
         }
@@ -1046,6 +1067,25 @@ pub fn with_gs(cases: &[Case], path: &str, title: &str, hint: &str) {
                     Err(e) => errors.push(e),
                 },
                 None => errors.push(format!("по стандарту ({clause}) без двойника")),
+            }
+        }
+        if let (false, Expect::StandardRec(code), Some((reference, hash)), Ok((own_hash, _))) =
+            (job.draft, job.expect(), &gs, &own)
+        {
+            if own_hash == hash {
+                errors.push(format!(
+                    "by the standard ({code}), but the own matched gs: the line is stale"
+                ));
+            }
+            let mut gs_mode = job.options();
+            crate::common::gs_rules(&mut gs_mode, true);
+            match ours(&job.case.pdf, &gs_mode, psd) {
+                Ok((side, _)) if plates_hash(&side) == *hash => {}
+                Ok((side, _)) => errors.push(format!(
+                    "the gs mode ≠ gs: {}",
+                    per_plate(&side, reference, &thresholds)
+                )),
+                Err(e) => errors.push(format!("the gs mode: {e}")),
             }
         }
         if let (false, Expect::AsTwin, Ok((own_hash, _))) = (job.draft, job.expect(), &own) {

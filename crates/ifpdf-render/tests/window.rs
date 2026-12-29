@@ -7451,14 +7451,15 @@ fn notes_of_a_served_window() {
             (window(15, 33, 105, 39), window(17, 0, 64, 132)),
             "fill with a shading pattern",
         ),
-        // The put builds the whole clip that the image of a glyph past the other window lies under.
+        // The put builds the whole clip that the image of a glyph past the other window lies under. The
+        // note is that of its `/Interpolate` under the mask: its place in a glyph gives none.
         (
             "stencil of a glyph",
             (72, 576),
             "46.19 221.96 m 63.31 81.24 l 58.22 259.73 l 47.67 223.28 l 29.11 27.52 l h W* n \
              /M gs BT /T3 1 Tf 1 0 0 1 32.09 -189.17 Tm (g) Tj ET",
             (window(20, 285, 19, 466), window(18, 67, 44, 177)),
-            "an image paints the pixels whose centres",
+            "an ImageMask in the compositor drawn without interpolation",
         ),
     ] {
         let doc = Arc::new(open(&drawn_page(size, content).bytes()));
@@ -8191,12 +8192,12 @@ fn drawn_page((w, h): (u32, u32), content: &str) -> Pdf {
             )
             .as_bytes(),
         ),
-        // 16: the glyph `g`: a stencil of one sample.
+        // 16: the glyph `g`: a stencil of one sample, with `/Interpolate`.
         stream(
             "",
             format!(
                 "30 0 0 0 66 {h} d1 q 40 0 0 {tall} 5 9 cm \
-                 BI /W 1 /H 1 /IM true /D [0 1] /F /AHx ID 00> EI Q"
+                 BI /W 1 /H 1 /IM true /I true /D [0 1] /F /AHx ID 00> EI Q"
             )
             .as_bytes(),
         ),
@@ -9149,12 +9150,12 @@ fn repeated_shapes_are_not_placed() {
 /// 16 pixels across ([`Options::output_pixel`], ISO 32000-2 8.4.3.2 and 10.7.5). On the whole page
 /// each object's line has its 16 pixels across: a frame that cuts it cuts it in a window alike. And
 /// each window of 60 × 60 pixels, their borders 5 pixels from a line, is the page's crop. Straight
-/// lines stand on whole blocks of 16 × 16, columns from 0 and rows from -4 (300 rows, 19 blocks),
-/// so a line reaches up to 16 pixels past its path's own reach.
+/// lines stand on whole blocks of 16 × 16 of a raster of 19 × 19 blocks, so a line reaches up to 16
+/// pixels past its path's own reach.
 #[test]
 fn output_pixel_lines() {
     let program = bombfonts::tiny_truetype();
-    // User space is the raster's: y goes down.
+    // User space is the raster's less 4 rows: y goes down.
     let content = "1 0 0 -1 0 300 cm 0 0 0 1 K 0 w \
          65 10 m 65 50 l S 10 125 m 50 125 l S \
          0 150 m 0 230 l S 80 304 m 140 304 l S \
@@ -9172,7 +9173,7 @@ fn output_pixel_lines() {
          q 2 J 38.4 w 5 31.2 m 14 31.2 l S 5 69.6 m 75 69.6 l S Q \
          q [20 10] 0 d 16 w 180 196 100 30 re S Q \
          q 120 255 100 45 re W n 150 270 70 100 re S Q";
-    let mut pdf = Pdf::new("0 0 300 300", content);
+    let mut pdf = Pdf::new("0 0 304 304", content);
     pdf.resources =
         "/ExtGState << /Sa << /SA true >> /Half << /CA 0.5 >> /HalfSa << /CA 0.5 /SA true >> \
             /Masked << /SMask << /S /Alpha /G 8 0 R >> >> >> \
@@ -9191,8 +9192,8 @@ fn output_pixel_lines() {
             .to_vec(),
         stream("", b"1000 0 0 0 1000 1000 d1 0 w 500 200 m 500 800 l S"),
         stream(
-            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency >>",
-            b"0 g 0 0 300 300 re f",
+            "/Type /XObject /Subtype /Form /BBox [0 0 304 304] /Group << /S /Transparency >>",
+            b"0 g 0 0 304 304 re f",
         ),
         stream(
             "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 4] \
@@ -9214,34 +9215,34 @@ fn output_pixel_lines() {
         })
         .expect("the black plate");
     let painted = |cols: std::ops::Range<usize>, rows: std::ops::Range<usize>| {
-        rows.flat_map(|y| cols.clone().map(move |x| y * 300 + x))
+        rows.flat_map(|y| cols.clone().map(move |x| y * 304 + x))
             .filter(|&at| black[at] != 0)
             .count()
     };
     for (name, got, want) in [
-        ("a vertical line", painted(50..80, 30..31), 16),
-        ("a horizontal line", painted(30..31, 105..145), 16),
-        ("on the page edge", painted(0..20, 190..191), 16),
-        ("4 pixels outside the page", painted(110..111, 280..300), 0),
-        ("4 pixels outside the clip", painted(100..160, 25..26), 4),
-        ("B under /CA", painted(115..116, 55..85), 16),
-        ("a thin side of B under /SA", painted(200..201, 55..85), 16),
-        ("under a soft mask", painted(50..80, 265..266), 16),
-        ("stroked text", painted(150..182, 160..161), 16),
-        ("text with a tiling fill", painted(220..250, 160..161), 16),
-        ("a Type 3 glyph", painted(105..155, 200..201), 16),
-        ("a dash", painted(180..181, 236..256), 16),
-        ("an end past the clip", painted(144..160, 36..60), 4 * 16),
-        ("24 w under /SA", painted(20..80, 200..201), 32),
+        ("a vertical line", painted(50..80, 34..35), 16),
+        ("a horizontal line", painted(30..31, 109..149), 16),
+        ("on the page edge", painted(0..20, 194..195), 16),
+        ("4 pixels outside the page", painted(110..111, 284..304), 0),
+        ("4 pixels outside the clip", painted(100..160, 29..30), 4),
+        ("B under /CA", painted(115..116, 59..89), 16),
+        ("a thin side of B under /SA", painted(200..201, 59..89), 16),
+        ("under a soft mask", painted(50..80, 269..270), 16),
+        ("stroked text", painted(150..182, 164..165), 16),
+        ("text with a tiling fill", painted(220..250, 164..165), 16),
+        ("a Type 3 glyph", painted(105..155, 204..205), 16),
+        ("a dash", painted(180..181, 240..260), 16),
+        ("an end past the clip", painted(144..160, 40..64), 4 * 16),
+        ("24 w under /SA", painted(20..80, 204..205), 32),
         // The second line meets the first, which windows from column 60 on do not hold.
-        ("touching lines", painted(62..63, 40..100), 48),
+        ("touching lines", painted(62..63, 44..104), 48),
     ] {
         assert_eq!(got, want, "{name}");
     }
     for at in 0..25 {
         let window = Window {
             x: 60 * (at % 5),
-            y: 60 * (at / 5),
+            y: 4 + 60 * (at / 5),
             width: 60,
             height: 60,
         };

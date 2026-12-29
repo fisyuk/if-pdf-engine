@@ -232,7 +232,14 @@ fn document(
         .filter(|(a, _)| a.stamp != Types::None)
         .map(|(_, raw)| *raw);
     let keys = (stamping, annotations.is_some());
-    let (mut doc, strip, watch) = build(pieces, keys, colors.is_some(), report, starts)?;
+    let claims = if colors.is_some() {
+        Claims::Drop
+    } else if plan::pdfa_keys(&plan.switches).is_some() {
+        Claims::Judge
+    } else {
+        Claims::Guard
+    };
+    let (mut doc, strip, watch) = build(pieces, keys, claims, report, starts)?;
     let label = pieces[0].label;
     let saved = save(
         plan,
@@ -271,6 +278,17 @@ fn once(report: &mut Report, lines: Vec<String>) {
             report.warnings.push(line);
         }
     }
+}
+
+/// What happens to the PDF/X and PDF/A claims of the first part.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Claims {
+    /// Guarded from before the edits to the write ([`guard::start`]).
+    Guard,
+    /// Dropped before the edits: a colour conversion ([`guard::converted`]).
+    Drop,
+    /// Judged by the conversion to PDF/A on its result.
+    Judge,
 }
 
 /// Result of `save`: warnings of the `plan::apply` steps, the write, embedding lines, lines
@@ -326,7 +344,12 @@ fn save(
     change_version(doc, plan, strategy, label, &mut lines)?;
     if let Some(keys) = plan::pdfa_keys(&plan.switches) {
         let saved = pdfa(plan, doc, &keys, label, &mut lines)?;
-        return Ok((steps.warnings, saved, lines, Vec::new()));
+        // The claims a colour conversion dropped before the edits.
+        let dropped = match watch {
+            Watch::Dropped(dropped) => dropped,
+            Watch::Plain | Watch::Guarded(_) => Vec::new(),
+        };
+        return Ok((steps.warnings, saved, lines, dropped));
     }
     let options = SaveOptions {
         layout: layout(&plan.switches),
@@ -574,13 +597,12 @@ const ANNOT_KEYS: [&str; 4] = ["PreserveAnnots", "ShowAnnots", "Printed", "ShowA
 /// needed (path (A)) and the claims guard of the first part. The following parts are not guarded:
 /// of their catalogs only what [`join`] carries goes to the output, never the XMP or the output
 /// intents; a claim of the first part that it breaks goes at the write. `stamping` is the `raw` of
-/// the annotation key if the operation stamps (R8), `annotating`: there is such a key; `converting`
-/// is colour conversion: the claims of the first part are dropped before edits instead of the guard
-/// (`guard::converted`). `starts`: guard starts by input ([`Starts`]).
+/// the annotation key if the operation stamps (R8), `annotating`: there is such a key; `claims`:
+/// what happens to the claims of the first part. `starts`: guard starts by input ([`Starts`]).
 fn build(
     pieces: &[Piece<'_>],
     (stamping, annotating): (Option<&str>, bool),
-    converting: bool,
+    claims: Claims,
     report: &mut Report,
     starts: &mut Starts,
 ) -> Result<(Document, bool, Watch), CliError> {
@@ -608,7 +630,7 @@ fn build(
                 &mut doc,
                 piece,
                 first,
-                (stamping, converting),
+                (stamping, claims),
                 report,
                 starts,
             );
@@ -711,7 +733,7 @@ fn add(
     doc: &mut Document,
     piece: &Piece<'_>,
     first: usize,
-    (stamping, converting): (Option<&str>, bool),
+    (stamping, claims): (Option<&str>, Claims),
     report: &mut Report,
     starts: &mut Starts,
 ) -> Result<(), CliError> {
@@ -719,10 +741,10 @@ fn add(
     if state.target.is_none() {
         // Before edits (the members, the split, `base`, `remove_pages`): otherwise
         // `conform.guard`.
-        state.watch = Some(if converting {
-            guard::converted(doc, piece.label)?
-        } else {
-            guard::start(doc, &guard::SETS, piece.label, piece.index, starts)?
+        state.watch = Some(match claims {
+            Claims::Drop => guard::converted(doc, piece.label)?,
+            Claims::Judge => Watch::Plain,
+            Claims::Guard => guard::start(doc, &guard::SETS, piece.label, piece.index, starts)?,
         });
     }
     // The skipped `/Kids` items leave before any edit (the members, the split, `base`,
@@ -1038,7 +1060,8 @@ enum Change {
 
 /// The [`Change`] of the switches: under `-dPDFX` the version of the mode, lowering only
 /// (`-dCompatibilityLevel` does not count; a PDF 2.0 input is refused by the conversion);
-/// else the last `-dCompatibilityLevel` against `document`.
+/// else the last `-dCompatibilityLevel` against `document`; without one, under `-dPDFA` a
+/// document of 2.0 or later is lowered to 1.7 (ISO 19005-2, 6.1.2: the header is `%PDF-1.n`).
 fn change(switches: &[Switch], document: Version) -> Result<Change, CliError> {
     if let Some(keys) = plan::pdfx_keys(switches) {
         let goal = keys.mode.version();
@@ -1048,10 +1071,15 @@ fn change(switches: &[Switch], document: Version) -> Result<Change, CliError> {
             Change::Keep
         });
     }
+    let two = Version { major: 2, minor: 0 };
     let Some(wanted) = level(switches)? else {
-        return Ok(Change::Keep);
+        return Ok(if document >= two && plan::pdfa_keys(switches).is_some() {
+            Change::Lower(Version { major: 1, minor: 7 })
+        } else {
+            Change::Keep
+        });
     };
-    Ok(if wanted >= (Version { major: 2, minor: 0 }) {
+    Ok(if wanted >= two {
         Change::Raise
     } else if wanted > document {
         Change::Require(wanted)
@@ -1122,7 +1150,7 @@ mod tests {
 
     /// E4: the target version from mode and level. `-dPDFX=3 -dCompatibilityLevel=1.4` → 1.3
     /// (lowered from 1.7, kept at 1.3); `-dCompatibilityLevel=1.3` on 1.7 → lowering; `=2.0`
-    /// → raise. Catches the level winning over the mode.
+    /// → raise; `-dPDFA=2` on 2.0 → 1.7, with `=2.0` → raise. Catches the level winning over the mode.
     #[test]
     fn version_from_mode_and_level() {
         let v = |minor| Version { major: 1, minor };
@@ -1137,5 +1165,10 @@ mod tests {
             change_of(&["-dCompatibilityLevel=2.0"], v(7)),
             Change::Raise
         );
+        let two = Version { major: 2, minor: 0 };
+        assert_eq!(change_of(&["-dPDFA=2"], two), Change::Lower(v(7)));
+        assert_eq!(change_of(&["-dPDFA=2"], v(7)), Change::Keep);
+        let explicit = ["-dPDFA=2", "-dCompatibilityLevel=2.0"];
+        assert_eq!(change_of(&explicit, two), Change::Raise);
     }
 }

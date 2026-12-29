@@ -1,6 +1,6 @@
-//! Render keys of the gs command line on the CMYK raster devices: switches →
-//! `ifpdf_render::Keys`. Of several switches of one name the last wins, as gs does; the
-//! table (`switches.rs`) has refused every value this file does not read.
+//! Render keys of the gs command line on the raster devices (on RGB and gray): switches →
+//! `ifpdf_render::Keys`. Of several switches of one name the last wins, as gs does; the table
+//! (`switches.rs`) has refused every value this file does not read.
 //!
 
 use std::sync::Arc;
@@ -13,9 +13,9 @@ use super::parse::{Switch, Value};
 use super::raster::last;
 use crate::CliError;
 
-/// The keys of the command line: `-dFILTERIMAGE`, `-dFILTERTEXT`, `-dFILTERVECTOR`,
-/// `-dNOTRANSPARENCY` (`true` — on, `false` — as without the key) and
-/// `-dOverprint=/disable`.
+/// The keys of the command line on every raster device: `-dFILTERIMAGE`, `-dFILTERTEXT`,
+/// `-dFILTERVECTOR` (`true` — on, `false` — as without the key), `-dNOTRANSPARENCY` (any value)
+/// and `-dOverprint=/disable`.
 pub(super) fn keys(switches: &[Switch]) -> Keys {
     let on = |name: &str| last(switches, name).is_some_and(|s| s.value == Value::Bool(true));
     Keys {
@@ -25,7 +25,7 @@ pub(super) fn keys(switches: &[Switch]) -> Keys {
             drop_text: on("FILTERTEXT"),
             overprint_off: last(switches, "Overprint").and_then(|s| s.value.text())
                 == Some("disable"),
-            opaque: on("NOTRANSPARENCY"),
+            opaque: last(switches, "NOTRANSPARENCY").is_some(),
         },
         // The colour keys are read by `color`: they open files and can fail.
         color: None,

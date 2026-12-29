@@ -1314,3 +1314,106 @@ fn mask_own_whole_and_gs_mode() {
         out_gs.warnings
     );
 }
+
+const CENTRES: &str = "image_centres";
+
+/// One painted sample, an RGB image and the content that draws it with `cm`.
+fn centres_page(cell: &str, draws: &[(&str, &str)]) -> Page {
+    let mut o = Objs::default();
+    let mut names = String::new();
+    let mut content = String::from("0.2 0.5 0.8 rg ");
+    for (n, (kind, cm)) in draws.iter().enumerate() {
+        let object = match *kind {
+            "stencil" => image(
+                "/Width 1 /Height 1 /ImageMask true /BitsPerComponent 1",
+                &[0],
+            ),
+            "stencil2" => stencil(2, ""),
+            "strip" => image(
+                "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB",
+                &RGB,
+            ),
+            _ => image(RGB8, &RGB4),
+        };
+        names.push_str(&format!("/I{n} {} ", o.add(object)));
+        content.push_str(&format!("q {cm} cm /I{n} Do Q "));
+    }
+    page(
+        cell.into(),
+        &format!("/XObject << {names}>>"),
+        content.as_bytes(),
+        o,
+        "",
+    )
+}
+
+/// The pixels (x, y from the top) that carry any ink, on the page of 16 × 16.
+fn inked(out: &crate::Out) -> Vec<(usize, usize)> {
+    (0..256)
+        .filter(|&at| out.planes.iter().any(|(_, samples)| samples[at] != 0))
+        .map(|at| (at % 16, at / 16))
+        .collect()
+}
+
+/// ISO 32000-2, 10.7.4 (T5): a stencil mask of one sample at 6.7 to 9.3 does not grow, a strip of
+/// 0.3 px without a centre paints nothing, an image with its edges on centres holds its lower ones.
+/// gs grows the first, moves the second to a centre and holds the upper edges along the row of the
+/// third. One record for the page, none in the gs mode and none for ordinary images.
+///
+#[test]
+fn images_paint_the_centres_they_cover() {
+    let boxes = |parts: &[[usize; 4]]| {
+        let mut all: Vec<(usize, usize)> = (0..256)
+            .map(|at| (at % 16, at / 16))
+            .filter(|&(x, y)| {
+                parts
+                    .iter()
+                    .any(|&[x0, y0, x1, y1]| (x0..x1).contains(&x) && (y0..y1).contains(&y))
+            })
+            .collect();
+        all.sort_by_key(|&(x, y)| (y, x));
+        all
+    };
+    let records = |out: &crate::Out| -> Vec<String> {
+        (out.warnings.iter())
+            .filter(|(code, _)| *code == "pdf.by_standard")
+            .map(|(_, text)| text.clone())
+            .collect()
+    };
+    let text = (ifpdf_render::GS_MODE_RECORDS.iter())
+        .find(|r| r.code == CENTRES)
+        .expect("record kind")
+        .text;
+    let moved = centres_page(
+        "centres.moved",
+        &[
+            ("stencil", "2.6 0 0 2.6 6.7 6.7"),
+            ("strip", "0.3 0 0 4 2.6 1"),
+            ("rgb", "2 0 0 2 11.5 11.5"),
+        ],
+    );
+    let opts = crate::options(crate::Target::Plates);
+    let mut gs_opts = crate::options(crate::Target::Plates);
+    gs_opts.gs_mode = true;
+
+    let own = crate::run(&moved.pdf, &opts).unwrap();
+    assert_eq!(inked(&own), boxes(&[[7, 7, 9, 9], [11, 2, 13, 4]]));
+    assert_eq!(records(&own), [text]);
+    let gs = crate::run(&moved.pdf, &gs_opts).unwrap();
+    assert_eq!(
+        inked(&gs),
+        boxes(&[[6, 6, 10, 10], [2, 11, 3, 15], [12, 2, 14, 4]])
+    );
+    assert!(records(&gs).is_empty(), "{:?}", gs.warnings);
+
+    let ordinary = centres_page(
+        "centres.ordinary",
+        &[
+            ("rgb", "5 0 0 5 1 1"),
+            ("rgb", "4.6 0 0 3.7 8.3 8.4"),
+            ("stencil2", "4.6 0 0 3.7 2.3 10.4"),
+        ],
+    );
+    let own = crate::run(&ordinary.pdf, &opts).unwrap();
+    assert!(records(&own).is_empty(), "{:?}", own.warnings);
+}

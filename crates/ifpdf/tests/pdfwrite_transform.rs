@@ -754,6 +754,16 @@ fn t4_claims() {
             );
         }
     }
+    // Under -dPDFA too, where the conversion writes instead of the guard.
+    write(&d, &Claim::x4().and(Claim::dates()).bytes());
+    let r = pdfwrite(&d, &[gray, "-dPDFA=2"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let lines = dropped(&r.err);
+    assert!(
+        lines.len() == 1 && lines[0].contains("claim PDF/X-4 dropped: "),
+        "{}",
+        r.err
+    );
     // Unknown parts: X-9 in both carriers, PDF/A part 9.
     let mut unknown = Claim::info("PDF/X-9").and(Claim::dates());
     unknown.xmp.push(format!(

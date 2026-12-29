@@ -42,7 +42,10 @@ pub(super) struct Strokes {
     gs: bool,
     /// [`Options::output_pixel`]; 1 in the gs mode.
     output_pixel: u8,
-    /// The finished picture ([`Layout::picture`]) and this raster.
+    /// The finished picture ([`Layout::picture`]), and the box a side of a clip on or outside is no
+    /// edge at ([`Strokes::grid`]): the raster, or the page clip ([`Layout::clip`]) on a side where
+    /// that begins at most one pixel of the picture inside it. A page side that ends inside a pixel
+    /// leaves that pixel out.
     picture: (PixelRect, PixelRect),
     /// The depth of Type 3 glyphs: a non-zero width in a glyph, thin for gs, is stroked by a thin
     /// path, as in gs (ISO 32000-1 §10.6.4, last paragraph).
@@ -100,15 +103,24 @@ impl Strokes {
             } else {
                 options.output_pixel
             },
-            picture: (
-                layout.picture,
+            picture: (layout.picture, {
+                let one = i32::from(options.output_pixel);
+                let (w, h) = (layout.geometry.width as i32, layout.geometry.height as i32);
+                let clip = layout.clip;
+                let side = |of_clip: i32, of_raster: i32| {
+                    if (of_clip - of_raster).abs() <= one {
+                        of_clip
+                    } else {
+                        of_raster
+                    }
+                };
                 PixelRect {
-                    x0: 0,
-                    y0: 0,
-                    x1: layout.geometry.width as i32,
-                    y1: layout.geometry.height as i32,
-                },
-            ),
+                    x0: side(clip.x0, 0),
+                    y0: side(clip.y0, 0),
+                    x1: side(clip.x1, w),
+                    y1: side(clip.y1, h),
+                }
+            }),
             glyphs: 0,
             reflected: xy * yx > xx * yy,
             dash: None,
@@ -146,18 +158,19 @@ impl Strokes {
     }
 
     /// The pixels of the finished picture for a stroke under a clip of the outer box `clip`. A side
-    /// of it on the raster's own is no edge: it goes past the picture.
+    /// of it on the raster's own, or on that of the page beside it, is no edge: it goes past the
+    /// picture.
     fn grid(&self, clip: PixelRect, tile: bool) -> Option<ifpdf_raster::Grid> {
-        let (picture, raster) = self.picture;
+        let (picture, sides) = self.picture;
         let low = |v: i32, edge: i32| if v <= edge { i32::MIN } else { v };
         let high = |v: i32, edge: i32| if v >= edge { i32::MAX } else { v };
         self.placing(tile).then_some(ifpdf_raster::Grid {
             picture,
             clip: PixelRect {
-                x0: low(clip.x0, raster.x0),
-                y0: low(clip.y0, raster.y0),
-                x1: high(clip.x1, raster.x1),
-                y1: high(clip.y1, raster.y1),
+                x0: low(clip.x0, sides.x0),
+                y0: low(clip.y0, sides.y0),
+                x1: high(clip.x1, sides.x1),
+                y1: high(clip.y1, sides.y1),
             },
         })
     }

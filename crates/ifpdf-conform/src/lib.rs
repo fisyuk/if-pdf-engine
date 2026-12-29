@@ -53,7 +53,7 @@ pub use date::Date;
 pub use error::Error;
 pub use guard::{
     BROKEN, DROPPED, Expect, GUARD, Guard, OnBreak, Preserve, Preserved, WRITER, Written,
-    write_checked,
+    broken_rules, same_claim, write_checked,
 };
 pub use report::{
     Cause, Collector, Finding, Level, NULL_ITEM, NotChecked, Note, Options, PAGE_TREE_RULE,

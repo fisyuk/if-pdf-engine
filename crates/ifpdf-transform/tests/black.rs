@@ -564,6 +564,24 @@ fn overprint_mode_one_keeps_device_cmyk() {
     assert_eq!(ops[at - 1], "0 g", "{ops:?}");
 }
 
+/// Without conversion the black is written in the model of the output profile: under `/OPM
+/// 1` DeviceCMYK is of a CMYK one alone (ISO 32000-2 8.6.7).
+#[test]
+fn black_is_written_in_the_model_of_the_output_profile() {
+    let gs = "/ExtGState << /O1 << /OP true /op true /OPM 1 >> >>";
+    for (output, want) in [(srgb(), "0 g"), (gray(), "0 g"), (coated(), "0 0 0 1 k")] {
+        let mut p = Plan::default();
+        p.black = Some(BlackPaint {
+            sources: Arc::new(Profiles::new(gray(), srgb(), coated(), output)),
+            ..black(true, false, 90.0, 3.0)
+        });
+        let content = b"/O1 gs 0 0 0 0.5 k BT /F1 12 Tf (a) Tj ET";
+        let ops = after(&p, gs, &[content], vec![]);
+        let at = ops.iter().position(|l| l.ends_with("Tj")).expect("Tj");
+        assert_eq!(ops[at - 1], want, "{ops:?}");
+    }
+}
+
 #[test]
 fn default_gray_writes_device_cmyk() {
     // T9 item 2: under `/DefaultGray` — DeviceCMYK; together with `/DefaultCMYK` ≠ P — a refusal.

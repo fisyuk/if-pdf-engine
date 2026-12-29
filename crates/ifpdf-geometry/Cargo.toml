@@ -30,3 +30,9 @@ libm = "0.2.16"
 [dev-dependencies]
 ifpdf-cos = { path = "../ifpdf-cos", features = ["testing"] }
 ifpdf-render = { path = "../ifpdf-render" }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }

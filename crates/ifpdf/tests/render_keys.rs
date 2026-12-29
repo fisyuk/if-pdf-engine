@@ -1,5 +1,6 @@
-//! Render keys of the gs command line on the CMYK raster devices: K1–K3 against gs and
-//! the rows of K8 for the keys of items 2–4.
+//! Render keys of the gs command line on the CMYK raster devices: K1–K3 against gs and the
+//! rows of K8 for the keys of items 2–4; the same keys on the RGB and gray devices.
+//!
 //!
 //! "= gs": the probe pixel of every slot, every plate, is within ±1 of gs run here with
 //! the same keys. Both programs name the profiles of the repository; gs takes the font
@@ -12,7 +13,7 @@
 mod common;
 
 use common::slots::{Case, KINDS, case_pdf, equals_gs, files, ok, probes, repo, run};
-use common::{dir, raw, stream_bytes, without_gs};
+use common::{bin, call, dir, raw, stream_bytes, without_gs};
 use std::path::Path;
 
 /// Case `order2` of `p3_kinds2`.
@@ -159,7 +160,8 @@ fn k3_no_transparency_equals_gs() {
 }
 
 /// K2, K8: `/enable`, `/simulate` and the `=false` keys — the bytes of a run without
-/// them; a later `=false` takes the key back, a later `true` puts it on.
+/// them; a later `=false` takes the key back, a later `true` puts it on. `-dNOTRANSPARENCY` is read
+/// by its presence instead: [`filters_and_transparency_on_rgb`].
 #[test]
 fn k8_no_action_values_change_nothing() {
     for (case, device) in [
@@ -171,15 +173,13 @@ fn k8_no_action_values_change_nothing() {
         std::fs::write(d.join("in.pdf"), case_pdf(case)).unwrap();
         ok(&d, false, device, &[], "b");
         let base = files(&d, "b");
-        let sets: [&[&str]; 9] = [
+        let sets: [&[&str]; 7] = [
             &["-dOverprint=/enable"],
             &["-dOverprint=/simulate"],
             &["-dFILTERIMAGE=false"],
             &["-dFILTERTEXT=false"],
             &["-dFILTERVECTOR=false"],
-            &["-dNOTRANSPARENCY=false"],
             &["-dFILTERVECTOR", "-dFILTERVECTOR=false"],
-            &["-dNOTRANSPARENCY", "-dNOTRANSPARENCY=false"],
             &["-dOverprint=/disable", "-dOverprint=/enable"],
         ];
         for (n, keys) in sets.iter().enumerate() {
@@ -207,10 +207,58 @@ fn k8_no_action_values_change_nothing() {
     assert!(files(&d, "a") != files(&d, "c"));
 }
 
-/// K8: the other families keep their classes — RGB and gray refuse the keys and write no
-/// file; `nullpage` takes them with code 0.
+/// The keys act on the RGB and gray devices. `-dFILTERVECTOR` on `pngalpha`, whose
+/// anti-aliasing is 4 by default, leaves the page without the fill.
+/// `-dNOTRANSPARENCY=false` is the switch without a value, as in gs, on both page loops.
+/// `-dOverprint=/disable` acts where the separations are made, on the print proof.
 #[test]
-fn k8_other_families_as_before() {
+fn filters_and_transparency_on_rgb() {
+    let made = |case: &Case, device: &str, keys: &[&str]| -> Vec<u8> {
+        let d = dir(&format!("s1389_keys_{}", case.name));
+        std::fs::write(d.join("in.pdf"), case_pdf(case)).unwrap();
+        // Without the profiles of `run`: the output profile there is a CMYK one.
+        let device_key = format!("-sDEVICE={device}");
+        let args = [
+            &["-q", "-r72", device_key.as_str()],
+            keys,
+            &["-o", "r", "in.pdf"],
+        ]
+        .concat();
+        let done = call(&bin(), &args, &d);
+        assert!(
+            done.status.success(),
+            "{device} {keys:?}: {}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        std::fs::read(d.join("r")).unwrap()
+    };
+    const TEXT: &str = "0.1 0.9 0.2 rg BT /F1 100 Tf 1 0 0 1 0 15 Tm (I) Tj ET";
+    const BOTH: &str = "0.1 0.9 0.2 rg 34 15 20 70 re f BT /F1 100 Tf 1 0 0 1 0 15 Tm (I) Tj ET";
+    let page = |name: &'static str, content: &'static str| Case {
+        name,
+        resources: "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        content,
+        extra: &[],
+    };
+    let filtered = made(&page("both", BOTH), "pngalpha", FV);
+    assert!(filtered == made(&page("text", TEXT), "pngalpha", &[]));
+    assert!(filtered != made(&page("none", ""), "pngalpha", &[]));
+    for device in ["tiff32nc", "png16m"] {
+        let opaque = made(&TRANSP, device, &["-dNOTRANSPARENCY"]);
+        assert!(
+            made(&TRANSP, device, &["-dNOTRANSPARENCY=false"]) == opaque,
+            "{device}"
+        );
+        assert!(made(&TRANSP, device, &[]) != opaque, "{device}");
+    }
+    let proof = made(&OVER, "png16m", &["-difPDFProof"]);
+    let off = ["-difPDFProof", "-dOverprint=/disable"];
+    assert!(made(&OVER, "png16m", &off) != proof);
+}
+
+/// K8: `nullpage` takes the keys with code 0.
+#[test]
+fn k8_nullpage_takes_the_keys() {
     let d = dir("k8_families");
     std::fs::write(d.join("in.pdf"), case_pdf(&KINDS)).unwrap();
     let keys = [
@@ -220,21 +268,6 @@ fn k8_other_families_as_before() {
         "-dNOTRANSPARENCY",
         "-dOverprint=/disable",
     ];
-    for device in ["png16m", "pnggray"] {
-        for key in keys {
-            let done = run(&d, false, device, &["-difPDFProof", key], "r.png");
-            let text = String::from_utf8_lossy(&done.stderr).into_owned();
-            assert_eq!(done.status.code(), Some(1), "{device} {key}: {text}");
-            assert!(
-                text.contains("switch.unsupported"),
-                "{device} {key}: {text}"
-            );
-            assert!(
-                !d.join("r.png").exists(),
-                "{device} {key}: a file is written"
-            );
-        }
-    }
     for key in keys {
         let done = run(&d, false, "nullpage", &[key], "n.out");
         assert_eq!(done.status.code(), Some(0), "nullpage {key}");

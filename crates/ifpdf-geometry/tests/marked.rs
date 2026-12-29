@@ -2,6 +2,8 @@
 //! Synthetic pages with generic tags and keys only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+#[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
+mod cpu_time;
 mod support;
 
 use std::sync::Arc;
@@ -291,9 +293,10 @@ fn broken_marked_content() {
     }
 }
 
-/// The deep stack of T3 (a), its time bound in seconds, as `paints_under_a_deep_neutral_stack`'s:
-/// the clean debug time is 0.24 s, and twice it (0.5 s) was passed under load; a walk of the
-/// whole stack per paint takes 5.8 s.
+/// The deep stack of T3 (a), its bound in seconds of the walking thread's CPU time, as
+/// `paints_under_a_deep_neutral_stack`'s: the clean debug time is 0.24 s; a walk of the whole
+/// stack per paint takes 5.8 s. The wall clock passed 2 s on a loaded Mac.
+///
 const DEEP_BOUND: f64 = 2.0;
 
 /// T3 (a): the shape of `paints_under_a_deep_neutral_stack` with the switch on, on a 256 KiB
@@ -313,9 +316,9 @@ fn marked_bounds_deep() {
             let page = doc.page(1).expect("page 1").expect("page");
             let mut options = Options::default();
             options.marked = true;
-            let start = std::time::Instant::now();
+            let start = cpu_time::now();
             let geometry = PageGeometry::new(&doc, &page, &options).expect("a walk");
-            let took = start.elapsed();
+            let took = cpu_time::now() - start;
             let objects = geometry.objects();
             let first = objects.first().and_then(|object| object.marked);
             let last = objects.last().and_then(|object| object.marked);

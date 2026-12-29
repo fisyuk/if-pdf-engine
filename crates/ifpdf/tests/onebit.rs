@@ -404,12 +404,19 @@ fn k4_gray_equals_gs() {
     assert_eq!((a[0].0, a[0].1), (g[0].0, g[0].1), "pbmraw size");
     let bad = a[0].2.iter().zip(&g[0].2).filter(|(x, y)| x != y).count();
     assert_eq!(bad, 0, "pbmraw -r300: {bad} pixels differ");
-    let (ours, theirs) = both("pngmono", &["-r72"], "g48_72.pdf");
-    let (a, g) = (onebit::png(&ours["o.png"]), onebit::png(&theirs["o.png"]));
-    assert_eq!((a.0, a.1, a.2, a.3), (g.0, g.1, g.2, g.3), "pngmono IHDR");
-    assert!(a.4.iter().any(|c| c == "iCCP"), "pngmono iCCP: {:?}", a.4);
-    let bad = a.5.iter().zip(&g.5).filter(|(x, y)| x != y).count();
-    assert_eq!(bad, 0, "pngmono -r72: {bad} pixels differ");
+    // The screen takes both axes.
+    for r in ["-r72", "-r150x300"] {
+        let (ours, theirs) = both("pngmono", &[r], "g48_72.pdf");
+        let (a, g) = (onebit::png(&ours["o.png"]), onebit::png(&theirs["o.png"]));
+        assert_eq!(
+            (a.0, a.1, a.2, a.3),
+            (g.0, g.1, g.2, g.3),
+            "pngmono {r} IHDR"
+        );
+        assert!(a.4.iter().any(|c| c == "iCCP"), "pngmono iCCP: {:?}", a.4);
+        let bad = a.5.iter().zip(&g.5).filter(|(x, y)| x != y).count();
+        assert_eq!(bad, 0, "pngmono {r}: {bad} pixels differ");
+    }
     pre_check(&d, "tiffgray", &["-r144", "-sCompression=none"], "g48.pdf");
     let (ours, theirs) = both("pngmonod", &["-r144", "-dDownScaleFactor=2"], "g48.pdf");
     let (a, g) = (onebit::png(&ours["o.png"]), onebit::png(&theirs["o.png"]));

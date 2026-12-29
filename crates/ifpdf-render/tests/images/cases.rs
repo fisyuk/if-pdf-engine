@@ -29,6 +29,10 @@ pub enum Expect {
     /// the gs reference on the twin [`Case::gs_pdf`] matches byte for byte. The row — a clause of
     /// ISO 32000-1.
     StandardAs(&'static str),
+    /// By the standard with the record of this code in `GS_MODE_RECORDS`, where no equivalent
+    /// input is drawn alike by gs: the file holds the own hash; own ≠ gs, the gs mode = gs. Given
+    /// by row, `CENTRES_ROWS` of `tests/images.rs`.
+    StandardRec(&'static str),
 }
 
 pub struct Case {

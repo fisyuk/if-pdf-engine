@@ -683,6 +683,73 @@ fn contract(bytes: Vec<u8>, stored: bool) {
     check("whole replay", at(&options));
 }
 
+/// A content stream that ends early: the record's place and clause, and in hidden content only
+/// what may have swallowed the `EMC` of the page's own section.
+#[test]
+fn early_ends() {
+    const DRAW: &str = "0 0 9 9 re f ";
+    const LAYER: &str = "/OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >>";
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 9 9]";
+    let layer = || dict("<< /Type /OCG /Name (L) >>");
+    let whole = "BI /W 40 /H 40 /BPC 8 /CS /G ID abcd EI ";
+    type Row = (Painted, &'static str, &'static str, usize);
+    let case = |content: &str, more: Vec<(String, Option<Vec<u8>>)>, wants: &[Row]| {
+        let resources = "/Properties << /L 5 0 R >> /XObject << /Fm 6 0 R >>";
+        let out = rendered(page_pdf(content, resources, LAYER, more), &Options::new(72));
+        let got: Vec<_> = (out.omitted.list.iter())
+            .map(|r| {
+                (
+                    r.kind, r.reason, r.clause, r.object, r.stream, r.offset, r.whole,
+                )
+            })
+            .collect();
+        let wants: Vec<_> = (wants.iter())
+            .map(|&(kind, reason, clause, offset)| {
+                let place = (Some(id(4)), Some(offset));
+                (kind, reason, Some(clause), None, place.0, place.1, false)
+            })
+            .collect();
+        assert_eq!(got, wants, "{content}");
+        assert!(out.omitted.list.iter().all(|r| noted(&out, r)), "{content}");
+        out
+    };
+    let (string, image) = ("ISO 32000-2 7.3.4", "ISO 32000-2 8.9.7");
+    let (stream_kind, inline) = (Painted::Stream, Painted::InlineImage);
+
+    let content = format!("{DRAW}(abc");
+    let row = (stream_kind, "truncated", string, DRAW.len());
+    case(&content, vec![layer()], &[row]);
+    // The page's own stream: what is missing may have stood after the `EMC`.
+    let content = format!("/OC /L BDC {DRAW}(abc");
+    let row = (stream_kind, "truncated", string, at(&content, "(abc", 0));
+    case(&content, vec![layer()], &[row]);
+    let content = format!("{DRAW}0 0 m 9 9 l");
+    let row = (stream_kind, "truncated", "ISO 32000-2 8.2", content.len());
+    case(&content, vec![layer()], &[row]);
+    let content = format!("{DRAW}BI /W 4 /H 4 /BPC 8 /CS /G ID abc");
+    let row = (inline, "truncated", image, at(&content, "BI", 0));
+    case(&content, vec![layer()], &[row]);
+
+    // The image is painted with a repair, and the operators after its `EI` are lost.
+    let content = format!("{whole}{DRAW}");
+    let row = (inline, "image_data", image, 0);
+    let out = case(&content, vec![layer()], &[row]);
+    let mut repaired = out.repaired.list.iter();
+    assert!(
+        repaired.any(|r| (r.kind, r.reason) == (inline, "image_data")),
+        "{:#?}",
+        out.repaired
+    );
+    // It swallows the `EMC`: the visible fill after it is lost.
+    let content = format!("/OC /L BDC {whole}EMC {DRAW}");
+    let row = (inline, "image_data", image, at(&content, "BI", 0));
+    case(&content, vec![layer()], &[row]);
+
+    // What a hidden form loses is hidden.
+    let broken = stream(form, format!("{DRAW}(abc").as_bytes());
+    case("/OC /L BDC /Fm Do EMC", vec![layer(), broken], &[]);
+}
+
 /// The record a tiling or Type 3 case asserts before its axes: one record, `kind` the outer
 /// paint's, its bounds, `whole` false.
 fn one_record(set: &Omissions, kind: Painted, bounds: Option<[f64; 4]>, object: u32) {
@@ -1289,11 +1356,16 @@ fn forbidden_font_input_is_pdf_content() {
             page_pdf(content, "/Font << /F 5 0 R /H 7 0 R >>", "", objects),
             &Options::new(72),
         );
+        // The code of the engine's gap goes with the reason that is no loss of the file.
+        let reason = match code {
+            "render.unmodelled" => "unmodelled",
+            _ => "font",
+        };
         let fonts: Vec<&Omitted> = out
             .omitted
             .list
             .iter()
-            .filter(|r| r.reason == "font")
+            .filter(|r| r.reason == reason)
             .collect();
         assert!(
             fonts.iter().any(|r| r.code == code

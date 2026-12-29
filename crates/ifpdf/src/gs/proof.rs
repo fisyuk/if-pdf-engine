@@ -8,8 +8,9 @@
 //!   RGB on white; `pngalpha`, `png16malpha` — RGBA with a transparent background, as in gs;
 //!   `pnggray`, `jpeggray`, `tiffgray` — a gray proof (`gray_from_composite`); `tiffscaled24`
 //!   and `tiffscaled8` — `tiff24nc` and `tiffgray` with `-dDownScaleFactor` on the final
-//!   pixels; `pbmraw`, `pngmono` (the default screen), `pngmonod`, `tiffscaled` (the error
-//!   diffusion) — the 1-bit halftone of the `tiffgray` image;
+//!   pixels, as the PNG and JPEG devices take it; `pbmraw`, `pngmono` (the default screen),
+//!   `pngmonod`, `tiffscaled` (the error diffusion) — the 1-bit halftone of the `tiffgray`
+//!   image;
 //!
 //! - the computation of pixels ([`pixels`]) and the writing of a page ([`page_file`]) are separate:
 //!   writing
@@ -32,6 +33,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use ifpdf_content::edit::annots::Drawing;
 use ifpdf_preview::{
     EncodeError, FileProfile, Halftone, Image, ImageRows, OneBitCompression, OneBitImage, PngRows,
     Preview, PreviewOptions, Samples, Screen, ScreenInk, TiffCompression,
@@ -44,10 +46,10 @@ use super::joined::{self, Joined};
 use super::output::Output;
 use super::plan::Plan;
 use super::raster::{
-    created, downscale_factor, emit, last, leave_out_tiny, min_feature, onebit_compression,
-    profiles, put, resources,
+    Stepped, created, downscale_factor, emit, last, leave_out_tiny, leftover, min_feature,
+    onebit_compression, profiles, put, resources, screen_beside_black, spots,
 };
-use super::switches::Kind;
+use super::switches::{DOWNSCALED, Kind};
 use crate::CliError;
 
 /// The PNG file of a page by rows: the writer's own error, which the render returns as an options
@@ -112,13 +114,10 @@ pub const DEVICES: [(&str, Samples, Format); 14] = [
     ("tiffscaled", Samples::Gray, Format::Tiff),
 ];
 
-/// `tiffgray` and `tiff24nc` with `-dDownScaleFactor`; the error diffusion devices sum the N ×
-/// N blocks.
+/// The devices that average blocks of the page image by `-dDownScaleFactor` ([`DOWNSCALED`]); the
+/// error diffusion devices sum the N × N blocks.
 fn downscales(name: &str) -> bool {
-    matches!(
-        name,
-        "tiffscaled8" | "tiffscaled24" | "tiffscaled" | "pngmonod"
-    )
+    DOWNSCALED.contains(&name) || matches!(name, "tiffscaled" | "pngmonod")
 }
 
 /// The 1-bit halftone of a gray device: `Some(true)` — the default screen, `Some(false)` —
@@ -148,9 +147,8 @@ fn device(name: &str) -> Result<(Samples, Format), CliError> {
 /// The parameters of the page file by the keys.
 #[derive(Clone, Debug)]
 pub struct FileParams {
-    pub ppi: u32,
-    /// The TIFF resolution per axis: `ppi`, or `ppi`/N with `-dDownScaleFactor=N`. PNG and
-    /// JPEG take `ppi`.
+    /// The resolution of the picture in the file per axis, in ppi: `-r`, or r/N with
+    /// `-dDownScaleFactor=N`.
     pub resolution: [f64; 2],
     /// The JPEG quality 1…100: `-dJPEGQ`, and `=0` and no key — 75 (measurement A).
     pub quality: u8,
@@ -228,8 +226,8 @@ pub fn file_profile(samples: Samples, o: &FileParams) -> FileProfile<'_> {
 pub fn page_file(image: &Image, format: Format, o: &FileParams) -> Result<Vec<u8>, EncodeError> {
     let profile = Some(file_profile(image.samples, o));
     match format {
-        Format::Png => image.png(o.ppi, profile),
-        Format::Jpeg => image.jpeg(o.ppi, o.quality, profile),
+        Format::Png => image.png_at(o.resolution, profile),
+        Format::Jpeg => image.jpeg_at(o.resolution, o.quality, profile),
         Format::Tiff => image.tiff_at(o.resolution, o.compression, Some(&o.icc), o.cap),
         Format::Pbm => Err(EncodeError::new("PBM: 1-bit devices only")),
     }
@@ -326,6 +324,33 @@ fn output_bitmap(
 /// Output in the device colour space: an RGB or grey device without `-d<PREFIX>Proof`.
 fn on_device(plan: &Plan) -> bool {
     matches!(plan.kind, Kind::RgbDevice | Kind::GrayDevice)
+}
+
+/// The resolution of the plan per axis: `-r` with a fraction or a pair, else `ppi`.
+fn axes(plan: &Plan) -> [f64; 2] {
+    plan.resolution.unwrap_or([f64::from(plan.ppi); 2])
+}
+
+/// The render options of the plan at the anti-aliasing factor `k`, but for those of an input and of
+/// the colour path. The limits follow ⌈max(rx, ry)⌉, as those of the CMYK devices: beside a pair
+/// `plan.ppi` holds the default of the device.
+fn render_options(plan: &Plan, k: u8) -> ifpdf_render::Options {
+    let [rx, ry] = axes(plan);
+    let mut render = ifpdf_render::Options::new(rx.max(ry).ceil() as u32);
+    render.resolution = plan.resolution;
+    // The canvas and `PageOffset`.
+    render.media = plan.media;
+    render.translate = plan.translate;
+    render.draft = plan.draft;
+    render.keys.force = super::keys::keys(&plan.switches).force;
+    // Without the proof `-dOverprint=/disable` has no action: nothing overprints there (D8).
+    render.keys.force.overprint_off &= !on_device(plan);
+    // `-dNOCACHE` (any value) on the device path and the print proof alike, only without
+    // anti-aliasing: gs text with it does not change there.
+    render.keys.no_glyph_cache = k == 1 && last(&plan.switches, "NOCACHE").is_some();
+    // At every k, as gs applies these switches with anti-aliasing too.
+    render.image_filter = super::keys::image_filter(&plan.switches);
+    render
 }
 
 /// Profiles of the device path: `-sDefault*Profile` or ours; the output (device) profile —
@@ -467,6 +492,9 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
             ),
         ));
     }
+    // Where `raster::run` runs it.
+    screen_beside_black(plan, opened)?;
+    let drawings = super::black::run(plan, opened, report)?;
     // `pbmraw` and `pngmono`: the alpha switches have no action, as gs.
     //
     let (k, warning) = if screened(plan.device.name) == Some(true) {
@@ -480,7 +508,15 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
     created(&cancel, |created| {
         let joined = one_file.map(|path| Joined::new(path, total, created));
         let output = (output, joined.as_ref());
-        pages(plan, output, opened, report, created, k, device)?;
+        pages(
+            plan,
+            output,
+            (opened, &drawings),
+            report,
+            created,
+            k,
+            device,
+        )?;
         joined.map_or(Ok(()), Joined::finish)
     })
 }
@@ -518,7 +554,7 @@ fn encode_error(label: &str, number: u32, error: EncodeError) -> CliError {
 fn pages(
     plan: &Plan,
     (output, joined): (&Output, Option<&Joined<'_>>),
-    opened: &[Opened],
+    (opened, drawings): (&[Opened], &[Drawing]),
     report: &mut Report,
     created: &Mutex<Vec<PathBuf>>,
     k: u8,
@@ -526,13 +562,13 @@ fn pages(
 ) -> Result<(), CliError> {
     let mut resources = resources(plan);
     resources.cancel = report.cancel.clone();
+    let [rx, ry] = axes(plan);
     // The 1-bit devices: the screen is built once per run.
     let mode = screened(plan.device.name);
     let screen = match mode {
         Some(true) => Some(
-            Screen::new(f64::from(plan.ppi), f64::from(plan.ppi), ScreenInk::Gray).map_err(
-                |e| CliError::new("switch.value", format!("-r{}: screen: {e}", plan.ppi)),
-            )?,
+            Screen::new(rx, ry, ScreenInk::Gray)
+                .map_err(|e| CliError::new("switch.value", format!("-r{rx}x{ry}: screen: {e}")))?,
         ),
         _ => None,
     };
@@ -544,8 +580,7 @@ fn pages(
     let compression1 = onebit_compression(plan, OneBitCompression::None);
     let device_path = on_device(plan);
     let mut file = FileParams {
-        ppi: plan.ppi,
-        resolution: [f64::from(plan.ppi) / f64::from(factor); 2],
+        resolution: [rx, ry].map(|r| r / f64::from(factor)),
         quality: quality(plan),
         compression: compression(plan),
         icc: Vec::new(),
@@ -554,7 +589,8 @@ fn pages(
     };
     let mut n = 0u32;
     let mut stream = Vec::new();
-    for (index, (source, o)) in plan.inputs.iter().zip(opened).enumerate() {
+    let inputs = plan.inputs.iter().zip(opened).zip(drawings);
+    for (index, ((source, o), drawing)) in inputs.enumerate() {
         let Some(doc) = &o.doc else { continue };
         let (Some(first), Some(last_page)) = (o.pages.first(), o.pages.last()) else {
             continue;
@@ -568,18 +604,9 @@ fn pages(
                 .warnings
                 .push(format!("Warning: {}: {}: {}", w.code, o.label, w.text));
         }
-        let mut render = ifpdf_render::Options::new(plan.ppi);
-        // The canvas and `PageOffset`.
-        render.media = plan.media;
-        render.translate = plan.translate;
+        let mut render = render_options(plan, k);
         render.annotations = cond::annotations(&source.keys);
         render.layers = cond::layers(&source.keys);
-        render.draft = plan.draft;
-        // `-dNOCACHE` (any value) on the device path and the print proof alike, only without
-        // anti-aliasing: gs text with it does not change there.
-        render.keys.no_glyph_cache = k == 1 && last(&plan.switches, "NOCACHE").is_some();
-        // At every k, as gs applies these switches with anti-aliasing too.
-        render.image_filter = super::keys::image_filter(&plan.switches);
         if device_path {
             // Standard mode: `gs_mode` and `color_gs` stay off.
             render.process = match samples {
@@ -617,6 +644,27 @@ fn pages(
         for &number in &o.pages {
             n += 1;
             report.progress.push(format!("Page {number}"));
+            let stepped = Stepped::of(drawing, &o.label, number)?;
+            if stepped.left && !plan.draft {
+                let force = options.render.keys.force;
+                let keys = &source.keys;
+                let census = spots(doc, number, keys, false, force, &o.label, &report.cancel)?;
+                stepped.refuse_synth(census.synth, plan.draft)?;
+            }
+            options.render.viewer_appearances = stepped.viewer_appearances(plan.draft);
+            let leftover = leftover(doc, drawing, number);
+            // The render's lines of the page, less its note of the operands the step met.
+            let lines = |warnings: &[ifpdf_model::Warning]| -> Vec<(&'static str, String)> {
+                let met = |w: &ifpdf_model::Warning| {
+                    leftover.is_some()
+                        && w.object.zip(w.offset) == leftover
+                        && w.code == "pdf.content"
+                        && w.text.starts_with("extra operands for ")
+                };
+                (warnings.iter().filter(|w| !met(w)))
+                    .map(|w| (w.code, format!("page {number}: {}", w.text)))
+                    .collect()
+            };
             let page = doc
                 .page(number as usize)
                 .ok_or_else(|| {
@@ -650,12 +698,7 @@ fn pages(
                     .halftone(screen)
                     .and_then(|one| onebit_bytes(&one, format, &file, compression1))
                     .map_err(|e| encode_error(&o.label, number, e))?;
-                for w in page.warnings.iter().filter(|w| !repair_code(w.code)) {
-                    report.warnings.push(format!(
-                        "Warning: {}: {}: page {number}: {}",
-                        w.code, o.label, w.text
-                    ));
-                }
+                stepped.warnings(report, lines(&page.warnings));
                 super::omitted::records(report, (index, &o.label, number), &page.omitted)?;
                 emit(output, n, &bytes, &mut stream, created)?;
                 continue;
@@ -664,7 +707,7 @@ fn pages(
             // writer, the same bytes as `page_file`.
             if format == Format::Png && halftone.is_none() && factor < 2 {
                 let mut png = PngFile {
-                    png: PngRows::new(file.ppi, Some(file_profile(samples, &file))),
+                    png: PngRows::at(file.resolution, Some(file_profile(samples, &file))),
                     error: None,
                 };
                 let rows = if device_path {
@@ -678,12 +721,7 @@ fn pages(
                 }
                 let rows = rows.map_err(|e| api(&e, &o.label, number))?;
                 let bytes = png.png.finish().map_err(encode)?;
-                for w in rows.warnings.iter().filter(|w| !repair_code(w.code)) {
-                    report.warnings.push(format!(
-                        "Warning: {}: {}: page {number}: {}",
-                        w.code, o.label, w.text
-                    ));
-                }
+                stepped.warnings(report, lines(&rows.warnings));
                 super::omitted::records(report, (index, &o.label, number), &rows.omitted)?;
                 emit(output, n, &bytes, &mut stream, created)?;
                 continue;
@@ -710,12 +748,7 @@ fn pages(
                 }
             }
             .map_err(|e| encode_error(&o.label, number, e))?;
-            for w in warnings.iter().filter(|w| !repair_code(w.code)) {
-                report.warnings.push(format!(
-                    "Warning: {}: {}: page {number}: {}",
-                    w.code, o.label, w.text
-                ));
-            }
+            stepped.warnings(report, lines(&warnings));
             super::omitted::records(report, (index, &o.label, number), &set)?;
             match joined {
                 Some(joined) => joined.add(&bytes)?,
@@ -818,6 +851,16 @@ mod tests {
         );
     }
 
+    /// Beside a pair of axes the limits are those of the larger one, not of the default ppi of the
+    /// device, which no page at a low resolution shows.
+    #[test]
+    fn limits_follow_the_larger_axis() {
+        let plan = plan_of(&["-sDEVICE=png16m", "-r2400x1200", "-o", "out_%d.png"]);
+        let (ours, want) = (render_options(&plan, 1), ifpdf_render::Options::new(2400));
+        assert_eq!((ours.limits, ours.color), (want.limits, want.color));
+        assert_eq!(ours.axes(), [2400.0, 1200.0]);
+    }
+
     /// A page file over its ceiling reaches the command line as `separate.limit` with
     /// the ceiling, any other failure as `internal.encode`.
     #[test]
@@ -829,7 +872,6 @@ mod tests {
             data: vec![0; 16 * 16 * 3],
         };
         let params = FileParams {
-            ppi: 72,
             resolution: [72.0; 2],
             quality: 75,
             compression: TiffCompression::None,

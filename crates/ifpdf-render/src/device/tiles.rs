@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use ifpdf_content::{CellTransparency, Clip, GState, Matrix, PatternRef, Tile, Tiling};
 use ifpdf_model::{Document, ObjId, Object, Value};
+use ifpdf_raster::image::{Joint, Placement};
 use ifpdf_raster::{Area, PixelRect, Runs};
 
 use super::Device;
@@ -600,6 +601,10 @@ pub(super) struct Active {
     cell: Option<PixelRect>,
     /// The frame on the device that holds all the current tile paints ([`Device::tile_bound`]).
     bound: Option<PixelRect>,
+    /// The pixels in x and y that the current tile of an axis-aligned lattice loses
+    /// ([`Axis::joint`]), in its frame; of the sample, which has no number, those that some tile may
+    /// lose, without a place.
+    joints: [Option<(i64, f64)>; 2],
     /// The group of rule 2 for the whole region (under the compositor).
     group: Option<TilesGroup>,
     /// The gs mode rule (record `tiling_overlap_alpha`, rollback `tiling_group_per_tile`): a group
@@ -1027,6 +1032,35 @@ impl Device<'_> {
     /// frame; outside a cell — `None`. A group opened in the cell needs no larger one.
     pub(crate) fn tile_bound(&self) -> Option<PixelRect> {
         self.tilings.last().and_then(|a| a.bound)
+    }
+
+    /// The pixels in x and y that the tile running loses at its greater ends, on the device, for the
+    /// images in it ([`Placement::with_joints`]): none in the sample of a cell.
+    pub(crate) fn tile_joints(&self) -> [Option<Joint>; 2] {
+        let Some(active) = self.tilings.last().filter(|a| a.probe.is_none()) else {
+            return [None; 2];
+        };
+        let [x, y] = active.joints;
+        let on_device = |joint: Option<(i64, f64)>, offset: i32| {
+            joint.map(|(pixel, centre)| Joint {
+                pixel: pixel.saturating_add(i64::from(offset)),
+                centre: centre + f64::from(offset),
+            })
+        };
+        [on_device(x, self.offset.0), on_device(y, self.offset.1)]
+    }
+
+    /// The sample of a cell does not fit where the image `placement` in it may paint a pixel that
+    /// only some tiles lose, also when it paints nothing in the sample.
+    pub(crate) fn tile_sampled(&mut self, placement: &Placement) {
+        if let Some(active) = self.tilings.last()
+            && active.probe.is_some()
+            && let [x, y] = active.joints.map(|joint| joint.map(|(pixel, _)| pixel))
+            && placement.may_overhang(x, y)
+            && let Target::Record(record) = &mut self.target
+        {
+            record.other = true;
+        }
     }
 
     /// The 'by the standard, gs differently' record of tiling patterns — once per page.
@@ -2497,6 +2531,7 @@ impl Device<'_> {
                 current: None,
                 cell: None,
                 bound: None,
+                joints: [None; 2],
                 group: None,
                 per_tile: None,
                 tile_group: None,
@@ -2596,6 +2631,7 @@ impl Device<'_> {
             current: None,
             cell: None,
             bound: None,
+            joints: [None; 2],
             group,
             per_tile,
             tile_group: None,
@@ -3080,6 +3116,7 @@ fn tile_of(active: &mut Active, index: usize) -> Option<Tile> {
         active.current = Some((Arc::new(Area::Rect(rect)), (0, 0)));
         active.cell = Some(rect);
         active.bound = Some(rect);
+        active.joints = [x, y].map(|axis| axis.may_lose().map(|pixel| (pixel, 0.0)));
         return Some(tile);
     }
     let (tile, base) = match &mut active.grid {
@@ -3103,6 +3140,7 @@ fn tile_of(active: &mut Active, index: usize) -> Option<Tile> {
                 bbox_clip: false,
                 alpha: active.cell_alpha,
             };
+            active.joints = [x.joint(k), y.joint(l)];
             active.cell = Some(rect);
             active.bound = Some(base.outer());
             (tile, Arc::new(base))
@@ -3130,6 +3168,7 @@ fn tile_of(active: &mut Active, index: usize) -> Option<Tile> {
                 bbox_clip: true,
                 alpha: active.cell_alpha,
             };
+            active.joints = [None; 2];
             active.cell = None;
             // The `BBox` clip of the interpreter lies in the cell frame; a pixel of margin for the
             // rounding of the origin.

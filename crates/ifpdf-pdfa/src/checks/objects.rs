@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use ifpdf_conform::{Cause, Place};
 use ifpdf_cos::{Body, Dict, ErrorKind, ObjId, Object};
 
+/// The conditions of the graphics rules the conversion asks too.
+pub(crate) use super::graphics::{NOT_COMPONENT, blend_ok, blend_taken, tails, transfer_required};
 use super::{Ctx, Found, Got, Intent, Spec, at, at_key};
 
 /// The step ceiling of the tree traversals (fields, bookmarks, actions).
@@ -39,7 +41,34 @@ fn number(object: &Object) -> Option<f64> {
 }
 
 /// Actions to check: the value and the owner.
-type Actions = Vec<(Object, Option<ObjId>)>;
+type Actions = Vec<(Object, Site)>;
+
+/// The dictionary a finding names a key of: an object, or a direct annotation by the object that holds
+/// its `/Annots` array and its place there. Neither — a direct dictionary elsewhere.
+#[derive(Clone, Copy)]
+struct Site {
+    object: Option<ObjId>,
+    /// Whether the array stands in the page, the index in it.
+    entry: Option<(bool, usize)>,
+}
+
+impl Site {
+    fn object(object: Option<ObjId>) -> Self {
+        Self {
+            object,
+            entry: None,
+        }
+    }
+
+    /// The place of the key `key`: `Annots[2]/AP` in the page, `[2]/AP` in an array object.
+    fn key(self, key: &str) -> Place {
+        match self.entry {
+            None => at_key(self.object, key),
+            Some((true, index)) => at_key(self.object, &format!("Annots[{index}]/{key}")),
+            Some((false, index)) => at_key(self.object, &format!("[{index}]/{key}")),
+        }
+    }
+}
 
 pub(super) fn run(cx: &mut Ctx<'_>) {
     let catalog = cx.doc.catalog().clone();
@@ -74,10 +103,10 @@ fn catalog_rules(cx: &mut Ctx<'_>, catalog: &Dict, root: Option<ObjId>, actions:
             at_key(root, "AA"),
             "/AA in the catalog",
         );
-        additional(cx, aa, root, actions);
+        additional(cx, aa, Site::object(root), actions);
     }
     if let Some(open) = catalog.get(b"OpenAction") {
-        actions.push((open.clone(), root));
+        actions.push((open.clone(), Site::object(root)));
     }
     if one {
         if catalog.contains_key(b"OCProperties") {
@@ -122,7 +151,7 @@ fn catalog_rules(cx: &mut Ctx<'_>, catalog: &Dict, root: Option<ObjId>, actions:
 
 /// The values of an `/AA` dictionary are actions. A broken dictionary — the action rules are
 /// 'unchecked'.
-fn additional(cx: &mut Ctx<'_>, aa: &Object, owner: Option<ObjId>, actions: &mut Actions) {
+fn additional(cx: &mut Ctx<'_>, aa: &Object, owner: Site, actions: &mut Actions) {
     let rules = action_rules(cx.number == 1);
     let Some(got) = cx.read(aa, &rules) else {
         return;
@@ -750,7 +779,7 @@ fn forms(cx: &mut Ctx<'_>, catalog: &Dict, actions: &mut Actions) -> Signatures 
         };
         if let Some(aa) = dict.get(b"AA") {
             cx.fail(field_aa, at_key(id, "AA"), "/AA of a form field");
-            additional(cx, aa, id, actions);
+            additional(cx, aa, Site::object(id), actions);
         }
         // Signatures are needed by the rules of parts 2/3; `/FT` — with inheritance by `/Parent`. A
         // child without its own `/FT` and `/T` is a widget of the parent field, not a field (ISO
@@ -895,7 +924,7 @@ fn pages(cx: &mut Ctx<'_>, output: Option<[u8; 4]>, actions: &mut Actions) {
             if !one {
                 cx.fail("6.5.2-2", at_key(Some(id), "AA"), "/AA of a page");
             }
-            additional(cx, aa, Some(id), actions);
+            additional(cx, aa, Site::object(Some(id)), actions);
         }
         if !one {
             if page.contains_key(b"PresSteps") {
@@ -917,7 +946,7 @@ fn pages(cx: &mut Ctx<'_>, output: Option<[u8; 4]>, actions: &mut Actions) {
             continue;
         };
         let array = annots.as_ref().and_then(|(array, _)| *array);
-        for annot in items {
+        for (index, annot) in items.iter().enumerate() {
             if !cx.spend(1) {
                 cx.exhausted(&rules, "annotations");
                 return;
@@ -926,7 +955,14 @@ fn pages(cx: &mut Ctx<'_>, output: Option<[u8; 4]>, actions: &mut Actions) {
                 if let Some(dict) = got.dict() {
                     owners.keep(array, id);
                     owners.keep(owner, id);
-                    annotation(cx, owner, dict, output, actions);
+                    let site = match owner {
+                        Some(_) => Site::object(owner),
+                        None => Site {
+                            object: array.or(Some(id)),
+                            entry: Some((array.is_none(), index)),
+                        },
+                    };
+                    annotation(cx, site, dict, output, actions);
                 }
             } else {
                 owners.met(cx, annot, (number, id));
@@ -1097,7 +1133,7 @@ fn field_is(cx: &mut Ctx<'_>, dict: &Dict, kind: &[u8], rules: &[&str]) -> bool 
 /// `/AA`.
 fn annotation(
     cx: &mut Ctx<'_>,
-    id: Option<ObjId>,
+    site: Site,
     dict: &Dict,
     output: Option<[u8; 4]>,
     actions: &mut Actions,
@@ -1110,7 +1146,7 @@ fn annotation(
     if !allowed.contains(&subtype) {
         cx.fail(
             if one { "6.5.2-1" } else { "6.3.1-1" },
-            at_key(id, "Subtype"),
+            site.key("Subtype"),
             format!("annotation type '{}'", text(subtype)),
         );
     }
@@ -1127,7 +1163,7 @@ fn annotation(
         if !ok {
             cx.fail(
                 "6.5.3-2",
-                at_key(id, "F"),
+                site.key("F"),
                 format!("annotation flags {flags:?}"),
             );
         }
@@ -1137,54 +1173,54 @@ fn annotation(
             .and_then(Got::number)
             && ca != 1.0
         {
-            cx.fail("6.5.3-1", at_key(id, "CA"), format!("/CA {ca}"));
+            cx.fail("6.5.3-1", site.key("CA"), format!("/CA {ca}"));
         }
         if (dict.contains_key(b"C") || dict.contains_key(b"IC")) && output != Some(*b"RGB ") {
             cx.fail(
                 "6.5.3-3",
-                at_key(id, "C"),
+                site.key("C"),
                 "/C or /IC without an RGB output intent",
             );
         }
     } else {
         if !popup && !dict.contains_key(b"F") {
-            cx.fail("6.3.2-1", at_key(id, "F"), "annotation has no /F");
+            cx.fail("6.3.2-1", site.key("F"), "annotation has no /F");
         }
         if let Some(f) = flags
             && !(f & 4 == 4 && f & 1 == 0 && f & 2 == 0 && f & 32 == 0 && f & 256 == 0)
         {
-            cx.fail("6.3.2-2", at_key(id, "F"), format!("annotation flags {f}"));
+            cx.fail("6.3.2-2", site.key("F"), format!("annotation flags {f}"));
         }
     }
     if popup && !one && cx.value(dict, b"AP", &["5.1-3"]).is_some() {
         // ISO 32000-1, 12.5.6.14: a pop-up "shall have no appearance stream".
-        cx.fail("5.1-3", at_key(id, "AP"), "/AP of a pop-up annotation");
+        cx.fail("5.1-3", site.key("AP"), "/AP of a pop-up annotation");
     }
-    appearance(cx, id, dict, subtype, widget);
+    appearance(cx, site, dict, subtype, widget);
     if widget {
         if one {
             if dict.contains_key(b"A") {
-                cx.fail("6.6.1-3", at_key(id, "A"), "/A of a widget");
+                cx.fail("6.6.1-3", site.key("A"), "/A of a widget");
             }
             if dict.contains_key(b"AA") {
-                cx.fail("6.6.2-1", at_key(id, "AA"), "/AA of a widget");
+                cx.fail("6.6.2-1", site.key("AA"), "/AA of a widget");
             }
         } else if dict.contains_key(b"A") || dict.contains_key(b"AA") {
-            cx.fail("6.4.1-1", at_key(id, "A"), "/A or /AA of a widget");
+            cx.fail("6.4.1-1", site.key("A"), "/A or /AA of a widget");
         }
     }
     if let Some(action) = dict.get(b"A") {
-        actions.push((action.clone(), id));
+        actions.push((action.clone(), site));
     }
     if let Some(aa) = dict.get(b"AA") {
-        additional(cx, aa, id, actions);
+        additional(cx, aa, site, actions);
     }
 }
 
 /// The annotation appearance: present (parts 2/3 — except Popup, Link, a zero `/Rect`; part 1 — for
 /// widgets), only `/N` in `/AP`; the `/N` of a `Btn` widget is a dictionary of appearances, of the
 /// others — a stream.
-fn appearance(cx: &mut Ctx<'_>, id: Option<ObjId>, dict: &Dict, subtype: &[u8], widget: bool) {
+fn appearance(cx: &mut Ctx<'_>, site: Site, dict: &Dict, subtype: &[u8], widget: bool) {
     let one = cx.number == 1;
     let (present, only_n, button, stream) = if one {
         ("6.9-2", "6.5.3-4", "6.5.3-5", "6.5.3-6")
@@ -1205,16 +1241,17 @@ fn appearance(cx: &mut Ctx<'_>, id: Option<ObjId>, dict: &Dict, subtype: &[u8], 
             !(empty || subtype == b"Popup" || subtype == b"Link")
         };
         if required {
-            cx.fail(present, at_key(id, "AP"), "annotation has no /AP");
+            cx.fail(present, site.key("AP"), "annotation has no /AP");
         }
         return;
     };
     // Not a dictionary — as an empty dictionary: it is not 'only /N'.
-    let Some(ap) = ap
-        .dict()
-        .filter(|ap| ap.len() == 1 && ap.contains_key(b"N"))
-    else {
-        cx.fail(only_n, at_key(id, "AP"), "/AP has more than /N");
+    let ap = ap.dict().filter(|ap| ap.contains_key(b"N"));
+    if ap.is_none_or(|ap| ap.len() > 1) {
+        cx.fail(only_n, site.key("AP"), "/AP has more than /N");
+    }
+    // `/N` is judged beside other keys too: a conversion takes only those out.
+    let Some(ap) = ap else {
         return;
     };
     let is_button = widget && field_is(cx, dict, b"Btn", &[button, stream]);
@@ -1229,7 +1266,7 @@ fn appearance(cx: &mut Ctx<'_>, id: Option<ObjId>, dict: &Dict, subtype: &[u8], 
         if !ok {
             cx.fail(
                 button,
-                at_key(id, "AP"),
+                site.key("AP"),
                 "/N of a Btn widget is not a dictionary of appearances",
             );
         }
@@ -1237,7 +1274,7 @@ fn appearance(cx: &mut Ctx<'_>, id: Option<ObjId>, dict: &Dict, subtype: &[u8], 
         .as_ref()
         .is_some_and(|normal| normal.stream().is_some())
     {
-        cx.fail(stream, at_key(id, "AP"), "/N is not a stream");
+        cx.fail(stream, site.key("AP"), "/N is not a stream");
     }
 }
 
@@ -1285,7 +1322,7 @@ fn outlines(cx: &mut Ctx<'_>, catalog: &Dict, actions: &mut Actions) {
             continue;
         };
         if let Some(action) = item.get(b"A") {
-            actions.push((action.clone(), Some(end)));
+            actions.push((action.clone(), Site::object(Some(end))));
         }
         for key in [&b"First"[..], b"Next"] {
             if let Some(next) = item.get(key).and_then(Object::as_ref_id) {
@@ -1356,18 +1393,18 @@ fn run_actions(cx: &mut Ctx<'_>, mut stack: Actions) {
         let Some((id, got)) = cx.fresh(&action, &mut seen, &rules) else {
             continue;
         };
-        let owner = id.or(owner);
+        let owner = if id.is_some() {
+            Site::object(id)
+        } else {
+            owner
+        };
         let Some(dict) = got.dict() else {
             continue;
         };
         let kind = cx.value(dict, b"S", &rules);
         let kind: &[u8] = kind.as_ref().and_then(Got::name).unwrap_or_default();
         if banned.contains(&kind) {
-            cx.fail(
-                type_rule,
-                at_key(owner, "S"),
-                format!("action {}", text(kind)),
-            );
+            cx.fail(type_rule, owner.key("S"), format!("action {}", text(kind)));
         }
         if kind == b"Named" {
             let named = cx.value(dict, b"N", &[named_rule]);
@@ -1375,7 +1412,7 @@ fn run_actions(cx: &mut Ctx<'_>, mut stack: Actions) {
             if !NAMED.contains(&named) {
                 cx.fail(
                     named_rule,
-                    at_key(owner, "N"),
+                    owner.key("N"),
                     format!("named action {}", text(named)),
                 );
             }

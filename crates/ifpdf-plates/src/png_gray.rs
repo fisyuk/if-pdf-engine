@@ -105,7 +105,7 @@ pub fn png_iccp(name: &[u8], profile: &[u8]) -> Result<Vec<u8>, Error> {
 
 /// Pixels per metre from pixels per inch: ⌊(r·10,000 + 127) / 254⌋ (for an integer r the same as in
 /// integers: a quotient with a fraction is at least 1/254 away from an integer).
-pub(crate) fn pixels_per_meter(r: f64) -> u32 {
+pub fn pixels_per_meter(r: f64) -> u32 {
     let ppm = ((r * 10_000.0 + 127.0) / 254.0).floor();
     if ppm >= 0.0 {
         ppm.min(f64::from(u32::MAX)) as u32

@@ -104,7 +104,7 @@ pub(crate) fn tails(number: u8) -> Tails {
 }
 
 /// The blend modes of ISO 32000-1, Tables 136, 137 (T51).
-const BLEND: [&[u8]; 17] = [
+pub(crate) const BLEND: [&[u8]; 17] = [
     b"Normal",
     b"Compatible",
     b"Multiply",
@@ -130,7 +130,7 @@ const PRIMARY: [&[u8]; 8] = [
 ];
 
 /// The keys of a type 5 halftone that are not components (ISO 32000-1, Table 134).
-const NOT_COMPONENT: [&[u8]; 3] = [b"Type", b"HalftoneType", b"HalftoneName"];
+pub(crate) const NOT_COMPONENT: [&[u8]; 3] = [b"Type", b"HalftoneType", b"HalftoneName"];
 
 /// The intent is one of four names (not a name — a violation).
 pub(crate) fn intent_ok(object: &Object) -> bool {
@@ -155,6 +155,20 @@ pub(crate) fn blend_ok(number: u8, name: &[u8]) -> bool {
     } else {
         BLEND.contains(&name)
     }
+}
+
+/// The mode a reader takes from a `/BM` array: the first one it recognises, `Normal` if there is none
+/// (ISO 32000-1, 11.6.3); `read` gives the end of the references of an item.
+pub(crate) fn blend_taken(
+    items: &[Object],
+    read: impl Fn(&Object) -> Option<Object>,
+) -> &'static [u8] {
+    let known = |item: &Object| {
+        let item = read(item)?;
+        let name = item.as_name()?;
+        BLEND.iter().find(|mode| **mode == name).copied()
+    };
+    items.iter().find_map(known).unwrap_or(b"Normal")
 }
 
 /// `/CA`, `/ca` of part 1 — a number equal to 1.

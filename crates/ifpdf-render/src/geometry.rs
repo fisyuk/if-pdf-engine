@@ -203,21 +203,25 @@ pub(crate) fn gs_media(page: [f32; 2], paper: Option<[f64; 2]>) -> Option<GsMedi
 #[derive(Clone, Debug)]
 pub(crate) struct Layout {
     pub(crate) geometry: Geometry,
-    /// The default clip: the page rectangle snapped to pixels (§1.6).
+    /// The default clip: the page rectangle snapped to pixels (§1.6), of the finished picture where
+    /// the raster is averaged ([`Options::output_pixel`]).
     pub(crate) clip: PixelRect,
     /// The CropBox clip (§1.6): the rectangle `re` and the matrix after the rotation.
     pub(crate) crop: Option<Crop>,
     /// The finished picture of a raster that is averaged by [`Options::output_pixel`], in pixels of
-    /// this raster: its sides are those of the page at the resolution divided by it, its first row
-    /// is where `ifpdf_preview::shift` puts it, before row 0 or after.
+    /// this raster: the raster itself.
     pub(crate) picture: PixelRect,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Crop {
+    /// The matrix at the resolution of the finished picture.
     pub(crate) matrix: [f32; 6],
     /// x, y, width, height.
     pub(crate) rect: [f64; 4],
+    /// [`Options::output_pixel`]: the clip on the raster is that on the finished picture times
+    /// it.
+    pub(crate) times: u8,
 }
 
 impl Crop {
@@ -304,6 +308,17 @@ pub fn page_box_note(kind: BoxKind) -> String {
     format!(
         "by the standard (ISO 32000-2 7.9.5: a rectangle is given by any two diagonally opposite corners): the corners of /{key} are put in order; taken in the order of the file they give a page of another size"
     )
+}
+
+/// `rect` of the finished picture in pixels of a raster `times` as fine.
+pub(crate) fn finer(rect: PixelRect, times: u8) -> PixelRect {
+    let by = |v: i32| v.saturating_mul(i32::from(times));
+    PixelRect {
+        x0: by(rect.x0),
+        y0: by(rect.y0),
+        x1: by(rect.x1),
+        y1: by(rect.y1),
+    }
 }
 
 pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>, Error> {
@@ -401,7 +416,11 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         Some([cw, ch]) => (cw, ch),
         None => (side(w, rx), side(h, ry)),
     };
-    let (width, height) = sides([rx, ry]);
+    // A raster that is averaged is the finished picture times k, so that no block of it lacks a
+    // row or a column.
+    let k = f64::from(options.output_pixel);
+    let (across, down) = sides([rx / k, ry / k]);
+    let (width, height) = (k * across, k * down);
     let max = f64::from(MAX_SIDE);
     if !(width <= max && height <= max) {
         let need = if width.is_finite() && height.is_finite() {
@@ -416,24 +435,25 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         });
     }
     let (width, height) = (width.max(0.0) as u32, height.max(0.0) as u32);
-    let k = f64::from(options.output_pixel);
-    let (across, down) = sides([rx / k, ry / k]);
-    let first = f64::from(height) - k * down;
+    let (across, down) = (across.max(0.0) as u32, down.max(0.0) as u32);
     let picture = PixelRect {
         x0: 0,
-        y0: first as i32,
-        x1: (k * across) as i32,
+        y0: 0,
+        x1: width as i32,
         y1: height as i32,
     };
     // §1.3 item 1.
-    let initial = [
-        (rx / 72.0) as f32,
-        0.0,
-        0.0,
-        (-ry / 72.0) as f32,
-        0.0,
-        height as f32,
-    ];
+    let initial_at = |[rx, ry]: [f64; 2], height: u32| {
+        [
+            (rx / 72.0) as f32,
+            0.0,
+            0.0,
+            (-ry / 72.0) as f32,
+            0.0,
+            height as f32,
+        ]
+    };
+    let initial = initial_at([rx, ry], height);
     // The target media: the page box sides before a canvas match; a canvas (`Fixed`, `Fit`) is known
     // media itself, its sides and its raster matrix.
     let target = match options.media {
@@ -452,7 +472,7 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
     // Fitting: the rotation R′ instead of `/Rotate`, the box after it — Pw′ × Ph′; s = min(Cw/Pw′,
     // Ch/Ph′), the translation ((Cw − s·Pw′)/2, (Ch − s·Ph′)/2) pt. The matrix 'scale ×
     // translation × initial' — `base`; from it and Pw′ × Ph′ — the default clip.
-    let (base, rotate, w, h) = match options.media {
+    let placed = |initial: [f32; 6]| match options.media {
         Media::Fit {
             width: cw,
             height: ch,
@@ -480,12 +500,17 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         },
     };
     // §1.3 item 2: the page rotation.
-    let rotated = match rotate {
+    let turned = |(base, rotate, w, h): ([f32; 6], u16, f64, f64)| match rotate {
         90 => turn(translate(base, 0.0, h), -1),
         180 => turn(translate(base, w, h), 2),
         270 => turn(translate(base, w, 0.0), 1),
         _ => base,
     };
+    let rotated = turned(placed(initial));
+    // The clips are those of the finished picture, times k: gs clips on whole pixels of it.
+    //
+    let fine_initial = initial_at([rx / k, ry / k], down);
+    let fine = placed(fine_initial);
     // §1.3 item 3, §1.6: the CropBox clip when the page box is MediaBox. The rectangle — CropBox
     // minus the origin of the normalized MediaBox, both without `/UserUnit`, then × UserUnit
     // (at UserUnit 2 and 2.5, with the MediaBox origin not at zero and with `/Rotate 90` — so).
@@ -499,7 +524,8 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
             let c = normalized(c.corners);
             let o = normalized(media.corners);
             crop = Some(Crop {
-                matrix: rotated,
+                matrix: turned(fine),
+                times: options.output_pixel,
                 rect: [
                     (c.x0 - o.x0) * unit,
                     (c.y0 - o.y0) * unit,
@@ -531,19 +557,21 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         // A translated page: the moved box clips outward; on `Page` and `Paper` the raster's own
         // clip of the untranslated page stays as well.
         //
+        let (base, _, w, h) = fine;
         let moved = default_clip(
             &base,
             w,
             h,
-            width,
-            height,
+            across,
+            down,
             outward || options.translate.is_some(),
         );
-        if options.translate.is_some() && !outward {
-            moved.intersect(&default_clip(&initial, w, h, width, height, false))
+        let clip = if options.translate.is_some() && !outward {
+            moved.intersect(&default_clip(&fine_initial, w, h, across, down, false))
         } else {
             moved
-        }
+        };
+        finer(clip, options.output_pixel)
     };
     let beyond_gs = warnings.iter().any(|w| w.code == "pdf.gs_limit");
     Ok(Read {
@@ -724,6 +752,49 @@ mod tests {
             found.device,
             notes.map(|w| w.text).collect(),
         )
+    }
+
+    /// The raster that is averaged by 4, its clip and its matrices are those of the finished picture
+    /// times 4, exactly: a factor of 4 loses nothing in `f32`. 40.5 and 30.5 pt end inside a pixel
+    /// at 72 ppi; the branches of [`layout`] by the medium, and the matrix of the CropBox by
+    /// `/Rotate`.
+    #[test]
+    fn averaged_raster_is_the_picture_times_k() {
+        let canvas = [50.25, 40.25];
+        let [width, height] = canvas;
+        let rows = [
+            (Media::Page, None),
+            (Media::Page, Some([0.6, -0.6])),
+            (Media::Fixed { width, height }, None),
+            (Media::Fit { width, height }, None),
+        ];
+        for entry in ["", "/Rotate 90 "] {
+            let entry = format!("{entry}/CropBox [3.3 2.6 35.4 27.7]");
+            let doc = one_page("0 0 40.5 30.5", &entry);
+            let page = doc.page(1).unwrap().unwrap();
+            for (media, translate) in rows {
+                let at = |ppi: u32, k: u8| {
+                    let mut options = Options::new(ppi);
+                    options.media = media;
+                    options.translate = translate;
+                    options.output_pixel = k;
+                    layout(&page, &options).unwrap().value
+                };
+                let (small, large) = (at(72, 1), at(288, 4));
+                let row = format!("{entry} {media:?} {translate:?}");
+                let (a, b) = (&small.geometry, &large.geometry);
+                assert_eq!([b.width, b.height], [a.width * 4, a.height * 4], "{row}");
+                assert_eq!(b.default, a.default.map(|v| v * 4.0), "{row}");
+                assert_eq!(b.device, a.device.map(|v| v * 4.0), "{row}");
+                assert_eq!(large.clip, finer(small.clip, 4), "{row}");
+                assert_eq!(large.picture, finer(small.picture, 4), "{row}");
+                let crop = |layout: &Layout| {
+                    let crop = layout.crop.expect("the CropBox");
+                    (crop.matrix, crop.rect)
+                };
+                assert_eq!(crop(&large), crop(&small), "{row}");
+            }
+        }
     }
 
     /// `crop_clip` lifts the clip of a raster of the MediaBox, also where the page lacks the

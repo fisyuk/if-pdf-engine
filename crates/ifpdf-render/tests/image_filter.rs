@@ -1,6 +1,7 @@
 //! [`Options::image_filter`], own relations, without gs: `Off` draws a file with `/Interpolate
-//! true` as the file without the key, a reduction in a tiling pattern cell keeps the sample values,
-//! and the sites where a stencil mask is not filtered by default. Pages of 48 × 48 pt at 72 ppi.
+//! true` as the file without the key; under it a reduction in a tiling pattern cell keeps the
+//! sample values, which the gs mode averages without the key too and the default only with it; and
+//! the sites where a stencil mask is not filtered by default. Pages of 48 × 48 pt at 72 ppi.
 //!
 
 mod common;
@@ -78,11 +79,16 @@ fn page(content: &str, resources: &str, objects: Vec<Vec<u8>>) -> Pdf {
 }
 
 fn render(pdf: &Pdf, filter: ImageFilter) -> Result<Rendered, Error> {
+    render_in(pdf, filter, false)
+}
+
+fn render_in(pdf: &Pdf, filter: ImageFilter, gs_mode: bool) -> Result<Rendered, Error> {
     let doc = open(&pdf.bytes());
     let page = doc.page(1).expect("the page").expect("the page reads");
     let mut options = Options::new(72);
     options.image_filter = filter;
     options.smooth_mask = true;
+    options.gs_mode = gs_mode;
     ifpdf_render::render(&doc, &page, &options)
 }
 
@@ -185,7 +191,11 @@ fn off_is_the_key_absent() {
 
 /// The samples of every plate.
 fn plates(pdf: &Pdf, filter: ImageFilter) -> Vec<Vec<u8>> {
-    let plates = render(pdf, filter).expect("the page draws").plates;
+    plate_samples(render(pdf, filter))
+}
+
+fn plate_samples(rendered: Result<Rendered, Error>) -> Vec<Vec<u8>> {
+    let plates = rendered.expect("the page draws").plates;
     plates
         .planes
         .into_iter()
@@ -198,42 +208,47 @@ fn plates(pdf: &Pdf, filter: ImageFilter) -> Vec<Vec<u8>> {
 
 /// The values on the plates of a page filled with a tiling pattern whose cell paints `object` at
 /// 20 × 20 pixels.
-fn cell_values(object: Vec<u8>, filter: ImageFilter) -> BTreeSet<u8> {
+fn cell_values(object: Vec<u8>, filter: ImageFilter, gs_mode: bool) -> BTreeSet<u8> {
     let pdf = page(
         "/Pattern cs /P scn 0 0 48 48 re f",
         "/Pattern << /P 6 0 R >>",
         vec![object, cell()],
     );
-    plates(&pdf, filter).concat().into_iter().collect()
+    let plates = plate_samples(render_in(&pdf, filter, gs_mode));
+    plates.concat().into_iter().collect()
 }
 
 fn cell() -> Vec<u8> {
     tiling(24, "0 0 0 0.6 k q 20 0 0 20 2 2 cm /I Do Q")
 }
 
-/// T2. A reduction of an image in a tiling pattern cell is filtered without the key too, a stencil
-/// mask there never; under `Off` both paint sample values only. Catches `Off` written as the key
-/// cleared, which leaves the filter of the image, and the rule of the mask applied to images.
+/// T2. A reduction in a tiling pattern cell paints sample values only under `Off`, in both modes.
+/// Without `Off` an image is averaged there: in the gs mode without the key too, as gs does, by
+/// default only with `/Interpolate true`, since by the pixel centres (ISO 32000-2, 10.7.4) a pixel
+/// takes one sample; a stencil mask never is. Catches `Off` written as the key cleared, which
+/// leaves the filter of the image in the gs mode, the rule of the mask applied to images, and the
+/// averaging without the key back in the default mode.
 #[test]
 fn off_in_a_pattern_cell_keeps_sample_values() {
     type Build = fn(usize, bool) -> Vec<u8>;
     let objects = [
-        ("image", (|side, on| gray(side, on, "")) as Build, true),
-        ("stencil", stencil, false),
+        ("image", (|side, on| gray(side, on, "")) as Build),
+        ("stencil", stencil),
     ];
-    for (name, object, filtered) in objects {
-        let levels = cell_values(object(4, false), ImageFilter::Document);
-        for on in [true, false] {
-            let off = cell_values(object(50, on), ImageFilter::Off);
+    for (name, object) in objects {
+        for (gs_mode, on) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{name}, gs mode {gs_mode}, key {on}");
+            let levels = cell_values(object(4, false), ImageFilter::Document, gs_mode);
+            let off = cell_values(object(50, on), ImageFilter::Off, gs_mode);
             assert!(
                 off.is_subset(&levels),
-                "{name}, key {on}: {off:?}, samples {levels:?}"
+                "{case}: {off:?}, samples {levels:?}"
             );
-            let default = cell_values(object(50, on), ImageFilter::Document);
+            let document = cell_values(object(50, on), ImageFilter::Document, gs_mode);
             assert_eq!(
-                !default.is_subset(&levels),
-                filtered,
-                "{name}, key {on}, by default: {default:?}, samples {levels:?}"
+                !document.is_subset(&levels),
+                name == "image" && (gs_mode || on),
+                "{case}, by the document: {document:?}, samples {levels:?}"
             );
         }
     }

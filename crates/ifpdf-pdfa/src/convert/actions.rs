@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::Error;
 use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Put};
-use ifpdf_model::Batch;
+use ifpdf_model::{Batch, Document};
 
-use crate::chain::Ends;
+use crate::chain::{self, Ends};
 
 /// Action types of ISO 32000-1:2008, 12.6.4.1, Table 198
 /// (<https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf>).
@@ -290,6 +290,44 @@ impl Walk<'_, '_> {
             _ => Vec::new(),
         })
     }
+}
+
+/// Whether an action of the direct annotation `annotation` (`/A`, `/AA`, their `/Next`) is one part
+/// `number` bans: the walk edits the annotations that are objects, so this one is made one.
+pub(crate) fn bans(doc: &Document, annotation: &Dict, number: u8) -> bool {
+    let read = |value: &Object| chain::object(doc, value);
+    let mut stack: Vec<Object> = annotation.get(b"A").into_iter().cloned().collect();
+    if let Some(Object::Dict(aa)) = annotation.get(b"AA").and_then(read) {
+        stack.extend(aa.iter().map(|(_, value)| value.clone()));
+    }
+    let mut seen = BTreeSet::new();
+    let mut steps = 0;
+    while let Some(value) = stack.pop() {
+        steps += 1;
+        if steps > DEPTH * DEPTH {
+            // The walk asks again.
+            return true;
+        }
+        if value.as_ref_id().is_some_and(|id| !seen.insert(id)) {
+            continue;
+        }
+        match read(&value) {
+            Some(Object::Array(items)) => stack.extend(items),
+            Some(Object::Dict(action)) => {
+                let (kind, named) = (
+                    action.get(b"S").and_then(read),
+                    action.get(b"N").and_then(read),
+                );
+                let kind = kind.as_ref().and_then(Object::as_name);
+                if banned(kind, named.as_ref().and_then(Object::as_name), number) {
+                    return true;
+                }
+                stack.extend(action.get(b"Next").cloned());
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Remove the actions of unknown type, and with `banned` those part `banned` bans;

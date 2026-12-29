@@ -94,6 +94,32 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   stayed unembedded with the warning `transform.embed_unavailable`.
 - `ifpdf info` prints `page_output_intents`: the pages that have output intents of their
   own, equal sets grouped.
+- The RGB and gray raster devices take `-r` with a fraction and with one value per axis
+  (`-r100.5`, `-r150x300`), with and without `-difPDFProof`; they took one whole number.
+  The PNG and JPEG files record the resolution of each axis.
+- `-dPDFFitPage` and `-dFitPage` place the page on the canvas on the RGB and gray devices
+  too, as on the CMYK devices.
+- `-sNupControl` with an empty value or `1x1` is taken on the RGB and gray devices, with no
+  effect.
+- `-dDownScaleFactor` from 1 to 8 on `png16m`, `pngalpha`, `png16malpha`, `pnggray`, `jpeg`
+  and `jpeggray`: each block of N × N pixels becomes one, and the file records the
+  resolution divided by N. Unlike Ghostscript, `jpeg` and `jpeggray` record that
+  resolution as the JFIF density, to the nearest whole ppi (Ghostscript writes the whole
+  part of `-r`, not divided by N), and `pngalpha` and `png16malpha` weight the colour of a
+  block by its alpha, so an edge keeps the colour of its object (Ghostscript averages
+  without the weight, which darkens or lightens the edges). `tiff24nc` and `tiffgray` take
+  the switch with any value and ignore it, as Ghostscript does.
+- `-dFILTERIMAGE`, `-dFILTERTEXT`, `-dFILTERVECTOR` and `-dNOTRANSPARENCY` on the RGB and
+  gray devices. `-dFILTERVECTOR` leaves out fills and strokes under anti-aliasing too,
+  `pngalpha` by default included, where Ghostscript leaves out shadings only.
+  `-dFILTERIMAGE` on `pngmono` keeps text, which Ghostscript drops there.
+- `-dOverprint=/disable` acts in the print proof of the RGB and gray devices: every object
+  knocks out.
+- `-dBlackText`, `-dBlackVector`, `-dBlackThresholdL` and `-dBlackThresholdC` on the RGB and
+  gray devices. Without `-difPDFProof` black is the black of the device, not K alone:
+  0, 0, 0 on `png16m` and 0 on `pnggray` with the built-in profiles, under overprint mode 1
+  too.
+- `ifpdf info` shows the note `info.content_lost`.
 
 #### ifpdf-color
 
@@ -111,6 +137,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `Error::cancelled`.
 - The note `conform.null_item` (constant `NULL_ITEM`): null items of a page's `/Annots` are
   passed over, and the verdict does not change.
+- `broken_rules` and `same_claim`: what `Guard::save` calls a broken claim, for a caller who writes
+  the file by other means and has the reports of before and after the edit.
 
 #### ifpdf-content
 
@@ -136,6 +164,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   glyph or pattern cell again where it inherits something that no earlier run of it had.
 - `MARK_SIZE`: the largest size, 97 points, at which `Sink::marked` is asked to measure an
   own appearance text.
+- `Image::short_data` is set for an inline image without a filter whose `/L` or `/Length`
+  holds and is less than its W·H bytes; it is painted with the missing samples completed.
 
 #### ifpdf-cos
 
@@ -179,6 +209,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 
 - `markup_on_screen` and `MarkupArea`: the boxes outside which a page with its comments equals
   the page without them, or the whole page.
+- `Query::parts`, a `Parts` with `fill`, `stroke` and `bounds`, all on by default: which parts of
+  the objects `PageGeometry::edges` gives. A part left out is not computed and takes nothing from
+  the budget, so a caller who needs only strokes no longer waits for the areas of large fills.
 
 #### ifpdf-host
 
@@ -221,6 +254,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   files, and about a fifth more CPU time; on the file with the most added, 82 ms of CPU time become
   109 ms, in a second run 80 ms become 108 ms, on a machine under load. Without `ink_values` the
   report differs only in the schema number.
+- The report gives a page whose content is lost or cannot be read one note
+  `info.content_lost`, with the reasons and the text of the first loss: a content stream
+  that ends early or is absent, data that do not decode, a painting operator skipped, an
+  inline image without a filter with fewer data than its samples, the same inside a form,
+  a pattern cell or a Type 3 glyph. Content that is drawn whole though written outside the
+  standard does not get it. A check of a file's integrity that matched `pdf.content`
+  matches this code instead; `pdf.content` stays as it was, and a program that uses it for
+  something else needs no change.
 
 #### ifpdf-inks
 
@@ -268,6 +309,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `OwnText::auto_size`, `OwnText::last_gray`, `OwnText::short_color` and
   `OwnSpace::pattern`, and the texts `ANNOT_OWN_DA_LAST_GRAY` and `ANNOT_OWN_DA_SHORT`.
   Code that builds `OwnText` or `OwnSpace` field by field must set the new fields.
+- `is_loss`, also exported by `ifpdf-render`, says of the reason of a record of
+  `Rendered::omitted` whether it means lost content of the file.
+- The reason `truncated` of `Rendered::omitted`: the content stream ends inside an operand,
+  an operator, a path or an inline image.
 
 #### ifpdf-pdfa
 
@@ -287,6 +332,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   with `conform.cancelled`.
 - `unknown_claims` and `drop_unknown_claim` read and remove a PDF/X claim whose value names
   no part of the set.
+- `halftone_incomplete(doc, dict)`: why a halftone does not define its screens without a
+  name, `None` when it does.
 
 #### ifpdf-plates
 
@@ -294,6 +341,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   classic TIFF up to 2³² − 1 bytes and BigTIFF above.
 - `tiff_bilevel_to` and `tiff_cmyk1_to`: the files of `tiff_bilevel` and `tiff_cmyk1`,
   written strip by strip into a `Write + Seek` sink; the result is the file length.
+- `jfif_density` and `pixels_per_meter`: the JFIF density and the PNG `pHYs` value of a
+  resolution in ppi.
 
 #### ifpdf-preview
 
@@ -307,6 +356,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   and recoloured without a new render.
 - `wide_profile` and `wide_from_srgb`: that wide RGB (Rec.2020 primaries, D50, the curve of
   sRGB) as an ICC profile, and an sRGB colour in it.
+- `Image::png_at`, `Image::jpeg_at` and `PngRows::at` write a resolution per axis.
+
+#### ifpdf-raster
+
+- `image::Context::Centres`: places an image or a stencil mask by the pixel centres of
+  ISO 32000-2, 10.7.4. A `match` on `Context` that names every variant needs the new one.
+- `image::Joint`, `Placement::with_joints` and `Placement::may_overhang`: the pixel that a
+  tiling pattern cell drawn at whole pixels would otherwise lose at its greater end.
 
 #### ifpdf-render
 
@@ -615,6 +672,56 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   has an area, but a raster side of 0 pixels, is no longer refused with
   `switch.unsupported`: a raster device leaves the page out as above, and `txtwrite` reads
   it. A box with no area inside MediaBox is still refused; the message now says only that.
+- `-dPDFA` writes a PDF 2.0 file as PDF 1.7, for every part, unless `-dCompatibilityLevel`
+  is given; before, the run stopped with `pdfa.version`. Ghostscript writes 1.4 with
+  `-dPDFA=1`.
+- `-dPDFA` on a file that claims PDF/X no longer stops with `pdfa.other_claim`. A claim that
+  the converted file still conforms to stays, with its dates updated; any other is dropped
+  with a `conform.dropped` warning, under every `-dPDFACompatibilityPolicy`. Ghostscript
+  drops every PDF/X claim.
+- `-dPDFA` with `-dPDFACompatibilityPolicy=1` removes every key of the `/AP` of an annotation
+  but `/N`; before, the run stopped. The page looks the same, the rollover and pressed looks
+  are lost. Ghostscript leaves them and claims PDF/A-2b.
+- `-dPDFA` with `-dPDFACompatibilityPolicy=1` removes what PDF/A forbids also from an
+  annotation written directly in `/Annots`; before, the run stopped. Ghostscript leaves such
+  an annotation as it is and claims PDF/A-2b.
+- `-dPDFA` makes an annotation written directly in `/Annots` an object of its own where it
+  fixes or removes something in it, reported with `pdfa.fixed: direct_annotations`, under
+  every `-dPDFACompatibilityPolicy`.
+- `-dPDFA` with `-dPDFACompatibilityPolicy=1`: an annotation that stays loses `/IRT` and
+  `/RT`, and a pop-up its `/Parent`, where they lead to a removed annotation, reported with
+  `pdfa.removed`. A `-dPDFA=1` run on an attachment annotation that another annotation
+  replies to no longer stops for this link.
+- `-dPDFA=2` and `=3` keep a complete halftone and take out only `/HalftoneName` and a
+  `/TransferFunction /Identity` that PDF/A forbids, under every
+  `-dPDFACompatibilityPolicy`, reported with `pdfa.fixed`; before, `=1` removed the whole
+  `/HT` and `=2` stopped. Other forbidden halftones, an incomplete one or one with a
+  transfer function of its own among them, are still removed whole under `=1`.
+- `-dNOTRANSPARENCY` counts by its presence, as in Ghostscript: `-dNOTRANSPARENCY=false`
+  turns transparency off too, where it was read as if the switch were not given.
+- Images and stencil masks paint the pixels whose centres lie inside them (ISO 32000-2,
+  10.7.4), on a page as they already did under a soft mask. Inside a Type 3 glyph (but for
+  the last item here) and where the filter of `/Interpolate true` draws the image, they are
+  placed as before. Elsewhere the engine no longer follows Ghostscript in three places. A
+  stencil mask one sample wide or high is not grown to whole pixels. An image or a stencil
+  mask with one sample across a side narrower than a pixel is not moved to the nearest pixel
+  centre, also under a soft mask, so it paints nothing where it covers none: a thin rule
+  drawn as such an image can disappear at a low resolution, where a rule drawn as a fill or
+  a stroke does not. Where an outer edge of an image falls exactly on pixel centres, the
+  pixels of the edge at the smaller device coordinate are painted and those of the other
+  edge are not. The page reports `pdf.by_standard` where Ghostscript's placement gives other
+  pixels.
+- The same holds for every image and stencil mask in a tiling pattern cell: an image is no
+  longer grown to whole pixels there, nor averaged when it is reduced without
+  `/Interpolate true`. In a pattern along the device axes whose step is not a whole number
+  of pixels, upright images that fill a cell leave no seam between the cells. Before, a cell
+  whose resources name transparency left bare columns or rows, as Ghostscript does at
+  `TilingType` 2.
+- A stencil mask one sample wide or high in a Type 3 glyph is no longer grown to whole
+  pixels, as in Ghostscript, also where the glyph is shown in a tiling pattern cell or
+  paints one.
+- The `render.omitted` line and the file of `-sifPDFOmitted` count and list the new records
+  of `ifpdf-render`, and give the reasons as `ifpdf-render` now does.
 
 #### ifpdf-content
 
@@ -779,6 +886,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   schema number is 20 (was 19).
 - Breaking: `Request` has a lifetime, that of `output_profile`: a type that stores one writes
   `Request<'a>` or `Request<'static>`.
+- The report may hold more than 101 notes: past the first 100 it keeps the first note of
+  each further code and up to 100 notes `info.content_lost`.
 
 #### ifpdf-inks
 
@@ -867,6 +976,20 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - Each state of an appearance (`/AP /N`) costs a step of the check before it is read. A
   check that runs out reports `annotations: over the step cap` and does not say that the
   file conforms.
+- `convert` no longer refuses a file that claims PDF/X. It judges each such claim on the
+  converted document: those that stay are in the new field `Converted::pdfx`, the others
+  are dropped with a `conform.dropped` warning. `write` and `write_with` check the output
+  against the claims that stay too.
+- Breaking: `Converted` has the new public field `pdfx`. `Converted::unchanged` is also
+  `false` when a PDF/X claim of a conforming input is dropped or gets new dates.
+- `convert` still refuses a PDF 2.0 document with `pdfa.version`; lower it first with
+  `ifpdf_version::lower`.
+- The check reads a `/BM` array as a reader does, by the first mode it recognises, when it
+  looks for transparency: `[/Foo /Normal]` is none.
+- The check names the place of a finding in an annotation written directly in `/Annots`,
+  for example `Annots[2]/AP`, or `[2]/AP` where the array is an object of its own.
+- The check also judges `/N` of an `/AP` dictionary that holds other keys, so such an
+  annotation can get one finding more.
 
 #### ifpdf-pdfx
 
@@ -899,6 +1022,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - Breaking: `FileOptions::annotations` is an `AnnotationChoice` (was `bool`).
 - A page image at the size of its raster (`k` = 1) without alpha is made faster, with the
   same bytes.
+- `Image::downscale` of an image with alpha weights the colour of a block by alpha and
+  writes 255 as the colour where the new alpha is 0; an alpha exactly between two values
+  takes the lower one.
 
 #### ifpdf-render
 
@@ -967,6 +1093,19 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   CIE-based blending space. No warning appears or disappears.
 - Type 3 text in text rendering mode 7 is not drawn (ISO 32000-2, 9.3.6), where Ghostscript
   draws it.
+- With `Options::output_pixel` = k above 1 the raster is k times the finished picture, and
+  no longer always the size of the page at k times the resolution (40.5 pt at 288 ppi with
+  k = 4: 164 columns, not 162). Take its size from `geometry` with the same options. The
+  blocks a caller averages start at column 0 and row 0.
+- The `pdf.by_standard` records of `GS_MODE_RECORDS` for images: the new kind
+  `image_centres` is for an image or a stencil mask away from soft masks and tiling pattern
+  cells; `image_cell_fit` now covers every image and stencil mask in a cell, and its text is
+  new.
+- Pages whose content ends early, name a content stream the file does not have, or hold an
+  inline image whose `EI` comes before the end of its samples have new records in
+  `Rendered::omitted`.
+- The record of an annotation or a font that the engine does not draw yet has the reason
+  `unmodelled` in place of `annotation_appearance` or `font`.
 
 #### ifpdf-separate
 
@@ -1029,6 +1168,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   (`transform.context`), since the new colour of the path would paint it too.
 - A colour conversion that would change an inline image with a boundary of the `/Contents` parts
   inside it stops by name (`transform.not_ready`).
+- The black step without colour conversion (`Plan::black` without `Plan::colors`) writes
+  black and white in the colour model of the output profile of its `sources`. With an RGB
+  or gray profile that is `0 g` and `1 g` under overprint mode 1 too, where it could write
+  `0 0 0 1 k`; with an RGB profile under `/DefaultGray` it is `0 0 0 rg` and `1 1 1 rg`.
 
 #### ifpdf-version
 
@@ -1217,6 +1360,30 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - A `Square`, `Circle` or `Polygon` without `/AP`, filled by `/IC` with no `/C` or an empty
   one, whose border key refers to a reference chain that loops has its fill drawn, with
   `pdf.gs_repair`; `-dPDFSTOPONERROR` does not stop there, as in Ghostscript.
+- `-dPDFA` converts a non-standard `/RI` in a graphics state written directly in a resource
+  dictionary, and a shading pattern written directly, with a device colour space under a
+  `/Default*` space; before, both were refused.
+- `-dPDFA=2` and `=3` convert a shading pattern named in resources that two pages inherit
+  from the page tree; before, it was refused.
+- `-dPDFA=2` and `=3` with `-dPDFACompatibilityPolicy=1` remove `/TR`, `/TR2` and a forbidden
+  `/HT` also from a graphics state written directly in a `/Resources` dictionary that itself
+  stands directly in the page tree and that a page inherits; before, the run stopped.
+- `-dPDFA` drops a key that the PDF/A check reports although its value is null, or a
+  reference to null or to a missing object, as a fix (`pdfa.fixed`) under every
+  `-dPDFACompatibilityPolicy`; before, `=0` wrote no claim, `=1` reported a removal and
+  `=2` stopped.
+- `-dPDFA` writes the mode a reader takes in place of a `/BM` array such as `[/Foo /Normal]`,
+  where the part allows that mode, and no longer counts that array as transparency.
+- `-dPDFA` no longer drops a claim without a warning: a PDF/X or PDF/A claim with
+  `-sColorConversionStrategy`, and a PDF/X or PDF/A claim of a file that gives no date.
+- `-dPDFA` no longer writes its claim into the XMP packet of another object, an image for
+  example, that names the same metadata stream as the catalog.
+- The `pdfa.fixed` line of the flattening under `-dPDFA=1` counts the objects it changed; it
+  could say 0 when it had changed the opacity of an annotation.
+- Under anti-aliasing (`pngalpha`, or `-dGraphicsAlphaBits` and `-dTextAlphaBits`) a pixel
+  that a side of the page, of its canvas, of a moved page or of the CropBox ends inside is
+  painted whole or not at all, as without anti-aliasing and as in Ghostscript. It was
+  painted in part.
 
 #### ifpdf-color
 
@@ -1359,6 +1526,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `output_intents::edit` keeps an equal output intent whose strings are UTF-8 with its mark or
   carry a language escape; before, it replaced it.
 
+#### ifpdf-preview
+
+- A preview with k above 1 paints the pixels at the sides of the page, of its canvas and
+  of the CropBox whole or not at all, as at k = 1. A page whose sides are whole pixels
+  keeps its pixels, except for a line along a side.
+
 #### ifpdf-render
 
 - A window of a page where a type 1 shading fails gives the pixels of the page; before, the
@@ -1419,6 +1592,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 #### ifpdf-model
 
 - `OWN_TEXT_MAX_SIZE`, `OWN_TEXT_MAP_FONT_SIZES` and `OWN_TEXT_TZ_MAX_SIZE`.
+
+#### ifpdf-pdfa
+
+- The constant `OTHER_CLAIM` and the code `pdfa.other_claim`.
 
 #### ifpdf-render
 

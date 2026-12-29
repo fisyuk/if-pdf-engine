@@ -103,11 +103,21 @@ impl Job<'_> {
         r
     }
 
+    /// The expectation of the row: that of the case, or [`CENTRES_ROWS`].
+    fn expect(&self) -> Expect {
+        let key = (self.case.name.as_str(), self.device.name(), self.ppi);
+        if CENTRES_ROWS.contains(&key) {
+            Expect::StandardRec("image_centres")
+        } else {
+            self.case.expect
+        }
+    }
+
     /// The row's truth is the gs reference: 'matched', the G kinds in both modes.
     fn by_gs(&self) -> bool {
-        match self.case.expect {
+        match self.expect() {
             Expect::Match | Expect::StandardAs(_) | Expect::Repair => true,
-            Expect::NotReady(_) | Expect::LeftOut => false,
+            Expect::NotReady(_) | Expect::LeftOut | Expect::StandardRec(_) => false,
         }
     }
 }
@@ -181,6 +191,8 @@ struct Seen {
     spent: ifpdf_render::Spent,
     /// The records of objects left out.
     left_out: usize,
+    /// The records of `GS_MODE_RECORDS` that the render gave ([`Expect::StandardRec`]).
+    records: Vec<&'static str>,
 }
 
 impl Seen {
@@ -193,6 +205,10 @@ impl Seen {
             codes: r.warnings.iter().map(|w| w.code).collect(),
             spent: r.spent,
             left_out: r.omitted.list.len(),
+            records: (ifpdf_render::GS_MODE_RECORDS.iter())
+                .map(|record| record.text)
+                .filter(|text| r.warnings.iter().any(|w| w.text == *text))
+                .collect(),
         }
     }
 }
@@ -214,6 +230,136 @@ fn seen(job: &Job<'_>, smooth: bool, mut options: Options) -> Result<Seen, Error
     };
     common::shared::memo(&job.case.pdf, &options, own)
 }
+
+/// Rows (case, device, ppi) that left 'matched' by the pixel centres ([`Expect::StandardRec`],
+/// `image_centres`): an outer edge of the image on a centre, held by the upper edge along the row
+/// in gs, or a side of one sample that gs fits or moves.
+const CENTRES_ROWS: &[(&str, &str, u32)] = &[
+    ("§9-A2", "tiffsep", 72),
+    ("§9-A2", "psdcmyk16", 72),
+    ("§9-A3", "tiffsep", 72),
+    ("§9-A3", "psdcmyk16", 72),
+    ("§9-A4", "tiffsep", 72),
+    ("§9-A4", "psdcmyk16", 72),
+    ("§9-A10", "tiffsep", 72),
+    ("§9-A10", "psdcmyk16", 72),
+    ("§9-A13", "tiffsep", 72),
+    ("§9-A13", "psdcmyk16", 72),
+    ("§9-A19", "tiffsep", 72),
+    ("§9-A19", "psdcmyk16", 72),
+    ("§9-A21", "tiffsep", 72),
+    ("§9-A21", "psdcmyk16", 72),
+    ("§9-B1", "tiffsep", 72),
+    ("§9-B1", "psdcmyk16", 72),
+    ("§9-B3", "tiffsep", 72),
+    ("§9-B3", "tiffsep", 300),
+    ("§9-B3", "tiffsep", 600),
+    ("§9-B3", "psdcmyk16", 72),
+    ("§9-B3", "psdcmyk16", 300),
+    ("§9-B3", "psdcmyk16", 600),
+    ("§9-B4", "tiffsep", 72),
+    ("§9-B4", "tiffsep", 150),
+    ("§9-B4", "psdcmyk16", 72),
+    ("§9-B4", "psdcmyk16", 150),
+    ("§9-B5", "tiffsep", 72),
+    ("§9-B5", "tiffsep", 150),
+    ("§9-B5", "psdcmyk16", 72),
+    ("§9-B5", "psdcmyk16", 150),
+    ("§9-B7", "tiffsep", 72),
+    ("§9-B7", "tiffsep", 300),
+    ("§9-B7", "psdcmyk16", 72),
+    ("§9-B7", "psdcmyk16", 300),
+    ("§9-B9", "tiffsep", 150),
+    ("§9-B9", "tiffsep", 300),
+    ("§9-B9", "psdcmyk16", 150),
+    ("§9-B9", "psdcmyk16", 300),
+    ("§9-B10", "tiffsep", 150),
+    ("§9-B10", "tiffsep", 300),
+    ("§9-B10", "psdcmyk16", 150),
+    ("§9-B10", "psdcmyk16", 300),
+    ("§9-B12", "tiffsep", 72),
+    ("§9-B12", "tiffsep", 300),
+    ("§9-B12", "psdcmyk16", 72),
+    ("§9-B12", "psdcmyk16", 300),
+    ("§9-B13", "tiffsep", 72),
+    ("§9-B13", "tiffsep", 150),
+    ("§9-B13", "tiffsep", 300),
+    ("§9-B13", "tiffsep", 600),
+    ("§9-B13", "psdcmyk16", 72),
+    ("§9-B13", "psdcmyk16", 150),
+    ("§9-B13", "psdcmyk16", 300),
+    ("§9-B13", "psdcmyk16", 600),
+    ("§9-B14", "tiffsep", 72),
+    ("§9-B14", "tiffsep", 150),
+    ("§9-B14", "psdcmyk16", 72),
+    ("§9-B14", "psdcmyk16", 150),
+    ("§9-M12", "tiffsep", 72),
+    ("§9-M12", "psdcmyk16", 72),
+    ("§9-M23", "tiffsep", 300),
+    ("§9-M23", "psdcmyk16", 300),
+    ("Г000", "tiffsep", 72),
+    ("Г000", "psdcmyk16", 72),
+    ("Г035", "tiffsep", 150),
+    ("Г035", "psdcmyk16", 150),
+    ("Г063", "tiffsep", 72),
+    ("Г063", "psdcmyk16", 72),
+    ("Г064", "tiffsep", 300),
+    ("Г064", "psdcmyk16", 300),
+    ("Г066", "tiffsep", 600),
+    ("Г066", "psdcmyk16", 600),
+    ("Г071", "tiffsep", 600),
+    ("Г071", "psdcmyk16", 600),
+    ("Г077", "tiffsep", 300),
+    ("Г077", "psdcmyk16", 300),
+    ("Г082", "tiffsep", 300),
+    ("Г082", "psdcmyk16", 300),
+    ("Г096", "tiffsep", 300),
+    ("Г096", "psdcmyk16", 300),
+    ("Г097", "tiffsep", 300),
+    ("Г097", "psdcmyk16", 300),
+    ("Г102", "tiffsep", 600),
+    ("Г102", "psdcmyk16", 600),
+    ("Г177", "tiffsep", 72),
+    ("Г177", "psdcmyk16", 72),
+    ("Г189", "tiffsep", 150),
+    ("Г189", "psdcmyk16", 150),
+    ("Г230", "tiffsep", 150),
+    ("Г230", "psdcmyk16", 150),
+    ("Г258", "tiffsep", 150),
+    ("Г258", "psdcmyk16", 150),
+    ("Г265", "tiffsep", 72),
+    ("Г265", "psdcmyk16", 72),
+    ("Г273", "tiffsep", 150),
+    ("Г273", "psdcmyk16", 150),
+    ("Г280", "tiffsep", 72),
+    ("Г280", "psdcmyk16", 72),
+    ("Г303", "tiffsep", 72),
+    ("Г303", "psdcmyk16", 72),
+    ("Г314", "tiffsep", 72),
+    ("Г314", "psdcmyk16", 72),
+    ("Г345", "tiffsep", 600),
+    ("Г345", "psdcmyk16", 600),
+    ("Г356", "tiffsep", 600),
+    ("Г356", "psdcmyk16", 600),
+    ("Г357", "tiffsep", 300),
+    ("Г357", "psdcmyk16", 300),
+    ("Г444", "tiffsep", 72),
+    ("Г444", "psdcmyk16", 72),
+    ("Г445", "tiffsep", 150),
+    ("Г445", "psdcmyk16", 150),
+    ("Г473", "tiffsep", 600),
+    ("Г473", "psdcmyk16", 600),
+    ("Г483", "tiffsep", 300),
+    ("Г483", "psdcmyk16", 300),
+    ("Г548", "tiffsep", 150),
+    ("Г548", "psdcmyk16", 150),
+    ("Г549", "tiffsep", 150),
+    ("Г549", "psdcmyk16", 150),
+    ("Г591", "tiffsep", 72),
+    ("Г591", "psdcmyk16", 72),
+    ("Г592", "tiffsep", 72),
+    ("Г592", "psdcmyk16", 72),
+];
 
 //
 //
@@ -2434,6 +2580,17 @@ fn kind_result(job: &Job<'_>, row: &KindRow, file: &str) -> Result<(), String> {
     kind_row_check(row, &own.hash, &own.spent, &kind_hash(job, row)?, file)
 }
 
+/// The text of the record of [`Expect::StandardRec`]; empty for the others.
+fn record_of(expect: Expect) -> &'static str {
+    let Expect::StandardRec(code) = expect else {
+        return "";
+    };
+    (ifpdf_render::GS_MODE_RECORDS.iter())
+        .find(|record| record.code == code)
+        .unwrap_or_else(|| panic!("no record {code}"))
+        .text
+}
+
 /// The own work outcome: the hash or the expectation, the size.
 fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
     let label = match (job.draft, job.case.expect) {
@@ -2446,6 +2603,12 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         }
         (Some(label), Err(e)) => Err(format!("ждали NotReady «{label}», вышло {e}")),
         (Some(label), Ok(_)) => Err(format!("ждали NotReady «{label}», вышло Ok")),
+        (None, Ok(r))
+            if matches!(job.expect(), Expect::StandardRec(_))
+                && !r.records.contains(&record_of(job.expect())) =>
+        {
+            Err(format!("by the standard without the record: {:?}", r.codes))
+        }
         (None, Ok(r)) if job.case.expect == Expect::LeftOut && r.left_out == 0 => {
             Err("left out (R7+), but no record".into())
         }
@@ -2461,7 +2624,7 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         //
         //
         (None, Ok(r))
-            if matches!(job.case.expect, Expect::Match | Expect::Repair)
+            if matches!(job.expect(), Expect::Match | Expect::Repair)
                 && !job.draft
                 && kind_of(job).is_none() =>
         {
@@ -2772,12 +2935,16 @@ fn with_gs() {
             })
         })
         .collect();
-    // `Expect::StandardAs`, `Expect::LeftOut`: the gs reference of the page itself must differ from
+    // `Expect::StandardAs`, `Expect::StandardRec`, `Expect::LeftOut`: the gs reference of the page itself must differ from
     // the own.
     let pages: Vec<Option<Result<gsref::Rendered, String>>> = jobs
         .iter()
         .map(|job| {
-            matches!(job.case.expect, Expect::StandardAs(_) | Expect::LeftOut).then(|| {
+            matches!(
+                job.expect(),
+                Expect::StandardAs(_) | Expect::StandardRec(_) | Expect::LeftOut
+            )
+            .then(|| {
                 let input = input(
                     &inputs.0,
                     &format!("{}-страница", job.case.name),
@@ -2795,8 +2962,9 @@ fn with_gs() {
         let key = job.key();
         let sha = gsref::hex(&gsref::sha256(&job.case.pdf));
         let mut errors = Vec::new();
-        let what = match job.case.expect {
+        let what = match job.expect() {
             Expect::StandardAs(clause) => Some(format!("by the standard ({clause})")),
+            Expect::StandardRec(code) => Some(format!("by the standard ({code})")),
             Expect::LeftOut => Some("left out (R7+, a gap)".to_string()),
             _ => None,
         };
@@ -2814,10 +2982,20 @@ fn with_gs() {
                     } else {
                         page.clone()
                     };
-                    if plates_hash(&page) == own {
+                    let theirs = plates_hash(&page);
+                    if theirs == own {
                         errors.push(format!(
                             "{what}, but the gs reference of the page matched the own"
                         ));
+                    }
+                    if matches!(job.expect(), Expect::StandardRec(_)) {
+                        let mut options = job.options();
+                        common::gs_rules(&mut options, true);
+                        match seen(job, false, options) {
+                            Ok(mode) if mode.hash == theirs => {}
+                            Ok(_) => errors.push(format!("{what}, the gs mode ≠ gs")),
+                            Err(e) => errors.push(format!("{what}, the gs mode: {e}")),
+                        }
                     }
                 }
                 (Some(Err(e)), _) => errors.push(format!("no gs reference of the page: {e}")),

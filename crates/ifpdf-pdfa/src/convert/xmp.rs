@@ -301,6 +301,8 @@ pub(crate) struct Edits<'a> {
     pub date: Option<&'a Date>,
     /// `pdfaid:part` and `pdfaid:conformance` added (the claim of `write`).
     pub claim: Option<(&'a str, &'a str)>,
+    /// The packet goes to a new stream of the catalog: another object names the old one.
+    pub apart: bool,
     /// Top properties without a description removed, by namespace URI and name (T106).
     pub drop: &'a [(String, String)],
     /// Wrong extension schema descriptions removed (row 45).
@@ -368,7 +370,7 @@ pub(crate) fn rewrite_catalog(
         State::Within { id, packet } => {
             let packet = single(packet, edits.schemas, edits.drop)
                 .map_err(|error| Error::new(XMP, format!("XMP: {}", error.message)))?;
-            (packet, Some(*id), false)
+            (packet, (!edits.apart).then_some(*id), false)
         }
         State::Missing => (ifpdf_xmp::empty(), None, true),
         State::Broken { id, .. } => (ifpdf_xmp::empty(), *id, true),

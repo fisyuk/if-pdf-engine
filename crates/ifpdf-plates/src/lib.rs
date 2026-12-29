@@ -50,14 +50,14 @@ pub use composite::{FULL, composite_row8};
 pub use diffuse::{Diffuse, Diffusion};
 pub use downscale::{downscale_add, downscale_mean, downscale_side};
 pub use error::Error;
-pub use jpeg_gray::{JPEG_MAX_SIDE, jpeg_gray, jpeg_gray_with_icc};
+pub use jpeg_gray::{JPEG_MAX_SIDE, jfif_density, jpeg_gray, jpeg_gray_with_icc};
 pub use onebit::{
     OneBitCompression, onebit_strip, pbm, png_mono, png_mono_with_icc, tiff_bilevel,
     tiff_bilevel_to, tiff_cmyk1, tiff_cmyk1_to,
 };
 pub use page::{FileContent, FileFormat, FileSpec, PageWriter, PlateSpec};
 pub use pam::pam_header;
-pub use png_gray::{PngIcc, png_gray, png_gray_with_icc, png_iccp, png_keyword};
+pub use png_gray::{PngIcc, pixels_per_meter, png_gray, png_gray_with_icc, png_iccp, png_keyword};
 pub use psd::{
     PSD_MAX_CHANNELS, PSD_MAX_SIDE, PSD_NAME_MAX, PsdChannels, PsdSpot, psd_check, psd_size,
 };

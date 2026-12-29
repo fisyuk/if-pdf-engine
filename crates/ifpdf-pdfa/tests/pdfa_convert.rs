@@ -94,9 +94,8 @@ fn packet_from_info_and_no_claim_without_write() {
     }
 }
 
-/// Refusals at any policy, before any edit: a part 4 target, PDF 2.0, a signed file
-/// (`/SigFlags` of the form dictionary, ISO 32000-1, 12.7.2) and a file that claims PDF/X
-/// (`/Info` `GTS_PDFXVersion`).
+/// Refusals at any policy, before any edit: a part 4 target, PDF 2.0 and a signed file
+/// (`/SigFlags` of the form dictionary, ISO 32000-1, 12.7.2).
 #[test]
 fn refusals_before_any_edit() {
     let input = common::minimal(None);
@@ -118,24 +117,12 @@ fn refusals_before_any_edit() {
         b"",
         vec![],
     );
-    let objects = vec![
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        PAGE.to_vec(),
-        b"<< /GTS_PDFXVersion (PDF/X-3:2002) >>".to_vec(),
-    ];
-    let claiming = common::pdf(&objects, &format!("{} /Info 4 0 R", common::ID));
-    for (input, code) in [
-        (&signed, ifpdf_pdfa::SIGNED),
-        (&claiming, ifpdf_pdfa::OTHER_CLAIM),
-    ] {
-        // The same file without the mark is not refused: the refusal rests on the mark.
-        for policy in [Policy::Keep, Policy::Remove, Policy::Fail] {
-            let mut doc = open(input);
-            let error = convert(&mut doc, &A2B, policy).expect_err("refused");
-            assert_eq!(error.code, code, "{policy:?}");
-            assert!(changed(&doc).is_empty(), "{code} {policy:?}");
-        }
+    // The same file without the mark is not refused: the refusal rests on the mark.
+    for policy in [Policy::Keep, Policy::Remove, Policy::Fail] {
+        let mut doc = open(&signed);
+        let error = convert(&mut doc, &A2B, policy).expect_err("refused");
+        assert_eq!(error.code, ifpdf_pdfa::SIGNED, "{policy:?}");
+        assert!(changed(&doc).is_empty(), "{policy:?}");
     }
 }
 
@@ -1686,6 +1673,25 @@ fn dict_at(doc: &Document, num: u32) -> ifpdf_cos::Dict {
     }
 }
 
+/// The steps of the conversion that change keys, the packet left out.
+fn changed_keys(converted: &Converted) -> Vec<&'static str> {
+    let kinds = converted.fixed.iter().chain(&converted.removed);
+    kinds
+        .map(|step| step.kind)
+        .filter(|kind| *kind != "xmp")
+        .collect()
+}
+
+/// The dictionary at the way `keys` of direct dictionaries in object `num`.
+fn below(doc: &Document, num: u32, keys: &[&str]) -> ifpdf_cos::Dict {
+    keys.iter().fold(dict_at(doc, num), |dict, key| {
+        match dict.get(key.as_bytes()) {
+            Some(ifpdf_cos::Object::Dict(inner)) => inner.clone(),
+            other => panic!("{key}: {other:?}"),
+        }
+    })
+}
+
 /// The value at `key` of `dict`, a reference resolved.
 fn value_at(doc: &Document, dict: &ifpdf_cos::Dict, key: &[u8]) -> Option<ifpdf_cos::Object> {
     match dict.get(key)? {
@@ -2249,81 +2255,175 @@ fn direct_layer_states_are_removed() {
     }
 }
 
-/// Halftones (row 21, parts 2/3): under `Remove` the `/HT` of every `ExtGState` that
-/// reaches a halftone with a violation is removed — a halftone object, a direct halftone and
-/// a component of a type 5 halftone; the other keys of the state stay, the rules are gone
-/// from R1 and veraPDF agrees; `Fail` refuses.
+/// The keys of halftones (row 21), one of an object, a direct one and one of a type 5 halftone that
+/// two states name. A halftone complete without `/HalftoneName` loses the name and stays the `/HT` of
+/// its states, at every policy. One without `/Frequency` leaves with the `/HT` of its state under
+/// `Remove`, a warning names the state, and `Fail` refuses; the state keeps its other keys. The rules
+/// are gone from R1 and veraPDF agrees.
 #[test]
 fn halftones_are_removed_from_their_states() {
     use common::verapdf::verapdf_utc;
     use ifpdf_conform::testing::verapdf::Flavour;
-    let screen = "/Type /Halftone /HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction /Round";
-    let input = common::content::page(
-        &format!(
-            "/ExtGState << /GS0 5 0 R /GS1 << /Type /ExtGState /LW 2 \
-             /HT << {screen} /HalftoneName (direct) >> >> /GS2 7 0 R /GS3 10 0 R >>"
-        ),
-        b"/GS0 gs /GS1 gs /GS2 gs /GS3 gs 0 0 1 1 re n",
-        vec![
-            b"<< /Type /ExtGState /HT 6 0 R /LW 1 >>".to_vec(),
-            format!("<< {screen} /HalftoneName (object) >>").into_bytes(),
-            b"<< /Type /ExtGState /HT 8 0 R /LW 3 >>".to_vec(),
-            b"<< /Type /Halftone /HalftoneType 5 /Default 9 0 R >>".to_vec(),
-            format!("<< {screen} /HalftoneName (component) >>").into_bytes(),
-            b"<< /Type /ExtGState /HT 8 0 R /LW 4 >>".to_vec(),
-        ],
-    );
+    let screen = "/Type /Halftone /HalftoneType 1 /Angle 0 /SpotFunction /Round";
+    let whole = format!("{screen} /Frequency 60");
+    let input = |first: &str| {
+        common::content::page(
+            &format!(
+                "/ExtGState << /GS0 5 0 R /GS1 << /Type /ExtGState /LW 2 \
+                 /HT << {whole} /HalftoneName (direct) >> >> /GS2 7 0 R /GS3 10 0 R >>"
+            ),
+            b"/GS0 gs /GS1 gs /GS2 gs /GS3 gs 0 0 1 1 re n",
+            vec![
+                b"<< /Type /ExtGState /HT 6 0 R /LW 1 >>".to_vec(),
+                format!("<< {first} /HalftoneName (object) >>").into_bytes(),
+                b"<< /Type /ExtGState /HT 8 0 R /LW 3 >>".to_vec(),
+                b"<< /Type /Halftone /HalftoneType 5 /Default 9 0 R >>".to_vec(),
+                format!("<< {whole} /HalftoneName (component) >>").into_bytes(),
+                b"<< /Type /ExtGState /HT 8 0 R /LW 4 >>".to_vec(),
+            ],
+        )
+    };
     let halftone = |f: &ifpdf_conform::Finding| f.rule.starts_with("pdfa2:6.2.5-");
-    let error = convert(&mut open(&input), &A2B, Policy::Fail).expect_err("refuses");
-    assert_eq!(error.code, ifpdf_pdfa::CANNOT_CONFORM, "{}", error.message);
-    let mut doc = open(&input);
-    let converted = convert(&mut doc, &A2B, Policy::Remove).expect("converts");
-    let named: std::collections::BTreeSet<_> = converted
-        .before
-        .findings
-        .iter()
-        .filter(|f| halftone(f))
-        .map(|f| f.place.object.map(|id| id.num))
-        .collect();
-    assert!(
-        named.contains(&Some(6)) && named.contains(&Some(9)),
-        "{named:?}"
-    );
-    assert!(named.len() == 3, "{named:?}");
-    assert!(!converted.after.findings.iter().any(halftone));
-    assert!(converted.claimable, "{:?}", converted.kept);
-    let removed: Vec<_> = converted
-        .warnings
-        .iter()
-        .filter(|w| w.code == ifpdf_pdfa::REMOVED)
-        .collect();
-    assert_eq!(removed.len(), 4, "{removed:?}");
-    let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
-    let out = open(&written.saved.bytes);
-    for (num, width) in [(5, 1), (7, 3), (10, 4)] {
-        let dict = dict_at(&out, num);
-        assert!(!dict.contains_key(b"HT"), "{num}");
-        assert_eq!(
-            dict.get(b"LW"),
-            Some(&ifpdf_cos::Object::Int(width)),
-            "{num}"
-        );
-    }
-    let resources = match value_at(&out, &dict_at(&out, 3), b"Resources") {
-        Some(ifpdf_cos::Object::Dict(resources)) => resources,
-        other => panic!("{other:?}"),
-    };
-    let Some(ifpdf_cos::Object::Dict(states)) = resources.get(b"ExtGState").cloned() else {
-        panic!("{resources:?}");
-    };
-    let Some(ifpdf_cos::Object::Dict(direct)) = states.get(b"GS1") else {
-        panic!("{states:?}");
-    };
-    assert!(!direct.contains_key(b"HT") && direct.contains_key(b"LW"));
     let root = std::env::temp_dir().join(format!("pdfe-pdfa-halftones-{}", std::process::id()));
     let vera = verapdf_utc(&root);
-    let failed = verapdf_failed(&vera, &root.join("A2b"), Flavour::A2b, &written.saved.bytes);
-    assert!(failed.is_empty(), "{failed:?}");
+    let error = convert(&mut open(&input(screen)), &A2B, Policy::Fail).expect_err("refuses");
+    assert_eq!(error.code, ifpdf_pdfa::CANNOT_CONFORM, "{}", error.message);
+    for (first, policy) in [
+        (screen, Policy::Remove),
+        (&whole, Policy::Keep),
+        (&whole, Policy::Remove),
+        (&whole, Policy::Fail),
+    ] {
+        let mut doc = open(&input(first));
+        let converted = convert(&mut doc, &A2B, policy).expect("converts");
+        let found = converted.before.findings.iter().filter(|f| halftone(f));
+        let named: BTreeSet<_> = found.map(|f| f.place.object.map(|id| id.num)).collect();
+        assert_eq!(named, BTreeSet::from([Some(3), Some(6), Some(9)]));
+        assert!(!converted.after.findings.iter().any(halftone));
+        assert!(converted.claimable, "{:?}", converted.kept);
+        let removed: Vec<_> = converted
+            .warnings
+            .iter()
+            .filter(|w| w.code == ifpdf_pdfa::REMOVED)
+            .map(|w| w.text.as_str())
+            .collect();
+        let gone = first == screen;
+        assert_eq!(
+            removed,
+            vec!["/HT removed from object 5 0"; usize::from(gone)]
+        );
+        let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
+        let out = open(&written.saved.bytes);
+        for (num, width) in [(5, 1), (7, 3), (10, 4)] {
+            let dict = dict_at(&out, num);
+            assert_eq!(dict.contains_key(b"HT"), num != 5 || !gone, "{num}");
+            let width = ifpdf_cos::Object::Int(width);
+            assert_eq!(dict.get(b"LW"), Some(&width), "{num}");
+        }
+        let direct = below(&out, 3, &["Resources", "ExtGState", "GS1", "HT"]);
+        let mut halftones = vec![direct, dict_at(&out, 9)];
+        if !gone {
+            halftones.push(dict_at(&out, 6));
+        }
+        for dict in halftones {
+            assert!(!dict.contains_key(b"HalftoneName") && dict.contains_key(b"Frequency"));
+        }
+        let failed = verapdf_failed(&vera, &root.join("A2b"), Flavour::A2b, &written.saved.bytes);
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+}
+
+/// `/TransferFunction` of a halftone (6.2.5-6). `/Identity` of a component that serves `/Cyan` and a
+/// spot: the cyan gets a copy without it, the spot keeps it, at every policy. The same object as the
+/// `/HT` of a state, and a function in place of `/Identity`, leave with the whole `/HT` under
+/// `Remove` and stay under `Keep`. Catches a tone lost as a fix and a spot left without the function
+/// it needs.
+#[test]
+fn transfer_functions_of_halftones_leave_where_none_needs_them() {
+    let screen = "/HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction /Round";
+    let function = "<< /FunctionType 2 /Domain [0 1] /N 2 >>";
+    let input = |states: &str, transfer: &str| {
+        common::content::page(
+            &format!("/ExtGState << {states} >>"),
+            b"/G gs /H gs 0 0 1 1 re n",
+            vec![
+                b"<< /HalftoneType 5 /Cyan 6 0 R /Spot 6 0 R /Default 6 0 R >>".to_vec(),
+                format!("<< {screen} /TransferFunction {transfer} >>").into_bytes(),
+            ],
+        )
+    };
+    let (five, both) = (
+        "/G << /HT 5 0 R >> /H << >>",
+        "/G << /HT 5 0 R >> /H << /HT 6 0 R >>",
+    );
+    let shared = input(five, "/Identity");
+    for policy in [Policy::Keep, Policy::Fail] {
+        let mut doc = open(&shared);
+        let converted = convert(&mut doc, &A2B, policy).expect("converts");
+        let found = converted.before.findings.iter();
+        assert!(found.clone().any(|f| f.rule == "pdfa2:6.2.5-6"));
+        assert!(converted.claimable, "{:?}", converted.kept);
+        let (five, own) = (dict_at(&doc, 5), dict_at(&doc, 6));
+        assert_eq!(five.get(b"Spot"), five.get(b"Default"));
+        assert_ne!(five.get(b"Spot"), five.get(b"Cyan"));
+        let Some(ifpdf_cos::Object::Dict(cyan)) = value_at(&doc, &five, b"Cyan") else {
+            panic!("{five:?}");
+        };
+        let mut without = own.clone();
+        assert!(without.remove(b"TransferFunction").is_some());
+        assert_eq!(cyan, without);
+    }
+    for input in [input(both, "/Identity"), input(five, function)] {
+        let kept = convert(&mut open(&input), &A2B, Policy::Keep).expect("converts");
+        assert!(!kept.claimable && changed_keys(&kept).is_empty());
+        convert(&mut open(&input), &A2B, Policy::Fail).expect_err("refuses");
+        let mut doc = open(&input);
+        let converted = convert(&mut doc, &A2B, Policy::Remove).expect("converts");
+        assert!(converted.claimable, "{:?}", converted.kept);
+        let state = below(&doc, 3, &["Resources", "ExtGState", "G"]);
+        assert!(!state.contains_key(b"HT"));
+    }
+}
+
+/// A key that refers to null, which 6.5.2-1 counts as present, is absent (ISO 32000-1, 7.3.7, 7.3.10):
+/// null itself, a null object and a missing object leave as a fix, at the policies that keep and that
+/// refuse; a real `/AA` stays under `Keep` and refuses under `Fail`. Catches a null key counted as a
+/// loss, and a real one dropped as null.
+#[test]
+fn keys_that_refer_to_null_are_dropped_as_a_fix() {
+    let input = |aa: &str, more: Vec<Vec<u8>>| {
+        common::content::catalogued(&format!("/AA {aa}"), "", "/Resources << >>", b"n", more)
+    };
+    let action = "<< /WC << /S /JavaScript /JS (a) >> >>";
+    for (aa, null) in [
+        ("null", true),
+        ("5 0 R", true),
+        ("60 0 R", true),
+        (action, false),
+    ] {
+        let input = input(aa, vec![b"null".to_vec()]);
+        for policy in [Policy::Keep, Policy::Fail] {
+            let mut doc = open(&input);
+            let result = convert(&mut doc, &A2B, policy);
+            if !null && policy == Policy::Fail {
+                let error = result.expect_err("refuses");
+                assert!(error.message.contains("pdfa2:6.5.2-1"), "{}", error.message);
+                continue;
+            }
+            let converted = result.expect("converts");
+            assert!(
+                converted
+                    .before
+                    .findings
+                    .iter()
+                    .any(|f| f.rule == "pdfa2:6.5.2-1")
+            );
+            assert_eq!(converted.claimable, null, "{aa}: {:?}", converted.kept);
+            assert_eq!(dict_at(&doc, 1).contains_key(b"AA"), !null, "{aa}");
+            let fixed: Vec<_> = changed_keys(&converted);
+            assert_eq!(fixed, vec!["null_keys"; usize::from(null)], "{aa}");
+        }
+    }
 }
 
 /// XMP properties without description (row 45, T106): under `Remove` the catalog packet
@@ -2553,7 +2653,7 @@ fn initial_gray_set_by_sc_is_device_colour() {
 /// `device_defaults` puts (T132): the shading gets that space as its own `/ColorSpace`
 /// and veraPDF accepts the output; a shading also painted by `sh` is copied (the copy
 /// carries the space, the original keeps DeviceRGB); a direct pattern under the file's own
-/// `/DefaultRGB` keeps the claim back (`Remove` refuses with the device rule).
+/// `/DefaultRGB` gets the space where it stands.
 #[test]
 fn pattern_shadings_take_the_default_space() {
     use common::verapdf::verapdf_utc;
@@ -2630,12 +2730,157 @@ fn pattern_shadings_take_the_default_space() {
         b"/Pattern cs /P0 scn 0 0 9 9 re f",
         vec![common::content::stream("/N 3", SRGB)],
     );
-    let error = convert(&mut open(&direct), &A2B, Policy::Remove).expect_err("refuses");
+    let mut doc = open(&direct);
+    let converted = convert(&mut doc, &A2B, Policy::Remove).expect("converts");
+    assert!(converted.claimable, "{:?}", converted.kept);
+    let spaces = below(&doc, 3, &["Resources", "ColorSpace"]);
+    let shading = below(&doc, 3, &["Resources", "Pattern", "P0", "Shading"]);
+    assert_eq!(shading.get(b"ColorSpace"), spaces.get(b"DefaultRGB"));
+}
+
+/// Two pages inherit `/Resources` that name one `/Pattern` object: each page gets its resources, and
+/// the pattern's shading the `/DefaultRGB` they share. Under two different `/DefaultRGB` the file is
+/// refused. Catches a count of the names that takes each copy of the resources for one more use, and
+/// one that lets a pattern through under two defaults.
+#[test]
+fn a_pattern_of_inherited_resources_takes_one_default() {
+    let shading = "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 9 9] \
+                   /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>";
+    let input = |second: &str| {
+        let resources = |white: &str| {
+            format!(
+                "/Resources << /Pattern 9 0 R /ColorSpace \
+                 << /DefaultRGB [/CalRGB << /WhitePoint [{white} 1 1.09] >>] >> >>"
+            )
+        };
+        let page = |parent: u32| {
+            format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 9 9] /Contents 7 0 R >>")
+        };
+        let node = |kid: u32, white: &str| {
+            let own = resources(white);
+            format!("<< /Type /Pages /Parent 2 0 R /Kids [{kid} 0 R] /Count 1 {own} >>")
+        };
+        common::pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+                node(5, "0.95").into_bytes(),
+                node(6, second).into_bytes(),
+                page(3).into_bytes(),
+                page(4).into_bytes(),
+                common::content::stream("", b"/Pattern cs /P scn 0 0 9 9 re f"),
+                format!("<< /PatternType 2 /Shading {shading} >>").into_bytes(),
+                b"<< /P 8 0 R >>".to_vec(),
+            ],
+            "",
+        )
+    };
+    let mut doc = open(&input("0.95"));
+    let converted = convert(&mut doc, &A2B, Policy::Fail).expect("converts");
+    assert!(converted.claimable, "{:?}", converted.kept);
+    let space = below(&doc, 8, &["Shading"]).get(b"ColorSpace").cloned();
+    let node = below(&doc, 3, &["Resources", "ColorSpace"]);
+    assert_eq!(space.as_ref(), node.get(b"DefaultRGB"));
+    let error = convert(&mut open(&input("0.9")), &A2B, Policy::Remove).expect_err("refuses");
     assert!(
-        error.message.contains("pdfa2:6.2.4.3-2") && error.message.contains("direct shading"),
+        error.message.contains("pdfa2:6.2.4.3-2") && error.message.contains("different /Default"),
         "{}",
         error.message
     );
+}
+
+/// The fixes of a state at a way: `/RI` of a state in the page and in a category object, `/BM` as an
+/// array with an unknown mode. The value itself is changed, at every policy, and what the reader
+/// takes of the array decides: a mode part 1 bans is not written. Catches an edit of the holder
+/// instead of the value, and the array read by its first item.
+#[test]
+fn states_are_fixed_at_their_way() {
+    let group = "/Group << /S /Transparency /CS [/CalRGB << /WhitePoint [0.95 1 1.09] >>] >>";
+    let file = |resources: &str, page: &str, more: Vec<Vec<u8>>| {
+        let page = format!("/Resources << {resources} >> {page}");
+        common::content::file("", &page, b"/G gs 0 0 9 9 re n", more)
+    };
+    let state = |fault: &str| format!("<< /G << {fault} /LW 3 >> >>");
+    let direct = |fault: &str, page| file(&format!("/ExtGState {}", state(fault)), page, vec![]);
+    let category =
+        |fault: &str, page| file("/ExtGState 5 0 R", page, vec![state(fault).into_bytes()]);
+    let (named, first, multiply) = ("/RI /Foo", "/BM [/Foo /Normal]", "/BM [/Foo /Multiply]");
+    let relative = "RelativeColorimetric";
+    let page: &[&str] = &["Resources", "ExtGState", "G"];
+    for (part, input, holder, way, rule, now) in [
+        (&A2B, direct(named, ""), 3, page, "pdfa2:6.2.6-1", relative),
+        (
+            &A2B,
+            category(named, ""),
+            5,
+            &["G"],
+            "pdfa2:6.2.6-1",
+            relative,
+        ),
+        (&A1B, direct(named, ""), 3, page, "pdfa1:6.2.9-1", relative),
+        (&A2B, direct(first, ""), 3, page, "pdfa2:6.2.10-1", "Normal"),
+        (
+            &A2B,
+            category(multiply, group),
+            5,
+            &["G"],
+            "pdfa2:6.2.10-1",
+            "Multiply",
+        ),
+        (
+            &A1B,
+            category(first, ""),
+            5,
+            &["G"],
+            "pdfa1:6.4-4",
+            "Normal",
+        ),
+    ] {
+        for policy in [Policy::Keep, Policy::Fail] {
+            let mut doc = open(&input);
+            let converted = convert(&mut doc, part, policy).expect("converts");
+            assert!(
+                converted.before.findings.iter().any(|f| f.rule == rule),
+                "{rule}"
+            );
+            assert!(converted.claimable, "{rule}: {:?}", converted.kept);
+            let state = below(&doc, holder, way);
+            let entries: Vec<_> = state.iter().map(|(_, value)| value.clone()).collect();
+            let name = ifpdf_cos::Object::Name(ifpdf_cos::Name::new(now));
+            assert_eq!(entries, [name, ifpdf_cos::Object::Int(3)], "{rule}");
+            assert!(
+                converted
+                    .warnings
+                    .iter()
+                    .all(|note| note.code == ifpdf_pdfa::FIXED)
+            );
+        }
+    }
+    for (part, fault, rule) in [
+        (&A1B, multiply, "pdfa1:6.4-4"),
+        (&A2B, "/BM /Foo", "pdfa2:6.2.10-1"),
+    ] {
+        let mut doc = open(&direct(fault, ""));
+        let error = convert(&mut doc, part, Policy::Remove).expect_err("refuses");
+        assert!(error.message.contains(rule), "{}", error.message);
+        assert!(changed(&doc).is_empty());
+    }
+}
+
+/// A `/BM` array counts as transparency by the mode a reader takes, not by its first item: with no
+/// blending space of the page `[/Foo /Multiply]` is a finding of 6.2.10-2, `[/Foo /Normal]` is none.
+#[test]
+fn a_blend_array_is_transparent_by_the_mode_taken() {
+    for (modes, transparent) in [("/Foo /Normal", false), ("/Foo /Multiply", true)] {
+        let input = common::content::page(
+            &format!("/ExtGState << /G << /BM [{modes}] >> >>"),
+            b"/G gs 0 0 9 9 re f",
+            Vec::new(),
+        );
+        let report = common::content::report(&input, &A2B);
+        let found = report.findings.iter().any(|f| f.rule == "pdfa2:6.2.10-2");
+        assert_eq!(found, transparent, "{modes}: {:?}", report.findings);
+    }
 }
 
 /// A top XMP property whose value does not fit its type (row 45; 6.6.2.3.1-2, part 1
@@ -2950,6 +3195,34 @@ fn flatten_field_converts_part_one_transparency() {
         let failed = verapdf_failed(&vera, &root.join(name), Flavour::A1b, &written.saved.bytes);
         assert!(failed.is_empty(), "{name}: {failed:?}");
     }
+}
+
+/// The catalog and an image name one metadata stream: the claim goes to a stream of the catalog's own,
+/// the packet of the image has none. Catches the claim written for the image too.
+#[test]
+fn the_claim_is_the_catalogs_alone() {
+    let packet = common::packet(PROPERTIES);
+    let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1 \
+                 /ColorSpace [/CalGray << /WhitePoint [0.9505 1 1.089] >>] /Metadata 5 0 R";
+    let input = common::content::catalogued(
+        "/Metadata 5 0 R",
+        "",
+        "/Resources << /XObject << /I 6 0 R >> >>",
+        b"/I Do",
+        vec![
+            common::metadata(&packet),
+            common::content::stream(image, b"a"),
+        ],
+    );
+    let mut doc = open(&input);
+    let converted = convert(&mut doc, &A2B, Policy::Fail).expect("converts");
+    let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
+    let report = common::content::report(&written.saved.bytes, &A2B);
+    assert_eq!(report.verdict, Verdict::Conforms);
+    let (_, of_image) = stream_of(&doc, 5);
+    let of_image = ifpdf_xmp::parse(&of_image).expect("parses");
+    assert!(of_image.get(ifpdf_pdfa::PDFAID, "part").is_none());
+    assert_eq!(of_image, ifpdf_xmp::parse(&packet).expect("parses"));
 }
 
 /// Part 1 with the `flatten` field: 72 ppi, the built-in sources, ISO Coated as the output.
@@ -3345,6 +3618,29 @@ fn layer_fix_is_bounded_by_the_limits() {
     }
 }
 
+/// A state in a direct `/Resources` of `/Pages`, which the page inherits and gets as a copy: the copy
+/// holds the state as the other fixes leave it, also where `/Pages` is numbered above the page.
+/// Catches a copy taken before a fix, which keeps the forbidden key on the page.
+#[test]
+fn a_state_of_inherited_resources_is_fixed_in_the_copy() {
+    let objects = [
+        b"<< /Type /Catalog /Pages 4 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 4 0 R /MediaBox [0 0 9 9] /Contents 3 0 R >>".to_vec(),
+        b"<< /Length 18 >>\nstream\n/G gs 0 0 1 1 re n\nendstream".to_vec(),
+        b"<< /Type /Pages /Kids [2 0 R] /Count 1 /Resources << /ExtGState << /G << /RI /Foo \
+          /HT << /HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction /Round /HalftoneName (x) \
+          >> >> >> >> >>"
+            .to_vec(),
+    ];
+    let mut doc = open(&common::pdf(&objects, common::ID));
+    let converted = convert(&mut doc, &A2B, Policy::Keep).expect("converts");
+    for rule in ["pdfa2:6.2.2-2", "pdfa2:6.2.5-5", "pdfa2:6.2.6-1"] {
+        let found = converted.before.findings.iter().any(|f| f.rule == rule);
+        assert!(found, "{rule}");
+    }
+    assert!(converted.claimable, "{:?}", converted.kept);
+}
+
 /// Row 14 (ruling of 2026-12-06, `convert/keys.rs`): pages that inherit a direct
 /// `/Resources` of one `/Pages` node all get a reference to one new object; the output
 /// grows by one copy of the dictionary, not by one per page.
@@ -3588,35 +3884,243 @@ fn class_remove_annotations() {
 }
 
 /// What the annotation removal does not take: a widget with `/Kids` (`unlink` of
-/// `ifpdf-content` refuses it) and an annotation written as a direct dictionary in
-/// `/Annots` are class `Cannot`: `Remove` refuses with no change, `Keep` removes nothing.
+/// `ifpdf-content` refuses it) is class `Cannot`: `Remove` refuses with no change, `Keep` removes
+/// nothing. An annotation written as a direct dictionary in `/Annots` is removed, and stays under
+/// `Keep`.
 #[test]
 fn annotations_the_removal_refuses() {
     let kids = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /Rect [30 30 60 40] /F 4 \
                 /Kids [13 0 R] >>";
     let direct = "<< /Type /Annot /Subtype /Movie /Rect [0 0 5 5] /F 4 >>";
-    for (input, reason) in [
-        (annotated_file(kids, ""), "annotation removal refused"),
-        (
+    let reason = "annotation removal refused";
+    for part in [&A1B, &A2B] {
+        for input in [
+            annotated_file(kids, ""),
             annotated_file(WIDGET_SEVEN, direct),
-            "not an indirect annotation of a page",
-        ),
-    ] {
-        for part in [&A1B, &A2B] {
-            let mut doc = open(&input);
-            let error = convert(&mut doc, part, Policy::Remove).expect_err("refuses");
-            assert_eq!(error.code, ifpdf_pdfa::CANNOT_CONFORM, "{reason}");
-            assert!(
-                error.message.contains(reason),
-                "{reason}: {}",
-                error.message
-            );
-            assert!(changed(&doc).is_empty(), "{reason}");
+        ] {
             let mut doc = open(&input);
             let kept = convert(&mut doc, part, Policy::Keep).expect("keeps");
             assert!(!kept.claimable && kept.removed.is_empty(), "{reason}");
             assert_eq!(annots_of(&doc), annots_of(&open(&input)), "{reason}");
         }
+        let mut doc = open(&annotated_file(kids, ""));
+        let error = convert(&mut doc, part, Policy::Remove).expect_err("refuses");
+        assert_eq!(error.code, ifpdf_pdfa::CANNOT_CONFORM, "{reason}");
+        assert!(
+            error.message.contains(reason),
+            "{reason}: {}",
+            error.message
+        );
+        assert!(changed(&doc).is_empty(), "{reason}");
+        let (mut doc, mut without) = (
+            open(&annotated_file(WIDGET_SEVEN, direct)),
+            open(&annotated_file(WIDGET_SEVEN, "")),
+        );
+        let converted = convert(&mut doc, part, Policy::Remove).expect("converts");
+        assert!(converted.claimable, "{:?}", converted.kept);
+        convert(&mut without, part, Policy::Remove).expect("converts");
+        assert_eq!(annots_of(&doc), annots_of(&without));
+    }
+}
+
+/// Direct annotations in `/Annots`, an array of the page and an object: the Movie leaves, the widget
+/// becomes an object without its `/AA` and the `/D` of its `/AP`, the Link with a legal action stays
+/// as it is. Under `Keep` all stay. Catches a cut at an index the removal moved, which takes the
+/// action of the Link, and an edit of an array no page names any more.
+#[test]
+fn direct_annotations_are_edited_as_objects() {
+    use ifpdf_cos::Object;
+    let list = "[<< /Type /Annot /Subtype /Movie /Rect [0 0 5 5] /F 4 >> \
+                << /Type /Annot /Subtype /Widget /FT /Tx /T (a) /Rect [9 9 20 20] /F 4 \
+                /AA << /E << /S /URI /URI (e:) >> >> /AP << /N 6 0 R /D 6 0 R >> >> \
+                << /Type /Annot /Subtype /Link /Rect [30 30 40 40] /F 4 \
+                /A << /S /URI /URI (e:) >> >>]";
+    for shared in [false, true] {
+        let annots = if shared { "5 0 R" } else { list };
+        let input = common::content::file(
+            "",
+            &format!("/Resources << >> /Annots {annots}"),
+            b"",
+            vec![list.as_bytes().to_vec(), common::content::form("", b"")],
+        );
+        let before = annots_of(&open(&input));
+        for part in [&A1B, &A2B] {
+            let name = format!("{} {shared}", part.name);
+            let mut doc = open(&input);
+            let kept = convert(&mut doc, part, Policy::Keep).expect("keeps");
+            assert!(!kept.claimable, "{name}");
+            assert_eq!(annots_of(&doc), before, "{name}");
+            let mut doc = open(&input);
+            let converted = convert(&mut doc, part, Policy::Remove).expect("converts");
+            assert!(converted.claimable, "{name}: {:?}", converted.kept);
+            let after = annots_of(&doc);
+            let [Object::Ref(widget), link] = after.as_slice() else {
+                panic!("{name}: {after:?}");
+            };
+            assert_eq!(*link, before[2], "{name}");
+            let mut expected = before[1].as_dict().expect("a widget").clone();
+            expected.remove(b"AA");
+            let Some(Object::Dict(mut looks)) = expected.remove(b"AP") else {
+                panic!("{name}: {expected:?}");
+            };
+            looks.remove(b"D");
+            expected.insert(ifpdf_cos::Name::new("AP"), Object::Dict(looks));
+            assert_eq!(dict_at(&doc, widget.num), expected, "{name}");
+            let note = format!("/AA, /AP/D removed from object {} 0", widget.num);
+            assert!(
+                removal_noted(&converted, &note),
+                "{name}: {:?}",
+                converted.warnings
+            );
+        }
+    }
+}
+
+/// One `/Annots` array object of two pages with a direct Movie, part 2: nothing stays in the array, so
+/// it is on no second page (5.1-2). With a direct Link beside, it is refused before any edit.
+#[test]
+fn a_shared_array_of_a_direct_annotation_empties() {
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> \
+                /Annots 5 0 R >>";
+    for (more, converts) in [
+        ("", true),
+        (
+            "<< /Type /Annot /Subtype /Link /Rect [1 1 2 2] /F 4 >>",
+            false,
+        ),
+    ] {
+        let list = format!("[<< /Type /Annot /Subtype /Movie /Rect [0 0 5 5] /F 4 >> {more}]");
+        let input = common::pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+                page.into(),
+                page.into(),
+                list.into_bytes(),
+            ],
+            common::ID,
+        );
+        let mut doc = open(&input);
+        match convert(&mut doc, &A2B, Policy::Remove) {
+            Ok(converted) => {
+                assert!(converts && converted.claimable, "{:?}", converted.kept);
+                assert!(annots_on(&doc, 1).is_empty() && annots_on(&doc, 2).is_empty());
+            }
+            Err(error) => {
+                assert!(!converts, "{}", error.message);
+                assert!(
+                    error.message.contains("5.1-2 (object 5 0)"),
+                    "{}",
+                    error.message
+                );
+                assert!(changed(&doc).is_empty());
+            }
+        }
+    }
+}
+
+/// Part 1: annotations that stay and refer to a removed attachment, one an object, one direct, and a
+/// pop-up by `/Parent`, lose these links; an attachment that is a direct dictionary leaves too.
+/// Catches the attachment kept in the file by such a link: R1 finds its `/EF`.
+#[test]
+fn links_to_a_removed_attachment_leave() {
+    use ifpdf_cos::Object;
+    let attachment = "<< /Type /Annot /Subtype /FileAttachment /Rect [1 1 9 9] /F 4 \
+                      /FS << /Type /Filespec /F (a) /EF << /F 6 0 R >> >> >>";
+    let reply = "<< /Type /Annot /Subtype /Text /Rect [9 9 20 20] /F 4 /IRT 5 0 R /RT /Group >>";
+    let input = common::content::file(
+        "",
+        &format!("/Resources << >> /Annots [5 0 R {attachment} 7 0 R {reply} 8 0 R]"),
+        b"",
+        vec![
+            attachment.into(),
+            common::content::stream("/Type /EmbeddedFile", b"hello"),
+            reply.into(),
+            b"<< /Type /Annot /Subtype /Popup /Rect [1 1 9 9] /F 4 /Parent 5 0 R >>".to_vec(),
+        ],
+    );
+    let mut doc = open(&input);
+    let converted = convert(&mut doc, &A1B, Policy::Remove).expect("converts");
+    assert!(converted.claimable, "{:?}", converted.kept);
+    let after: Vec<u32> = annots_of(&doc)
+        .iter()
+        .filter_map(Object::as_ref_id)
+        .map(|id| id.num)
+        .collect();
+    let [7, lifted, 8] = after[..] else {
+        panic!("{after:?}");
+    };
+    for (num, keys, note) in [
+        (7, [b"IRT".as_slice(), b"RT"], "/IRT, /RT"),
+        (lifted, [b"IRT", b"RT"], "/IRT, /RT"),
+        (8, [b"Parent", b"Parent"], "/Parent"),
+    ] {
+        let annotation = dict_at(&doc, num);
+        assert!(annotation.contains_key(b"Rect"));
+        assert!(
+            !keys.iter().any(|key| annotation.contains_key(key)),
+            "{num}"
+        );
+        let note = format!("{note} removed from object {num} 0: a removed annotation");
+        assert!(
+            removal_noted(&converted, &note),
+            "{note}: {:?}",
+            converted.warnings
+        );
+    }
+}
+
+/// `/AP` with more than `/N`: `Remove` takes the other keys out, in the annotation and in an object of
+/// its own; `Fail` refuses, and so does `Remove` where `/N` is wrong too, each before any edit.
+/// Catches a look lost under `Fail`, and an `/N` judged only after the edits.
+#[test]
+fn other_looks_of_an_appearance_are_removed() {
+    use ifpdf_cos::Name;
+    let file = |normal: &str| {
+        let square = "/Type /Annot /Subtype /Square /F 4";
+        common::content::file(
+            "",
+            "/Resources << >> /Annots [5 0 R 6 0 R]",
+            b"",
+            vec![
+                format!("<< {square} /Rect [1 1 9 9] /AP << /N {normal} /D 8 0 R >> >>").into(),
+                format!("<< {square} /Rect [9 9 20 20] /AP 7 0 R >>").into(),
+                b"<< /N 8 0 R /R 8 0 R /D 8 0 R >>".to_vec(),
+                common::content::form("", b""),
+            ],
+        )
+    };
+    let looks =
+        |dict: ifpdf_cos::Dict| -> Vec<Name> { dict.iter().map(|(key, _)| key.clone()).collect() };
+    for (part, rule) in [(&A1B, "pdfa1:6.5.3-4"), (&A2B, "pdfa2:6.3.3-2")] {
+        let mut doc = open(&file("8 0 R"));
+        let converted = convert(&mut doc, part, Policy::Remove).expect("converts");
+        assert!(converted.claimable, "{:?}", converted.kept);
+        assert_eq!(looks(below(&doc, 5, &["AP"])), [Name::new("N")]);
+        assert_eq!(looks(dict_at(&doc, 7)), [Name::new("N")]);
+        for note in [
+            "/AP/D removed from object 5 0",
+            "/D, /R removed from object 7 0",
+        ] {
+            assert!(
+                removal_noted(&converted, note),
+                "{note}: {:?}",
+                converted.warnings
+            );
+        }
+        for (normal, policy) in [("8 0 R", Policy::Fail), ("<< /On 8 0 R >>", Policy::Remove)] {
+            let mut doc = open(&file(normal));
+            let error = convert(&mut doc, part, policy).expect_err("refuses");
+            let expected = if policy == Policy::Fail {
+                format!("{rule} (object 5 0)")
+            } else {
+                "/N is not a stream".to_owned()
+            };
+            assert!(error.message.contains(&expected), "{}", error.message);
+            assert!(changed(&doc).is_empty());
+        }
+        let found = common::content::report(&file("<< /On 8 0 R >>"), part);
+        assert!(found.findings.iter().any(|found| found.rule == rule));
     }
 }
 
@@ -3875,6 +4379,9 @@ fn flatten_field_keeps_the_part_one_opacity_annotation() {
     let mut doc = open(&input);
     let converted = ifpdf_pdfa::convert(&mut doc, &target, &Limits::default()).expect("converts");
     assert_eq!(annots_of(&doc), listed);
+    // No page is flattened, the key of the annotation is neutralized: one object, not 0.
+    let flattened = converted.fixed.iter().find(|step| step.kind == "flatten");
+    assert_eq!(flattened.map(|step| step.objects), Some(1));
     assert!(
         converted
             .removed
@@ -4101,9 +4608,9 @@ fn flatten_is_refused_at_level_a() {
     assert!(changed(&doc).is_empty());
 }
 
-/// `/TR` of a state of a Type 3 font that has the name of a good state of the page, and `/HT` of the
-/// state of a shading pattern, all written directly: under `Remove` each key leaves the dictionary the
-/// place names, as with indirect states, and the page's state stays. Catches the state of the page
+/// `/TR` of a state of a Type 3 font that has the name of a good state of the page, and the
+/// `/HalftoneName` of the state of a shading pattern, all written directly: under `Remove` each key
+/// leaves the dictionary the place names, as with indirect states, and the page's state stays. Catches the state of the page
 /// taken for that of the font and a refusal for a state no `/ExtGState` category lists.
 #[test]
 fn direct_states_are_repaired_where_they_stand() {
@@ -4136,11 +4643,16 @@ fn direct_states_are_repaired_where_they_stand() {
     );
     assert!(states(&converted.after).is_empty());
     assert!(converted.claimable, "{:?}", converted.kept);
-    let page = format!("{:?}", dict_at(&doc, 3));
-    for (gone, width) in [("TR", 5), ("HT", 7), ("none", 2)] {
-        assert!(!page.contains(&format!("\"{gone}\"")), "{gone}: {page}");
-        assert!(page.contains(&format!("Int({width})")), "{width}: {page}");
+    let page = ["Resources", "ExtGState", "G"];
+    let font = ["Resources", "Font", "T", "Resources", "ExtGState", "G"];
+    let pattern = ["Resources", "Pattern", "P", "ExtGState"];
+    for (way, width) in [(&page[..], 2), (&font, 5), (&pattern, 7)] {
+        let state = below(&doc, 3, way);
+        assert_eq!(state.get(b"LW"), Some(&ifpdf_cos::Object::Int(width)));
+        assert!(!state.contains_key(b"TR"), "{way:?}");
     }
+    let halftone = below(&doc, 3, &[&pattern[..], &["HT"]].concat());
+    assert!(!halftone.contains_key(b"HalftoneName") && halftone.contains_key(b"Frequency"));
 }
 
 /// A state with a violation whose way in the page is too long to be written, below three names of 127
@@ -4278,4 +4790,281 @@ fn findings_leave_with_the_appearance_of_a_popup() {
             }
         }
     }
+}
+
+const PDFXID: &str = "http://www.npes.org/pdfx/ns/id/";
+
+/// What a file of [`x4`] is made of.
+#[derive(Clone, Copy)]
+struct Claiming {
+    value: &'static str,
+    described: bool,
+    /// The intent has its profile, which PDF/X-4 wants (ISO 15930-7, 6.4.2.1).
+    profile: bool,
+    dated: bool,
+    /// The packet claims PDF/A-2b too.
+    pdfa: bool,
+    content: &'static str,
+}
+
+const EARNED: Claiming = Claiming {
+    value: "PDF/X-4",
+    described: true,
+    profile: true,
+    dated: true,
+    pdfa: false,
+    content: "",
+};
+
+/// A file with a PDF/X-4 claim of the catalog packet.
+fn x4(what: Claiming) -> Vec<u8> {
+    let day = "2026-01-01T00:00:00Z";
+    let dates = if what.dated {
+        format!("xmp:CreateDate=\"{day}\" xmp:ModifyDate=\"{day}\" xmp:MetadataDate=\"{day}\"")
+    } else {
+        String::new()
+    };
+    let mut held = format!(
+        "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"{PDFXID}\" \
+         xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" \
+         xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+         xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\" pdfxid:GTS_PDFXVersion=\"{}\" \
+         xmpMM:VersionID=\"1\" xmpMM:RenditionClass=\"default\" pdf:Trapped=\"False\" \
+         xmpMM:DocumentID=\"uuid:00112233-4455-6677-8899-aabbccddeeff\" {dates}>\
+         <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">a</rdf:li></rdf:Alt></dc:title>\
+         </rdf:Description>",
+        what.value
+    );
+    // `pdf:Trapped`, which PDF/X-4 wants, is not predefined for PDF/A-2.
+    let pdf = "http://ns.adobe.com/pdf/1.3/";
+    let mut schemas = described_schema(pdf, "pdf", "Trapped", "external", "");
+    if what.described {
+        schemas += &described_schema(PDFXID, "pdfxid", "GTS_PDFXVersion", "internal", "");
+    }
+    held += &format!(
+        "<rdf:Description rdf:about=\"\" \
+         xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" \
+         xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" \
+         xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\"><pdfaExtension:schemas>\
+         <rdf:Bag>{schemas}</rdf:Bag></pdfaExtension:schemas></rdf:Description>"
+    );
+    if what.pdfa {
+        held += &common::claim_elements("2", "B");
+    }
+    let days = "/CreationDate (D:20260101000000Z) /ModDate (D:20260101000000Z)";
+    let info = format!(
+        "<< /Title (a) /Trapped /False {} >>",
+        if what.dated { days } else { "" }
+    );
+    let mut cmyk = gray_v2();
+    cmyk[12..20].copy_from_slice(b"prtrCMYK");
+    let intent = if what.profile {
+        "/DestOutputProfile 7 0 R"
+    } else {
+        ""
+    };
+    claiming(
+        "/Metadata 5 0 R",
+        &info,
+        intent,
+        vec![
+            common::metadata(&common::packet(&held)),
+            common::content::stream("/N 4", &cmyk),
+            common::content::stream("", what.content.as_bytes()),
+        ],
+    )
+}
+
+/// A page with a `TrimBox` and a `GTS_PDFX` intent (object 6), `/Info` (object 4); `more`:
+/// objects 5, 7, 8.
+fn claiming(catalog: &str, info: &str, intent: &str, mut more: Vec<Vec<u8>>) -> Vec<u8> {
+    let intent = format!(
+        "<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (CGATS TR 001) \
+         /RegistryName (http://www.color.org) /Info (none) {intent} >>"
+    );
+    more.insert(1, intent.into_bytes());
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /OutputIntents [6 0 R] {catalog} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /TrimBox [0 0 100 100] \
+          /Resources << >> /Contents 8 0 R >>"
+            .to_vec(),
+        info.as_bytes().to_vec(),
+    ];
+    objects.extend(more);
+    let mut file = common::pdf(&objects, &format!("{} /Info 4 0 R", common::ID));
+    // PDF/X-4 is of PDF 1.6 (ISO 15930-7, 6.2).
+    file[5..8].copy_from_slice(b"1.6");
+    file
+}
+
+/// The texts of the `conform.dropped` warnings.
+fn drops(converted: &Converted) -> Vec<&str> {
+    let warnings = converted.warnings.iter();
+    let dropped = warnings.filter(|note| note.code == ifpdf_conform::DROPPED);
+    dropped.map(|note| note.text.as_str()).collect()
+}
+
+/// The PDF/X claims of a file, those of unknown values among them.
+fn pdfx_claims(bytes: &[u8]) -> Vec<String> {
+    use ifpdf_conform::RuleSet;
+    let (doc, limits) = (open(bytes), Limits::default());
+    let known = ifpdf_pdfx::SET.claims(&doc, &limits).expect("claims");
+    let known = known.into_iter().map(|claim| claim.value);
+    let unknown = ifpdf_pdfx::unknown_claims(&doc, &limits);
+    known.chain(unknown).collect()
+}
+
+/// A PDF/X claim that the output does not earn leaves with its line at every policy and the file
+/// converts: of `/Info`, of the packet, and one no part of the set has, which is not said to fail.
+/// The first has no `/Trapped` (ISO 15930-1, 6.9), the second no profile. Catches the refusal and a claim kept unearned.
+#[test]
+fn unearned_pdfx_claims_leave() {
+    let none = || b"<< >>".to_vec();
+    let info = "<< /GTS_PDFXVersion (PDF/X-1:2001) /GTS_PDFXConformance (PDF/X-1a:2001) \
+                /Title (a) /CreationDate (D:20260101000000Z) /ModDate (D:20260101000000Z) >>";
+    let content = common::content::stream("", b"");
+    let of_info = claiming("", info, "", vec![none(), none(), content]);
+    let failing = x4(Claiming {
+        profile: false,
+        ..EARNED
+    });
+    let unknown = x4(Claiming {
+        value: "PDF/X-9",
+        ..EARNED
+    });
+    let fails = "is dropped: the converted file does not conform to it: pdfx.";
+    let unchecked = "is dropped: its conformance cannot be checked";
+    for (name, input, text) in [
+        ("PDF/X-1a:2001", of_info, fails),
+        ("PDF/X-4", failing, fails),
+        ("PDF/X \"PDF/X-9\"", unknown, unchecked),
+    ] {
+        assert_eq!(pdfx_claims(&input).len(), 1, "{name}");
+        for policy in [Policy::Keep, Policy::Remove, Policy::Fail] {
+            let mut doc = open(&input);
+            let converted = convert(&mut doc, &A2B, policy).expect("converts");
+            let lines = drops(&converted);
+            let line = format!("the claim {name} {text}");
+            assert!(
+                lines.len() == 1 && lines[0].starts_with(&line),
+                "{name}: {lines:?}"
+            );
+            assert!(converted.claimable, "{name}: {:?}", converted.kept);
+            let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default());
+            let bytes = written.expect("writes").saved.bytes;
+            assert_eq!(pdfx_claims(&bytes), Vec::<String>::new(), "{name}");
+        }
+    }
+}
+
+/// A claim that the output earns stays beside the PDF/A claim with the three dates of the edit, one
+/// second after the data (ISO 15930-7, 6.10.5); without a date in the file it leaves. Catches the
+/// stale dates and a date made up.
+#[test]
+fn an_earned_pdfx_claim_stays_with_new_dates() {
+    let mut doc = open(&x4(EARNED));
+    let converted = convert(&mut doc, &A2B, Policy::Fail).expect("converts");
+    assert_eq!(drops(&converted), Vec::<&str>::new());
+    let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
+    let verdicts: Vec<_> = written
+        .reports
+        .iter()
+        .map(|report| (report.set, report.verdict))
+        .collect();
+    let conforms = Verdict::Conforms;
+    assert_eq!(verdicts, [("pdfa", conforms), ("pdfx", conforms)]);
+    let bytes = &written.saved.bytes;
+    assert_eq!(pdfx_claims(bytes), ["PDF/X-4"]);
+    let packet = packet_of(bytes).expect("a packet");
+    for name in ["ModifyDate", "MetadataDate"] {
+        let date = packet.get("http://ns.adobe.com/xap/1.0/", name);
+        let Some(ifpdf_xmp::Value::Text(text)) = date.map(|date| &date.value) else {
+            panic!("{name}");
+        };
+        let date = ifpdf_conform::Date::parse_xmp(text).expect("a date");
+        assert_eq!(date.seconds(), 1_767_225_601, "{name}");
+    }
+    let out = open(bytes);
+    let date = out.info().and_then(|info| info.get(b"ModDate"));
+    let Some(ifpdf_cos::Object::Str(text)) = date else {
+        panic!("{date:?}");
+    };
+    let date = ifpdf_conform::Date::parse_pdf(text).expect("a date");
+    assert_eq!(date.seconds(), 1_767_225_601, "ModDate");
+
+    let undated = x4(Claiming {
+        dated: false,
+        ..EARNED
+    });
+    let converted = convert(&mut open(&undated), &A2B, Policy::Fail).expect("converts");
+    let lines = drops(&converted);
+    let line = "the claim PDF/X-4 is dropped: its dates cannot be updated: ";
+    assert!(lines.len() == 1 && lines[0].starts_with(line), "{lines:?}");
+}
+
+/// A claim whose property the packet does not describe (6.6.2.3.1-1) leaves where it alone keeps
+/// the file from PDF/A, at every policy; with another violation (DeviceCMYK, no PDF/A intent)
+/// policy 0 writes the file with the PDF/X claim and without the PDF/A one, the others refuse.
+/// Catches the property removed as any other and the claim lost for nothing.
+#[test]
+fn an_undescribed_pdfx_claim_yields_only_to_pdfa() {
+    let undescribed = Claiming {
+        described: false,
+        ..EARNED
+    };
+    for policy in [Policy::Keep, Policy::Remove, Policy::Fail] {
+        let mut doc = open(&x4(undescribed));
+        let converted = convert(&mut doc, &A2B, policy).expect("converts");
+        let lines = drops(&converted);
+        let line = "the claim PDF/X-4 is dropped: PDF/A wants a description of its property";
+        assert!(lines.len() == 1 && lines[0].starts_with(line), "{lines:?}");
+        assert!(converted.claimable, "{:?}", converted.kept);
+        let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default());
+        let bytes = written.expect("writes").saved.bytes;
+        assert_eq!(pdfx_claims(&bytes), Vec::<String>::new());
+    }
+    let blocked = x4(Claiming {
+        content: "0 0 0 1 k 10 10 20 20 re f",
+        ..undescribed
+    });
+    for policy in [Policy::Remove, Policy::Fail] {
+        let error = convert(&mut open(&blocked), &A2B, policy).expect_err("refused");
+        assert_eq!(error.code, ifpdf_pdfa::CANNOT_CONFORM);
+    }
+    let mut doc = open(&blocked);
+    let converted = convert(&mut doc, &A2B, Policy::Keep).expect("converts");
+    assert_eq!(drops(&converted), Vec::<&str>::new());
+    assert!(!converted.claimable);
+    let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
+    assert_eq!(pdfx_claims(&written.saved.bytes), ["PDF/X-4"]);
+    assert_eq!(written.reports[1].verdict, Verdict::Conforms);
+}
+
+/// An input that conforms to PDF/A and claims it is not changed while it earns its PDF/X claim;
+/// one it does not earn leaves and the PDF/A claim stays. Catches the early return that never
+/// judges the claim.
+#[test]
+fn a_conforming_input_keeps_only_earned_pdfx_claims() {
+    let both = Claiming {
+        pdfa: true,
+        ..EARNED
+    };
+    let converted = convert(&mut open(&x4(both)), &A2B, Policy::Keep).expect("converts");
+    assert!(converted.unchanged && drops(&converted).is_empty());
+    let mut doc = open(&x4(Claiming {
+        profile: false,
+        ..both
+    }));
+    let converted = convert(&mut doc, &A2B, Policy::Keep).expect("converts");
+    assert_eq!(converted.before.verdict, Verdict::Conforms);
+    assert!(!converted.unchanged && converted.claimable);
+    assert_eq!(drops(&converted).len(), 1);
+    let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
+    assert_eq!(pdfx_claims(&written.saved.bytes), Vec::<String>::new());
+    let report = &written.reports[0];
+    assert_eq!(
+        (report.claims.len(), report.verdict),
+        (1, Verdict::Conforms)
+    );
 }

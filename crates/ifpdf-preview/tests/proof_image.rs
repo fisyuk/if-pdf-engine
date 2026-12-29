@@ -78,8 +78,8 @@ fn pdf(media: &str, content: &str) -> Vec<u8> {
     out
 }
 
-/// Process and spot fills, a stroke, paper left around them (the alpha); the page height in
-/// points is fractional, so the grids of k × ppi and ppi are shifted (d ≠ 0).
+/// Process and spot fills, a stroke, paper left around them (the alpha); the page sides in points
+/// are fractional, so the raster of k = 4 is not that of the page at 4 × ppi.
 const CONTENT: &str = "0.2 0.5 0 0.1 k 3 3 30 20 re f \
     /S0 cs 0.8 scn 20 10 30 25 re f /S1 cs 0.5 scn 35 20 20 20 re f \
     1 0 0 0 k 10 30 m 40 45 l 5 40 l h f 0 0 0 1 K 1.3 w 2 2 m 58 44 l S";

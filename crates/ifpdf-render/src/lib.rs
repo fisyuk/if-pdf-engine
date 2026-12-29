@@ -108,6 +108,7 @@ pub use ifpdf_color::{SpotNodes, wide};
 /// The records of the objects a drawn page leaves out, draws with a repair or notes.
 pub use ifpdf_model::{
     NOTE_REASONS, Omissions, Omitted, Painted, REASONS, REPAIR_REASONS, Repaired, RepairedSet,
+    is_loss,
 };
 pub use kept::{KeptDocument, KeptStats};
 pub use kept_record::{ImageRecord, ImageRecords, RecordKey, Rejected, records_identity};
@@ -1028,18 +1029,24 @@ pub struct Options {
     /// draws at k times the resolution and averages blocks of k × k pixels afterwards: k, 1 to 16,
     /// otherwise `render.options`. 1 by default: the raster is the picture.
     ///
-    /// It reaches only strokes: a line of width 0 is this many pixels wide (one device pixel, ISO
-    /// 32000-2 8.4.3.2), and so is a line under one pixel of the finished picture with `/SA true`
-    /// (10.7.5); every other width stays as it is.
+    /// The raster is the finished picture times k, so its sides are those of [`geometry`] with the
+    /// same options, this one included: k times the sides at 1/k of the resolution, which can be
+    /// more or less than the page alone takes at the whole resolution. The page, its canvas and the
+    /// CropBox clip on whole pixels of the finished picture: a pixel at such a side is painted as
+    /// in a raster of k = 1, whole or not at all, and the content does not move in the picture.
+    ///
+    ///
+    /// Of the content it reaches only strokes: a line of width 0 is this many pixels wide (one
+    /// device pixel, ISO 32000-2 8.4.3.2), and so is a line under one pixel of the finished picture
+    /// with `/SA true` (10.7.5); every other width stays as it is.
     ///
     /// The straight horizontal and vertical lines of such strokes, and with `/SA true` those of any
     /// width, stand on whole pixels of the finished picture, a whole number of them thick (10.7.5):
-    /// the nearest place, on a tie the one to the right and down. The blocks start at column 0 and at
-    /// the row H_k − k·H of the whole page's raster, H_k its height and H the height at 1/k of the
-    /// resolution; a caller whose blocks start elsewhere sees a line spread over two pixels. A path
-    /// with a slant, a curve or an edge of its clip along one of its lines stays where it is, and so
-    /// do Type 3 glyphs, stroked text and pattern cells. Not read with [`Options::gs_mode`].
-    ///
+    /// the nearest place, on a tie the one to the right and down. The blocks start at column 0 and
+    /// row 0 of the whole page's raster; a caller whose blocks start elsewhere sees a line spread
+    /// over two pixels. A path with a slant, a curve or an edge of its clip along one of its lines
+    /// stays where it is, and so do Type 3 glyphs, stroked text and pattern cells. With
+    /// [`Options::gs_mode`] strokes do not read it; the raster and the clips do.
     pub output_pixel: u8,
 }
 
@@ -1047,12 +1054,13 @@ pub struct Options {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ImageFilter {
-    /// As the file asks: `/Interpolate true`, and the reduction of an image in a tiling pattern
-    /// cell. A stencil mask is not filtered but drawn as under [`ImageFilter::OffMasksSmoothed`]
-    /// where gs does so: in a tiling pattern cell, painted with a tiling pattern, and in a Type 3
-    /// glyph with `d1` of a size the gs glyph cache takes (none under [`Keys::no_glyph_cache`]).
-    /// Own drawing: gs does filter a mask with the key in a cell whose raster is over 10,000,000
-    /// bytes or whose resources name a blend mode, on some devices.
+    /// As the file asks: `/Interpolate true`; with [`Options::gs_mode`] also the reduction of an
+    /// image in a tiling pattern cell without the key, as gs does. A stencil mask is not filtered
+    /// but drawn as under [`ImageFilter::OffMasksSmoothed`] where gs does so: in a tiling pattern
+    /// cell, painted with a tiling pattern, and in a Type 3 glyph with `d1` of a size the gs glyph
+    /// cache takes (none under [`Keys::no_glyph_cache`]). Own drawing: gs does filter a mask with
+    /// the key in a cell whose raster is over 10,000,000 bytes or whose resources name a blend
+    /// mode, on some devices.
     #[default]
     Document,
     /// No filter: each painted pixel of an image or stencil mask takes one sample.
@@ -1302,6 +1310,10 @@ pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
     GsModeRecord {
         code: "image_cell_fit",
         text: image::CELL_FIT,
+    },
+    GsModeRecord {
+        code: "image_centres",
+        text: image::CENTRES,
     },
     GsModeRecord {
         code: "mask_no_g_stroke_ca",

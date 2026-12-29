@@ -19,6 +19,7 @@ use ifpdf_model::{Category, Document, Resources, Step, Value};
 
 use super::{Hit, Key, Target, Used};
 use crate::chain;
+use crate::checks::graphics::blend_taken;
 
 /// A Device family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -688,14 +689,13 @@ impl Painter<'_> {
 }
 
 /// The transparency of a painted element (T66): a soft mask, `ca` or `CA` < 1, a `/BM` other than
-/// `Normal`, an image with an `/SMask` stream or `/SMaskInData` > 0.
+/// `Normal` (of an array — the mode a reader takes, ISO 32000-1, 11.6.3), an image with an `/SMask` stream or `/SMaskInData` > 0.
 fn transparent(doc: &Document, state: &GState<'_>, kind: &PaintKind<'_>) -> bool {
     let normal = match &*state.blend {
         Object::Name(name) => name.as_bytes() == b"Normal",
-        Object::Array(items) => items
-            .first()
-            .and_then(|item| chain::object(doc, item))
-            .is_none_or(|item| item.as_name().is_none_or(|name| name == b"Normal")),
+        Object::Array(items) => {
+            blend_taken(items, |item| chain::object(doc, item)) == b"Normal".as_slice()
+        }
         _ => true,
     };
     state.soft_mask.is_some()

@@ -4,9 +4,12 @@
 //! - PNG RGB and RGBA — as [`Preview::png`](crate::Preview::png);
 //! - PNG and JPEG grey — `ifpdf_plates::png_gray_with_icc`, `jpeg_gray_with_icc` of 255 − L (they
 //!   write 255 − v, that is L): PNG — type 0, JPEG — one component;
-//! - JPEG RGB — `ifpdf_jpeg::encode_with_icc`, `S420`, JFIF density — ppi;
+//! - JPEG RGB — `ifpdf_jpeg::encode_with_icc`, `S420`;
 //! - TIFF RGB and grey — `ifpdf_plates::tiff_image_at`: the samples as is, the profile — by tag
-//!   34675, the resolution per axis.
+//!   34675.
+//!
+//! Every format has a method with the resolution per axis (`png_at`, `jpeg_at`, `tiff_at`); the
+//! density of each tag follows the rule of the plates.
 //!
 //! The profile of the pixels goes into PNG and JPEG by [`FileProfile`]; without it the files are
 //! as before.
@@ -79,23 +82,56 @@ pub(crate) fn srgb_on_gray(format: &str) -> EncodeError {
     ))
 }
 
-/// JFIF without density, as RGB at ppi above 65,535: in APP0 units 0 and density 1 × 1 (bytes
-/// 13–17; JFIF 1.02: units 0 — only the aspect ratio). gs writes ppi modulo 65,536 (measurement
-/// V), at 65,536 — zero density, and JFIF 1.02 requires non-zero ('should'). The file must begin
-/// with SOI and APP0 `JFIF\0`; otherwise — an error, the bytes are not touched.
+/// JFIF without density, as RGB at ppi above 65,535: in APP0 units 0 and density 1 × 1 (JFIF 1.02:
+/// units 0 — only the aspect ratio). gs writes ppi modulo 65,536 (measurement V), at 65,536 — zero
+/// density, and JFIF 1.02 requires non-zero ('should').
 ///
 fn no_density(jpeg: &mut [u8]) -> Result<(), EncodeError> {
+    set_density(jpeg, 0, [1, 1])
+}
+
+/// The units and the density per axis in APP0 of a finished file (bytes 13–17): the encoder writes
+/// one density to both axes. The file must begin with SOI and APP0 `JFIF\0`; otherwise — an error,
+/// the bytes are not touched.
+fn set_density(jpeg: &mut [u8], units: u8, density: [u16; 2]) -> Result<(), EncodeError> {
+    let [[x1, x0], [y1, y0]] = density.map(u16::to_be_bytes);
     let jfif = jpeg.get(..4) == Some(&[0xFF, 0xD8, 0xFF, 0xE0][..])
         && jpeg.get(6..11) == Some(&b"JFIF\0"[..]);
     match jpeg.get_mut(13..18) {
-        Some(density) if jfif => {
-            density.copy_from_slice(&[0, 0, 1, 0, 1]);
+        Some(tag) if jfif => {
+            tag.copy_from_slice(&[units, x1, x0, y1, y0]);
             Ok(())
         }
         _ => Err(EncodeError::new(
-            "JPEG: no JFIF APP0 right after SOI to clear the density in",
+            "JPEG: no JFIF APP0 right after SOI to set the density in",
         )),
     }
+}
+
+/// Adds one RGBA row into the block sums at factor `n`: per output pixel Σαr, Σαg, Σαb, Σα. At
+/// N ≤ 8 a sum is at most 64 · 255².
+fn add_weighted(sums: &mut [u32], row: &[u8], n: u32) {
+    let blocks = row.chunks_exact(n as usize * 4);
+    for (sums, block) in sums.as_chunks_mut::<4>().0.iter_mut().zip(blocks) {
+        for &[r, g, b, a] in block.as_chunks::<4>().0 {
+            let a = u32::from(a);
+            for (sum, c) in sums.iter_mut().zip([r, g, b].map(u32::from)) {
+                *sum = sum.saturating_add(a * c);
+            }
+            sums[3] = sums[3].saturating_add(a);
+        }
+    }
+}
+
+/// The RGBA pixel of the block sums of [`add_weighted`] at factor `n` ([`Image::downscale`]).
+fn weighted([r, g, b, a]: [u32; 4], n: u32) -> [u8; 4] {
+    let area = n.saturating_mul(n).max(1);
+    let alpha = a.saturating_add((area - 1) / 2) / area;
+    if alpha == 0 {
+        return [255, 255, 255, 0];
+    }
+    let mean = |sum: u32| sum.saturating_add(a / 2) / a;
+    [mean(r), mean(g), mean(b), alpha].map(|v| u8::try_from(v).unwrap_or(u8::MAX))
 }
 
 impl Image {
@@ -125,8 +161,20 @@ impl Image {
     }
 
     /// PNG 8 bits: gray is type 0, RGB is type 2, RGBA is type 6; `pHYs` follows `ppi`; colour
-    /// chunks follow `profile` ([`FileProfile`]), `None` means none.
+    /// chunks follow `profile` ([`FileProfile`]), `None` means none. The same as [`Image::png_at`]
+    /// with `ppi` on both axes.
     pub fn png(&self, ppi: u32, profile: Option<FileProfile<'_>>) -> Result<Vec<u8>, EncodeError> {
+        self.png_at([f64::from(ppi); 2], profile)
+    }
+
+    /// [`Image::png`] with a resolution per axis (rx, ry) in ppi: `pHYs` holds pixels per metre per
+    /// axis by the rule of the PNG plates; an integer r on both axes gives the bytes of
+    /// [`Image::png`].
+    pub fn png_at(
+        &self,
+        resolution: [f64; 2],
+        profile: Option<FileProfile<'_>>,
+    ) -> Result<Vec<u8>, EncodeError> {
         self.check("PNG")?;
         // Every 8-bit PNG of the crate through one row writer.
         crate::encode::png_rows(
@@ -134,7 +182,7 @@ impl Image {
             self.height,
             self.samples,
             &self.data,
-            ppi,
+            resolution,
             profile,
         )
     }
@@ -142,22 +190,40 @@ impl Image {
     /// JPEG of quality `quality` (1…100), JFIF density `ppi`: gray has one component, RGB has
     /// `S420`; a ppi above 65 535 means no density (units 0, density 1 × 1), for gray and for RGB
     /// alike. Alpha is a refusal. The profile `profile` goes into APP2 `ICC_PROFILE` markers
-    /// ([`FileProfile`]), `None` means none.
+    /// ([`FileProfile`]), `None` means none. The same as [`Image::jpeg_at`] with `ppi` on both
+    /// axes.
     pub fn jpeg(
         &self,
         ppi: u32,
         quality: u8,
         profile: Option<FileProfile<'_>>,
     ) -> Result<Vec<u8>, EncodeError> {
+        self.jpeg_at([f64::from(ppi); 2], quality, profile)
+    }
+
+    /// [`Image::jpeg`] with a resolution per axis (rx, ry) in ppi: the JFIF density is ⌊r + ½⌋ per
+    /// axis by the rule of the JPEG plates (`ifpdf_plates::jfif_density`); above 65 535 on either
+    /// axis there is none on both. An integer r on both axes gives the bytes of [`Image::jpeg`].
+    ///
+    pub fn jpeg_at(
+        &self,
+        resolution: [f64; 2],
+        quality: u8,
+        profile: Option<FileProfile<'_>>,
+    ) -> Result<Vec<u8>, EncodeError> {
         self.check("JPEG")?;
         let icc = profile.as_ref().map(FileProfile::bytes);
-        match self.samples {
+        let density = match resolution.map(ifpdf_plates::jfif_density) {
+            [Some(x), Some(y)] => Some([x, y]),
+            _ => None,
+        };
+        let dense = density.map(|[x, _]| x);
+        let mut bytes = match self.samples {
             Samples::Gray => {
                 if let Some(FileProfile::Srgb(_)) = profile {
                     return Err(srgb_on_gray("JPEG"));
                 }
-                let dense = u16::try_from(ppi).ok();
-                let mut bytes = ifpdf_plates::jpeg_gray_with_icc(
+                ifpdf_plates::jpeg_gray_with_icc(
                     self.width,
                     self.height,
                     ifpdf_plates::Ink::U8(&self.ink()),
@@ -165,17 +231,25 @@ impl Image {
                     quality,
                     icc,
                 )
-                .map_err(plates("JPEG"))?;
-                if dense.is_none() {
-                    no_density(&mut bytes)?;
-                }
-                Ok(bytes)
+                .map_err(plates("JPEG"))?
             }
-            Samples::Rgb => jpeg_rgb(self.width, self.height, &self.data, ppi, quality, icc),
-            Samples::Rgba => Err(EncodeError::new(
-                "JPEG without alpha: a transparent background is PNG only",
-            )),
+            Samples::Rgb => {
+                // Above 65 535 the encoder writes no density.
+                let ppi = dense.map_or(u32::MAX, u32::from);
+                jpeg_rgb(self.width, self.height, &self.data, ppi, quality, icc)?
+            }
+            Samples::Rgba => {
+                return Err(EncodeError::new(
+                    "JPEG without alpha: a transparent background is PNG only",
+                ));
+            }
+        };
+        match density {
+            None => no_density(&mut bytes)?,
+            Some([x, y]) if x != y => set_density(&mut bytes, 1, [x, y])?,
+            Some(_) => {}
         }
+        Ok(bytes)
     }
 
     /// The image downscaled by factor `n`: output pixel (x, y) takes the block [xN, xN + N) × [yN,
@@ -184,6 +258,10 @@ impl Image {
     /// CMYK plates follow. The right and bottom remainders are dropped: the output is ⌊W/N⌋ ×
     /// ⌊H/N⌋. `n` 0 or 1 gives a copy; an empty output (a side shorter than `n`) is an error.
     ///
+    ///
+    /// With alpha the alpha is (Σα + ⌊(N² − 1)/2⌋) div N², as gs, and a colour is the mean weighted
+    /// by alpha, (Σαc + ⌊Σα/2⌋) div Σα; where the new alpha is 0 it is 255, as the render writes
+    /// there. The samples of a PNG are not multiplied by alpha (PNG 3rd ed. 6.2).
     pub fn downscale(&self, n: u32) -> Result<Image, EncodeError> {
         self.check("downscale")?;
         let n = n.max(1);
@@ -209,7 +287,14 @@ impl Image {
         {
             sums.fill(0);
             for line in block.chunks_exact(row) {
-                ifpdf_plates::downscale_add(&mut sums, line, n, channels);
+                match self.samples {
+                    Samples::Rgba => add_weighted(&mut sums, line, n),
+                    _ => ifpdf_plates::downscale_add(&mut sums, line, n, channels),
+                }
+            }
+            if self.samples == Samples::Rgba {
+                data.extend(sums.as_chunks().0.iter().flat_map(|sum| weighted(*sum, n)));
+                continue;
             }
             data.extend(
                 sums.iter().map(|&sum| {
@@ -268,5 +353,75 @@ impl Image {
             cap,
         )
         .map_err(plates("TIFF"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(samples: Samples, side: u32, data: Vec<u8>) -> Image {
+        Image {
+            width: side,
+            height: side,
+            samples,
+            data,
+        }
+    }
+
+    fn flat(samples: Samples) -> Image {
+        image(samples, 2, vec![90; 4 * samples.channels()])
+    }
+
+    /// The density tags per axis. `pHYs` is r / 0.0254 to the nearest (gs writes 3957 at 100.5);
+    /// JFIF is ⌊r + ½⌋, in gray and in RGB, which have a writer each; above 65 535 on one axis
+    /// there is no density on both.
+    #[test]
+    fn density_per_axis() {
+        let png = flat(Samples::Rgb).png_at([100.5, 50.0], None).unwrap();
+        let at = png.windows(4).position(|w| w == b"pHYs").unwrap() + 4;
+        let axis = |i: usize| u32::from_be_bytes(png[at + i..at + i + 4].try_into().unwrap());
+        assert_eq!((axis(0), axis(4), png[at + 8]), (3957, 1969, 1));
+        let jfif = |samples, resolution| {
+            let jpeg = flat(samples).jpeg_at(resolution, 75, None).unwrap();
+            let axis = |i: usize| u16::from_be_bytes([jpeg[i], jpeg[i + 1]]);
+            (jpeg[13], axis(14), axis(16))
+        };
+        for samples in [Samples::Gray, Samples::Rgb] {
+            assert_eq!(jfif(samples, [150.0, 300.0]), (1, 150, 300), "{samples:?}");
+            assert_eq!(
+                jfif(samples, [70_000.0, 35_000.0]),
+                (0, 1, 1),
+                "{samples:?}"
+            );
+            assert_eq!(
+                jfif(samples, [35_000.0, 70_000.0]),
+                (0, 1, 1),
+                "{samples:?}"
+            );
+            let image = flat(samples);
+            assert_eq!(
+                image.jpeg_at([72.0; 2], 75, None),
+                image.jpeg(72, 75, None),
+                "{samples:?}"
+            );
+            assert_eq!(image.png_at([72.0; 2], None), image.png(72, None));
+        }
+    }
+
+    /// The colour of an RGBA block is the mean weighted by alpha, a tie of the alpha goes down
+    /// (gs: 127), and the colour under alpha 0 is white.
+    #[test]
+    fn downscaled_colour_is_weighted_by_alpha() {
+        let clear = [0, 0, 0, 0];
+        let red = [255, 0, 0, 255];
+        let half = |block: [[u8; 4]; 4]| {
+            let image = image(Samples::Rgba, 2, block.concat());
+            image.downscale(2).unwrap().data
+        };
+        assert_eq!(half([clear, clear, red, red]), [255, 0, 0, 127]);
+        assert_eq!(half([clear; 4]), [255, 255, 255, 0]);
+        let faint = [10, 20, 30, 1];
+        assert_eq!(half([clear, clear, clear, faint]), [255, 255, 255, 0]);
     }
 }

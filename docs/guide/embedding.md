@@ -61,7 +61,7 @@ and a report of its own; the rustdoc of the crate gives them.
 | Composite of chosen inks, 16 bits | `ifpdf-preview` | `spot_colours`, `ScreenLink::new`, `ScreenLink::compose` and `wide_profile`: [inks hidden and recoloured](#inks-hidden-and-recoloured) |
 | Print-proof image | `ifpdf-preview` | `proof_image_max_k`: the RGB, RGBA or gray image of `preview_max_k` (`Preview::rgb`, `Preview::image`, `gray_from_composite`), filled row by row without a whole composite; the command line's proof devices of other formats than PNG and `preview_file`'s JPEG use it |
 | Page image by rows | `ifpdf-preview` | `proof_rows_max_k` and `device_rows_max_k`: the image of `proof_image_max_k` and `device_max_k`, the same k, warnings and skips, its rows handed to an `ImageRows` consumer as each finishes, so the image is never held whole; each attempt at a k starts with `ImageRows::begin`, and the rows of an earlier attempt are void |
-| PNG by rows | `ifpdf-preview` | `PngRows`: an `ImageRows` consumer that writes a PNG file row by row, `PngRows::finish` gives the file; every 8-bit PNG of the crate (`Preview::png`, `Image::png`, `preview_file`) and of the command line's PNG devices comes from it |
+| PNG by rows | `ifpdf-preview` | `PngRows`: an `ImageRows` consumer that writes a PNG file row by row, `PngRows::finish` gives the file; every 8-bit PNG of the crate (`Preview::png`, `Image::png`, `preview_file`) and of the command line's PNG devices comes from it. `PngRows::at` and `Image::png_at` take a resolution per axis, as `Image::jpeg_at` does for JPEG |
 | Repeated renders | `ifpdf-render` | `KeptDocument::new`, then `Options::kept`; `KeptDocument::with_records` with an `ImageRecords` hook keeps decoded images past the process |
 | Colour profiles | `ifpdf-color` | `Profiles::builtin`, `Profiles::new`, `proof_chains` |
 | Conversion | `ifpdf-transform` | `run` with a `Plan`: colour, black, inks, transparency flattening, annotations |
@@ -70,7 +70,7 @@ and a report of its own; the rustdoc of the crate gives them.
 | Conversion | `ifpdf-version` | `lower` with `Limits::for_ppi`: the PDF version lowered to 1.3–1.6 |
 | Conversion | `ifpdf-pdfx` | `convert`, then `write`: PDF/X-1a, PDF/X-3 and PDF/X-4 |
 | Conversion | `ifpdf-pdfa` | `convert`, then `write` or `write_with` (the cross-reference layout): PDF/A |
-| Conformance checks | `ifpdf-conform` | `check`, or `check_cancellable` (with the cancel flag `ifpdf_host::Cancel`), with `ifpdf_pdfx::SET` or `ifpdf_pdfa::SET`; `ifpdf-pdfx` and `ifpdf-pdfa` have `check`, `check_bytes` and their `_cancellable` forms; `Guard::begin` before edits and `Guard::save` after them check the PDF/X and PDF/A claims of a file again when it is written |
+| Conformance checks | `ifpdf-conform` | `check`, or `check_cancellable` (with the cancel flag `ifpdf_host::Cancel`), with `ifpdf_pdfx::SET` or `ifpdf_pdfa::SET`; `ifpdf-pdfx` and `ifpdf-pdfa` have `check`, `check_bytes` and their `_cancellable` forms; `Guard::begin` before edits and `Guard::save` after them check the PDF/X and PDF/A claims of a file again when it is written; `broken_rules` with `same_claim` is their judgement alone, for a caller who writes the file by other means and has the reports of before and after |
 
 The examples below compile with the engine's own tests, so they follow the current API.
 
@@ -95,6 +95,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+### Lost content
+
+The notes of a report name every deviation from the standard, most of them harmless. A check of a
+file's integrity takes the code `info.content_lost`: at most one note a page (`Note::page`), given when
+something of the page is lost or cannot be read, with the reasons and the text of the first record. A
+page the engine refuses has no such note: it is in `Data::unread`, with its error in `PageData::error`,
+so a check takes both. The report keeps 100 notes, the first note of each further code and up to 100
+notes `info.content_lost`; `info.messages` counts the rest. The places are in
+[`Rendered::omitted`](omitted.md) of a render, where `ifpdf_render::is_loss` divides the records by their
+reason. An image that is painted with its missing samples completed is not there: it is in
+[`Rendered::repaired`](repaired.md), reason `image_data`, which also names images that are whole, so
+its text decides. The report does not decode the data of images with a filter or of image XObjects: a
+render tells of those that are broken, in one of these two sets. A stream cut exactly between two
+operators, or inside an operator so that another operator is left (`sc` of `scn`), leaves no sign but,
+for compressed data without its end, the warning `pdf.flate_truncated`, which whole content gets too.
 
 `Bytes::from(Vec<u8>)` takes the whole file into the heap. A host that maps the file into
 memory itself passes the mapping to `Bytes::from_owner` (an
@@ -168,7 +184,9 @@ and shadings in the ink are named apart. `PageGeometry::edges` gives the edges o
 in a region (a circle, a rectangle or the whole page), streamed object by object to a callback:
 fill boundaries, stroke outlines with their width, joins, caps and dashes (or the stroked paths,
 `StrokeAs::Path`), glyph outlines, and the clipped bounds of images, shadings and forms; each edge
-cut to the region, Béziers where nothing cut it. A query stops at its work budget
+cut to the region, Béziers where nothing cut it. `Query::parts` leaves out the fills, the strokes
+or the bounds, and their work: a caller who looks for lines sets `parts.fill` to `false`. A query
+stops at its work budget
 (`Query::budget`, `DEFAULT_BUDGET` by default) with `Answer::GaveUp`, before the charge that would
 pass it. The budget's unit is about 10 ns of a query's work on the reference machine
 (`WORK_PER_MS` units a millisecond), each kind of work charged by its own size, so the default is
@@ -467,17 +485,19 @@ at any k, so k does not depend on the machine. The fallback is made per call, so
 can come back with another k than its neighbour (`Preview::k`, `DevicePage::k`). A viewer
 that needs one k for all its tiles
 passes the k of its first tile as `max_k` of the others. A caller that renders at k
-times the resolution and averages by itself sets `Options::output_pixel` to k (at most 16):
-a line of width 0, or one thinner than a pixel under `/SA true`, is then one pixel of the
-averaged picture thick, not one of the raster. Straight horizontal and vertical lines of
-width 0, and of any width under `/SA true`, then stand on whole pixels of the averaged
-picture (what stays as before: [compatibility](compatibility.md), thin lines). For that
-the caller's blocks start at column 0 and at row H_k − k·H of the whole page's raster
-(H_k is its height, H the height of the page at 1/k of the resolution; the number can be
-negative: those rows are paper), and a window or a band starts a whole multiple of k from
-there. With blocks that start elsewhere such a line is spread over two pixels; nothing
-else changes. The previews set the option from their own k, so a caller of a
-preview leaves it at 1; `-dDownScaleFactor` does not set it.
+times the resolution and averages by itself sets `Options::output_pixel` to k (at most 16).
+The raster is then the averaged picture times k: take its size from `geometry` with the same
+options, `output_pixel` included. It is not always the size of the page at k times the
+resolution: 40.5 pt at 288 ppi are 162 columns, and with k = 4 the raster has 164, 41 blocks. The
+sides of the page, of its canvas and of the CropBox clip on whole pixels of the picture, so a
+pixel there is painted whole or not at all, as at k = 1. A line of width 0, or one thinner than a
+pixel under `/SA true`, is then one pixel of the averaged picture thick, not one of the raster.
+Straight horizontal and vertical lines of width 0, and of any width under `/SA true`, then stand
+on whole pixels of the averaged picture (what stays as before: [compatibility](compatibility.md),
+thin lines). The caller's blocks start at column 0 and row 0 of the whole page's raster, and a
+window or a band starts a whole multiple of k from there. With blocks that start elsewhere such a
+line, and a side of the page, is spread over two pixels. The previews set the option from their
+own k, so a caller of a preview leaves it at 1; `-dDownScaleFactor` does not set it.
 
 A viewer that hides inks calls `preview_plates_max_k` per region, then `compose` of the
 plates it shows at k = 1, then `SrgbLink::convert` with one link built once; on an ink

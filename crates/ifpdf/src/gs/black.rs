@@ -1,8 +1,9 @@
-//! `-dBlackText`, `-dBlackVector`, `-dBlackThresholdL`, `-dBlackThresholdC` on the CMYK raster
-//! devices: the black step of the `pdfwrite` path (`ifpdf_transform::Plan::black`) runs on every
-//! opened document in memory, before the render. The class, the thresholds and the refusals are
-//! those of `pdfwrite::plan::black`; the profiles of the step are the ones the render of the
-//! document gets, so the output profile of the step is the output profile of the run.
+//! `-dBlackText`, `-dBlackVector`, `-dBlackThresholdL`, `-dBlackThresholdC` on the raster devices:
+//! the black step of the `pdfwrite` path (`ifpdf_transform::Plan::black`) runs on every opened
+//! document in memory, before the render. The class, the thresholds and the refusals are those of
+//! `pdfwrite::plan::black`; the profiles of the step are the ones the render of the document gets,
+//! so the output profile of the step is the output profile of the run: on an RGB or gray device
+//! without the print proof the device profile, and the black is written in its model.
 //!
 //!
 //! The step converts page content, and what the engine draws for an annotation without `/AP` is
@@ -22,7 +23,8 @@ use ifpdf_transform::{BlackPaint, Limits};
 use super::exec::{Opened, Report};
 use super::parse::Switch;
 use super::plan::Plan;
-use super::raster;
+use super::switches::Kind;
+use super::{proof, raster};
 use crate::CliError;
 use crate::pdfwrite::{keys, plan as pdfwrite};
 
@@ -43,7 +45,7 @@ pub(super) fn run(
 ) -> Result<Vec<Drawing>, CliError> {
     let mut drawings = vec![Drawing::default(); opened.len()];
     thresholds(&plan.switches)?;
-    let Some(paint) = pdfwrite::black(&plan.switches, false)? else {
+    let Some(paint) = pdfwrite::black(&plan.switches, false, plan.kind)? else {
         return Ok(drawings);
     };
     // The font library of the render, for the text the engine lays out itself; without it such
@@ -100,11 +102,15 @@ fn thresholds(switches: &[Switch]) -> Result<(), CliError> {
 }
 
 /// The profiles of the step for `doc` — gray, RGB, CMYK, output: the bytes its render
-/// gets (`raster::profiles`). They differ from the profiles of the switches alone under
-/// `-dUsePDFX3Profile`, where the output intent of the file is both the output profile and
-/// the source of DeviceCMYK.
+/// gets (`raster::profiles`, on the device path `proof::device_profiles`). They differ from the
+/// profiles of the switches alone under `-dUsePDFX3Profile`, where the output intent of the file is
+/// both the output profile and the source of DeviceCMYK.
 fn profiles(plan: &Plan, doc: &Document) -> Result<[Arc<[u8]>; 4], CliError> {
-    let set = raster::profiles(plan, doc)?;
+    let set = match plan.kind {
+        Kind::RgbDevice => proof::device_profiles(plan, false)?,
+        Kind::GrayDevice => proof::device_profiles(plan, true)?,
+        _ => raster::profiles(plan, doc)?,
+    };
     let b = set.bytes();
     Ok([b.gray, b.rgb, b.cmyk, b.output].map(Arc::from))
 }

@@ -1353,84 +1353,41 @@ fn glued(name: &[u8]) -> bool {
     whole && !known(name)
 }
 
-/// All operators of Table A.1.
-fn known(name: &[u8]) -> bool {
-    matches!(
-        name,
-        b"b" | b"B"
-            | b"b*"
-            | b"B*"
-            | b"BDC"
-            | b"BI"
-            | b"BMC"
-            | b"BT"
-            | b"BX"
-            | b"c"
-            | b"cm"
-            | b"CS"
-            | b"cs"
-            | b"d"
-            | b"d0"
-            | b"d1"
-            | b"Do"
-            | b"DP"
-            | b"EMC"
-            | b"ET"
-            | b"EX"
-            | b"f"
-            | b"F"
-            | b"f*"
-            | b"G"
-            | b"g"
-            | b"gs"
-            | b"h"
-            | b"i"
-            | b"j"
-            | b"J"
-            | b"K"
-            | b"k"
-            | b"l"
-            | b"m"
-            | b"M"
-            | b"MP"
-            | b"n"
-            | b"q"
-            | b"Q"
-            | b"re"
-            | b"RG"
-            | b"rg"
-            | b"ri"
-            | b"s"
-            | b"S"
-            | b"SC"
-            | b"sc"
-            | b"SCN"
-            | b"scn"
-            | b"sh"
-            | b"T*"
-            | b"Tc"
-            | b"Td"
-            | b"TD"
-            | b"Tf"
-            | b"Tj"
-            | b"TJ"
-            | b"TL"
-            | b"Tm"
-            | b"Tr"
-            | b"Ts"
-            | b"Tw"
-            | b"Tz"
-            | b"v"
-            | b"w"
-            | b"W"
-            | b"W*"
-            | b"y"
-            | b"'"
-            | b"\""
-    )
+/// The operators of Table A.1, one list for the check of a word and for the walk over them.
+macro_rules! operators {
+    ($($name:literal)*) => {
+        /// All operators of Table A.1.
+        fn known(name: &[u8]) -> bool {
+            matches!(name, $($name)|*)
+        }
+
+        const OPERATORS: &[&[u8]] = &[$($name),*];
+    };
+}
+
+operators! {
+    b"b" b"B" b"b*" b"B*" b"BDC" b"BI" b"BMC" b"BT" b"BX" b"c" b"cm" b"CS" b"cs" b"d" b"d0"
+    b"d1" b"Do" b"DP" b"EMC" b"ET" b"EX" b"f" b"F" b"f*" b"G" b"g" b"gs" b"h" b"i" b"j" b"J"
+    b"K" b"k" b"l" b"m" b"M" b"MP" b"n" b"q" b"Q" b"re" b"RG" b"rg" b"ri" b"s" b"S" b"SC" b"sc"
+    b"SCN" b"scn" b"sh" b"T*" b"Tc" b"Td" b"TD" b"Tf" b"Tj" b"TJ" b"TL" b"Tm" b"Tr" b"Ts" b"Tw"
+    b"Tz" b"v" b"w" b"W" b"W*" b"y" b"'" b"\""
+}
+
+/// Whether the unknown word `name` is a proper beginning of an operator ([`known`]): the word a
+/// content stream cut inside an operator ends with.
+fn cut_operator(name: &[u8]) -> bool {
+    OPERATORS
+        .iter()
+        .any(|operator| operator.len() > name.len() && operator.starts_with(name))
 }
 
 impl<'i, 'd> Run<'i, 'd> {
+    /// Whether the token at `at` ends with the last byte of the content.
+    fn last_byte(&self, at: At) -> bool {
+        self.frame()
+            .is_some_and(|frame| at.to >= frame.content.len())
+    }
+
     /// The last `kinds.len()` operands of the needed kinds; too few or a wrong kind is G, extra
     /// ones are class 2.
     pub(crate) fn args<'o>(
@@ -2099,6 +2056,15 @@ impl<'i, 'd> Run<'i, 'd> {
                     self.repair(text, at.from);
                 } else if self.it.gs_reading && glued(name) {
                     return self.glued_token(name, ops, at);
+                } else if self.last_byte(at) && cut_operator(name) {
+                    // The stream ends inside an operator (ISO 32000-2 7.8.2).
+                    self.truncated("ISO 32000-2 7.8.2", |run| {
+                        if skipped_whole(name) {
+                            run.drawn_repair(text, at.from);
+                        } else {
+                            run.repair(text, at.from);
+                        }
+                    });
                 } else if skipped_whole(name) {
                     self.drawn_repair(text, at.from);
                 } else if name == b"}" && brace {
@@ -6810,6 +6776,7 @@ impl<'i, 'd> Run<'i, 'd> {
             gray_default_space: None,
             declared_device: None,
             past_ei: false,
+            short_data: false,
         }))
     }
 
@@ -8378,7 +8345,7 @@ pub(crate) fn annotation(
     // `render.unmodelled` (the run of one annotation keeps today's reading).
     let unmodelled = |run: &mut Run<'_, '_>, kind: &str| {
         let text = format!("not drawn yet: {kind}");
-        let omit = Omit::whole(Painted::Annotation, "annotation_appearance")
+        let omit = Omit::whole(Painted::Annotation, "unmodelled")
             .bounds(Bounds::Page(rect))
             .object(Some(place));
         run.birth(omit, "render.unmodelled", &text, 0);
@@ -10681,13 +10648,27 @@ pub(crate) fn inline_image(
             Row::Whole | Row::Short | Row::Missing | Row::Unsized => None,
         };
         if let Some(text) = drawn {
-            run.mending(b"BI", "image_data", |run| run.drawn_repair(text, bi));
+            // An `EI` before the end of the W·H bytes: the operators after it are read as samples,
+            // the `EMC` of a hidden section too (ISO 32000-2 8.9.7).
+            let lost = (row == Row::PastEi).then(|| {
+                Omit::part(Painted::InlineImage, "image_data")
+                    .clause("ISO 32000-2 8.9.7")
+                    .past_hidden()
+            });
+            run.omitting(lost, |run| {
+                run.mending(b"BI", "image_data", |run| run.drawn_repair(text, bi));
+            });
         }
         if row == Row::Missing {
-            run.content(
-                "inline image without EI at the end of the stream (class 2)",
-                bi,
-            );
+            let omit = Omit::part(Painted::InlineImage, "truncated")
+                .clause("ISO 32000-2 8.9.7")
+                .past_hidden();
+            run.omitting(Some(omit), |run| {
+                run.content(
+                    "inline image without EI at the end of the stream (class 2)",
+                    bi,
+                );
+            });
         }
         // Inside the rest of a bad hexadecimal string the image shall end at or before the `>` of
         // the string; an image that runs past it is not executed, but one whose `BI` is before
@@ -10776,6 +10757,7 @@ pub(crate) fn inline_image(
         gray_default_space: None,
         declared_device: None,
         past_ei: matches!(row, Row::Excess(_) | Row::PastEi | Row::NoEi),
+        short_data: row == Row::Short,
     };
     if !run.visible() {
         run.content("inline image in hidden content (class A): not drawn", bi);

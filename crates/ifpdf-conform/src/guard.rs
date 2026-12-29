@@ -454,15 +454,27 @@ fn find_set<'a>(sets: &[&'a dyn RuleSet], name: &str) -> Result<&'a dyn RuleSet,
         .ok_or_else(|| Error::new(PART_RULE, format!("set {name} was not passed")))
 }
 
-/// The same claim: part and carrier.
-fn same_claim(a: &Claim, b: &Claim) -> bool {
+/// Whether `a` and `b` are the same claim: the same part in the same carrier. The value as in the
+/// file is not compared, so a claim written again in another spelling stays the same one.
+pub fn same_claim(a: &Claim, b: &Claim) -> bool {
     a.part == b.part && a.carrier == b.carrier
 }
 
-/// Broken per T34: rules with `error` after that were not there before, and `unchecked` rules of
-/// strength `Shall` after that were checked before without error (`unchecked` at `Should` does not
-/// change the verdict, R3). Comparison — by rules, by id; the strength — from `rules`.
-fn broken_rules(before: &Report, after: &Report, rules: &[&'static Rule]) -> Vec<&'static str> {
+/// The rules an edit broke: the judgement of [`Guard::save`] and [`write_checked`] (T34) for a
+/// caller who writes the file by other means and has both reports.
+///
+/// `before` and `after` are reports on one part ([`crate::Options::part`] names it), `rules` are the
+/// rules of its set ([`RuleSet::rules`]). The answer holds the ids, sorted, each once:
+///
+/// - rules with an `error` in `after` and none in `before`;
+/// - rules of strength `Shall` that are `unchecked` in `after` and were neither `unchecked` nor an
+///   `error` in `before`; an id that is not in `rules` counts as `Shall`.
+///
+/// Rules are compared, not findings: one more place that breaks a rule broken before is not named.
+/// An empty answer says that nothing got worse, not that the file conforms: that is
+/// [`Report::verdict`]. A claim that is gone from `after` is not seen here either, and a report
+/// without a part has run no rules, so it breaks none: compare the claims by [`same_claim`].
+pub fn broken_rules(before: &Report, after: &Report, rules: &[&'static Rule]) -> Vec<&'static str> {
     let errors = |report: &Report| -> BTreeSet<&'static str> {
         report
             .findings

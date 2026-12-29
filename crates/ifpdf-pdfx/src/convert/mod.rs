@@ -16,6 +16,7 @@ mod plan;
 mod steps;
 mod xmp;
 
+pub use halftone::halftone_incomplete;
 pub use plan::{Class, Field, Item, class};
 pub(crate) use xmp::claim;
 

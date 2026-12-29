@@ -2610,6 +2610,7 @@ fn t1_placement(
         width: w,
         height: h,
         along: Edge::Low,
+        over: (false, false),
         rules: Rules {
             row_dda: rng.next().is_multiple_of(2),
             ..Rules::default()
@@ -2848,4 +2849,252 @@ fn quad_holds_equals_quad_cells() {
         }
     }
     assert_eq!(compared, 1 << 18);
+}
+
+// ------------------------------------------------------------ the pixel centres
+
+/// One axis of T1: the edges from `lo` to `hi` and the samples between them, in 1/256 px, half of
+/// the edges on a pixel centre, some at one sample a pixel.
+fn centres_axis(rng: &mut Rng) -> (i64, i64, u32) {
+    let n = rng.range(1, 5);
+    let centre = |rng: &mut Rng| 256 * rng.range(-3, 6) + 128;
+    let side = rng.range(26, 1536);
+    let (lo, hi) = match rng.range(0, 3) {
+        0 => {
+            let lo = rng.range(-768, 1536);
+            (lo, lo + side)
+        }
+        1 => {
+            let lo = centre(rng);
+            (lo, lo + side)
+        }
+        2 => {
+            let hi = centre(rng);
+            (hi - side, hi)
+        }
+        _ => {
+            let lo = centre(rng);
+            let pixels = if rng.next().is_multiple_of(2) {
+                n
+            } else {
+                rng.range(1, 6)
+            };
+            (lo, lo + 256 * pixels)
+        }
+    };
+    (lo, hi, n as u32)
+}
+
+/// T1: an upright placement by [`Context::Centres`] paints the cells whose centres lie in [a, b)
+/// of its outer edges (ISO 32000-2, 10.7.4), counted from the matrix, each once, with a sample
+/// whose interval holds the centre: both poses, both signs, the three branches, an image and a
+/// stencil mask. T2: an overhang adds exactly the next row or column with the end sample, and
+/// every reader of the painted pixels agrees with [`Placement::row_spans`].
+#[test]
+fn centres_paint_the_half_open_region() {
+    let seed = 0x5393_0001;
+    let mut rng = Rng(seed);
+    let page = PixelRect {
+        x0: -12,
+        y0: -12,
+        x1: 16,
+        y1: 16,
+    };
+    let (mut painted, mut nothing) = (0, 0);
+    for case in 0..12_000 {
+        let (along, across) = (centres_axis(&mut rng), centres_axis(&mut rng));
+        let flip = |rng: &mut Rng, (lo, hi, _): (i64, i64, u32)| {
+            let (from, side) = match rng.next().is_multiple_of(2) {
+                true => (lo, hi - lo),
+                false => (hi, lo - hi),
+            };
+            (from as f32 / 256.0, side as f32 / 256.0)
+        };
+        let ((e, a), (f, d)) = (flip(&mut rng, along), flip(&mut rng, across));
+        let landscape = rng.next().is_multiple_of(2);
+        let ctm = match landscape {
+            true => [0.0, a, d, 0.0, f, e],
+            false => [a, 0.0, 0.0, d, e, f],
+        };
+        let branch = [Branch::Mono, Branch::Color, Branch::Frac][(rng.next() % 3) as usize];
+        let kind = [Kind::Image, Kind::Stencil][(rng.next() % 2) as usize];
+        let mut p = Placement::new(
+            &ctm,
+            along.2,
+            across.2,
+            branch,
+            kind,
+            Context::Centres,
+            &Rules::default(),
+        );
+        let label = format!("case {case}, seed {seed:#x}: {ctm:?} {along:?} {across:?} {branch:?}");
+        // By hand: the cells of an axis with the centre 256x + 128 in [lo, hi), and the next one.
+        let cells = |(lo, hi, _): (i64, i64, u32)| -> Vec<i64> {
+            (-12..16)
+                .filter(|x| (lo..hi).contains(&(256 * x + 128)))
+                .collect()
+        };
+        let next = |(_, hi, _): (i64, i64, u32)| (-12..16).find(|x| 256 * x + 128 >= hi).unwrap();
+        let (columns, rows) = (cells(along), cells(across));
+        let mut want = Vec::new();
+        for &c in &columns {
+            for &r in &rows {
+                want.push(if landscape { (r, c) } else { (c, r) });
+            }
+        }
+        want.sort_unstable();
+        let own = spans_of(&p, &page);
+        let got: Vec<(i64, i64)> = (own.iter())
+            .map(|&(x, y, _, _)| (i64::from(x), i64::from(y)))
+            .collect();
+        assert_eq!(got, want, "{label}: the pixels");
+        assert_eq!(own, brute_ortho(&p, &page), "{label}: the samples");
+        painted += usize::from(!own.is_empty());
+        nothing += usize::from(own.is_empty());
+
+        // T2: the overhang, x and y of the device.
+        p.over = (rng.next().is_multiple_of(2), rng.next().is_multiple_of(2));
+        let (over_along, over_across) = match landscape {
+            true => (p.over.1, p.over.0),
+            false => p.over,
+        };
+        let (dda_along, dda_across) = p.axes();
+        let steps = |dda: &Dda, edge: Edge, cells: &[i64], over: Option<i64>| {
+            let mut out: Vec<(i32, u32)> = (cells.iter())
+                .map(|&x| (x as i32, brute_step(dda, x, edge).unwrap() as u32))
+                .collect();
+            let end = if dda.d < 0 { 0 } else { dda.n - 1 };
+            out.extend(over.map(|x| (x as i32, end as u32)));
+            out
+        };
+        let columns = steps(
+            &dda_along,
+            p.along,
+            &columns,
+            over_along.then(|| next(along)),
+        );
+        let rows = steps(
+            &dda_across,
+            Edge::Low,
+            &rows,
+            over_across.then(|| next(across)),
+        );
+        let mut want = Vec::new();
+        for &(c, i) in &columns {
+            for &(r, j) in &rows {
+                want.push(if landscape {
+                    (r, c, i, j)
+                } else {
+                    (c, r, i, j)
+                });
+            }
+        }
+        want.sort_unstable();
+        assert_eq!(spans_of(&p, &page), want, "{label} {:?}: overhang", p.over);
+        let (x0, y0) = (rng.range(-6, 6) as i32, rng.range(-6, 6) as i32);
+        let part = PixelRect {
+            x0,
+            y0,
+            x1: x0 + rng.range(1, 9) as i32,
+            y1: y0 + rng.range(1, 9) as i32,
+        };
+        for visible in [page, part] {
+            readers_follow_row_spans(&p, &visible, &format!("{label} {:?} {visible:?}", p.over));
+        }
+    }
+    assert!(painted > 5000 && nothing > 500, "{painted} {nothing}");
+}
+
+/// Every reader of an upright placement gives the paints of [`Placement::row_spans`] in `visible`.
+fn readers_follow_row_spans(p: &Placement, visible: &PixelRect, label: &str) {
+    let samples = p.row_samples(visible).expect(label);
+    let (j0, j1) = p.rows_meeting(visible);
+    let bounds = p.bounds();
+    let plan = p.row_plan(visible);
+    if p.orientation == Orientation::Portrait {
+        plan_follows_row_spans(p, visible, label);
+        assert_eq!(plan, None, "{label}");
+    }
+    let mut boxed: Option<(i32, i32, i32, i32)> = None;
+    for j in 0..p.height {
+        let mut spans = Vec::new();
+        p.row_spans(j, visible, u64::MAX, |y, x0, x1, i| {
+            spans.push((y, x0, x1, i))
+        })
+        .expect(label);
+        let mut order: Vec<u32> = Vec::new();
+        for &(y, x0, x1, i) in &spans {
+            if order.last() != Some(&i) && !order.contains(&i) {
+                order.push(i);
+            }
+            let (a, b, c, d) = boxed.unwrap_or((x0, y, x1, y + 1));
+            boxed = Some((a.min(x0), b.min(y), c.max(x1), d.max(y + 1)));
+        }
+        assert_eq!(p.row_paints(j, visible), !spans.is_empty(), "{label} {j}");
+        if !spans.is_empty() {
+            assert!(j0 <= j && j < j1, "{label}: row {j} of {j0} to {j1}");
+            assert_eq!(samples, order, "{label} row {j}");
+        }
+        if let Some(plan) = &plan {
+            let mut want = Vec::new();
+            if let Some((x0, x1)) = p.row_extent(j, visible) {
+                for (y, i) in (plan.y0..).zip(&plan.samples) {
+                    want.extend(i.map(|i| (y, x0, x1, i)));
+                }
+            }
+            assert_eq!(spans, want, "{label} row {j}: the plan's paints");
+        }
+    }
+    let cut = bounds.intersect(visible);
+    assert_eq!(
+        boxed,
+        (!cut.is_empty()).then_some((cut.x0, cut.y0, cut.x1, cut.y1)),
+        "{label}: the bounds"
+    );
+}
+
+/// The corners of a placement saturate at the ends of `i32`, so nothing overflows in the
+/// parallelograms of a huge skew matrix (the test runs with overflow checks).
+#[test]
+fn huge_skew_matrices_saturate() {
+    let page = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: 100,
+        y1: 100,
+    };
+    let bound = 1i64 << 31;
+    for v in [1e16f32, 1e30, f32::MAX] {
+        for (a, b, c, d) in [
+            (v, v, -v, v),
+            (v, -v, v, v),
+            (-v, v / 2.0, v / 3.0, v),
+            (v, 7.0, -9.0, -v),
+        ] {
+            for (e, f) in [(0.0, 0.0), (v, -v), (-v, v), (-v, -v)] {
+                let ctm = [a, b, c, d, e, f];
+                let p = Placement::new(
+                    &ctm,
+                    3,
+                    2,
+                    Branch::Color,
+                    Kind::Image,
+                    Context::Centres,
+                    &Rules::default(),
+                );
+                assert_eq!(p.orientation, Orientation::Skew, "{ctm:?}");
+                for (x, y) in [p.origin, p.row, p.column] {
+                    assert!(x.abs() <= bound && y.abs() <= bound, "{ctm:?}: {x} {y}");
+                }
+                for j in 0..p.height {
+                    let mut inside = true;
+                    p.row_spans(j, &page, u64::MAX, |y, x0, x1, _| {
+                        inside &= (0..100).contains(&y) && 0 <= x0 && x0 < x1 && x1 <= 100;
+                    })
+                    .unwrap();
+                    assert!(inside, "{ctm:?} row {j}");
+                }
+            }
+        }
+    }
 }

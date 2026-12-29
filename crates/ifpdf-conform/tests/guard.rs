@@ -9,7 +9,8 @@ use ifpdf_conform::testing::toy::{DONE, FULL, TOY};
 use ifpdf_conform::{
     BROKEN, Carrier, Claim, Collector, DROPPED, Date, Edit, Error, Expect, GUARD, Guard,
     Identified, Level, Limits, OnBreak, Options, Part, Place, Preserve, Preserved, REPAIRED,
-    Report, Rule, RuleSet, Scope, Status, Strength, Verdict, WRITER, check, write_checked,
+    Report, Rule, RuleSet, Scope, Status, Strength, Verdict, WRITER, broken_rules, check,
+    same_claim, write_checked,
 };
 use ifpdf_cos::SectionKind;
 use ifpdf_cos::testing::{document, page, paint, position, stream_object, zlib};
@@ -540,6 +541,50 @@ fn broken_compares_rules_not_counts() {
         )
         .unwrap();
     assert!(preserved.dropped.is_empty());
+}
+
+/// The comparison open to a caller who has both reports: the answer the guard gives.
+#[test]
+fn broken_rules_of_two_reports() {
+    let report = |info: &str| {
+        let doc = open(&source("", &format!("/ToyPart (Toy-1) {info}"), &[]));
+        check(&doc, &DONE, &Options::default()).unwrap()
+    };
+    let broken =
+        |before: &str, after: &str| broken_rules(&report(before), &report(after), &DONE.rules());
+    let none: [&str; 0] = [];
+    // An error and an unchecked `Shall` rule that were not there; ids sorted.
+    let both = "/ToyMissing true /ToyError [1]";
+    assert_eq!(broken("", both), ["toy.error", "toy.missing"]);
+    assert_eq!(broken("/ToyMissing true", both), ["toy.error"]);
+    // More places of a rule broken before, a repair, and `Should` rules break nothing.
+    assert_eq!(broken("/ToyError [1]", "/ToyError [1 2]"), none);
+    assert_eq!(broken(both, ""), none);
+    assert_eq!(broken("", "/ToyUnread true /ToyWarn true"), none);
+    // An id that is not in `rules` counts as `Shall`.
+    let (before, after) = (report(""), report("/ToyUnread true"));
+    assert_eq!(broken_rules(&before, &after, &[]), ["toy.unread"]);
+}
+
+/// The same claim: part and carrier, not the value.
+#[test]
+fn same_claim_ignores_the_value() {
+    let claim = toy_claim();
+    let respelled = Claim {
+        value: "toy-1 ".to_owned(),
+        ..toy_claim()
+    };
+    let moved = Claim {
+        carrier: Carrier::Xmp,
+        ..toy_claim()
+    };
+    let other = Claim {
+        part: &LAYOUT,
+        ..toy_claim()
+    };
+    assert!(same_claim(&claim, &respelled));
+    assert!(!same_claim(&claim, &moved));
+    assert!(!same_claim(&claim, &other));
 }
 
 // --- 3, 4. Refuse and Drop ---

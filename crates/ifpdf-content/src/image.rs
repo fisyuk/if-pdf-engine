@@ -92,6 +92,9 @@ pub struct Image {
     /// that writes the data back (conversion, downsampling) keeps such an image as it is: its own
     /// data are not W·H bytes before `EI`.
     pub past_ei: bool,
+    /// An inline image without a filter whose `/L` or `/Length` holds and is less than its W·H
+    /// bytes (`content::Row::Short`): it is painted with its missing samples completed.
+    pub short_data: bool,
 }
 
 /// Whether gs draws an image with the dictionary kind: by the measurement M8, gs finds some kinds
@@ -176,6 +179,7 @@ impl Image {
             gray_default_space: None,
             declared_device: None,
             past_ei: false,
+            short_data: false,
         }
     }
 

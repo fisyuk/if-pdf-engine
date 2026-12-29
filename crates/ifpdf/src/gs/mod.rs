@@ -518,8 +518,11 @@ pub fn help() -> String {
          psdcmyk and psdcmyk16: every spot colour is a channel without -dMaxSpots (gs: 10 channels, the rest merged into CMYK); a spot colour declared but not painted has no channel (gs: an unnamed empty channel)\n  \
          psdcmyk and psdcmyk16: image resource sizes do not count the pad byte (gs counts it)\n  \
          jpegcmyk: -dQFactor is not applied (a warning); the quality is -dJPEGQ, 75 by default\n  \
-         -dDownScaleFactor above 8 is an error before rendering (gs: a garbage page, exit 0); so are -r below N (gs: TIFF resolution 0/1) and a page side shorter than N pixels (gs: a broken file, exit 0)\n  \
-         -dDownScaleFactor with -r not divisible by N: the TIFF resolution is r/N to 1/1000 (gs: the whole part of r/N)\n  \
+         -dDownScaleFactor (tiffsep, tiffscaled32, tiffscaled24, tiffscaled8, tiffscaled, pngmonod, psdcmyk, psdcmyk16, png16m, pngalpha, png16malpha, pnggray, jpeg, jpeggray) above 8 is an error before rendering (gs: a garbage page, exit 0); so are -r below N (gs: TIFF resolution 0/1) and a page side shorter than N pixels (gs: a broken file, exit 0)\n  \
+         -dDownScaleFactor with -r not divisible by N: the TIFF resolution is r/N to 1/1000 (gs: the whole part of r/N); png16m, pngalpha, png16malpha and pnggray have r/N in pixels per metre as in gs, jpeg and jpeggray the density below\n  \
+         jpeg and jpeggray: the JFIF density is r/N to the nearest whole ppi per axis, the density of the picture in the file (gs: the whole part of r, not divided by N); above 65535 no density (gs: r modulo 65536)\n  \
+         pngalpha and png16malpha with -dDownScaleFactor: the colour of a block is the mean weighted by alpha, as PNG asks of colour not multiplied by alpha (gs: the mean without the weight, so the black or white it keeps under alpha 0 darkens or lightens every edge)\n  \
+         -dFILTERVECTOR with -dGraphicsAlphaBits above 1, the default of pngalpha: fills and strokes are left out as without anti-aliasing (gs: shadings only)\n  \
          tiffsep, tiff32nc and tiffscaled32 output and plate names longer than 255 bytes are errors before rendering (gs writes them as is); * ? \" < > | are written as in gs\n  \
          pdfwrite: an output name that gs refuses (** after %d is replaced by *) leaves no file (gs keeps the first page file)\n  \
          CMYK devices and the print proof: a profile switch with a profile of another colour space is an error before rendering (gs: exit 0)\n  \

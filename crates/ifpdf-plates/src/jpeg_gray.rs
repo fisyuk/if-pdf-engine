@@ -58,6 +58,12 @@ pub fn jpeg_gray_with_icc(
     one_file(w, h, u32::from(ppi), vec![spec], &[ink], file, u64::MAX)
 }
 
+/// The JFIF density of one axis: ⌊r + ½⌋, `None` above 65,535 (two bytes of APP0).
+pub fn jfif_density(r: f64) -> Option<u16> {
+    let whole = (r + 0.5).floor();
+    (whole <= f64::from(u16::MAX)).then_some(whole as u16)
+}
+
 /// The side, ppi and quality.
 fn check(w: u32, h: u32, ppi: [f64; 2], quality: u8) -> Result<(), Error> {
     if w > JPEG_MAX_SIDE || h > JPEG_MAX_SIDE {
@@ -99,7 +105,7 @@ impl<W: Write + Seek> JpegFile<W> {
         icc: Option<&[u8]>,
     ) -> Result<Self, Error> {
         check(w, h, ppi, quality)?;
-        let [x, y] = ppi.map(|r| (r + 0.5).floor().min(f64::from(u16::MAX)) as u16);
+        let [x, y] = ppi.map(|r| jfif_density(r).unwrap_or(u16::MAX));
         let options = EncodeOptions {
             quality,
             // For grey the sampling does not apply: one component, 1 × 1.

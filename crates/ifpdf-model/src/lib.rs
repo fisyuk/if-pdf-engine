@@ -111,7 +111,7 @@ pub use layers::{
 };
 #[doc(hidden)]
 pub use layers::{IntentHandle, IntentMemo};
-pub use omitted::{Omissions, Omitted, Painted, REASONS};
+pub use omitted::{Omissions, Omitted, Painted, REASONS, is_loss};
 pub use page::{BoxKind, Corners, GsBox, Page, PageDict, Rect};
 /// The tail of the drawn note of a fault where gs ends the page content under the stop
 /// variant.

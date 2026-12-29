@@ -2369,58 +2369,121 @@ fn hold_jpx(dev: &mut Device<'_>, opened: &mut Opened<'_>) -> Result<u64, Error>
     Ok(need)
 }
 
-/// The sampling place. Under a soft mask of the state, with its own `/SMask`, in a group under one
-/// and in the content of a mask an image paints the pixels whose centres lie inside it (ISO
-/// 32000-2, 10.7.4), and no side of a stencil mask is fitted, as in gs. gs grows the images there
-/// to whole pixels: all of them with an own `/SMask` or in the content of a mask, those of the
-/// first object under the mask of the state; the gs mode grows them all. In a tiling pattern cell
-/// gs places an image by the pattern accumulator or as on the page ([`cell_context`]); the engine
-/// does so for a stencil mask and for an image without a `/Mask` stream in a cell without a
-/// transparency sign, the rest by the pixel centres; the gs mode follows gs.
+/// Where an image, its `/Mask` or a stencil mask is placed. By the standard it paints the pixels
+/// whose centres lie inside it (ISO 32000-2, 10.7.4; [`Placed::centres`]) on the page, in a form,
+/// an annotation and a group, under a soft mask, with its own `/SMask`, in the content of a mask
+/// and in a tiling pattern cell. The placement that this function gives ([`Placed::kept`]) is the
+/// other one, for three cases: the gs mode, which follows gs everywhere; a Type 3 glyph, whose scan
+/// conversion the standard leaves open; an image that the `/Interpolate` filter draws, whose
+/// rectangle comes from the rounded extent.
 ///
-fn context(dev: &mut Device<'_>, placed: Placed, unreduced: bool) -> Result<Place, Error> {
-    if dev.compose_fits_images(false) {
-        return Ok(Place::at(match placed {
-            Placed::Stencil => Context::Glyph,
+/// gs grows a stencil mask of one sample a side to whole pixels on the page; under a soft mask, with
+/// its own `/SMask` and in the content of a mask it grows the images (all of them, or those of the
+/// first object under the mask of the state; the gs mode grows them all) and such a stencil mask
+/// where it is `later`, not the first object under the mask of the state. In a Type 3 glyph it
+/// grows no stencil mask, on the page, under a used mask of the state and where the glyph meets a
+/// cell, inside it or around it. In a cell see [`cell_context`]. `held`: a stencil mask collected
+/// for a pattern under a mask of the state.
+fn context(
+    dev: &mut Device<'_>,
+    kind: Drawn,
+    unreduced: bool,
+    held: bool,
+    later: bool,
+) -> Result<Placed, Error> {
+    let gs_mode = dev.gs_mode();
+    let glyph = dev.in_glyph();
+    if held || dev.compose_fits_images(false) {
+        let (at, gs) = match kind {
+            Drawn::Stencil if later && !glyph => (Context::Glyph, Context::Page),
+            Drawn::Stencil => (Context::Glyph, Context::Glyph),
             // An image of a `d0` glyph: gs draws it by the pixel centres, so the gs mode does
             // too.
-            Placed::Image | Placed::Explicit if dev.gs_mode() && !glyph_d0(dev) => {
-                Context::SoftMask
-            }
-            Placed::Image | Placed::Explicit => Context::Page,
-        }));
+            Drawn::Image | Drawn::Explicit if glyph_d0(dev) => (Context::Page, Context::Page),
+            Drawn::Image | Drawn::Explicit => (Context::Page, Context::SoftMask),
+        };
+        return Ok(Placed {
+            at: if gs_mode { gs } else { at },
+            gs,
+            record: Fit::Mask,
+        });
     }
     let Some(masks) = dev.tile_masks() else {
-        return Ok(Place::at(Context::Page));
+        let at = match kind {
+            Drawn::Stencil if glyph => Context::Glyph,
+            _ => Context::Page,
+        };
+        return Ok(Placed {
+            at,
+            gs: at,
+            record: Fit::Page,
+        });
     };
-    let gs = cell_context(dev, placed, unreduced, masks)?;
-    if dev.gs_mode() || matches!(placed, Placed::Stencil) {
-        return Ok(Place::at(gs));
-    }
-    // By the pixel centres (ISO 32000-2, 10.7.4): an image with a `/Mask` stream in any cell, any
-    // image in a cell drawn as on the page (M6.5).
-    let at = if matches!(placed, Placed::Explicit) || dev.cell_as_page(false)? {
-        Context::Page
-    } else {
-        gs
+    let gs = match (kind, cell_context(dev, kind, unreduced, masks)?) {
+        (Drawn::Stencil, Context::Page) if glyph => Context::Glyph,
+        (_, gs) => gs,
     };
-    Ok(Place {
-        at,
-        gs: Some(gs).filter(|gs| *gs != at),
+    let page = !gs_mode
+        && match kind {
+            Drawn::Stencil => false,
+            Drawn::Explicit => true,
+            Drawn::Image => dev.cell_as_page(false)?,
+        };
+    Ok(Placed {
+        at: if page { Context::Page } else { gs },
+        gs,
+        record: Fit::Cell,
     })
 }
 
-/// Where [`context`] places an image, and where gs does in a tiling pattern cell, if elsewhere.
+/// Whether the engine places an image by the pixel centres here ([`context`]).
+fn by_centres(dev: &Device<'_>) -> bool {
+    !dev.gs_mode() && !dev.in_glyph()
+}
+
+/// The record of an image placed elsewhere than gs places it.
+#[derive(Clone, Copy, Debug)]
+enum Fit {
+    /// [`crate::device::compose::IMAGE_MASK_FIT`].
+    Mask,
+    /// [`CELL_FIT`].
+    Cell,
+    /// [`CENTRES`].
+    Page,
+}
+
+/// The answer of [`context`].
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    at: Context,
+    /// Where gs places it.
+    gs: Context,
+    record: Fit,
+}
+
+impl Placed {
+    /// The placement of [`context`].
+    fn kept(self) -> Place {
+        Place {
+            at: self.at,
+            gs: (self.gs != self.at).then_some((self.gs, self.record)),
+        }
+    }
+
+    /// By the pixel centres.
+    fn centres(self) -> Place {
+        Place {
+            at: Context::Centres,
+            gs: Some((self.gs, self.record)),
+        }
+    }
+}
+
+/// Where an image is placed, and where gs places it, if elsewhere, with the record for that.
 #[derive(Clone, Copy, Debug)]
 struct Place {
     at: Context,
-    gs: Option<Context>,
-}
-
-impl Place {
-    fn at(at: Context) -> Self {
-        Place { at, gs: None }
-    }
+    gs: Option<(Context, Fit)>,
 }
 
 /// The placement of gs in the tiling pattern cell running: the pattern accumulator in a cell
@@ -2430,25 +2493,25 @@ impl Place {
 /// in a cell without a sign.
 fn cell_context(
     dev: &mut Device<'_>,
-    placed: Placed,
+    kind: Drawn,
     unreduced: bool,
     masks: crate::device::Masks,
 ) -> Result<Context, Error> {
     if !dev.cell_as_page(false)? {
-        return Ok(match placed {
+        return Ok(match kind {
             //
             //
-            Placed::Explicit if unreduced && masks.state || dev.compose_fits_images(true) => {
+            Drawn::Explicit if unreduced && masks.state || dev.compose_fits_images(true) => {
                 Context::SoftMask
             }
             _ => Context::Pattern,
         });
     }
-    let pattern = match placed {
-        Placed::Image => true,
-        Placed::Explicit => false,
+    let pattern = match kind {
+        Drawn::Image => true,
+        Drawn::Explicit => false,
         // gs places a stencil mask as on the page on the devices with plates.
-        Placed::Stencil => !dev.samples.plates(),
+        Drawn::Stencil => !dev.samples.plates(),
     };
     Ok(
         if unreduced && masks.any && pattern && dev.cell_as_page(true)? {
@@ -2459,44 +2522,51 @@ fn cell_context(
     )
 }
 
-/// The record of an image that [`context`] sent to the pixel centres under a soft mask, where the
-/// fit of gs gives other pixels: `lay` places the image (its `/Mask` stream) by a context, `filter`
-/// is the `/Interpolate` filter of a placement. `visible` is not cut to the window, so that a call
-/// for a window has the records of the whole page. In a tiling pattern cell: the record
-/// [`CELL_FIT`], where the placement of gs ([`Place::gs`]) gives other pixels.
+/// The record of an image that `place` puts elsewhere than gs, where the placement of gs paints other
+/// pixels or takes other samples: `lay` places the image (its `/Mask` stream) by a context, `filter`
+/// is the filter that draws it in a placement, asked with its context. `visible` is not cut to the
+/// window, so that a call for a window has the records of the whole page. Asked while the page has
+/// no such record; placements of equal numbers, the usual case, cost nothing more
+/// ([`Placement::paints_as`]).
 fn note_mask_fit(
     dev: &mut Device<'_>,
     place: Place,
     visible: &PixelRect,
     lay: impl Fn(Context) -> Placement,
-    filter: impl Fn(&Placement) -> Option<Interpolation>,
+    filter: impl Fn(Context, &Placement) -> Option<Interpolation>,
 ) {
-    let differs = |gs: Context| {
-        let (centres, fitted) = (lay(place.at), lay(gs));
-        match (filter(&centres), filter(&fitted)) {
-            (None, None) => !centres.paints_as(&fitted, visible),
-            // The fitted box holds the other one.
-            (ours, theirs) => ours != theirs && !fitted.bounds().intersect(visible).is_empty(),
+    let Some((gs, record)) = place.gs else {
+        return;
+    };
+    let differs = || {
+        let (ours, theirs) = (lay(place.at), lay(gs));
+        match (filter(place.at, &ours), filter(gs, &theirs)) {
+            (None, None) => !ours.paints_as(&theirs, visible),
+            (a, b) => {
+                let paints = |p: &Placement| !p.bounds().intersect(visible).is_empty();
+                a != b && (paints(&ours) || paints(&theirs))
+            }
         }
     };
-    if let Some(gs) = place.gs {
-        let noted = &mut dev.images.notes.standard;
-        if !noted.iter().any(|t| t == CELL_FIT) && differs(gs) {
-            push(&mut dev.images.notes.standard, CELL_FIT.into());
-        }
-        return;
+    let text = match record {
+        Fit::Mask => return dev.compose_mask_fit_note(differs),
+        Fit::Cell => CELL_FIT,
+        Fit::Page => CENTRES,
+    };
+    if !dev.images.notes.standard.iter().any(|t| t == text) && differs() {
+        push(&mut dev.images.notes.standard, text.into());
     }
-    // An image of a `d0` glyph: gs draws it by the pixel centres too ([`context`]).
-    if place.at != Context::Page || !dev.compose_fits_images(false) || glyph_d0(dev) {
-        return;
-    }
-    dev.compose_mask_fit_note(|| differs(Context::SoftMask));
 }
 
-/// The 'by the standard' record of an image in a tiling pattern cell that gs lays by the pattern
-/// accumulator or its fit under a soft mask, where the pixel centres give other pixels.
-///
-pub(crate) const CELL_FIT: &str = "image: by the standard (ISO 32000-2 §10.7.4): in a tiling pattern cell an image with a /Mask stream, and any image in a cell with transparency under a soft mask, paints the pixels whose centres lie inside it";
+/// The 'by the standard' record of an image or a stencil mask in a tiling pattern cell, where the
+/// placement of gs (the pattern accumulator, its fit under a soft mask, the page) paints other
+/// pixels or takes other samples.
+pub(crate) const CELL_FIT: &str = "image: by the standard (ISO 32000-2 §10.7.4): in a tiling pattern cell an image or a stencil mask paints the pixels whose centres lie inside it";
+
+/// The 'by the standard' record of an image or a stencil mask outside soft masks and cells, where
+/// the placement of gs paints other pixels or takes other samples: a side of one sample, an edge on
+/// a pixel centre.
+pub(crate) const CENTRES: &str = "image: by the standard (ISO 32000-2 §10.7.4): an image or a stencil mask paints the pixels whose centres lie inside it, also where that is none";
 
 /// A paint of a Type 3 glyph procedure without a cache (`d0`).
 fn glyph_d0(dev: &Device<'_>) -> bool {
@@ -2505,7 +2575,7 @@ fn glyph_d0(dev: &Device<'_>) -> bool {
 
 /// What [`context`] places.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Placed {
+enum Drawn {
     /// An image without a `/Mask` stream.
     Image,
     /// An image with a `/Mask` stream, and that mask.
@@ -2790,14 +2860,15 @@ fn draw_opened(
     } else {
         None
     };
-    let placed = if mask_src.is_some() {
-        Placed::Explicit
+    let kind = if mask_src.is_some() {
+        Drawn::Explicit
     } else {
-        Placed::Image
+        Drawn::Image
     };
     let whole = unreduced(&ctm, layout.width, layout.height);
-    let place = context(dev, placed, whole)?;
+    let placed = context(dev, kind, whole, false, false)?;
     let offset = dev.offset();
+    let [joint_x, joint_y] = dev.tile_joints();
     let lay = |place: Context| {
         Placement::new(
             &ctm,
@@ -2809,12 +2880,16 @@ fn draw_opened(
             &Rules::default(),
         )
         .with_offset(offset.0, offset.1)
+        .with_joints(joint_x, joint_y)
     };
-    let placement = lay(place.at);
+    let placement = lay(placed.at);
     let key = masks && opened.color_key().is_some();
     let filter = dev.image_filter;
     let off = key || uninterpolated(mask_src.is_some(), &space, layout.bits, opened.decode());
-    let interp = placement_filter(filter, image, &placement, off);
+    let centres = by_centres(dev);
+    // By the centres no reduction is averaged without the key.
+    let asked = !centres || image.interpolate && !off;
+    let interp = placement_filter(filter, image, &placement, off).filter(|_| asked);
     // `/Interpolate` is a hint (ISO 32000-2 8.9.5.3, Table 87: a "should"): the kinds the filter
     // has no model for are drawn without it, by the standard: a 16-bit `Indexed` image and an
     // `Indexed` image over a Lab or ICCBased base (a record byte is scaled to the range of the
@@ -2830,14 +2905,23 @@ fn draw_opened(
         }
         _ => false,
     };
-    let interp = match interp {
-        Some(_) if indexed16 || ranged_base => {
-            push(&mut dev.images.notes.standard, INTERPOLATE_OFF.into());
-            None
-        }
-        other => other,
+    let switched = interp.is_some() && (indexed16 || ranged_base);
+    if switched {
+        push(&mut dev.images.notes.standard, INTERPOLATE_OFF.into());
+    }
+    let interp = interp.filter(|_| !switched);
+    // An image that the filter draws keeps its placement.
+    let (place, placement) = if centres && interp.is_none() {
+        (placed.centres(), lay(Context::Centres))
+    } else {
+        (placed.kept(), placement)
     };
-    note_mask_fit(dev, place, &visible, lay, |placement| {
+    dev.tile_sampled(&placement);
+    note_mask_fit(dev, place, &visible, lay, |at, placement| {
+        // Without the filter by a record of its own: the placements alone.
+        if at == Context::Centres || centres && switched {
+            return None;
+        }
         placement_filter(filter, image, placement, off)
     });
     // The area the loops sample, cut to the window's held area for an eligible draw (a colour key
@@ -6519,6 +6603,7 @@ fn mask_rows(
         bits: vec![0; (width * height).div_ceil(64)],
     };
     let offset = dev.offset();
+    let [joint_x, joint_y] = dev.tile_joints();
     let lay = |place: Context| {
         Placement::new(
             ctm,
@@ -6533,9 +6618,10 @@ fn mask_rows(
             &Rules::default(),
         )
         .with_offset(offset.0, offset.1)
+        .with_joints(joint_x, joint_y)
     };
     let placement = lay(place.at);
-    note_mask_fit(dev, place, &visible, lay, |_| None);
+    note_mask_fit(dev, place, &visible, lay, |_, _| None);
     let decode = opened.decode().clone();
     let vis = rect.intersect(&placement.bounds());
     let mut failure: Option<Error> = None;
@@ -6802,82 +6888,69 @@ fn stencil(
     let filter = stencil_filter(dev);
     let smoothed = mask_smoothed(filter, image, layout, ctm);
     let whole = unreduced(ctm, layout.width, layout.height);
-    let mut place = context(dev, Placed::Stencil, whole)?.at;
     // Collected for a pattern, it opens no object of the compositor: the mask of the state, under
     // which the tiles are painted, is asked for here.
-    let held_collecting = collecting
+    let held = collecting
         && state
             .soft_mask
             .as_ref()
             .is_some_and(|holder| dev.compose_holds_mask(holder));
-    if held_collecting {
-        place = Context::Glyph;
-    }
-    // gs fits a 1-sample-wide/high stencil mask only when it is not the first object under the
-    // state soft mask; default mode keeps pixel centres (Context::Glyph) and notes IMAGE_MASK_FIT
-    // when fitted Context::Page differs.
-    if (layout.width == 1 || layout.height == 1)
-        && used_before
-        && (dev.compose_fits_images(false) || held_collecting)
-    {
-        if dev.gs_mode() {
-            place = Context::Page;
-        } else {
-            let offset = dev.offset();
-            let lay = |at: Context| {
-                Placement::new(
-                    ctm,
-                    layout.width,
-                    layout.height,
-                    Branch::Mono,
-                    Kind::Stencil,
-                    at,
-                    &Rules::default(),
-                )
-                .with_offset(offset.0, offset.1)
-            };
-            let differs = || {
-                let (centres, fitted) = (lay(Context::Glyph), lay(Context::Page));
-                match (
-                    placement_filter(filter, image, &centres, false),
-                    placement_filter(filter, image, &fitted, false),
-                ) {
-                    (None, None) => !centres.paints_as(&fitted, &visible),
-                    (ours, theirs) => {
-                        ours != theirs && !fitted.bounds().intersect(&visible).is_empty()
-                    }
-                }
-            };
-            dev.compose_mask_fit_note(differs);
-        }
-    }
-    let placement = Placement::new(
-        ctm,
-        layout.width,
-        layout.height,
-        Branch::Mono,
-        Kind::Stencil,
-        place,
-        &Rules::default(),
-    )
-    .with_offset(dev.offset().0, dev.offset().1);
-    let mut interp = placement_filter(filter, image, &placement, false);
+    // gs fits a 1-sample-wide/high stencil mask only when it is not the first object under
+    // the state soft mask.
+    let later = (layout.width == 1 || layout.height == 1) && used_before;
+    let placed = context(dev, Drawn::Stencil, whole, held, later)?;
+    let offset = dev.offset();
+    let [joint_x, joint_y] = dev.tile_joints();
+    let lay = |place: Context| {
+        Placement::new(
+            ctm,
+            layout.width,
+            layout.height,
+            Branch::Mono,
+            Kind::Stencil,
+            place,
+            &Rules::default(),
+        )
+        .with_offset(offset.0, offset.1)
+        .with_joints(joint_x, joint_y)
+    };
+    let placement = lay(placed.at);
+    let centres = by_centres(dev);
+    // By the centres no reduction is averaged without the key.
+    let asked = !centres || image.interpolate;
+    let mut interp = placement_filter(filter, image, &placement, false).filter(|_| asked);
     // The stencil coverage by the filter (§4.4 item 7) under transparency has no description, and
     // [`coverage`] writes past the compositor: the gate is the filter itself, not the key, so that no
     // mask goes there without a note. `/Interpolate` is a hint (ISO 32000-2 8.9.5.3, Table 87): the
     // mask is drawn without the filter and without the smoothing enlargement, by the standard.
     //
     let mut smoothed = smoothed;
-    if dev.composing() && filter == ImageFilter::Document && (smoothed || interp.is_some()) {
+    let switched =
+        dev.composing() && filter == ImageFilter::Document && (smoothed || interp.is_some());
+    if switched {
         push(&mut dev.images.notes.standard, INTERPOLATE_OFF.into());
         interp = None;
         smoothed = false;
     }
     if smoothed {
         return draw_upscaled_mask(
-            dev, filter, opened, layout, ctm, place, &values, &mask, area, visible, work, &decode,
+            dev, filter, opened, layout, ctm, placed, &values, &mask, area, visible, work, &decode,
         );
     }
+    // A mask that the filter draws keeps its placement.
+    let (place, placement) = if centres && interp.is_none() {
+        (placed.centres(), lay(Context::Centres))
+    } else {
+        (placed.kept(), placement)
+    };
+    dev.tile_sampled(&placement);
+    note_mask_fit(dev, place, &visible, lay, |at, placement| {
+        // Without the filter by a record of its own: the placements alone.
+        if at == Context::Centres || centres && switched {
+            return None;
+        }
+        placement_filter(filter, image, placement, false)
+    });
     if let Some(interp) = interp {
         let vis = window_part(dev, visible.intersect(&interp.rect));
         return mask_coverage(
@@ -7072,7 +7145,7 @@ fn draw_upscaled_mask(
     opened: &mut Reader<'_>,
     layout: &Layout,
     ctm: &[f32; 6],
-    place: Context,
+    placed: Placed,
     values: &[u16],
     mask: &[bool],
     area: &Area,
@@ -7092,21 +7165,38 @@ fn draw_upscaled_mask(
             limit: dev.limits.image_bytes,
         });
     }
-    let big = Placement::new(
-        ctm,
-        big_w as u32,
-        big_h as u32,
-        Branch::Mono,
-        Kind::Stencil,
-        place,
-        &Rules::default(),
-    )
-    .with_offset(dev.offset().0, dev.offset().1);
+    let offset = dev.offset();
+    let [joint_x, joint_y] = dev.tile_joints();
+    let lay = |place: Context| {
+        Placement::new(
+            ctm,
+            big_w as u32,
+            big_h as u32,
+            Branch::Mono,
+            Kind::Stencil,
+            place,
+            &Rules::default(),
+        )
+        .with_offset(offset.0, offset.1)
+        .with_joints(joint_x, joint_y)
+    };
+    let big = lay(placed.at);
     // Without a filter the 4w × 4h samples go to the nearest, at a reduction too, as gs.
-    let interp = match filter {
+    let filtered = |big: &Placement| match filter {
         ImageFilter::Document => big.interpolates(true),
         ImageFilter::Off | ImageFilter::OffMasksSmoothed => None,
     };
+    let interp = filtered(&big);
+    // A mask that the filter draws keeps its placement.
+    let (place, big) = if by_centres(dev) && interp.is_none() {
+        (placed.centres(), lay(Context::Centres))
+    } else {
+        (placed.kept(), big)
+    };
+    dev.tile_sampled(&big);
+    note_mask_fit(dev, place, &visible, lay, |at, big| {
+        filtered(big).filter(|_| at != Context::Centres)
+    });
     if interp.as_ref().is_some_and(Interpolation::shrinks) {
         dev.images.not_ready(
             "mask downscale 4w × 4h (ImageMask with /Interpolate at 2 < s < 4, §4.4 'Not checked')",

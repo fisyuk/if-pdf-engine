@@ -203,6 +203,17 @@ impl PathBuild {
     pub(crate) fn open(&self) -> bool {
         !self.path.segments.is_empty() || self.clip.is_some()
     }
+
+    /// Whether a painting operator would have something to paint: a segment besides `m` and `h`,
+    /// and no `W` or `W*` waiting.
+    fn unpainted(&self) -> bool {
+        self.clip.is_none()
+            && self
+                .path
+                .segments
+                .iter()
+                .any(|segment| !matches!(segment, Segment::Move(..) | Segment::Close))
+    }
 }
 
 /// The glyphs of a text clip up to `ET`: in pieces of at most `CHUNK`, without doubling the whole
@@ -2532,6 +2543,12 @@ impl<'i, 'd> Run<'i, 'd> {
         self.omitting = None;
     }
 
+    /// The note `note` gives says that the content stream being run ends early (`truncated`), by
+    /// `clause`: what followed is lost.
+    pub(crate) fn truncated(&mut self, clause: &'static str, note: impl FnOnce(&mut Self)) {
+        self.omitting(Some(Omit::truncated(clause).past_hidden()), note);
+    }
+
     /// The note `note` gives marks the soft mask occurrence `omit` leaves out (`mask_dropped`) in
     /// the state of the frame `index` (the top one for None): the first paint
     /// drawn under it births the record, with that note's code, text and place and the bounds
@@ -2685,8 +2702,8 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// The record of `omit` with the note (`code`, `text`) at `at`: `stream`
     /// and `offset` as [`Run::push_note`] computes them, the bounds by §4 from the frame's state.
-    /// None in hidden content, under a cut or a dropped soft mask group, in a region that paints
-    /// nothing and for what the options leave out (§1).
+    /// None in hidden content (but [`Omit::past_hidden`]), under a cut or a dropped soft mask
+    /// group, in a region that paints nothing and for what the options leave out (§1).
     pub(crate) fn birth(&mut self, omit: Omit, code: &'static str, text: &str, at: usize) {
         let Some(spot) = self.spot(&omit, at) else {
             return;
@@ -2717,7 +2734,8 @@ impl<'i, 'd> Run<'i, 'd> {
     /// The object of a record of `omit` born at `at`, an omission's or a repair's: None where the
     /// conditions of [`Run::birth`] do not hold.
     pub(crate) fn spot(&self, omit: &Omit, at: usize) -> Option<Spot> {
-        if self.cutting || self.dropping() || !self.visible() {
+        let visible = self.visible() || (omit.past_hidden && self.page_level());
+        if self.cutting || self.dropping() || !visible {
             return None;
         }
         if self.frame().is_some_and(|frame| frame.mode.paint_off) {
@@ -3355,12 +3373,18 @@ impl<'i, 'd> Run<'i, 'd> {
                 }
                 self.past(step, bytes.len());
                 if content.in_last_part(at) {
-                    self.content(
-                        "unclosed string at the end of the stream dropped (class 2)",
-                        at,
-                    );
+                    self.truncated("ISO 32000-2 7.3.4", |run| {
+                        run.content(
+                            "unclosed string at the end of the stream dropped (class 2)",
+                            at,
+                        );
+                    });
                 } else {
-                    self.repair("string cut by a boundary of the /Contents parts", at);
+                    // The reading goes on at the end of the last part: all after the string is
+                    // lost.
+                    self.truncated("ISO 32000-2 7.7.3.3", |run| {
+                        run.repair("string cut by a boundary of the /Contents parts", at);
+                    });
                 }
                 return Ok(());
             }
@@ -4109,7 +4133,12 @@ impl<'i, 'd> Run<'i, 'd> {
                             error.message
                         )
                     };
-                    self.content(text, start);
+                    let clause = match kind {
+                        TokenKind::ArrayOpen => "ISO 32000-2 7.3.6",
+                        TokenKind::DictOpen => "ISO 32000-2 7.3.7",
+                        _ => "ISO 32000-2 7.3",
+                    };
+                    self.truncated(clause, |run| run.content(text, start));
                 } else {
                     let text = format!("operand not parsed: {}", error.message);
                     // The first such note of an operator, for a hexadecimal string that is itself
@@ -4575,16 +4604,24 @@ impl<'i, 'd> Run<'i, 'd> {
     ) {
         let page = level == Level::Page;
         if leftover {
-            self.content(
-                "operands without an operator at the end of the stream (class 2)",
-                end,
-            );
+            self.truncated("ISO 32000-2 7.8.2", |run| {
+                run.content(
+                    "operands without an operator at the end of the stream (class 2)",
+                    end,
+                );
+            });
         }
         if open_path {
-            self.content(
-                "unclosed path at the end of the stream is not drawn (class 2)",
-                end,
-            );
+            // ISO 32000-2 8.2: a path object ends with a painting operator. A lone `m` paints
+            // nothing under any of them, and a path with `W` waits for its `n`.
+            let unpainted = self.frame().is_some_and(|frame| frame.path.unpainted());
+            let omit = unpainted.then(|| Omit::truncated("ISO 32000-2 8.2").past_hidden());
+            self.omitting(omit, |run| {
+                run.content(
+                    "unclosed path at the end of the stream is not drawn (class 2)",
+                    end,
+                );
+            });
         }
         if compat > 0 {
             self.content("BX without EX (class 2)", end);
@@ -4888,6 +4925,10 @@ pub(crate) struct Omit {
     pub(crate) path: bool,
     /// A soft mask occurrence: the note marks the state ([`Run::mask_omitting`]).
     pub(crate) mask: bool,
+    /// What is lost may hold the `EMC` of the hidden section the site stands in: in the page's own
+    /// content stream the record is born there too. Not in another stream: the run counts the
+    /// hidden sections of all open streams together, so the section may be the caller's.
+    pub(crate) past_hidden: bool,
     /// The outer paint the record is folded by, where the site is not inside its cell or glyph
     /// (a Type 3 show's own glyph sites: one record per show, place and reason).
     pub(crate) outer: Option<Outer>,
@@ -4906,6 +4947,7 @@ impl Omit {
             whole: true,
             path: false,
             mask: false,
+            past_hidden: false,
             outer: None,
         }
     }
@@ -4938,6 +4980,21 @@ impl Omit {
         Omit {
             whole: false,
             ..Omit::whole(kind, reason)
+        }
+    }
+
+    /// A content stream that ends early, by `clause`.
+    fn truncated(clause: &'static str) -> Omit {
+        Omit::part(Painted::Stream, "truncated")
+            .bounds(Bounds::None)
+            .clause(clause)
+    }
+
+    /// With [`Omit::past_hidden`].
+    pub(crate) fn past_hidden(self) -> Omit {
+        Omit {
+            past_hidden: true,
+            ..self
         }
     }
 

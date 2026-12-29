@@ -595,6 +595,19 @@ pub const JPEG_DEVICES: &[&str] = &["jpeg", "jpeggray", "jpegcmyk"];
 ///
 pub const NO_COMPRESSION_DEVICES: &[&str] = &["psdcmyk", "psdcmyk16", "jpegcmyk"];
 
+/// The RGB and gray devices that average N × N blocks of the page image by
+/// `-dDownScaleFactor`.
+pub const DOWNSCALED: &[&str] = &[
+    "tiffscaled8",
+    "tiffscaled24",
+    "png16m",
+    "pngalpha",
+    "png16malpha",
+    "pnggray",
+    "jpeg",
+    "jpeggray",
+];
+
 /// The error diffusion devices.
 pub const ONEBIT_DIFFUSED: &[&str] = &["tiffscaled", "pngmonod", "tiffscaled4"];
 
@@ -806,20 +819,16 @@ pub const ROWS: &[Row] = &[
         true,
         "resolution; without -r: 72, inkcov and ink_cov 75, tiffscaled, tiffscaled4, tiffscaled8, tiffscaled24 and tiffscaled32 600",
     ),
-    split(
-        all(
-            &["r"],
-            When::Res,
-            Supported,
-            true,
-            "fractional resolution or different X and Y; RGB and gray devices, with or without the print proof, take one whole ppi",
-        ),
+    all(
+        &["r"],
+        When::Res,
         Supported,
-        Refused,
+        true,
+        "fractional resolution or different X and Y",
     ),
     all(&["r"], When::Any, Refused, true, "resolution above 1000000"),
-    // Canvas: supported on every raster device, but fitting only on CMYK: on RGB and gray
-    // it is refused as before.
+    // Canvas: supported on every raster device.
+    //
     all(
         &["g"],
         When::Any,
@@ -834,16 +843,12 @@ pub const ROWS: &[Row] = &[
         true,
         "fixed canvas: the page at the lower left, not scaled; any value, false too",
     ),
-    split(
-        all(
-            &["PDFFitPage", "FitPage"],
-            When::Any,
-            Supported,
-            true,
-            "the page fitted to the canvas: a quarter turn by orientation, scaled and centred; any value, false too; RGB and gray devices, with or without the print proof, take the page size",
-        ),
+    all(
+        &["PDFFitPage", "FitPage"],
+        When::Any,
         Supported,
-        Refused,
+        true,
+        "the page fitted to the canvas: a quarter turn by orientation, scaled and centred; any value, false too",
     ),
     all(
         &["DEVICEWIDTH", "DEVICEHEIGHT"],
@@ -935,32 +940,36 @@ pub const ROWS: &[Row] = &[
             When::Any,
             Supported,
             true,
-            "N x N pixel blocks averaged into one on tiffscaled8 and tiffscaled24, a whole number 1 to 8, -r at least N",
+            "N x N pixel blocks averaged into one, colours weighted by alpha, a whole number 1 to 8, -r at least N",
         ),
-        &["tiffscaled8", "tiffscaled24"],
+        DOWNSCALED,
     ),
-    // On CMYK the device decides the class (`raster.rs`).
-    split(
+    // gs ignores the switch there with any value (`s1389_dsval`).
+    on(
         all(
             &["DownScaleFactor"],
             When::Any,
-            Supported,
-            true,
-            "N x N pixel blocks averaged into one on tiffsep, tiffscaled32, psdcmyk and psdcmyk16, a whole number 1 to 8, -r at least N; jpegcmyk takes 1 only; tiffscaled4 sums them before the error diffusion; no effect on the other CMYK devices; of the RGB and gray devices only tiffscaled8, tiffscaled24, tiffscaled and pngmonod take it (no effect on pbmraw and pngmono), device geometry on the others is not supported",
-        ),
-        Supported,
-        Refused,
-    ),
-    split(
-        all(
-            &["NupControl"],
-            When::Names(&["", "1x1"]),
             NoAction,
             true,
-            "one page per sheet, as without the switch; device geometry on RGB and gray devices is not supported",
+            "no effect on tiff24nc and tiffgray, at any value: written full size",
         ),
+        &["tiff24nc", "tiffgray"],
+    ),
+    // On CMYK the device decides the class (`raster.rs`). The RGB and gray devices have their
+    // rows above.
+    all(
+        &["DownScaleFactor"],
+        When::Any,
+        Supported,
+        true,
+        "CMYK devices: N x N pixel blocks averaged into one on tiffsep, tiffscaled32, psdcmyk and psdcmyk16, a whole number 1 to 8, -r at least N; jpegcmyk takes 1 only; tiffscaled4 sums them before the error diffusion; no effect on the others",
+    ),
+    all(
+        &["NupControl"],
+        When::Names(&["", "1x1"]),
         NoAction,
-        Refused,
+        true,
+        "one page per sheet, as without the switch",
     ),
     all(
         &["NupControl"],
@@ -1201,101 +1210,67 @@ pub const ROWS: &[Row] = &[
         true,
         "plates overprint by themselves; the proof always simulates",
     ),
-    // On the CMYK devices `/OP`, `/op`, `/OPM` of ExtGState are not applied; RGB and gray
-    // keep their classes: the refusal with the print proof, no action without it.
+    // `/OP`, `/op`, `/OPM` of ExtGState are not applied, on the CMYK devices and with the print
+    // proof; no action on RGB and gray without it.
     //
     device(
-        split(
-            all(
-                &["Overprint"],
-                When::Name("disable"),
-                Supported,
-                true,
-                "every object knocks out: /OP, /op, /OPM of the graphics state are not applied; CMYK devices only",
-            ),
+        all(
+            &["Overprint"],
+            When::Name("disable"),
             Supported,
-            Refused,
+            true,
+            "every object knocks out: /OP, /op, /OPM of the graphics state are not applied",
         ),
         NoAction,
         "RGB and gray devices without the print proof do not overprint anyway (ISO 32000-2 8.6.7)",
     ),
-    // Printer's options, CMYK devices; `false` — the gs default.
+    // Printer's options on every raster device; `false` — the gs default.
     //
-    split(
-        all(
-            FILTERS,
-            When::Bool(true),
-            Supported,
-            true,
-            "objects of the kind are not painted (image: images and stencil masks; text: glyphs; vector: fills, strokes, shadings, text with a stroke); clips and plates stay; nothing is dropped inside a tiling pattern cell; CMYK devices only",
-        ),
+    all(
+        FILTERS,
+        When::Bool(true),
         Supported,
-        Refused,
+        true,
+        "objects of the kind are not painted, at every anti-aliasing (image: images and stencil masks; text: glyphs; vector: fills, strokes, shadings, text with a stroke); clips and plates stay; nothing is dropped inside a tiling pattern cell",
     ),
-    split(
-        all(
-            &["NOTRANSPARENCY"],
-            When::Bool(true),
-            Supported,
-            true,
-            "no transparency: opacity, blend modes, soft masks and groups are not applied; overprint stays; CMYK devices only",
-        ),
-        Supported,
-        Refused,
-    ),
-    // No `default` field: on RGB and gray the row keeps the refusal of the family.
-    split(
-        all(
-            &[
-                "FILTERIMAGE",
-                "FILTERTEXT",
-                "FILTERVECTOR",
-                "NOTRANSPARENCY",
-            ],
-            When::Bool(false),
-            NoAction,
-            true,
-            "as without the switch (default false)",
-        ),
+    all(
+        FILTERS,
+        When::Bool(false),
         NoAction,
-        Refused,
+        true,
+        "as without the switch (default false)",
     ),
-    // The black step of the `pdfwrite` path runs on the document before the render
-    // (`black.rs`). No `default` field: on RGB and gray the rows keep the refusal of
-    // the family.
-    split(
-        all(
-            &["BlackText", "BlackVector"],
-            When::Bool(true),
-            Supported,
-            true,
-            "text (-dBlackText) or paths (-dBlackVector) become black, or white when L* >= -dBlackThresholdL and |a*|, |b*| <= -dBlackThresholdC, before rendering, as the pdfwrite device writes them (see there); refused with -sProofProfile, -sDeviceLinkProfile, the profile, intent, black point and K keys by object kind, -dKPreserve=1|2, -sICCProfilesDir; every page of the file is changed, also outside -dFirstPage/-dLastPage; CMYK devices only",
-        ),
+    // By presence, as gs (`s1389_nt`).
+    all(
+        &["NOTRANSPARENCY"],
+        When::Any,
         Supported,
-        Refused,
+        true,
+        "no transparency: opacity, blend modes, soft masks and groups are not applied; overprint stays; any value, false too",
     ),
-    split(
-        all(
-            &["BlackText", "BlackVector"],
-            When::Bool(false),
-            NoAction,
-            true,
-            "as without the switch (default false)",
-        ),
+    // The black step of the `pdfwrite` path runs on the document before the render (`black.rs`).
+    //
+    all(
+        &["BlackText", "BlackVector"],
+        When::Bool(true),
+        Supported,
+        true,
+        "text (-dBlackText) or paths (-dBlackVector) become black, or white when L* >= -dBlackThresholdL and |a*|, |b*| <= -dBlackThresholdC, before rendering, as the pdfwrite device writes them (see there); refused with -sProofProfile, -sDeviceLinkProfile, the profile, intent, black point and K keys by object kind, -dKPreserve=1|2, -sICCProfilesDir; every page of the file is changed, also outside -dFirstPage/-dLastPage",
+    ),
+    all(
+        &["BlackText", "BlackVector"],
+        When::Bool(false),
         NoAction,
-        Refused,
+        true,
+        "as without the switch (default false)",
     ),
     // Every value comes here; one that is not a number is `switch.value` in `black.rs`.
-    split(
-        all(
-            &["BlackThresholdL", "BlackThresholdC"],
-            When::Any,
-            Supported,
-            true,
-            "any number (default 90 and 3); acts only with -dBlackText or -dBlackVector; CMYK devices only",
-        ),
+    all(
+        &["BlackThresholdL", "BlackThresholdC"],
+        When::Any,
         Supported,
-        Refused,
+        true,
+        "any number (default 90 and 3); acts only with -dBlackText or -dBlackVector",
     ),
     by_default(
         all(
@@ -1524,19 +1499,15 @@ pub const ROWS: &[Row] = &[
         false,
         "memory: the output does not depend on it",
     ),
-    // Paper size: the canvas at `-dFIXEDMEDIA` and `-g`, on CMYK also at fitting, without them the
-    // raster follows the page. On every device the start size of a page with no `/MediaBox`. RGB
-    // and gray refuse fitting, so their hints leave it out.
+    // Paper size: the canvas at `-dFIXEDMEDIA`, `-g` and fitting, without them the raster follows
+    // the page. On every device the start size of a page with no `/MediaBox`.
     //
-    rgb_hint(
-        all(
-            &["PAPERSIZE"],
-            When::Names(super::paper::NAMES),
-            Supported,
-            true,
-            "canvas size with -dFIXEDMEDIA or -dPDFFitPage; without them the PDF page size wins; the size of a page with no /MediaBox that opens an input's run; ignored beside -dDEVICEWIDTHPOINTS or -dDEVICEHEIGHTPOINTS",
-        ),
-        "canvas size with -dFIXEDMEDIA; without it the PDF page size wins; the size of a page with no /MediaBox that opens an input's run; ignored beside -dDEVICEWIDTHPOINTS or -dDEVICEHEIGHTPOINTS",
+    all(
+        &["PAPERSIZE"],
+        When::Names(super::paper::NAMES),
+        Supported,
+        true,
+        "canvas size with -dFIXEDMEDIA or -dPDFFitPage; without them the PDF page size wins; the size of a page with no /MediaBox that opens an input's run; ignored beside -dDEVICEWIDTHPOINTS or -dDEVICEHEIGHTPOINTS",
     ),
     all(
         &["PAPERSIZE"],
@@ -1545,15 +1516,12 @@ pub const ROWS: &[Row] = &[
         true,
         "unknown paper size: Letter; names are case-sensitive",
     ),
-    rgb_hint(
-        all(
-            &["DEVICEWIDTHPOINTS", "DEVICEHEIGHTPOINTS"],
-            When::Range(1, 1_000_000_000),
-            Supported,
-            true,
-            "canvas side in points with -dFIXEDMEDIA, -g or -dPDFFitPage; without them the PDF page size wins; a side in points of a page with no /MediaBox that opens an input's run; -sPAPERSIZE is then ignored",
-        ),
-        "canvas side in points with -dFIXEDMEDIA or -g; without them the PDF page size wins; a side in points of a page with no /MediaBox that opens an input's run; -sPAPERSIZE is then ignored",
+    all(
+        &["DEVICEWIDTHPOINTS", "DEVICEHEIGHTPOINTS"],
+        When::Range(1, 1_000_000_000),
+        Supported,
+        true,
+        "canvas side in points with -dFIXEDMEDIA, -g or -dPDFFitPage; without them the PDF page size wins; a side in points of a page with no /MediaBox that opens an input's run; -sPAPERSIZE is then ignored",
     ),
     all(
         &["DEVICEWIDTHPOINTS", "DEVICEHEIGHTPOINTS"],

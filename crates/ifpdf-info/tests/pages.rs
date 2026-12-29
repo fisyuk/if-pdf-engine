@@ -548,7 +548,11 @@ fn annotation_without_subtype_noted_not_counted() {
             .collect();
         assert_eq!(
             notes,
-            [(Some(1), with_stream), (Some(1), "pdf.gs_repair")],
+            [
+                (Some(1), with_stream),
+                (Some(1), "pdf.gs_repair"),
+                (Some(1), "info.content_lost"),
+            ],
             "{:?}",
             report.notes
         );

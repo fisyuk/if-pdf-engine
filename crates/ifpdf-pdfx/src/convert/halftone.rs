@@ -45,7 +45,7 @@ fn kind(doc: &Document, dict: &Dict) -> Option<i64> {
 }
 
 /// Why the halftone does not define its screens without a name; `None` when it does.
-fn incomplete(doc: &Document, dict: &Dict) -> Option<&'static str> {
+pub fn halftone_incomplete(doc: &Document, dict: &Dict) -> Option<&'static str> {
     match kind(doc, dict) {
         Some(1) if screen(doc, dict) => None,
         Some(1) => Some("a type 1 halftone without /Frequency, /Angle or /SpotFunction"),
@@ -139,7 +139,7 @@ pub(super) fn run(
                 .add(Some(id), "a halftone the key path does not reach");
             continue;
         };
-        if let Some(reason) = incomplete(doc, &dict) {
+        if let Some(reason) = halftone_incomplete(doc, &dict) {
             done.left.add(Some(id), reason);
             continue;
         }

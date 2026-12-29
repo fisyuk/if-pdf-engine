@@ -829,9 +829,25 @@ fn kind_of(job: &Job<'_>) -> Option<&'static KindRow> {
     kind_row(KIND_ROWS, &job.case.name, job.device.name(), job.ppi)
 }
 
-/// The render with the row's kind in the set: the hash.
+/// Rows (case, device, ppi) of [`KIND_ROWS`] that differ from gs by the pixel centres too (ISO
+/// 32000-2, 10.7.4): the right edge of the image, 45 pt, lies at 187.5 px, on the centres of a
+/// column that gs paints and the engine does not. They equal gs with the kind in the gs mode only.
+///
+const CENTRES_ROWS: &[(&str, &str, u32)] = &[("Cal-image-fRGB", "tiffsep", 300)];
+
+fn by_centres(job: &Job<'_>) -> bool {
+    CENTRES_ROWS.contains(&(job.case.name.as_str(), job.device.name(), job.ppi))
+}
+
+/// The render with the row's kind in the set, of [`CENTRES_ROWS`] in the gs mode: the hash.
 fn kind_hash(job: &Job<'_>, row: &KindRow) -> Result<String, String> {
-    own_seen(&job.case.pdf, &with_kind(&job.options(), row))
+    kind_hash_in(job, row, by_centres(job))
+}
+
+fn kind_hash_in(job: &Job<'_>, row: &KindRow, gs_mode: bool) -> Result<String, String> {
+    let mut options = with_kind(&job.options(), row);
+    options.gs_mode |= gs_mode;
+    own_seen(&job.case.pdf, &options)
         .map(|(r, ..)| r.hash)
         .map_err(|e| format!("render with the kind: {e}"))
 }
@@ -840,6 +856,9 @@ fn kind_hash(job: &Job<'_>, row: &KindRow) -> Result<String, String> {
 fn kind_result(job: &Job<'_>, row: &KindRow, file: &str) -> Result<(), String> {
     let (own, _, spent, _) =
         own_seen(&job.case.pdf, &job.options()).map_err(|e| format!("рендер: {e}"))?;
+    if by_centres(job) && kind_hash_in(job, row, false)? == file {
+        return Err("equals gs without the gs mode: the line of CENTRES_ROWS is stale".into());
+    }
     kind_row_check(row, &own.hash, &spent, &kind_hash(job, row)?, file)
 }
 

@@ -2,7 +2,7 @@
 //! part 1 — 6.7.11) — reading and removal.
 use ifpdf_conform::{Carrier, Claim, Error};
 use ifpdf_cos::filter::Work;
-use ifpdf_cos::{Body, Bytes, ObjId, Object, Put, Store, Stream, StreamData};
+use ifpdf_cos::{Body, Bytes, Dict, ObjId, Object, Put, Store, Stream, StreamData};
 use ifpdf_model::{Batch, Document};
 use ifpdf_xmp::{Packet, Value};
 
@@ -27,6 +27,51 @@ fn stream_of((id, parsed): chain::Held) -> Option<(ObjId, Stream)> {
         Body::Stream(stream) => Some((id, stream.clone())),
         Body::Object(_) => None,
     }
+}
+
+/// Whether an object other than the catalog names the stream `metadata` as its `/Metadata`: a claim
+/// written there would be in the packet of that object too. One pass over the objects.
+pub(crate) fn shared(doc: &Document, metadata: ObjId) -> bool {
+    let store = doc.store();
+    let root = store.root();
+    let ends = Ends::default();
+    (1..store.next_id().num).any(|num| {
+        let Some(r#gen) = store.live_gen(num) else {
+            return false;
+        };
+        let id = ObjId { num, r#gen };
+        let Ok(Some(parsed)) = store.get(id) else {
+            return false;
+        };
+        let names = |dict: &Dict| {
+            let named = dict.get(b"Metadata");
+            named.is_some_and(|value| ends.id(store, value) == Some(metadata))
+        };
+        let mut stack: Vec<&Object> = Vec::new();
+        match &parsed.body {
+            Body::Stream(Stream { dict, .. }) | Body::Object(Object::Dict(dict)) => {
+                // The key of the catalog itself is the one asked about.
+                if Some(id) != root && names(dict) {
+                    return true;
+                }
+                stack.extend(dict.iter().map(|(_, value)| value));
+            }
+            Body::Object(object) => stack.push(object),
+        }
+        while let Some(value) = stack.pop() {
+            match value {
+                Object::Array(items) => stack.extend(items),
+                Object::Dict(dict) => {
+                    if names(dict) {
+                        return true;
+                    }
+                    stack.extend(dict.iter().map(|(_, value)| value));
+                }
+                _ => {}
+            }
+        }
+        false
+    })
 }
 
 /// The decompressed packet of a stream; an image filter or a decompression error — `None`.

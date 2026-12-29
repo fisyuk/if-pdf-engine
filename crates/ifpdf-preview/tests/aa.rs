@@ -8,7 +8,8 @@
 //! - The family **SG** (`sg_cases`) at 72 and 150 ppi: `sg_hashes` — everywhere, without gs: our
 //!   own antialiased composite against `tests/aa.tsv`, the colour of the transparent background at
 //!   α = 255 is the colour on paper; `sg_with_gs` — on macOS: the exact check (our composite and
-//!   alpha = the same path from the `tiffsep` plates at k × ppi, 'matched') and the class
+//!   alpha = the same path from the `tiffsep` plates at k × ppi, 'matched'; the pixels those plates
+//!   hold in part, [`without_cut`], are out of it and of the file) and the class
 //!   'antialiasing edge' against `tiffsep` and `png16m -dOverprint=/simulate` with
 //!   `-dGraphicsAlphaBits=4 -dTextAlphaBits=4`: for vector cases — no 'real' ones, for the rest — a
 //!   count with a reason (R6). In `png16m` our real pixel is accepted if in the same place a real
@@ -805,8 +806,8 @@ fn sg_cases() -> Vec<Sg> {
             "sh and the clip edge: gs does not antialias",
         ),
         // Content beyond the top of the page at d = −2: gs cuts it by the page clip in whole pixels
-        // and paints the top row whole, while in the k × ppi raster above row 0 there is paper.
-        other(
+        // and paints the top row whole, and so does the preview.
+        vector(
             "СГ-page_edge",
             sg(
                 "0 0 120 80.55",
@@ -814,7 +815,6 @@ fn sg_cases() -> Vec<Sg> {
                 "",
                 Vec::new(),
             ),
-            "page clip edge: gs cuts in whole pixels",
         ),
         other(
             "СГ-clip",
@@ -1048,6 +1048,24 @@ fn sg_rows(suite: &str, cases: &[Sg]) -> Vec<(usize, u32)> {
     rows
 }
 
+/// `samples`, `n` per pixel of the output `size`, with 0 in the pixels a raster of `raster` samples
+/// at 4 × ppi holds in part: row 0 where the raster has fewer rows than 4 × the output, the last
+/// column where it has fewer columns. The preview takes them whole or leaves them out, by the page
+/// at ppi; the comparison with gs at alpha bits 4 has them.
+fn without_cut(samples: &[u8], n: usize, size: (u32, u32), raster: (u32, u32)) -> Vec<u8> {
+    let mut out = samples.to_vec();
+    let row = n * size.0 as usize;
+    if raster.1 < 4 * size.1 {
+        out[..row].fill(0);
+    }
+    if raster.0 < 4 * size.0 {
+        for line in out.chunks_exact_mut(row) {
+            line[row - n..].fill(0);
+        }
+    }
+    out
+}
+
 /// Our own antialiased composite and alpha of SG against the file (without gs).
 #[test]
 fn sg_hashes() {
@@ -1082,12 +1100,18 @@ fn sg_hashes() {
                 "{key}: at α = 255 the colour ≠ the colour on paper in {full}"
             ));
         }
+        // The sides of the plates at 4 × ppi, those of gs.
+        let doc = open(&case.pdf);
+        let page = doc.page(1).unwrap().unwrap();
+        let plates = ifpdf_render::geometry(&page, &common::gs_options(4 * ppi)).unwrap();
+        let raster = (plates.value.width, plates.value.height);
+        let size = (p.width, p.height);
         let sha = gsref::hex(&gsref::sha256(&case.pdf));
         let row = (
             sha,
             format!("{}x{}", p.width, p.height),
-            composite_hash(p.width, p.height, &p.cmyk),
-            gsref::hex(&gsref::sha256(alpha)),
+            composite_hash(p.width, p.height, &without_cut(&p.cmyk, 4, size, raster)),
+            gsref::hex(&gsref::sha256(&without_cut(alpha, 1, size, raster))),
         );
         match file.get(&key) {
             None => errors.push(format!("{key}: no row; {HINT}")),
@@ -1260,17 +1284,21 @@ fn sg_with_gs() {
             "{key}: d = {}",
             ifpdf_preview::shift(k_raster.height, 4, h)
         ));
+        let cut = |samples: &[u8], n: usize| {
+            without_cut(samples, n, (w, h), (k_raster.width, k_raster.height))
+        };
         let (cmyk, alpha) = from_plates(&k_raster, w, h);
+        let (cmyk, alpha) = (cut(&cmyk, 4), cut(&alpha, 1));
         let diff = |a: &[u8], b: &[u8], n: usize| {
             a.chunks(n).zip(b.chunks(n)).filter(|(x, y)| x != y).count()
         };
-        let d = diff(&p.cmyk, &cmyk, 4);
+        let d = diff(&cut(&p.cmyk, 4), &cmyk, 4);
         if d > 0 {
             fail(format!(
                 "the composite ≠ the path from tiffsep at k × ppi in {d} pixels"
             ));
         }
-        let d = diff(p.alpha.as_deref().unwrap(), &alpha, 1);
+        let d = diff(&cut(p.alpha.as_deref().unwrap(), 1), &alpha, 1);
         if d > 0 {
             fail(format!(
                 "the alpha ≠ the path from tiffsep at k × ppi in {d} pixels"

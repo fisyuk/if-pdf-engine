@@ -78,6 +78,11 @@ Each id keeps its meaning whatever the warning texts say. A viewer keys its own 
 | `shading` | The shading's data or function is broken and was drawn as far as it goes, or a value of its dictionary has a wrong length and was read another way. |
 | `annotation` | The annotation's appearance lacks an entry the standard requires, or has it broken, and was drawn. |
 
+`image_data` alone does not prove that samples are lost: it also names whole images, such as an inline
+image without `EI` or with bytes after its samples; the text tells. An inline image without an `/L`
+or `/Length` that holds whose `EI` comes before the end of its W·H bytes also has a record among the
+[objects left out](omitted.md), for the operators it swallows.
+
 ## The limit
 
 One defect may touch every object of a page. A defect is the triple of `reason`, `code` and `text`: a

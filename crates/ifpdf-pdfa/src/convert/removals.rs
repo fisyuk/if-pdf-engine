@@ -4,6 +4,8 @@
 //! - catalog `/AA` (part 1 6.6.2-3; parts 2/3 6.5.2-1), page `/AA` (6.5.2-2);
 //! - widget `/A`, `/AA` (part 1 6.6.1-3, 6.6.2-1; parts 2/3 6.4.1-1), field `/AA` (part 1 6.6.2-2;
 //!   6.4.1-2), `NeedAppearances` (part 1 6.9-1; 6.4.1-3), `/XFA` (6.4.2-1);
+//! - the keys of an annotation `/AP` other than `/N` (part 1 6.5.3-4; parts 2/3 6.3.3-2): the page
+//!   looks the same, the pressed and rollover looks are lost. An `/AP` without `/N` is class `Cannot`;
 //! - catalog `/NeedsRendering` (6.4.2-2), `/Requirements` (6.11-1), `/AlternatePresentations` of
 //!   `/Names` (6.10-1), page `/PresSteps` (6.10-2);
 //! - `/Perms` keys other than `UR3`, `DocMDP` (6.1.12-1); `/AS` of an optional content
@@ -17,10 +19,13 @@
 //!   form's own content stays). The key is fixed by the rule; the dictionary is the object the
 //!   finding names, or a direct dictionary at the way the finding gives inside it. An inline image (a finding with a span) is class
 //!   `Cannot`.
-//! - row 21 (parts 2/3, 6.2.5-4, -5, -6): the `/HT` of every `ExtGState` that reaches the halftone
+//! - row 21 (parts 2/3, 6.2.5-4, -5, -6), what `halftones.rs` cannot fix: the `/HT` of every `ExtGState` that reaches the halftone
 //!   the finding names, as its `/HT` or as a component of a type 5 halftone there. An `ExtGState`
 //!   is an object with `/HT`, or a direct state anywhere below an object ([`halftones_in`]); the
 //!   document is scanned once. A direct halftone is cut in the state the way of the finding names.
+//!
+//! A key that refers to null (null itself, a null object, no object) is absent by ISO 32000-1, 7.3.7
+//! and 7.3.10: it leaves at any policy, as a fix, not a loss.
 //!
 //! The key is the one the R0 finding names, in the object it names; a dictionary held directly by
 //! the catalog (`/Names`, `/Perms`, `/AcroForm`) is reached through it. A key that is not where the
@@ -31,13 +36,14 @@ use std::sync::Arc;
 
 use ifpdf_conform::{Error, Place};
 use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Parsed, Put, Store};
-use ifpdf_model::{Batch, Document, Step};
+use ifpdf_model::{Batch, Chain, Document, Step};
 
+use super::direct::Directs;
 use crate::chain::{self, Ends};
 
 /// The direct keys walked down from an object. A [`Name`] is shared, not copied: one long name above
 /// many dictionaries is in the paths of them all.
-type Path = Vec<Name>;
+pub(crate) type Path = Vec<Name>;
 /// A key to remove: the path of its dictionary, the key.
 pub(crate) type Cut = (Path, Name);
 /// An object and the path of a dictionary in it.
@@ -47,12 +53,12 @@ type Holder = Option<(ObjId, Path)>;
 pub(crate) fn rules(number: u8) -> &'static [&'static str] {
     if number == 1 {
         &[
-            "6.6.2-3", "6.6.1-3", "6.6.2-1", "6.6.2-2", "6.9-1", "6.1.11-1", "6.1.11-2",
+            "6.6.2-3", "6.6.1-3", "6.6.2-1", "6.6.2-2", "6.9-1", "6.1.11-1", "6.1.11-2", "6.5.3-4",
         ]
     } else {
         &[
             "6.5.2-1", "6.5.2-2", "6.4.1-1", "6.4.1-2", "6.4.1-3", "6.4.2-1", "6.4.2-2", "6.11-1",
-            "6.10-1", "6.10-2", "6.1.12-1", "6.9-4",
+            "6.10-1", "6.10-2", "6.1.12-1", "6.9-4", "6.3.3-2",
         ]
     }
 }
@@ -105,7 +111,7 @@ pub(crate) type Halftone = (ObjId, Path, Rc<BTreeSet<ObjId>>);
 /// object, its resources, a Type 3 font or a pattern there) and the direct `/ExtGState` of a shading
 /// pattern (ISO 32000-1, Table 76), at most `depth` dictionaries down. A state without `/HT` costs no
 /// path.
-fn halftones_in(dict: &Dict, depth: usize, found: &mut dyn FnMut(Path, &Object)) {
+pub(crate) fn halftones_in(dict: &Dict, depth: usize, found: &mut dyn FnMut(Path, &Object)) {
     fn state(value: &Dict, path: &[&Name], found: &mut dyn FnMut(Path, &Object)) {
         if let Some(halftone) = value.get(b"HT") {
             found(path.iter().copied().cloned().collect(), halftone);
@@ -170,7 +176,7 @@ fn state_on(dict: &Dict, way: &[Name], depth: usize) -> Option<usize> {
 }
 
 /// The dictionary keys of the way `text`; `None` — no way or one through an array.
-fn keys_of(text: &str) -> Option<Path> {
+pub(crate) fn keys_of(text: &str) -> Option<Path> {
     let way = crate::way::read(text)?.into_iter();
     way.map(|step| match step {
         Step::Key(key) => Some(key.name().clone()),
@@ -278,7 +284,7 @@ fn held(store: &Store, id: ObjId) -> Option<Arc<Parsed>> {
 }
 
 /// The dictionary of `object` (a stream's dictionary for a stream).
-fn dict_of(object: &Parsed) -> Option<&Dict> {
+pub(crate) fn dict_of(object: &Parsed) -> Option<&Dict> {
     match &object.body {
         Body::Object(Object::Dict(dict)) => Some(dict),
         Body::Stream(stream) => Some(&stream.dict),
@@ -287,7 +293,7 @@ fn dict_of(object: &Parsed) -> Option<&Dict> {
 }
 
 /// The dictionary at `path` below `dict`, direct keys only.
-fn walk<'d>(dict: &'d Dict, path: &[Name]) -> Option<&'d Dict> {
+pub(crate) fn walk<'d>(dict: &'d Dict, path: &[Name]) -> Option<&'d Dict> {
     path.iter()
         .try_fold(dict, |dict, key| match dict.get(key.as_bytes()) {
             Some(Object::Dict(inner)) => Some(inner),
@@ -305,9 +311,32 @@ fn under_catalog(doc: &Document, key: &[u8]) -> Holder {
     }
 }
 
+/// The keys other than `/N` of the `/AP` of annotation `id`, in the object that holds them.
+fn looks(doc: &Document, directs: &Directs, id: ObjId) -> Option<(Holder, Vec<Name>)> {
+    let ap = Name::new(*b"AP");
+    let keys = |ap: &Dict| {
+        let others = ap.iter().map(|(key, _)| key);
+        let others = others.filter(|key| key.as_bytes() != b"N").cloned();
+        ap.contains_key(b"N").then(|| others.collect::<Vec<_>>())
+    };
+    let (shared, own) = directs.with(doc, id, |annotation| match annotation.get(b"AP") {
+        Some(Object::Dict(ap)) => (None, keys(ap)),
+        Some(value) => (chain::id(doc, value), None),
+        None => (None, None),
+    })?;
+    match shared {
+        Some(shared) => {
+            let keys = directs.with(doc, shared, keys)??;
+            Some((Some((shared, Vec::new())), keys))
+        }
+        None => Some((Some((id, vec![ap])), own?)),
+    }
+}
+
 /// The keys to remove for the finding of `rule` (local id) at `place`.
 pub(crate) fn cuts_for(
     doc: &Document,
+    directs: &Directs,
     number: u8,
     rule: &str,
     place: &Place,
@@ -321,7 +350,7 @@ pub(crate) fn cuts_for(
     if let Some((_, keys)) = graphics(number).iter().find(|(id, _)| *id == rule) {
         let holder = graphics_holder(store, place);
         let keys = keys.iter().map(|key| Name::new(*key)).collect();
-        return found(doc, holder, keys);
+        return found(doc, directs, holder, keys);
     }
     let (holder, keys): (Holder, Vec<Name>) = match rule {
         "6.10-1" => (
@@ -341,6 +370,10 @@ pub(crate) fn cuts_for(
             place.object.map(|id| (id, Vec::new())),
             vec![Name::new(*b"A"), Name::new(*b"AA")],
         ),
+        "6.3.3-2" | "6.5.3-4" => place
+            .object
+            .and_then(|id| looks(doc, directs, id))
+            .ok_or_else(|| "/AP of the annotation is no dictionary with /N".to_owned())?,
         "6.9-1" | "6.4.1-3" | "6.4.2-1" => (
             match place.object {
                 Some(id) => Some((id, Vec::new())),
@@ -350,25 +383,39 @@ pub(crate) fn cuts_for(
         ),
         _ => (place.object.map(|id| (id, Vec::new())), vec![named]),
     };
-    found(doc, holder, keys)
+    found(doc, directs, holder, keys)
+}
+
+/// Whether the key of `cut` in object `id` refers to null: null itself, a null object or no object.
+pub(crate) fn is_null(doc: &Document, directs: &Directs, id: ObjId, (path, key): &Cut) -> bool {
+    let null = |dict: &Dict| match walk(dict, path).and_then(|dict| dict.get(key.as_bytes())) {
+        Some(Object::Null) => true,
+        Some(Object::Ref(at)) => match (doc.follow(*at), chain::get(doc, *at)) {
+            (Ok(Chain::End(_)), Ok(end)) => {
+                end.is_none_or(|(_, end)| matches!(end.body, Body::Object(Object::Null)))
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    directs.with(doc, id, null).unwrap_or(false)
 }
 
 /// The keys of `keys` present at `holder` (`/Subtype2` only with the value `/PS`, `/TR2`
 /// only with a value other than `/Default`, `/Interpolate` only with one other than
 /// `false`).
-fn found(doc: &Document, holder: Holder, keys: Vec<Name>) -> Result<Vec<(ObjId, Cut)>, String> {
+fn found(
+    doc: &Document,
+    directs: &Directs,
+    holder: Holder,
+    keys: Vec<Name>,
+) -> Result<Vec<(ObjId, Cut)>, String> {
     let Some((id, path)) = holder else {
         return Err("the dictionary of the key is not an object the step can edit".into());
     };
-    let held = held(doc.store(), id);
-    let dict = held
-        .as_deref()
-        .and_then(dict_of)
-        .and_then(|dict| walk(dict, &path))
-        .ok_or_else(|| format!("object {} {} holds no dictionary there", id.num, id.r#gen))?;
-    let found: Vec<_> = keys
-        .into_iter()
-        .filter(|key| {
+    let present = |dict: &Dict| {
+        let dict = walk(dict, &path)?;
+        let keys = keys.into_iter().filter(|key| {
             let Some(value) = dict.get(key.as_bytes()) else {
                 return false;
             };
@@ -380,7 +427,15 @@ fn found(doc: &Document, holder: Holder, keys: Vec<Name>) -> Result<Vec<(ObjId, 
                 b"Interpolate" => value != Some(Object::Bool(false)),
                 _ => !key.as_bytes().is_empty(),
             }
-        })
+        });
+        Some(keys.collect::<Vec<_>>())
+    };
+    let keys = directs
+        .with(doc, id, present)
+        .flatten()
+        .ok_or_else(|| format!("object {} {} holds no dictionary there", id.num, id.r#gen))?;
+    let found: Vec<_> = keys
+        .into_iter()
         .map(|key| (id, (path.clone(), key)))
         .collect();
     if found.is_empty() {
@@ -392,11 +447,13 @@ fn found(doc: &Document, holder: Holder, keys: Vec<Name>) -> Result<Vec<(ObjId, 
     Ok(found)
 }
 
-/// Remove `key` at `path` of `dict`; whether it was there. The dictionaries on the way are taken out
-/// and put back, not copied: many cuts can go through one large dictionary.
-fn cut(dict: &mut Dict, path: &[Name], key: &Name) -> bool {
+/// `edit` of the dictionary at `path` of `dict`, direct keys only; `false` — there is none. The
+/// dictionaries on the way are taken out and put back, not copied: many edits can go through one large
+/// dictionary.
+pub(crate) fn at(dict: &mut Dict, path: &[Name], edit: &mut dyn FnMut(&mut Dict)) -> bool {
     let Some((first, rest)) = path.split_first() else {
-        return dict.remove(key.as_bytes()).is_some();
+        edit(dict);
+        return true;
     };
     if !matches!(dict.get(first.as_bytes()), Some(Object::Dict(_))) {
         return false;
@@ -404,8 +461,44 @@ fn cut(dict: &mut Dict, path: &[Name], key: &Name) -> bool {
     let Some(Object::Dict(mut inner)) = dict.insert(first.clone(), Object::Null) else {
         return false;
     };
-    let done = cut(&mut inner, rest, key);
+    let done = at(&mut inner, rest, edit);
     dict.insert(first.clone(), Object::Dict(inner));
+    done
+}
+
+/// A dictionary: its object and the way of direct dictionaries in it, empty for the object itself.
+pub(crate) type Spot = (ObjId, Path);
+
+/// Keys to set by object: the way of the dictionary, the key, its value (`None` — the key leaves).
+pub(crate) type Sets = BTreeMap<ObjId, Vec<(Path, Name, Option<Object>)>>;
+
+/// Make the edits, each object once: many can go to the values of one large object.
+pub(crate) fn set(batch: &mut Batch<'_>, sets: Sets) -> Result<(), Error> {
+    for (id, sets) in sets {
+        batch.edit(id, |put| {
+            let (Put::Object(Object::Dict(dict)) | Put::Stream { dict, .. }) = put else {
+                return Ok(());
+            };
+            for (path, key, value) in sets {
+                at(dict, &path, &mut |dict| {
+                    match &value {
+                        Some(value) => dict.insert(key.clone(), value.clone()),
+                        None => dict.remove(key.as_bytes()),
+                    };
+                });
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Remove `key` at `path` of `dict`; whether it was there.
+fn cut(dict: &mut Dict, path: &[Name], key: &Name) -> bool {
+    let mut done = false;
+    at(dict, path, &mut |dict| {
+        done = dict.remove(key.as_bytes()).is_some();
+    });
     done
 }
 

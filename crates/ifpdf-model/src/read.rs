@@ -358,6 +358,22 @@ impl Nulls {
         std::mem::take(&mut self.skipped)
     }
 
+    /// The references of the array to objects the file does not have, with the one note
+    /// [`Nulls::finish`] gives for them in `object`; `None` where there is none.
+    pub(crate) fn absent(&self, file: &Store, object: Option<ObjId>) -> Option<AbsentItems> {
+        let first = self.target?;
+        let tail = match self.missing - 1 {
+            0 => String::from(SKIPPED),
+            1 => format!("{SKIPPED}; 1 more item of the array refers to a missing object"),
+            more => format!("{SKIPPED}; {more} more items of the array refer to missing objects"),
+        };
+        Some(AbsentItems {
+            count: self.missing,
+            first,
+            note: missing_note(file, object, &format!("{} item", self.array), first, &tail),
+        })
+    }
+
     /// The notes of the array read, in `object`: one `pdf.missing_object`, one `pdf.by_standard`
     /// per cause, and one `pdf.gs_repair` or, where an item was read after a null item gs stops
     /// at, one `pdf.beyond_gs` in its place. `gs_text` gives the `pdf.gs_repair` text from the
@@ -373,15 +389,8 @@ impl Nulls {
         // The items still waiting stand before no entry: gs agrees on them.
         let pending = std::mem::take(&mut self.pending);
         self.as_gs.join(pending);
-        if let Some(target) = self.target {
-            let tail = match self.missing - 1 {
-                0 => String::from(SKIPPED),
-                1 => format!("{SKIPPED}; 1 more item of the array refers to a missing object"),
-                more => {
-                    format!("{SKIPPED}; {more} more items of the array refer to missing objects")
-                }
-            };
-            reader.missing(object, &format!("{array} item"), target, &tail);
+        if let Some(absent) = self.absent(file, object) {
+            reader.warn(absent.note);
         }
         if let Some(first) = self.generation.first {
             let items = match self.generation.count {
@@ -488,6 +497,34 @@ impl Nulls {
             reader.warn(warning(file, GS_REPAIR, object, text));
         }
     }
+}
+
+/// The items of an array that refer to an object the file does not have ([`Nulls::absent`]).
+pub(crate) struct AbsentItems {
+    pub(crate) count: usize,
+    /// The object the first of them refers to.
+    pub(crate) first: ObjId,
+    /// The one note of them all.
+    pub(crate) note: Warning,
+}
+
+/// The `pdf.missing_object` of [`Reader::missing`].
+pub(crate) fn missing_note(
+    file: &Store,
+    object: Option<ObjId>,
+    what: &str,
+    target: ObjId,
+    tail: &str,
+) -> Warning {
+    warning(
+        file,
+        MISSING_OBJECT,
+        object,
+        format!(
+            "{what} refers to a missing object {}: null (§7.3.10){tail}",
+            number(target)
+        ),
+    )
 }
 
 /// "1 null item" or "N null items".
@@ -866,15 +903,7 @@ impl<'d> Reader<'d> {
     /// is absent", ", the item is skipped" or nothing for a null rule).
     pub(crate) fn missing(&mut self, object: Option<ObjId>, what: &str, target: ObjId, tail: &str) {
         let file = self.file;
-        self.warn(warning(
-            file,
-            MISSING_OBJECT,
-            object,
-            format!(
-                "{what} refers to a missing object {}: null (§7.3.10){tail}",
-                number(target)
-            ),
-        ));
+        self.warn(missing_note(file, object, what, target, tail));
     }
 
     /// `got` with null and a reference to an undefined object as `Absent` (§7.3.7, §7.3.10), the

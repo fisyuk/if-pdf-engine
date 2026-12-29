@@ -134,9 +134,10 @@ Every raster device of the command line draws pages with this renderer
   in 16 bits of a wide RGB, the spot inks in the colours the file gives them (`spot_colours`
   and `ScreenLink` of `ifpdf-preview`;
   [using the engine as a library](embedding.md#inks-hidden-and-recoloured)).
-- Render keys on the CMYK raster devices: `-dFILTERIMAGE`, `-dFILTERTEXT` and
+- Render keys on the raster devices: `-dFILTERIMAGE`, `-dFILTERTEXT` and
   `-dFILTERVECTOR` leave out the objects of a kind; `-dOverprint=/disable` paints
-  every object without overprint; `-dNOTRANSPARENCY` paints without opacity, blend
+  every object without overprint (on the RGB and gray devices in the print proof; they do
+  not overprint without it); `-dNOTRANSPARENCY`, with any value, paints without opacity, blend
   modes and soft masks.
 - Colour keys on the CMYK raster devices: `-dRenderIntent` replaces the rendering
   intent of every object; `-sVectorICCProfile`, `-sImageICCProfile` and
@@ -148,8 +149,8 @@ Every raster device of the command line draws pages with this renderer
   `-sDeviceLinkProfile` sends the process plates of the rendered page through a CMYK to
   CMYK device link profile; spot plates stay as they are.
 - `-dBlackText` and `-dBlackVector`, with `-dBlackThresholdL` and `-dBlackThresholdC`,
-  on the CMYK raster devices: near-black text and vector objects become pure K before
-  the page is drawn, by the same rules as on `pdfwrite`.
+  on the raster devices: near-black text and vector objects become pure K, or the black
+  of the RGB or gray device, before the page is drawn, by the same rules as on `pdfwrite`.
 - Colour by the standard (clauses of ISO 32000-2):
   - DeviceGray, Lab with its `/WhitePoint` (8.6.5.4), CalRGB and CalGray through a
     version 4 profile, Indexed (8.6.6.3) and overprint mode 1 (8.6.7);
@@ -188,14 +189,15 @@ Every raster device of the command line draws pages with this renderer
 - Downscaling: the page rendered at `-r` and each block of N × N pixels reduced to one,
   plates and composite (`-dDownScaleFactor=N`, N from 1 to 8, on `tiffsep`,
   `tiffscaled32`, `psdcmyk` and `psdcmyk16`; `jpegcmyk` takes only 1), and the pixels of
-  the RGB and gray devices `tiffscaled24` and `tiffscaled8`, and summed before the error
+  the RGB and gray devices `tiffscaled24`, `tiffscaled8`, `png16m`, `pngalpha`,
+  `png16malpha`, `pnggray`, `jpeg` and `jpeggray`, and summed before the error
   diffusion on `tiffscaled`, `pngmonod` and `tiffscaled4`; in the Rust API —
   the `downscale` field of the separation options, where the JPEG composite above N = 1
   is not compared with Ghostscript.
 - A fixed canvas (`-g`, `-dFIXEDMEDIA` with `-sPAPERSIZE`, `-dDEVICEWIDTHPOINTS` or
-  `-dDEVICEWIDTH`) on every raster device; resolution per axis and fractional
-  (`-r150x300`, `-r100.5`) and a page fitted to the canvas (`-dPDFFitPage`, `-dFitPage`)
-  on CMYK devices only; in the Rust API —
+  `-dDEVICEWIDTH`), a resolution per axis and fractional (`-r150x300`, `-r100.5`) and a
+  page fitted to the canvas (`-dPDFFitPage`, `-dFitPage`) on every raster device; in the
+  Rust API —
   the `resolution` and `media` fields of the render and separation options.
 - An object of a kind the engine does not draw yet, where the standard allows it, is left
   out and the rest of the page is drawn: the page carries a `render.unmodelled` warning
@@ -352,5 +354,8 @@ Unicode map of the collection (`Adobe-<Ordering>-UCS2`, see
   graphics and font rules, including XMP extension schemas (`ifpdf-pdfa`); conversion to
   PDF/A (Rust API). On the command line `-dPDFA` makes `pdfwrite` write PDF/A-1b, -2b or
   -3b, and `-dPDFACompatibilityPolicy` chooses what happens when the file cannot
-  conform. Through the Rust API the PDF/A check stops on a cancel flag with
-  `conform.cancelled`.
+  conform. The conversion keeps a PDF/X claim that the converted file still conforms to,
+  and in parts 2 and 3 keeps a complete halftone, taking out only the keys of it that
+  PDF/A forbids; on the command line a PDF 2.0 file is written as 1.7
+  ([Ghostscript compatibility](compatibility.md)). Through the Rust API the PDF/A check
+  stops on a cancel flag with `conform.cancelled`.

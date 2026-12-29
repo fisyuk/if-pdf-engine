@@ -4920,6 +4920,20 @@ fn gs_mode_gate_kinds() {
         count > 0 && kinds.contains(&"image_cell_fit"),
         "tiling pattern: expected the kind image_cell_fit, got {count} {kinds:?}"
     );
+    // A stencil mask of one sample on the page itself; the scenes are in
+    // `tests/standard/image.rs`, `images_paint_the_centres_they_cover`.
+    covered.push("image_centres");
+    let mut centres = Pdf::new("0 0 20 20", "q 12.2 0 0 12.2 3.6 3.6 cm /I Do Q");
+    centres.resources = "/XObject << /I 5 0 R >>".into();
+    centres.objects.push(stream(
+        "/Type /XObject /Subtype /Image /ImageMask true /Width 1 /Height 1 /BitsPerComponent 1",
+        &[0],
+    ));
+    let ((count, kinds), _) = gate(&centres.bytes(), 72);
+    assert!(
+        count > 0 && kinds.contains(&"image_centres"),
+        "image_centres: expected kind, got {count} {kinds:?}"
+    );
     // Stroke after `/SMask` missing `/G` with `CA != ca`.
     covered.push("mask_no_g_stroke_ca");
     let mut nog = Pdf::new("0 0 16 16", "/GS gs 0 1 0 0 K 4 w 2 8 m 14 8 l S");

@@ -641,7 +641,9 @@ dependencies = [
  "ifpdf-model",
  "ifpdf-raster",
  "ifpdf-render",
+ "libc",
  "libm",
+ "windows-sys",
 ]
 
 [[package]]

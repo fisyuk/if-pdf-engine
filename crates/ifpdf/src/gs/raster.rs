@@ -146,9 +146,9 @@ fn downscale(plan: &Plan, dev: Dev) -> Result<u32, CliError> {
 }
 
 /// `-dDownScaleFactor=N` on a device it applies to (the CMYK ones of [`Dev::downscales`];
-/// `tiffscaled8` and `tiffscaled24`): 1 without the switch; an integer 1…8 written as an
-/// integer, and -r/N at least 1 on both axes; otherwise `switch.value` before rendering.
-///
+/// the RGB and gray ones of [`super::switches::DOWNSCALED`] and the error diffusion devices):
+/// 1 without the switch; an integer 1…8 written as an integer, and -r/N at least 1 on both
+/// axes; otherwise `switch.value` before rendering.
 pub(super) fn downscale_factor(plan: &Plan) -> Result<u32, CliError> {
     let Some(switch) = last(&plan.switches, "DownScaleFactor") else {
         return Ok(1);
@@ -483,21 +483,117 @@ pub(super) fn page_box(
 }
 
 /// The census of [`spots`].
-struct Census {
+pub(super) struct Census {
     /// The spot inks of the page.
     spots: Vec<Vec<u8>>,
     /// The colourants dropped beyond the capacity (`ifpdf_content::PageInks::dropped`): no
     /// plate, painted through the alternate where the device lacks them.
     dropped: Vec<Vec<u8>>,
     /// The census holds `annotation_synth`.
-    synth: bool,
+    pub(super) synth: bool,
+}
+
+/// What the black step (`gs/black.rs`) made of one page, read alike by the page loop here and by
+/// the one of `proof.rs`. The step made the annotations of a page with a drawing of the engine
+/// page content: the notes the render would give of them are here. A page it left keeps that
+/// drawing in the colour of the file.
+pub(super) struct Stepped<'a> {
+    label: &'a str,
+    number: u32,
+    notes: &'a [ifpdf_model::Warning],
+    /// The step left the page.
+    pub(super) left: bool,
+}
+
+impl<'a> Stepped<'a> {
+    /// Page `number` of the input `label`; a note gs stops on is refused.
+    pub(super) fn of(
+        drawing: &'a Drawing,
+        label: &'a str,
+        number: u32,
+    ) -> Result<Stepped<'a>, CliError> {
+        let notes = drawing.pages.get(&(number as usize));
+        let page = Stepped {
+            label,
+            number,
+            notes: notes.map(Vec::as_slice).unwrap_or_default(),
+            left: drawing.left.contains(&(number as usize)),
+        };
+        match (page.notes.iter()).find(|note| note.text.ends_with(ifpdf_model::GS_STOP)) {
+            Some(stop) => Err(page.refused(&format!("not repaired: ({})", stop.text))),
+            None => Ok(page),
+        }
+    }
+
+    fn refused(&self, missing: &str) -> CliError {
+        CliError::new(
+            "render.not_ready",
+            format!(
+                "{}: page {}: {missing}{}",
+                self.label,
+                self.number,
+                ifpdf_render::DRAFT_HINT
+            ),
+        )
+    }
+
+    /// gs converts such a drawing with the step as page content; on a page the step left it would
+    /// stay in its own colour. It is refused by its kind, with the line of the render; `synth` is
+    /// that of the page's [`Census`]. Under the 'draft' it is skipped instead
+    /// ([`Stepped::viewer_appearances`]).
+    ///
+    pub(super) fn refuse_synth(&self, synth: bool, draft: bool) -> Result<(), CliError> {
+        if !self.left || !synth || draft {
+            return Ok(());
+        }
+        let kinds = std::collections::BTreeSet::from([ifpdf_content::Feature::AnnotationSynth]);
+        Err(self.refused(&ifpdf_render::missing_list(&ifpdf_render::missing(&kinds))))
+    }
+
+    /// The viewer appearances of the render of the page: off only where the drawing is skipped, on
+    /// a page the step left, under the 'draft'.
+    pub(super) fn viewer_appearances(&self, draft: bool) -> bool {
+        !(self.left && draft)
+    }
+
+    /// The warning lines of the page: those of its render, `lines`, and the notes of the step; the
+    /// text of a note is the same whether the render gives it or the step, and each stands once.
+    pub(super) fn warnings(
+        &self,
+        report: &mut Report,
+        lines: impl IntoIterator<Item = (&'static str, String)>,
+    ) {
+        let own =
+            (self.notes.iter()).map(|w| (w.code, format!("page {}: {}", self.number, w.text)));
+        let mut seen = std::collections::BTreeSet::new();
+        for (code, w) in lines.into_iter().chain(own) {
+            // Repair codes — only by the end line.
+            if repair_code(code) || (!self.notes.is_empty() && !seen.insert((code, w.clone()))) {
+                continue;
+            }
+            report
+                .warnings
+                .push(format!("Warning: {code}: {}: {w}", self.label));
+        }
+    }
+}
+
+/// The place of the operands page `number` leaves at its end, before the part the step
+/// added: the render's note of them as extra operands is no fault of the file.
+pub(super) fn leftover(
+    doc: &Document,
+    drawing: &Drawing,
+    number: u32,
+) -> Option<(ifpdf_model::ObjId, usize)> {
+    let &part = drawing.closing.get(&(number as usize))?;
+    ifpdf_content::edit::annots::leftover(doc, number as usize, part)
 }
 
 /// `-dPrinted=false` on an input a black step edits: refused where the print and the screen draw a
 /// different page, for the step follows the print (`cond::printed`).
-fn screen_beside_black(plan: &Plan, opened: &[Opened]) -> Result<(), CliError> {
+pub(super) fn screen_beside_black(plan: &Plan, opened: &[Opened]) -> Result<(), CliError> {
     if !plan.inputs.iter().any(|source| source.keys.screen)
-        || crate::pdfwrite::plan::black(&plan.switches, false)?.is_none()
+        || crate::pdfwrite::plan::black(&plan.switches, false, plan.kind)?.is_none()
     {
         return Ok(());
     }
@@ -523,7 +619,7 @@ fn screen_beside_black(plan: &Plan, opened: &[Opened]) -> Result<(), CliError> {
 /// viewer-appearances switch of the run: off on a page the black step left with an annotation
 /// the engine draws itself; the spot list is the same either way.
 ///
-fn spots(
+pub(super) fn spots(
     doc: &Document,
     number: u32,
     keys: &super::plan::InputKeys,
@@ -966,28 +1062,7 @@ fn pages(
         for &number in &o.pages {
             n += 1;
             report.progress.push(format!("Page {number}"));
-            let refused = |missing: &str| {
-                CliError::new(
-                    "render.not_ready",
-                    format!(
-                        "{}: page {number}: {missing}{}",
-                        o.label,
-                        ifpdf_render::DRAFT_HINT
-                    ),
-                )
-            };
-            // The black step (`gs/black.rs`) made the annotations of a page with a drawing of the
-            // engine page content: the notes the render would give of them are here. A page it
-            // left keeps that drawing in the colour of the file.
-            let left = drawing.left.contains(&(number as usize));
-            let notes = drawing.pages.get(&(number as usize));
-            let notes = notes.map(Vec::as_slice).unwrap_or_default();
-            if let Some(stop) = notes
-                .iter()
-                .find(|note| note.text.ends_with(ifpdf_model::GS_STOP))
-            {
-                return Err(refused(&format!("not repaired: ({})", stop.text)));
-            }
+            let stepped = Stepped::of(drawing, &o.label, number)?;
             let Census {
                 spots: census,
                 dropped,
@@ -996,22 +1071,12 @@ fn pages(
                 doc,
                 number,
                 &source.keys,
-                !left,
+                !stepped.left,
                 keys.force,
                 &o.label,
                 &report.cancel,
             )?;
-            // gs converts such a drawing with the step as page content; on a page the step left it
-            // would stay in its own colour. It is refused by its kind, with the line of the render.
-            // Under the 'draft' it is skipped instead: the render of that page keeps the viewer
-            // appearances off.
-            //
-            if left && synth && !plan.draft {
-                let kinds =
-                    std::collections::BTreeSet::from([ifpdf_content::Feature::AnnotationSynth]);
-                let missing = ifpdf_render::missing_list(&ifpdf_render::missing(&kinds));
-                return Err(refused(&missing));
-            }
+            stepped.refuse_synth(synth, plan.draft)?;
             // A device without plates paints the colourants dropped beyond the capacity
             // through their alternate, as gs does.
             let unavailable = if dev.plates() || dev.psd() {
@@ -1032,8 +1097,7 @@ fn pages(
                 annotations: cond::annotations(&source.keys),
                 layers: cond::layers(&source.keys),
                 draft: plan.draft,
-                // Off only where the drawing is skipped: a page the step left, under the 'draft'.
-                viewer_appearances: !(left && plan.draft),
+                viewer_appearances: stepped.viewer_appearances(plan.draft),
                 bpc,
                 keep_black,
                 keys: keys.clone(),
@@ -1062,14 +1126,7 @@ fn pages(
                 // `PageOffset`: the page translated on `media`.
                 translate: plan.translate,
                 image_filter: super::keys::image_filter(&plan.switches),
-                leftover: drawing
-                    .closing
-                    .get(&(number as usize))
-                    .and_then(|&part| {
-                        ifpdf_content::edit::annots::leftover(doc, number as usize, part)
-                    })
-                    .into_iter()
-                    .collect(),
+                leftover: leftover(doc, drawing, number).into_iter().collect(),
                 ..Options::default()
             };
             let separate = Separate::default();
@@ -1119,18 +1176,7 @@ fn pages(
                     done
                 }
             };
-            let own = (notes.iter()).map(|w| (w.code, format!("page {number}: {}", w.text)));
-            // The text of a note is the same whether the render gives it or the step.
-            let mut seen = std::collections::BTreeSet::new();
-            for (code, w) in done.warnings.into_iter().chain(own) {
-                // Repair codes — only by the end line.
-                if repair_code(code) || (!notes.is_empty() && !seen.insert((code, w.clone()))) {
-                    continue;
-                }
-                report
-                    .warnings
-                    .push(format!("Warning: {code}: {}: {w}", o.label));
-            }
+            stepped.warnings(report, done.warnings);
             // One page per call: its set is the first page's of the data.
             if let Some(page) = done.data.pages.first() {
                 super::omitted::records(report, (index, &o.label, number), &page.omitted)?;

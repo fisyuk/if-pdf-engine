@@ -4,7 +4,10 @@
 //! operator, a text show, `Do`, an inline image, `sh`, an annotation, a whole content stream) that
 //! the engine does not paint, wholly or in part, on a page it does draw. A page the engine refuses
 //! has no set. What the standard itself makes empty, what the engine draws otherwise and what the
-//! options leave out are not omissions; the draft option is the exception (reason `draft`). A soft
+//! options leave out are not omissions; the draft option is the exception (reason `draft`). A path
+//! that no operator paints is none either, but for a path with segments that is open where its
+//! content stream ends and no `W` or `W*` waits (`truncated`). [`is_loss`] tells the records that
+//! mean lost content of the file from those of the environment, an option or the engine. A soft
 //! mask or an image's own mask left out while its object is drawn is a record of its own
 //! (`mask_dropped`). The public guide is `docs/guide/omitted.md`.
 
@@ -254,15 +257,51 @@ pub const REASONS: &[(&str, &str)] = &[
         "A content stream's data does not decode in full; the rest of its content is not drawn.",
     ),
     (
+        "truncated",
+        "The content stream ends early: inside an operand, an operator, a path or an inline \
+         image; what followed is lost.",
+    ),
+    (
         "pattern",
         "The tiling pattern cannot run its cell: no object number, a zero step, or a bounding box \
          or matrix that is not numbers.",
     ),
 ];
 
+/// The reasons that are the environment's, the device's, an option's or the engine's, not the
+/// file's.
+const NOT_LOST: [&str; 6] = [
+    "font_missing",
+    "matrix",
+    "cut",
+    "draft",
+    "unmodelled",
+    "limit",
+];
+
+/// Whether a record of `Rendered::omitted` with this reason means that content of the file is lost
+/// or cannot be read; `false` where the environment, the device, an option or the engine leaves
+/// the object out, and for a string that is no id of [`REASONS`]. For [`Omissions::list`] and for
+/// the counts of [`Omissions::more`].
+pub fn is_loss(reason: &str) -> bool {
+    REASONS.iter().any(|(id, _)| *id == reason) && !NOT_LOST.contains(&reason)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reasons that are no loss are ids of the list: a misspelt one would call a gap of the
+    /// engine a loss.
+    #[test]
+    fn loss_by_reason() {
+        for reason in NOT_LOST {
+            assert!(REASONS.iter().any(|(id, _)| *id == reason), "{reason}");
+            assert!(!is_loss(reason), "{reason}");
+        }
+        assert!(is_loss("truncated"));
+        assert!(!is_loss("no such reason"));
+    }
 
     /// [`Painted::ALL`] holds every kind once: the match has no wildcard, so a new kind does not
     /// build until it has a place here and in the list.

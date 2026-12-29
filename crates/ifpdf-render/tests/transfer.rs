@@ -186,7 +186,7 @@ fn page_copy_left_out_as_source() {
     let (out, out_records) = own(&copy);
     assert!(
         (source_records.iter())
-            .any(|r| (r.0, r.1, r.2) == ("annotation_appearance", true, "render.unmodelled")),
+            .any(|r| (r.0, r.1, r.2) == ("unmodelled", true, "render.unmodelled")),
         "{source_records:?}"
     );
     assert_eq!(source_records, out_records);

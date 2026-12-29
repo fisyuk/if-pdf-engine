@@ -435,7 +435,7 @@ fn classes_of_item_6() {
         ("pnggray", &gray_d, &pdf, false, true),
         ("png16m", "-dBlackPtComp=0", &pdf, false, true),
         ("png16m", "-dBlackPtComp=1", &pdf, false, false),
-        ("png16m", "-dOverprint=/disable", &pdf, false, true),
+        ("png16m", "-dOverprint=/disable", &pdf, false, false),
         ("png16m", "-dOverprint=/simulate", &pdf, true, false),
         ("png16m", "-dUsePDFX3Profile", &intent, true, false),
         ("png16m", "-dUsePDFX3Profile", &pdf, false, false),

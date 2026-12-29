@@ -60,11 +60,11 @@ fn classes_by_row() {
         //
         ("-r72.5", Cmyk, Supported),
         ("-r72x144", Cmyk, Supported),
-        ("-r72.5", Rgb, Refused),
-        ("-r72x144", Gray, Refused),
+        ("-r72.5", Rgb, Supported),
+        ("-r72x144", Gray, Supported),
         // The same refusal without the print proof.
-        ("-r72.5", RgbDevice, Refused),
-        ("-r72x144", GrayDevice, Refused),
+        ("-r72.5", RgbDevice, Supported),
+        ("-r72x144", GrayDevice, Supported),
         ("-r1000000x72", Cmyk, Supported),
         ("-r2000000", Cmyk, Refused),
         ("-r72x1000001", Cmyk, Refused),
@@ -118,11 +118,11 @@ fn classes_by_row() {
         ("-dGraphicsAlphaBits=1", Cmyk, NoAction),
         ("-dOverprint=/simulate", Cmyk, NoAction),
         ("-sOverprint=enable", Cmyk, NoAction),
-        // The keys of items 2–4 on the CMYK family; RGB and gray unchanged.
+        // The keys of items 2–4 on every raster family.
         ("-dOverprint=/disable", Cmyk, Supported),
         ("-sOverprint=disable", Cmyk, Supported),
-        ("-dOverprint=/disable", Rgb, Refused),
-        ("-dOverprint=/disable", Gray, Refused),
+        ("-dOverprint=/disable", Rgb, Supported),
+        ("-dOverprint=/disable", Gray, Supported),
         // K8: `pdfwrite` as before.
         ("-dOverprint=/disable", Pdfwrite, NoAction),
         ("-dFILTERIMAGE", Pdfwrite, Refused),
@@ -132,34 +132,34 @@ fn classes_by_row() {
         ("-dFILTERIMAGE", Cmyk, Supported),
         ("-dFILTERIMAGE=true", Cmyk, Supported),
         ("-dFILTERIMAGE=false", Cmyk, NoAction),
-        ("-dFILTERIMAGE", Rgb, Refused),
-        ("-dFILTERIMAGE=false", Rgb, Refused),
-        ("-dFILTERIMAGE", Gray, Refused),
+        ("-dFILTERIMAGE", Rgb, Supported),
+        ("-dFILTERIMAGE=false", Rgb, NoAction),
+        ("-dFILTERIMAGE", Gray, Supported),
         ("-dFILTERIMAGE=1", Cmyk, Refused),
         ("-dFILTERIMAGE", Null, NoAction),
         ("-dFILTERTEXT", Cmyk, Supported),
         ("-dFILTERTEXT=true", Cmyk, Supported),
         ("-dFILTERTEXT=false", Cmyk, NoAction),
-        ("-dFILTERTEXT", Rgb, Refused),
-        ("-dFILTERTEXT=false", Rgb, Refused),
-        ("-dFILTERTEXT", Gray, Refused),
+        ("-dFILTERTEXT", Rgb, Supported),
+        ("-dFILTERTEXT=false", Rgb, NoAction),
+        ("-dFILTERTEXT", Gray, Supported),
         ("-dFILTERTEXT=1", Cmyk, Refused),
         ("-dFILTERTEXT", Null, NoAction),
         ("-dFILTERVECTOR", Cmyk, Supported),
         ("-dFILTERVECTOR=true", Cmyk, Supported),
         ("-dFILTERVECTOR=false", Cmyk, NoAction),
-        ("-dFILTERVECTOR", Rgb, Refused),
-        ("-dFILTERVECTOR=false", Rgb, Refused),
-        ("-dFILTERVECTOR", Gray, Refused),
+        ("-dFILTERVECTOR", Rgb, Supported),
+        ("-dFILTERVECTOR=false", Rgb, NoAction),
+        ("-dFILTERVECTOR", Gray, Supported),
         ("-dFILTERVECTOR=1", Cmyk, Refused),
         ("-dFILTERVECTOR", Null, NoAction),
         ("-dNOTRANSPARENCY", Cmyk, Supported),
         ("-dNOTRANSPARENCY=true", Cmyk, Supported),
-        ("-dNOTRANSPARENCY=false", Cmyk, NoAction),
-        ("-dNOTRANSPARENCY", Rgb, Refused),
-        ("-dNOTRANSPARENCY=false", Rgb, Refused),
-        ("-dNOTRANSPARENCY", Gray, Refused),
-        ("-dNOTRANSPARENCY=1", Cmyk, Refused),
+        ("-dNOTRANSPARENCY=false", Cmyk, Supported),
+        ("-dNOTRANSPARENCY", Rgb, Supported),
+        ("-dNOTRANSPARENCY=false", Rgb, Supported),
+        ("-dNOTRANSPARENCY", Gray, Supported),
+        ("-dNOTRANSPARENCY=1", Cmyk, Supported),
         ("-dNOTRANSPARENCY", Null, NoAction),
         ("-dNumRenderingThreads=4", Cmyk, Supported),
         ("-sCompression=lzw", Cmyk, Supported),
@@ -197,19 +197,20 @@ fn classes_by_row() {
         ("-dFIXEDMEDIA", Rgb, Supported),
         ("-dPDFFitPage=false", Cmyk, Supported),
         ("-dFitPage", Cmyk, Supported),
-        ("-dFitPage", Gray, Refused),
-        // On CMYK the device decides the `-dDownScaleFactor` value (`raster.rs`);
-        // `-sNupControl` `""` and `1x1` have no effect; RGB and gray refuse.
+        ("-dFitPage", Gray, Supported),
+        // On CMYK the device decides the `-dDownScaleFactor` value (`raster.rs`); `-sNupControl`
+        // `""` and `1x1` have no effect. On RGB and gray the device decides the class of the
+        // factor (`downscale_factor_by_device`).
         ("-sNupControl=2x1", Cmyk, Refused),
         ("-sNupControl=", Cmyk, NoAction),
         ("-sNupControl=1x1", Cmyk, NoAction),
-        ("-sNupControl=1x1", Rgb, Refused),
-        ("-sNupControl=1x1", Gray, Refused),
+        ("-sNupControl=1x1", Rgb, NoAction),
+        ("-sNupControl=", Gray, NoAction),
+        ("-sNupControl=2x1", Rgb, Refused),
+        ("-sNupControl=1x1", Gray, NoAction),
         ("-dDownScaleFactor=2", Cmyk, Supported),
         ("-dDownScaleFactor=0", Cmyk, Supported),
         ("-dDownScaleFactor=true", Cmyk, Supported),
-        ("-dDownScaleFactor=2", Rgb, Refused),
-        ("-dDownScaleFactor=2", Gray, Refused),
         ("-dDownScaleFactor=2", Null, NoAction),
         ("-dAutoRotatePages=/None", Cmyk, NoAction),
         // `-sX=/V` of a name key of `pdfwrite`: on a raster and `nullpage` gs does not apply it,
@@ -228,9 +229,8 @@ fn classes_by_row() {
         ("-dGridFitTT=2", Rgb, Ignored),
         ("-dAlignToPixels=0", Rgb, Ignored),
         ("-sPDFPassword=x", Cmyk, Ignored),
-        ("-dPDFFitPage", Rgb, Refused),
-        // The black step on the CMYK devices; RGB, gray and `pdfwrite` as before.
-        //
+        ("-dPDFFitPage", Rgb, Supported),
+        // The black step on every raster device.
         ("-dBlackText", Cmyk, Supported),
         ("-dBlackVector", Cmyk, Supported),
         ("-dBlackText=false", Cmyk, NoAction),
@@ -238,11 +238,11 @@ fn classes_by_row() {
         ("-dBlackText=1", Cmyk, Refused),
         ("-dBlackThresholdL=80", Cmyk, Supported),
         ("-dBlackThresholdC=2.5", Cmyk, Supported),
-        ("-dBlackText", Rgb, Refused),
-        ("-dBlackVector=false", Rgb, Refused),
-        ("-dBlackText", Gray, Refused),
-        ("-dBlackThresholdL=80", Rgb, Refused),
-        ("-dBlackThresholdC=30", Gray, Refused),
+        ("-dBlackText", Rgb, Supported),
+        ("-dBlackVector=false", Rgb, NoAction),
+        ("-dBlackText", Gray, Supported),
+        ("-dBlackThresholdL=80", Rgb, Supported),
+        ("-dBlackThresholdC=30", Gray, Supported),
         ("-dBlackText", Null, NoAction),
         ("-dBlackThresholdL=80", Null, NoAction),
         ("-dBlackText", Pdfwrite, Supported),
@@ -1100,11 +1100,12 @@ fn check_order() {
     );
 }
 
-/// `-dDownScaleFactor` on `jpegcmyk`: 2…8 is refused by the device row; 1 and other
-/// values take the common CMYK row (`raster.rs` checks the value); on the other CMYK
-/// devices 2 is supported.
+/// `-dDownScaleFactor` by device. `jpegcmyk`: 2…8 is refused by the device row; 1 and other values
+/// take the common CMYK row (`raster.rs` checks the value); on the other CMYK devices 2 is
+/// supported. RGB and gray: any value is supported on the devices that average blocks, and has no
+/// action on `tiff24nc` and `tiffgray`.
 #[test]
-fn downscale_on_jpegcmyk() {
+fn downscale_factor_by_device() {
     let on = |arg: &str, device: &str| classify(&switch(arg), Kind::Cmyk, device).class;
     for (arg, device, expected) in [
         ("-dDownScaleFactor=2", "jpegcmyk", Class::Refused),
@@ -1115,6 +1116,24 @@ fn downscale_on_jpegcmyk() {
         ("-dDownScaleFactor=2", "tiffscaled32", Class::Supported),
     ] {
         assert_eq!(on(arg, device), expected, "{arg} {device}");
+    }
+    use Kind::{Gray, GrayDevice, Rgb, RgbDevice};
+    for (device, kinds, expected) in [
+        ("png16m", [Rgb, RgbDevice], Class::Supported),
+        ("pngalpha", [Rgb, RgbDevice], Class::Supported),
+        ("png16malpha", [Rgb, RgbDevice], Class::Supported),
+        ("jpeg", [Rgb, RgbDevice], Class::Supported),
+        ("pnggray", [Gray, GrayDevice], Class::Supported),
+        ("jpeggray", [Gray, GrayDevice], Class::Supported),
+        ("tiff24nc", [Rgb, RgbDevice], Class::NoAction),
+        ("tiffgray", [Gray, GrayDevice], Class::NoAction),
+    ] {
+        for kind in kinds {
+            for arg in ["-dDownScaleFactor=2", "-dDownScaleFactor=true"] {
+                let got = classify(&switch(arg), kind, device).class;
+                assert_eq!(got, expected, "{arg} {device} {kind:?}");
+            }
+        }
     }
 }
 
@@ -1257,18 +1276,13 @@ fn p5b_onebit_classes() {
         page_pdf("0.5 g 0 0 36 36 re f", "", "", "", &[]),
     )
     .expect("input");
-    for (device, arg, out, want) in [
-        ("tiffscaled", "-dMinFeatureSize=5", "o.tif", "switch.value"),
-        ("pbmraw", "-r289.4", "o.pbm", "switch.unsupported"),
-    ] {
-        let device_arg = format!("-sDEVICE={device}");
-        let args = ["-q", device_arg.as_str(), arg, "-o", out, "in.pdf"];
-        let o = common::call(&common::bin(), &args, &d);
-        let err = String::from_utf8_lossy(&o.stderr);
-        assert_eq!(o.status.code(), Some(1), "{device} {arg}: {err}");
-        assert!(err.contains(want), "{device} {arg}: {err}");
-        assert!(!d.join(out).exists(), "{device} {arg}: a file");
-    }
+    let line = "-q -sDEVICE=tiffscaled -dMinFeatureSize=5 -o o.tif in.pdf";
+    let args: Vec<&str> = line.split_whitespace().collect();
+    let o = common::call(&common::bin(), &args, &d);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{line}: {err}");
+    assert!(err.contains("switch.value"), "{line}: {err}");
+    assert!(!d.join("o.tif").exists(), "{line}: a file");
 }
 
 /// `-r`: an integer and X = Y — `ppi`, otherwise a pair; the last `-r` in the line decides.

@@ -150,8 +150,9 @@ fn g1_row_is_the_average_of_the_raster() {
     assert!(row[11..20].iter().all(|&v| v == 0), "inside 0: {row:?}");
 }
 
-/// The shift: a page height where H_k ≠ k·H. The rows of the rectangle are in the same places as at
-/// k = 1; the top output row partly outside the raster is white.
+/// A page height whose raster at 4 × ppi alone, H_k rows, is not 4·H (the raster of k = 4 is). The
+/// rows of the rectangle are in the same places as at k = 1; the top output row, where nothing is
+/// drawn, is white.
 #[test]
 fn shift_keeps_rows_in_place() {
     let pdf = page("0 0 20 19.6", "0 g 4 5 12 10 re f", "");
@@ -175,6 +176,39 @@ fn shift_keeps_rows_in_place() {
     assert!(one.iter().filter(|&&p| p).count() >= 8, "drawn");
     assert_eq!(four, one, "the rectangle rows at k = 4 and k = 1");
     assert!(data[..20].iter().all(|&v| v == 255), "the top row is white");
+}
+
+/// A page filled over its edges, with sides that end inside a pixel, is at k = 4 the image of k =
+/// 1, byte for byte: gs paints a pixel at a side of the page or of the CropBox whole or not at
+/// all.
+#[test]
+fn page_sides_are_not_averaged() {
+    for (name, entry) in [("page", ""), ("crop", " /CropBox [3.3 2.6 35.4 27.7]")] {
+        let mut pdf = Pdf::new("0 0 40.5 30.75", "0.2 g -10 -10 60 60 re f");
+        pdf.page.push_str(entry);
+        let o = options(Process::Gray, false);
+        let of = |k: u8| {
+            let got = device(&pdf.bytes(), &o, k).expect("device page");
+            assert_eq!(got.k, k, "{name}");
+            got.image
+        };
+        let one = of(1);
+        assert!(one.data.iter().any(|&v| v != 255), "{name}: drawn");
+        assert!(one == of(4), "{name}");
+    }
+}
+
+/// The page of 30.5 pt leaves row 0 out, and its side is no edge for a line beside it: a line of
+/// width 0 on the pixels of row 1 stands on them.
+#[test]
+fn a_line_beside_the_page_side_stands_on_pixels() {
+    let pdf = page("0 0 40.5 30.5", "0 w -5 29.25 m 50 29.25 l S", "");
+    let got = device(&pdf, &options(Process::Gray, false), 4).expect("device page");
+    assert_eq!((got.k, got.image.width, got.image.height), (4, 41, 31));
+    for (y, row) in got.image.data.as_chunks::<41>().0.iter().enumerate() {
+        let want = if y == 1 { 0 } else { 255 };
+        assert!(row.iter().all(|&v| v == want), "row {y}: {row:?}");
+    }
 }
 
 /// Alpha: a red rectangle on an empty page, the left edge x = 10.6 (two of four subpixel columns
