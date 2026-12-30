@@ -3098,3 +3098,367 @@ fn huge_skew_matrices_saturate() {
         }
     }
 }
+
+//
+
+/// Whether [a, b), or the point a where it is empty, shares a point with the cell `x`.
+fn shares(a: i64, b: i64, x: i64) -> bool {
+    let (lo, hi) = (256 * x, 256 * x + 256);
+    match a < b {
+        true => a < hi && b > lo,
+        false => (lo..hi).contains(&a),
+    }
+}
+
+/// The least and the greatest x of `quad` in the closed strip between the lines `lo` and `hi`, as
+/// fractions: the figure cut by one line, then by the other.
+fn strip_of(quad: &[(i64, i64); 4], lo: i64, hi: i64) -> Option<((i128, i128), (i128, i128))> {
+    // A point (x, y, d) is (x / d, y / d), d > 0.
+    type P = (i128, i128, i128);
+    let cut = |points: Vec<P>, line: i128, keep_over: bool| -> Vec<P> {
+        let over = |p: &P| {
+            let v = p.1 - line * p.2;
+            if keep_over { v } else { -v }
+        };
+        let mut out = Vec::new();
+        for (k, p) in points.iter().enumerate() {
+            let q = &points[(k + 1) % points.len()];
+            let (a, b) = (over(p), over(q));
+            if a >= 0 {
+                out.push(*p);
+            }
+            if a.signum() * b.signum() < 0 {
+                // p + (q − p) · t, t = u / (u − v) for the distances u = a / p.2, v = b / q.2.
+                let (u, v) = (a * q.2, b * p.2);
+                let d = (u - v) * p.2 * q.2;
+                let at = |p1: i128, q1: i128| p1 * q.2 * (u - v) + (q1 * p.2 - p1 * q.2) * u;
+                let s = d.signum();
+                out.push((s * at(p.0, q.0), s * at(p.1, q.1), s * d));
+            }
+        }
+        out
+    };
+    let points = (quad.iter())
+        .map(|p| (i128::from(p.0), i128::from(p.1), 1))
+        .collect();
+    let points = cut(points, i128::from(lo), true);
+    let points = cut(points, i128::from(hi), false);
+    let less = |a: &P, b: &P| (a.0 * b.2).cmp(&(b.0 * a.2));
+    let (a, b) = (
+        points.iter().min_by(|a, b| less(a, b))?,
+        points.iter().max_by(|a, b| less(a, b))?,
+    );
+    Some(((a.0, a.2), (b.0, b.2)))
+}
+
+/// The cells of each sample of `p` by a direct count over the pixels of `box_`: (y, x, i, j).
+fn met_by_hand(p: &Placement, box_: &PixelRect) -> Vec<(i32, i32, u32, u32)> {
+    let mut out = Vec::new();
+    let (along, across) = p.axes();
+    let axis = |dda: &Dda, edge: Edge, k: u32, x: i32| {
+        let (a, b) = (dda.at(i64::from(k)), dda.at(i64::from(k) + 1));
+        let (a, b, x) = (a.min(b), a.max(b), i64::from(x));
+        let centre = 256 * x + 128;
+        match (dda.d.abs() >= 256 * dda.n, edge) {
+            (false, _) => shares(a, b, x),
+            (true, Edge::Low) => a <= centre && centre < b,
+            (true, Edge::High) => a < centre && centre <= b,
+        }
+    };
+    for (j, i) in (0..p.height).flat_map(|j| (0..p.width).map(move |i| (j, i))) {
+        let quad = [
+            p.corner(i, j),
+            p.corner(i + 1, j),
+            p.corner(i + 1, j + 1),
+            p.corner(i, j + 1),
+        ];
+        let (ys, xs) = (quad.map(|p| p.1), quad.map(|p| p.0));
+        let (ymin, ymax) = (*ys.iter().min().unwrap(), *ys.iter().max().unwrap());
+        for (y, x) in (box_.y0..box_.y1).flat_map(|y| (box_.x0..box_.x1).map(move |x| (y, x))) {
+            let met = match p.orientation {
+                Orientation::Portrait => {
+                    axis(&along, p.along, i, x) && axis(&across, Edge::Low, j, y)
+                }
+                Orientation::Landscape => {
+                    axis(&along, p.along, i, y) && axis(&across, Edge::Low, j, x)
+                }
+                Orientation::Skew if p.skew_by_centres() => {
+                    let mut inside = false;
+                    parallelogram(
+                        &quad,
+                        &PixelRect {
+                            x0: x,
+                            y0: y,
+                            x1: x + 1,
+                            y1: y + 1,
+                        },
+                        |_, _, _| inside = true,
+                    );
+                    inside
+                }
+                Orientation::Skew => {
+                    let near = |v: &[i64; 4], x: i32| {
+                        let (a, b) = (*v.iter().min().unwrap(), *v.iter().max().unwrap());
+                        shares(a, b, i64::from(x))
+                    };
+                    near(&xs, x) && shares(ymin, ymax, i64::from(y)) && {
+                        let lo = 256 * i64::from(y);
+                        let (a, b) = strip_of(&quad, lo, lo + 256).expect("the row has a part");
+                        let (from, to) = (256 * i128::from(x), 256 * i128::from(x) + 256);
+                        match a.0 * b.1 < b.0 * a.1 {
+                            true => a.0 < to * a.1 && b.0 > from * b.1,
+                            false => from * a.1 <= a.0 && a.0 < to * a.1,
+                        }
+                    }
+                }
+            };
+            if met {
+                out.push((y, x, i, j));
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The pixels of each sample, by the axes and by the rows of a skewed image, against a direct
+/// count in integers: upright, turned and skewed, mirrored, steps under and over a pixel, edges
+/// on the border of a pixel and empty intervals. No sample is without a pixel, no pixel of an
+/// upright image without a sample; the rows, the bounds and the pixels covered whole are those
+/// of the same count.
+#[test]
+fn samples_meet_their_pixels() {
+    let mut rng = Rng(0x5404_0002);
+    let (mut fine, mut coarse, mut skew_fine, mut skew_coarse, mut whole) = (0, 0, 0, 0, 0);
+    for case in 0..700 {
+        let (w, h) = (rng.range(1, 7) as u32, rng.range(1, 7) as u32);
+        let skew = case % 7 >= 4;
+        // The extent of an axis of n samples: whole pixels, hairs, or any number of units.
+        let side = |rng: &mut Rng, n: u32| {
+            let n = i64::from(n);
+            let most = [3, 40, 256, 700][(rng.next() % 4) as usize];
+            let d = match rng.next() % 3 {
+                0 => 256 * rng.range(0, (n * most / 256).max(1)),
+                1 => 128 * rng.range(1, (n * most / 128).max(1)),
+                _ => rng.range(1, n * most),
+            };
+            if rng.next().is_multiple_of(2) { d } else { -d }
+        };
+        let origin = |rng: &mut Rng| match rng.next() % 3 {
+            0 => 256 * rng.range(-3, 3),
+            1 => 128 * rng.range(-6, 6),
+            _ => rng.range(-800, 800),
+        };
+        let p = if skew {
+            let size = [30, 200, 500, 1100][(rng.next() % 4) as usize];
+            let mut p = t1_placement(&mut rng, (w, h), size, case % 5 == 0, false);
+            p.origin = (origin(&mut rng), origin(&mut rng));
+            p
+        } else {
+            let (e, f) = (origin(&mut rng), origin(&mut rng));
+            let (a, d) = (side(&mut rng, w), side(&mut rng, h));
+            let [a, d, e, f] = [a, d, e, f].map(|v| v as f32 / 256.0);
+            let ctm = match rng.next().is_multiple_of(2) {
+                true => [0.0, a, d, 0.0, e, f],
+                false => [a, 0.0, 0.0, d, e, f],
+            };
+            let branch = [Branch::Mono, Branch::Color, Branch::Frac][(rng.next() % 3) as usize];
+            Placement::new(&ctm, w, h, branch, I, Context::Centres, &Rules::default())
+        };
+        let label = format!("case {case}: {p:?}");
+        let b = p.met_bounds();
+        let page = PixelRect {
+            x0: b.x0 - 1,
+            y0: b.y0 - 1,
+            x1: b.x1 + 1,
+            y1: b.y1 + 1,
+        };
+        let want = met_by_hand(&p, &page);
+        for (j, i) in (0..h).flat_map(|j| (0..w).map(move |i| (j, i))) {
+            assert!(
+                want.iter().any(|&(_, _, a, b)| (a, b) == (i, j)),
+                "{label}: sample {i}, {j} meets no pixel"
+            );
+        }
+        // The bounds hold them all, each side touched but where the rule is the centre's.
+        let sides = |of: fn(&(i32, i32, u32, u32)) -> i32| {
+            let all = want.iter().map(of);
+            (all.clone().min().unwrap(), all.max().unwrap() + 1)
+        };
+        let ((y0, y1), (x0, x1)) = (sides(|p| p.0), sides(|p| p.1));
+        if p.orientation == Orientation::Skew && p.skew_by_centres() {
+            assert!(
+                b.x0 <= x0 && b.y0 <= y0 && b.x1 >= x1 && b.y1 >= y1,
+                "{label}"
+            );
+        } else {
+            assert_eq!((b.x0, b.y0, b.x1, b.y1), (x0, y0, x1, y1), "{label}");
+        }
+        let part = {
+            let (x, y) = (
+                rng.range(x0.into(), x1.into()),
+                rng.range(y0.into(), y1.into()),
+            );
+            PixelRect {
+                x0: x as i32,
+                y0: y as i32,
+                x1: x as i32 + rng.range(1, 4) as i32,
+                y1: y as i32 + rng.range(1, 4) as i32,
+            }
+        };
+        for visible in [page, part] {
+            let want: Vec<_> = (want.iter().copied())
+                .filter(|&(y, x, _, _)| {
+                    (visible.x0..visible.x1).contains(&x) && (visible.y0..visible.y1).contains(&y)
+                })
+                .collect();
+            let mut got = Vec::new();
+            match p.met(&visible) {
+                Some((along, across)) => {
+                    let each = |met: &Met| -> Vec<(i32, u32)> {
+                        (met.from..)
+                            .zip(&met.steps)
+                            .flat_map(|(x, &(a, b))| (a..b).map(move |k| (x, k)))
+                            .collect()
+                    };
+                    for (y, j) in each(&across) {
+                        let (a, b) = p.met_lines(j);
+                        assert!((a..b).contains(&i64::from(y)), "{label}: the lines of {j}");
+                        for (x, i) in each(&along) {
+                            got.push(match p.orientation {
+                                Orientation::Landscape => (x, y, i, j),
+                                _ => (y, x, i, j),
+                            });
+                        }
+                    }
+                    assert!(
+                        [&along, &across]
+                            .iter()
+                            .all(|m| m.steps.iter().all(|&(a, b)| a < b)),
+                        "{label}: a pixel without a sample"
+                    );
+                }
+                None => {
+                    for j in 0..h {
+                        let done = p.met_row(j, &visible, u64::MAX, |y, x0, x1, i| {
+                            got.extend((x0..x1).map(|x| (y, x, i, j)));
+                        });
+                        assert!(done.is_ok(), "{label}");
+                    }
+                }
+            }
+            got.sort_unstable();
+            assert_eq!(got, want, "{label} in {visible:?}");
+            let (j0, j1) = p.met_rows(&visible);
+            for &(_, _, _, j) in &want {
+                assert!(
+                    (j0..j1).contains(&j),
+                    "{label} in {visible:?}: row {j} not asked"
+                );
+            }
+            if p.orientation != Orientation::Skew && !want.is_empty() {
+                let rows = (
+                    want.iter().map(|p| p.3).min().unwrap(),
+                    want.iter().map(|p| p.3).max().unwrap() + 1,
+                );
+                assert_eq!((j0, j1), rows, "{label} in {visible:?}");
+            }
+        }
+        // Covered whole: along a fine axis the pixel lies between the ends of the image.
+        let (along, across) = p.axes();
+        let within = |dda: &Dda, edge: Edge, x: i32| {
+            let (a, b) = (dda.at(0), dda.at(dda.n));
+            let (lo, hi, x) = (a.min(b), a.max(b), 256 * i64::from(x));
+            match (dda.d.abs() >= 256 * dda.n, edge) {
+                (false, _) => lo <= x && x + 256 <= hi,
+                (true, Edge::Low) => lo <= x + 128 && x + 128 < hi,
+                (true, Edge::High) => lo < x + 128 && x + 128 <= hi,
+            }
+        };
+        for (y, x) in (page.y0..page.y1).flat_map(|y| (page.x0..page.x1).map(move |x| (y, x))) {
+            let covers = p.covers(x, y);
+            match p.orientation {
+                Orientation::Portrait => assert_eq!(
+                    covers,
+                    within(&along, p.along, x) && within(&across, Edge::Low, y),
+                    "{label}: {x}, {y}"
+                ),
+                Orientation::Landscape => assert_eq!(
+                    covers,
+                    within(&along, p.along, y) && within(&across, Edge::Low, x),
+                    "{label}: {x}, {y}"
+                ),
+                // Every point of a covered pixel lies in a sample.
+                Orientation::Skew if !p.skew_by_centres() && covers => {
+                    whole += 1;
+                    for (u, v) in (0..=8).flat_map(|u| (0..=8).map(move |v| (32 * u, 32 * v))) {
+                        let at = (256 * i128::from(x) + u, 256 * i128::from(y) + v);
+                        let inside =
+                            (0..h)
+                                .flat_map(|j| (0..w).map(move |i| (i, j)))
+                                .any(|(i, j)| {
+                                    let quad = [
+                                        p.corner(i, j),
+                                        p.corner(i + 1, j),
+                                        p.corner(i + 1, j + 1),
+                                        p.corner(i, j + 1),
+                                    ];
+                                    let sides: Vec<i128> = (0..4)
+                                        .map(|k| {
+                                            let (a, b) = (quad[k], quad[(k + 1) % 4]);
+                                            let d = (i128::from(b.0 - a.0), i128::from(b.1 - a.1));
+                                            d.0 * (at.1 - i128::from(a.1))
+                                                - d.1 * (at.0 - i128::from(a.0))
+                                        })
+                                        .collect();
+                                    sides.iter().all(|&s| s >= 0) || sides.iter().all(|&s| s <= 0)
+                                });
+                        assert!(inside, "{label}: {x}, {y} at {u}, {v}");
+                    }
+                }
+                Orientation::Skew => {}
+            }
+        }
+        match (p.orientation, p.skew_by_centres()) {
+            (Orientation::Skew, true) => skew_coarse += 1,
+            (Orientation::Skew, false) => skew_fine += 1,
+            _ => {
+                for dda in [along, across] {
+                    match dda.d.abs() >= 256 * dda.n {
+                        true => coarse += 1,
+                        false => fine += 1,
+                    }
+                }
+            }
+        }
+    }
+    assert!(fine > 300 && coarse > 100, "{fine} {coarse}");
+    assert!(
+        skew_fine > 100 && skew_coarse > 30,
+        "{skew_fine} {skew_coarse}"
+    );
+    assert!(whole > 100, "{whole}");
+}
+
+/// The placement of finished rows gives each pixel its own sample, upright and turned.
+#[test]
+fn a_placement_of_pixels_is_one_to_one() {
+    let rect = PixelRect {
+        x0: -3,
+        y0: 2,
+        x1: 4,
+        y1: 7,
+    };
+    for turned in [false, true] {
+        let p = Placement::of_pixels(&rect, turned);
+        assert_eq!(p.bounds(), rect, "{turned}");
+        let want: Vec<_> = (rect.y0..rect.y1)
+            .flat_map(|y| (rect.x0..rect.x1).map(move |x| (x, y)))
+            .map(|(x, y)| ((x - rect.x0) as u32, (y - rect.y0) as u32, x, y))
+            .map(|(a, b, x, y)| if turned { (x, y, b, a) } else { (x, y, a, b) })
+            .collect();
+        let mut got = spans_of(&p, &rect);
+        got.sort_unstable_by_key(|&(x, y, _, _)| (y, x));
+        assert_eq!(got, want, "{turned}");
+    }
+}

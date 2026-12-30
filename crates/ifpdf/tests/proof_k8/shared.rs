@@ -78,6 +78,7 @@ pub fn api_bpc(input: &[u8], file: &FileOptions, resources: Resources) -> Result
         render,
         antialias: file.antialias,
         transparent: file.transparent,
+        keep_faint: false,
     };
     let proof = preview(&doc, &at, &options).map_err(|e| e.code().to_owned())?;
     proof.png(file.ppi).map_err(|e| e.text)

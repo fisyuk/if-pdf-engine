@@ -24,7 +24,7 @@ License files: top-level files of the package named LICENSE*, LICENCE*, COPYING*
 COPYRIGHT*, NOTICE*, case-insensitive. The MIT text is the file with `mit` in its name,
 else the only one with the MIT permission sentence; NOTICE* files always go along. A
 package without license files takes docs/ci/licenses/<name>.txt, whose first line is
-`Source: <address>`.
+`Source: <address>`; the MIT text there counts as the package's own.
 
 --sync writes the file; --check exits with 1 and prints the first differing line.
 Bad input (no markers, metadata failure, unparsable expression, missing text): exit 2.
@@ -254,7 +254,8 @@ def crate_entry(root, package):
         raise InputError(f"{fallback}: the first line is not `Source: <address>`")
     source = first[len("Source: ") :].strip()
     note = f"no license file in the package; text from {source}"
-    return expression, [("text", read_text_lines(rest))], note
+    used = "MIT" if mit_is_branch(tree) and has_mit_sentence(rest) else expression
+    return used, [("text", read_text_lines(rest))], note
 
 
 def read_text_lines(text):

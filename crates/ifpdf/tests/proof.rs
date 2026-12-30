@@ -136,6 +136,7 @@ fn api_preview(
         render,
         antialias: k > 1,
         transparent,
+        keep_faint: false,
     };
     preview_max_k(&doc, &page, &o, k).unwrap()
 }

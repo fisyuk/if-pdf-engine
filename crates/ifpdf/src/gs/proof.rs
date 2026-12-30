@@ -640,6 +640,7 @@ fn pages(
             render,
             antialias: k > 1,
             transparent: samples == Samples::Rgba,
+            keep_faint: false,
         };
         for &number in &o.pages {
             n += 1;

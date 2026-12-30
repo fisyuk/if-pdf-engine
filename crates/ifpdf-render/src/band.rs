@@ -218,7 +218,8 @@ impl Band {
 
     /// A span of an image [x0, x1) of the row `y` (`image::write`): the values and the mask — by
     /// planes; a plane is allocated at the first non-0 value (R16); the 'smooth colour' mask of the
-    /// span — `source`.
+    /// span — `source`. With `part` its pixels are painted in part: each plane keeps the greater of
+    /// the old value and the new one.
     pub(crate) fn span(
         &mut self,
         y: i32,
@@ -226,7 +227,7 @@ impl Band {
         x1: usize,
         values: &[u16],
         mask: &[bool],
-        source: Option<Smooth>,
+        (source, part): (Option<Smooth>, bool),
     ) -> Result<(), Error> {
         let span = self.cols_of(x0 as i64, x1 as i64);
         if span.is_empty() {
@@ -240,12 +241,19 @@ impl Band {
             match self.row(k, y, value != 0)? {
                 Some(Row::U8(row)) => {
                     if let Some(slice) = row.get_mut(span.clone()) {
-                        slice.fill(eight(value));
+                        let value = eight(value);
+                        match part {
+                            true => slice.iter_mut().for_each(|v| *v = value.max(*v)),
+                            false => slice.fill(value),
+                        }
                     }
                 }
                 Some(Row::U16(row)) => {
                     if let Some(slice) = row.get_mut(span.clone()) {
-                        slice.fill(value);
+                        match part {
+                            true => slice.iter_mut().for_each(|v| *v = value.max(*v)),
+                            false => slice.fill(value),
+                        }
                     }
                 }
                 None => {}
@@ -253,6 +261,70 @@ impl Band {
         }
         if let Some(slice) = self.smooth_row(y).and_then(|row| row.get_mut(span)) {
             slice.fill(source);
+        }
+        Ok(())
+    }
+
+    /// The pixels from the column `x0` of the row `y`, each with its entry of `table` in `codes`: the
+    /// [`Band::span`] calls of the runs of equal entries.
+    pub(crate) fn codes(
+        &mut self,
+        y: i32,
+        x0: usize,
+        codes: &[u8],
+        table: &crate::list::CodeInks,
+    ) -> Result<(), Error> {
+        let span = self.cols_of(x0 as i64, x0 as i64 + codes.len() as i64);
+        let skip = (self.x0 + span.start).saturating_sub(x0);
+        let Some(codes) = codes.get(skip..skip + span.len()).filter(|c| !c.is_empty()) else {
+            return Ok(());
+        };
+        let eight = self.eight;
+        let planes = table.drawn.len().max(1);
+        let entries = table.values.len() / planes;
+        // The bits of an old value that stay under the new one: all where the pixel is painted in
+        // part or not at all.
+        let mut under = [0u16; 256];
+        let kept = table.parts.min(entries);
+        under.iter_mut().skip(kept).for_each(|v| *v = u16::MAX);
+        let keeps = codes.iter().any(|&code| usize::from(code) >= kept);
+        for (k, _) in (table.drawn.iter().enumerate())
+            .take(self.planes())
+            .filter(|(_, drawn)| **drawn)
+        {
+            let mut values = [0u16; 256];
+            for (slot, entry) in values.iter_mut().zip(table.values.chunks(planes)) {
+                *slot = entry.get(k).copied().unwrap_or(0);
+            }
+            let of = |code: &u8| values.get(usize::from(*code)).copied().unwrap_or(0);
+            let under = |code: &u8| under.get(usize::from(*code)).copied().unwrap_or(0);
+            let any = codes.iter().fold(0, |any, code| any | of(code)) != 0;
+            match self.row(k, y, any)? {
+                Some(Row::U8(row)) => {
+                    let bytes = values.map(eight);
+                    let of = |code: &u8| bytes.get(usize::from(*code)).copied().unwrap_or(0);
+                    let row = row.get_mut(span.clone()).into_iter().flatten().zip(codes);
+                    match keeps {
+                        true => row.for_each(|(to, k)| *to = of(k).max(*to & under(k) as u8)),
+                        false => row.for_each(|(to, k)| *to = of(k)),
+                    }
+                }
+                Some(Row::U16(row)) => {
+                    let row = row.get_mut(span.clone()).into_iter().flatten().zip(codes);
+                    match keeps {
+                        true => row.for_each(|(to, k)| *to = of(k).max(*to & under(k))),
+                        false => row.for_each(|(to, k)| *to = of(k)),
+                    }
+                }
+                None => {}
+            }
+        }
+        if let Some(slice) = self.smooth_row(y).and_then(|row| row.get_mut(span)) {
+            for (smooth, _) in
+                (slice.iter_mut().zip(codes)).filter(|(_, code)| usize::from(**code) < entries)
+            {
+                *smooth = None;
+            }
         }
         Ok(())
     }

@@ -76,6 +76,13 @@ pub struct Options {
     /// number that is not finite, or with left above right or bottom above top, is
     /// [`Error::Options`]. Not read with [`shown`](Self::shown) off.
     pub shown_within: Option<Rect>,
+    /// The paints of the page left out, by name ([`ifpdf_content::PaintName`]): empty by default. An
+    /// explicit choice of the caller, the one it gives `ifpdf_render::Options::left_out`, so that an
+    /// object hidden on the screen is not read here. The names are of the page read; one that names
+    /// no paint of it does nothing. A show left out gives no glyph and still moves the text
+    /// position; a `Do` gives nothing of all it draws. With [`shown`](Self::shown) on, a paint left
+    /// out covers no glyph; a path with `W` still clips.
+    pub left_out: ifpdf_content::PaintNames,
 }
 
 impl Default for Options {
@@ -87,6 +94,7 @@ impl Default for Options {
             cancel: ifpdf_host::Cancel::new(),
             shown: false,
             shown_within: None,
+            left_out: ifpdf_content::PaintNames::default(),
         }
     }
 }
@@ -476,6 +484,7 @@ fn list(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageText, 
     interpreter.set_gs_reading(true);
     interpreter.set_viewer_appearances(true);
     interpreter.set_cancel(options.cancel.clone());
+    interpreter.set_left_out(options.left_out.clone());
     let mut walk = Walk::new(fonts, options.limits, page.rotate(), page.user_unit());
     let mut follower = None;
     let outcome = if options.shown {

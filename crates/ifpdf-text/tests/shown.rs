@@ -1,6 +1,9 @@
 //! `Options::shown` and `Options::shown_within`. Every page is built here; expected shares come
 //! from each case's construction, partial ones from a 200 × 200 sampling of the glyph's area
 //! against the case's own shapes (±0.02).
+#[path = "../../ifpdf-content/tests/names/mod.rs"]
+mod names;
+
 use ifpdf_model::{Bytes, Document};
 use ifpdf_text::{Error, Options, PageText, Rect, page_text};
 
@@ -1276,4 +1279,33 @@ fn unknown_cmap_reads_the_same_with_shown_on() {
         (runs, fonts)
     };
     assert_eq!(read(&shown_on()), read(&Options::default()));
+}
+
+/// A cover left out by name covers no glyph, and a show left out gives no glyph and still moves
+/// the pen.
+#[test]
+fn left_out_paints_neither_cover_nor_read() {
+    let text = "BT /F 12 Tf 10 10 Td (AB) Tj (CD) Tj ET";
+    let doc = simple("", &format!("{text} 1 g 0 0 300 300 re f"), &[]);
+    let names = names::Names::of(&doc);
+    assert_eq!(names.len(), 3);
+    let list = |left: &[ifpdf_content::PaintName]| {
+        let mut options = shown_on();
+        options.left_out = left.iter().cloned().collect();
+        call(&doc, &options).expect("a list")
+    };
+    let shares = |list: &PageText| -> Vec<f32> {
+        let glyphs = list.runs.iter().flat_map(|run| &run.glyphs);
+        glyphs
+            .map(|glyph| glyph.shown.expect("judged").share)
+            .collect()
+    };
+    let all = list(&[]);
+    assert_eq!(shares(&all), [0.0; 4]);
+    let open = list(&names[2..]);
+    assert_eq!(shares(&open), [1.0; 4]);
+    assert_eq!(without_shown(open), without_shown(list(&[])));
+    let rest = list(&names[..1]);
+    assert_eq!(rest.runs.len(), 1);
+    assert_eq!(rest.runs[0].glyphs, all.runs[1].glyphs);
 }

@@ -45,6 +45,28 @@ fn same(doc: &Arc<Document>, kept: &KeptDocument, options: &Options) -> Outcome 
     served
 }
 
+/// A page reduced by the greatest tint and then a window of it, on one store, each as without a
+/// store and with one record of the image for both. Catches a filtered draw that goes past the
+/// record, so that every window unpacks the image again.
+#[test]
+fn an_image_by_the_greatest_tint_is_read_once() {
+    let parms = "/Width 60 /Height 60 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter \
+                 /FlateDecode";
+    let doc = one_image_page(parms, &zlib(&samples(3600, 3)));
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let mut options = Options::new(72);
+    options.image_filter = ifpdf_render::ImageFilter::Greatest;
+    same(&doc, &kept, &options).expect("renders");
+    options.window = Some(Window {
+        x: 5,
+        y: 6,
+        width: 20,
+        height: 11,
+    });
+    same(&doc, &kept, &options).expect("renders");
+    assert_eq!(kept.stats().image_misses, 1, "{:?}", kept.stats());
+}
+
 /// A zlib stream of stored blocks.
 fn zlib(data: &[u8]) -> Vec<u8> {
     let mut out = vec![0x78, 0x01];

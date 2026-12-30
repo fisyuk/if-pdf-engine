@@ -126,6 +126,7 @@ fn chain(
         render,
         antialias: k > 1,
         transparent: false,
+        keep_faint: false,
     };
     let proof = preview_max_k(&doc, &page, &o, k).unwrap();
     let image = if gray(device) {

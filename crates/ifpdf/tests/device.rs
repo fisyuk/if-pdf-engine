@@ -518,6 +518,7 @@ fn api_device(pdf: &[u8], k: u8, transparent: bool, bpc: bool) -> Vec<u8> {
         render,
         antialias: k > 1,
         transparent,
+        keep_faint: false,
     };
     device_max_k(&doc, &page, &o, k)
         .unwrap()

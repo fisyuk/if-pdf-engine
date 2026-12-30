@@ -2829,6 +2829,25 @@ impl<'d> Device<'d> {
         matches!(self.target, Target::Band(_)) && !self.image_cut.window
     }
 
+    /// The part of `rect` in the rows of the pass: a draw that holds all its pixels at once holds no
+    /// other ones. A cell and a glyph have rows of their own.
+    pub(crate) fn pass_part(&self, rect: ifpdf_raster::PixelRect) -> ifpdf_raster::PixelRect {
+        if !self.cuttable() {
+            return rect;
+        }
+        let y0 = rect
+            .y0
+            .max(i32::try_from(self.rows.start).unwrap_or(i32::MAX));
+        let y1 = rect
+            .y1
+            .min(i32::try_from(self.rows.end).unwrap_or(i32::MAX));
+        ifpdf_raster::PixelRect {
+            y0,
+            y1: y1.max(y0),
+            ..rect
+        }
+    }
+
     /// A draw paints in page device coordinates: not into a tiling cell or its region, not
     /// inside a Type 3 glyph, without a tile shift.
     pub(crate) fn cuttable(&self) -> bool {

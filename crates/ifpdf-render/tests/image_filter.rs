@@ -438,3 +438,419 @@ fn lzw_bad_code_is_no_unmodelled_record() {
     }
     assert!(!filter_records("/LZWDecode", &data).contains(&"unmodelled"));
 }
+
+// The greatest tint. Images of 100 × 100 samples on 10 × 10 pixels.
+
+/// An image of 100 × 100 samples of 8 bits and `comps` components, `rest` all but one, which is
+/// `dot` and lies in the pixel (5, 5) of the image off its centre.
+fn lone(space: &str, dot: &[u8], rest: &[u8], keys: &str) -> Vec<u8> {
+    let samples: Vec<u8> = (0..100 * 100)
+        .flat_map(|i| if i == 52 * 100 + 52 { dot } else { rest })
+        .copied()
+        .collect();
+    stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width 100 /Height 100 /ColorSpace {space} \
+             /BitsPerComponent 8 {keys}"
+        ),
+        &samples,
+    )
+}
+
+/// The same as a stencil mask: the dot alone paints, with `turned` all but the dot.
+fn lone_stencil(turned: bool) -> Vec<u8> {
+    stencil_of(100, turned)
+}
+
+/// [`lone_stencil`] of `rows` rows.
+fn stencil_of(height: usize, turned: bool) -> Vec<u8> {
+    let mut rows = vec![if turned { 0 } else { 0xFF }; 13 * height];
+    rows[52 * height / 100 * 13 + 52 / 8] ^= 0x80 >> (52 % 8);
+    stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /ImageMask true /Width 100 /Height {height} \
+             /BitsPerComponent 1"
+        ),
+        &rows,
+    )
+}
+
+/// A form with the group `group` that draws the image `/I`, the object `image`, at (4, 4).
+fn group_of(group: &str, image: u32) -> Vec<u8> {
+    stream(
+        &format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 48 48] /Group << /S /Transparency {group} >> \
+             /Resources << /XObject << /I {image} 0 R >> >>"
+        ),
+        b"0 g q 10 0 0 10 4 4 cm /I Do Q",
+    )
+}
+
+/// The sample in percent of the plate `plane` at the pixel (x, y); no such plate: 0.
+fn percent(planes: &[Vec<u8>], plane: usize, (x, y): (usize, usize)) -> f64 {
+    planes
+        .get(plane)
+        .map_or(0.0, |p| f64::from(p[y * 48 + x]) / 2.55)
+}
+
+/// T3. One sample of 1 / 10 pixel, off every pixel centre, at every site with code of its own: by
+/// the centres nothing of it is there, by the greatest tint its pixel has the tint of the sample.
+/// Catches a site that goes round the filter, a mask reduced the wrong way, and a `/Matte` left
+/// to the pop of the group.
+#[test]
+fn a_lone_dot_is_there_at_every_site() {
+    const DRAW: &str = "0 0 0 1 k q 10 0 0 10 4 4 cm /I Do Q";
+    const IMAGE: &str = "/XObject << /I 5 0 R >>";
+    const DARK: &str = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8";
+    let gray = |dot: u8, rest: u8| lone("/DeviceGray", &[dot], &[rest], "");
+    let under = |half: &str, mask: &str| {
+        (
+            format!("/G gs {half} 0 0 48 48 re f"),
+            format!("/ExtGState << /G << /SMask << /Type /Mask {mask} /G 6 0 R >> >> >>"),
+        )
+    };
+    let falling = "/TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>";
+    let (light, light_page) = under("0 0 0 1 k", "/S /Luminosity");
+    let (dark, dark_page) = under("0 0 0 1 k", &format!("/S /Luminosity {falling}"));
+    let (alpha, alpha_page) = under("0 0 0 0.5 k", &format!("/S /Alpha {falling}"));
+    let black = |key: &str| stream(&format!("{DARK} /ColorSpace /DeviceGray {key} 6 0 R"), &[0]);
+    let glyph = stream("", b"10 0 0 0 10 10 d1 q 10 0 0 10 0 0 cm /I Do Q");
+    let show = "0 0 0 1 k BT /F 1 Tf 24 24 Td (a) Tj ET BT /F 1 Tf 4 4 Td (a) Tj ET";
+    let gray_group = || group_of("/CS /DeviceGray", 5);
+    let rgb = lone("/DeviceRGB", &[0, 255, 255], &[255; 3], "");
+    // (site, content, resources, objects, plate, percent)
+    type Row<'a> = (&'a str, &'a str, &'a str, Vec<Vec<u8>>, usize, f64);
+    let rows: Vec<Row<'_>> = vec![
+        // One row of samples with its edges on pixel centres: gs puts it elsewhere, so by the
+        // centre rule there is the record `image_centres`.
+        (
+            "stencil",
+            "0 0 0 1 k q 10 0 0 10 4.5 3.5 cm /I Do Q",
+            IMAGE,
+            vec![stencil_of(1, false)],
+            3,
+            100.0,
+        ),
+        (
+            "/Mask",
+            DRAW,
+            IMAGE,
+            vec![black("/Mask"), lone_stencil(false)],
+            3,
+            100.0,
+        ),
+        (
+            "/SMask",
+            DRAW,
+            IMAGE,
+            vec![black("/SMask"), gray(255, 0)],
+            3,
+            100.0,
+        ),
+        (
+            "/Matte",
+            DRAW,
+            IMAGE,
+            vec![
+                lone("/DeviceCMYK", &[0, 0, 0, 102], &[0; 4], "/SMask 6 0 R"),
+                lone("/DeviceGray", &[128], &[255], "/Matte [0 0 0 0]"),
+            ],
+            3,
+            80.0,
+        ),
+        (
+            "luminosity",
+            &light,
+            &light_page,
+            vec![gray(255, 0), gray_group()],
+            3,
+            100.0,
+        ),
+        (
+            "luminosity, falling",
+            &dark,
+            &dark_page,
+            vec![gray(0, 255), gray_group()],
+            3,
+            100.0,
+        ),
+        (
+            "alpha, falling",
+            &alpha,
+            &alpha_page,
+            vec![lone_stencil(true), gray_group()],
+            3,
+            50.0,
+        ),
+        // A dot without red alone: cyan by the conversion of the group.
+        (
+            "RGB group",
+            "/F Do",
+            "/XObject << /F 6 0 R >>",
+            vec![rgb, group_of("/I true /CS /DeviceRGB", 5)],
+            0,
+            f64::NAN,
+        ),
+        (
+            "cell",
+            "/Pattern cs /P scn 0 0 48 48 re f",
+            "/Pattern << /P 6 0 R >>",
+            vec![gray(0, 255), tiling(48, DRAW)],
+            3,
+            100.0,
+        ),
+        (
+            "pattern colour",
+            "/Pattern cs /P scn q 10 0 0 10 4 4 cm /I Do Q",
+            "/XObject << /I 5 0 R >> /Pattern << /P 6 0 R >>",
+            vec![lone_stencil(false), tiling(6, "0 0 0 1 k 0 0 6 6 re f")],
+            3,
+            100.0,
+        ),
+        (
+            "glyph",
+            show,
+            "/Font << /F 6 0 R >>",
+            vec![lone_stencil(false), font(10, 7, IMAGE), glyph],
+            3,
+            100.0,
+        ),
+    ];
+    // The image lies at (4, 4) of a page of 48 × 48, its dot 5.25 pixels right of and below its
+    // top left corner.
+    let dot = (9, 39);
+    for (site, content, resources, objects, plane, expected) in rows {
+        let pdf = page(content, resources, objects);
+        let centres = |filter| {
+            let rendered = render(&pdf, filter).expect("the page draws");
+            let found = format!("{:?}", rendered.warnings).contains("10.7.4");
+            (plate_samples(Ok(rendered)), found)
+        };
+        let (off, by_centres) = centres(ImageFilter::Off);
+        let (greatest, by_greatest) = centres(ImageFilter::Greatest);
+        assert_eq!(percent(&off, plane, dot), 0.0, "{site}: by the centres");
+        let there = percent(&greatest, plane, dot);
+        if expected.is_nan() {
+            // The tint of the same colour in the same group, on all samples.
+            let mut whole = pdf;
+            whole.objects[0] = lone("/DeviceRGB", &[0, 255, 255], &[0, 255, 255], "");
+            let whole = percent(&plates(&whole, ImageFilter::Off), plane, dot);
+            assert!(whole > 20.0 && there == whole, "{site}: {there}, {whole}");
+        } else {
+            assert!(
+                (there - expected).abs() < 1.0,
+                "{site}: {there}, not {expected}"
+            );
+        }
+        if site == "stencil" {
+            assert!(
+                by_centres && !by_greatest,
+                "the record of the centre rule: {by_centres}, {by_greatest}"
+            );
+        }
+        if site == "glyph" {
+            assert_eq!(
+                percent(&greatest, plane, (29, 19)),
+                there,
+                "the second glyph"
+            );
+        }
+    }
+}
+
+/// T4. An ink of `below` percent under a paint of `above` in the same ink: where the paint covers
+/// all of a pixel the result of its kind, where it covers half of it what lies below where that is
+/// more. Catches a pixel painted in part that is replaced, each pop of a group, and a pixel of one
+/// opacity that takes the paint twice since another pixel of the image has two.
+#[test]
+fn a_pixel_painted_in_part_keeps_what_is_below() {
+    // 40 × 20 samples on 20 × 10 pixels at (4, 4); in the right half every other one is left out.
+    let left_out = |i: usize| i % 40 >= 20 && i % 2 == 1;
+    let keyed = |space: &str, value: u8| {
+        let samples: Vec<u8> = (0..800)
+            .map(|i| if left_out(i) { 7 } else { value })
+            .collect();
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 40 /Height 20 /ColorSpace {space} \
+                 /BitsPerComponent 8 /Mask [7 7]"
+            ),
+            &samples,
+        )
+    };
+    let holes = || {
+        let row = |x: usize| (0..8).fold(0, |b, k| b | (u8::from(left_out(x * 8 + k)) << (7 - k)));
+        let rows: Vec<u8> = (0..20).flat_map(|_| (0..5).map(row)).collect();
+        stream(
+            "/Type /XObject /Subtype /Image /ImageMask true /Width 40 /Height 20 \
+             /BitsPerComponent 1",
+            &rows,
+        )
+    };
+    // With `equal` one opacity in the left half and in the upper half.
+    let soft = |value: u8, equal: bool| {
+        let mask: Vec<u8> = (0..800)
+            .map(|i| match equal && (i % 40 < 20 || i < 400) {
+                true => 128,
+                false => [64, 191][i % 2],
+            })
+            .collect();
+        vec![
+            stream(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8 /SMask 6 0 R",
+                &[value],
+            ),
+            stream(
+                "/Type /XObject /Subtype /Image /Width 40 /Height 20 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8",
+                &mask,
+            ),
+        ]
+    };
+    const SPOT: &str = "[/Separation /Orange /DeviceCMYK << /FunctionType 2 /Domain [0 1] \
+                        /C0 [0 0 0 0] /C1 [0 0.5 1 0] /N 1 >>]";
+    const PUT: &str = "q 20 0 0 10 4 4 cm /I Do Q";
+    let half = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 48 48] /Group << /S /Transparency \
+         /CS /DeviceGray >>",
+        b"0.5 g 0 0 48 48 re f",
+    );
+    let resources = format!(
+        "/XObject << /I 5 0 R >> /ColorSpace << /S {SPOT} >> /ExtGState << /Screen << /BM /Screen \
+         /OP true /op true /OPM 1 >> /Half << /ca 0.5 >> /Soft << /SMask << /Type /Mask \
+         /S /Luminosity /G 6 0 R >> >> >>"
+    );
+    let plain = "/XObject << /I 5 0 R >>".to_string();
+    let process = format!("0 0 0 0.6 k 0 0 48 48 re f {PUT}");
+    let spot = "/S cs 0.6 scn 0 0 48 48 re f";
+    // (path, content, resources, objects, plate, whole, in part)
+    type Row = (
+        &'static str,
+        String,
+        String,
+        Vec<Vec<u8>>,
+        usize,
+        f64,
+        Option<f64>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "colour key",
+            process.clone(),
+            plain,
+            vec![keyed("/DeviceGray", 204)],
+            3,
+            20.0,
+            Some(60.0),
+        ),
+        (
+            "colour key, compositor",
+            process.clone(),
+            resources.clone(),
+            vec![keyed("/DeviceGray", 204), half.clone()],
+            3,
+            20.0,
+            Some(60.0),
+        ),
+        (
+            "colour key, overprint, Screen",
+            format!("{spot} /Screen gs {PUT}"),
+            resources.clone(),
+            vec![keyed(SPOT, 51), half.clone()],
+            4,
+            12.0,
+            Some(60.0),
+        ),
+        (
+            "stencil, soft mask",
+            format!("0 0 0 0.6 k 0 0 48 48 re f /Soft gs 0 0 0 0.2 k {PUT}"),
+            resources.clone(),
+            vec![holes(), half.clone()],
+            3,
+            40.0,
+            Some(60.0),
+        ),
+        (
+            "stencil, soft mask, overprint, Screen",
+            format!("{spot} /Soft gs /Screen gs 0.2 scn {PUT}"),
+            resources.clone(),
+            vec![holes(), half],
+            4,
+            36.0,
+            Some(60.0),
+        ),
+        (
+            "/SMask",
+            process.clone(),
+            resources.clone(),
+            soft(204, false),
+            3,
+            50.0,
+            None,
+        ),
+        (
+            "/SMask, equal in part",
+            process.clone(),
+            resources.clone(),
+            soft(204, true),
+            3,
+            40.0,
+            Some(50.0),
+        ),
+        (
+            "/SMask, more ink",
+            format!("0 0 0 0.2 k 0 0 48 48 re f {PUT}"),
+            resources,
+            soft(102, false),
+            3,
+            50.0,
+            None,
+        ),
+    ];
+    for (path, content, resources, objects, plane, whole, part) in rows {
+        let plates = plates(&page(&content, &resources, objects), ImageFilter::Greatest);
+        let near = |at, expected: f64| {
+            let there = percent(&plates, plane, at);
+            assert!(
+                (there - expected).abs() < 1.0,
+                "{path} {at:?}: {there}, not {expected}"
+            );
+        };
+        near((8, 40), whole);
+        near((18, 40), part.unwrap_or(whole));
+        let above = part.filter(|_| !path.contains("equal"));
+        near((18, 36), above.unwrap_or(whole));
+        near((30, 40), if path.contains("more") { 20.0 } else { 60.0 });
+    }
+}
+
+/// The opacity channel of a JPX image (`/SMaskInData 1`, ISO 32000-2, Table 87), 2 × 2 samples a
+/// pixel, draws as the same image with the same opacity in an `/SMask`. Catches a least mask of
+/// the channel that is missing or of other samples: it has a reading of its own.
+#[test]
+fn an_opacity_channel_is_reduced_as_a_soft_mask() {
+    // Lossless, 8 × 6, the opacity min(40x + 5y, 255) (`tests/image_kinds.rs`, `jpx_opacity`).
+    const CMYK: &[u8] = include_bytes!("fixtures/jpx_cmyk_alpha.jp2");
+    let opacity: Vec<u8> = (0..48)
+        .map(|i| (40 * (i % 8) + 5 * (i / 8)).min(255) as u8)
+        .collect();
+    let drawn = |key: &str| {
+        let image = stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 8 /Height 6 /ColorSpace /DeviceCMYK \
+                 /BitsPerComponent 8 /Filter /JPXDecode {key}"
+            ),
+            CMYK,
+        );
+        let mask = stream(
+            "/Type /XObject /Subtype /Image /Width 8 /Height 6 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            &opacity,
+        );
+        let content = "0.6 0.6 0.6 0.6 k 0 0 48 48 re f q 4 0 0 3 4 4 cm /I Do Q";
+        let page = page(content, "/XObject << /I 5 0 R >>", vec![image, mask]);
+        plates(&page, ImageFilter::Greatest)
+    };
+    assert_eq!(drawn("/SMaskInData 1"), drawn("/SMask 6 0 R"));
+}

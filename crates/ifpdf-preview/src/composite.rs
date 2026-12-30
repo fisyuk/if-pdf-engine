@@ -199,7 +199,8 @@ pub struct BlockRow<'a> {
     pub ink: Option<&'a Name>,
     /// k rows of k · w samples, from the top down: pixel x has the samples k·x … k·x + k − 1 of
     /// every row. A sample outside the raster is 0, paper. They are the 8-bit samples of the raster
-    /// the mean is made of, so a tint under 1/256 (0.39 %) is 0 here too.
+    /// the mean is made of, so a tint under 1/256 (0.39 %) is 0 here too, unless
+    /// [`crate::PreviewOptions::keep_faint`] is set: then it is 1.
     pub rows: &'a [&'a [u8]],
 }
 

@@ -30,6 +30,7 @@ fn options(process: Process, transparent: bool) -> PreviewOptions {
         render,
         antialias: true,
         transparent,
+        keep_faint: false,
     }
 }
 

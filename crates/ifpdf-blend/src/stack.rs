@@ -175,6 +175,19 @@ fn add_luminosity_differs(work: &mut Work, n: u64) {
     work.luminosity_differs = work.luminosity_differs.saturating_add(n);
 }
 
+/// More ink is the less of an additive value and the greater of a colourant's; more light the other
+/// way round.
+fn less_is_more(layout: Layout, channel: usize, light: bool) -> bool {
+    (layout.additive() && channel < usize::from(layout.process)) != light
+}
+
+fn further<S: Sample>(old: S, new: S, less: bool) -> bool {
+    match less {
+        true => old.get() < new.get(),
+        false => old.get() > new.get(),
+    }
+}
+
 /// The parent's shape after composing a group pixel; `None` — does not change.
 /// At 8 bits (as gs) — only for a composed pixel: for a knockout parent — the group shape f′,
 /// for the others — Union(f_P, f′). At 16 bits per the standard — for a composed pixel
@@ -275,9 +288,42 @@ struct Level<D: Depth> {
     /// Coverage of the group's applications over the whole page ([`Stack::set_cover`]): the band
     /// stack takes it from phase A; `None` — coverage by its own rows.
     cover: Option<Rect>,
+    /// A bit for each pixel of the frame, set where its object paints it in part
+    /// ([`Stack::mark_noted`]); empty until the first.
+    part: Vec<u64>,
 }
 
 impl<D: Depth> Level<D> {
+    fn part_at(&self, x: u32, y: u32) -> Option<(usize, u64)> {
+        let (dx, dy) = (u64::from(x - self.frame.x0), u64::from(y - self.frame.y0));
+        let at = dy * u64::from(self.frame.width()) + dx;
+        Some((usize::try_from(at / 64).ok()?, 1 << (at % 64)))
+    }
+
+    /// Note the pixels [x0, x1) of row y, which lie in the frame, as painted in part.
+    fn note_part(&mut self, y: u32, (x0, x1): (u32, u32), work: &mut Work) -> Result<(), Error> {
+        if self.part.is_empty() {
+            let words = self.frame.area().div_ceil(64);
+            work.alloc(8 * words)?;
+            self.bytes += 8 * words;
+            self.part = zeros(usize::try_from(words).unwrap_or(usize::MAX))?;
+        }
+        for x in x0..x1 {
+            if let Some((at, bit)) = self.part_at(x, y)
+                && let Some(word) = self.part.get_mut(at)
+            {
+                *word |= bit;
+            }
+        }
+        Ok(())
+    }
+
+    fn in_part(&self, x: u32, y: u32) -> bool {
+        self.part_at(x, y)
+            .and_then(|(at, bit)| Some(self.part.get(at)? & bit != 0))
+            .unwrap_or(false)
+    }
+
     fn channels(&self) -> usize {
         self.layout.channels()
     }
@@ -359,6 +405,8 @@ pub struct Stack<D: Depth = D8> {
     backdrop: Strip<D::S>,
     /// The result alphas of the knockout Normal span, reused as [`Stack::backdrop`].
     knockout_alpha: Vec<i32>,
+    /// The pixels under a mark painted in part ([`Stack::mark_part`]).
+    under: Strip<D::S>,
     /// The marking fast path (V5) of a non-knockout buffer, the opaque Normal span and the
     /// overprint span included; `false` — the pixel path only (a test of path equality).
     ///
@@ -572,6 +620,7 @@ impl<D: Depth> Stack<D> {
             glyph: false,
             alpha_shape: false,
             cover: None,
+            part: Vec::new(),
         };
         Ok(Stack {
             page,
@@ -589,6 +638,10 @@ impl<D: Depth> Stack<D> {
                 len: 0,
             },
             knockout_alpha: Vec::new(),
+            under: Strip {
+                data: Vec::new(),
+                len: 0,
+            },
             mark_span: true,
             knockout_span: true,
             group_span: true,
@@ -938,6 +991,79 @@ impl<D: Depth> Stack<D> {
         Ok(())
     }
 
+    /// [`Stack::mark`] of pixels that the object paints only in part, so that its opacity there is 0
+    /// at one point and full at another: each channel gets of the old value and of the one the mark
+    /// gives the further: towards more ink, or, `light`, towards the light, as inside a luminosity
+    /// mask. The alpha and the group's own planes are those of the mark. Over an old alpha of 0 there is no old value.
+    pub fn mark_part(
+        &mut self,
+        y: u32,
+        x0: u32,
+        x1: u32,
+        src: &Source<'_, D>,
+        light: bool,
+        work: &mut Work,
+    ) -> Result<(), Error> {
+        let rules = self.rules;
+        let Some((top, below)) = self.levels.split_last_mut() else {
+            return Err(Error::Order("no buffer"));
+        };
+        let (lo, hi) = clip(top.frame, y, x0, x1.saturating_sub(x0) as usize);
+        if lo >= hi {
+            return Ok(());
+        }
+        ensure_row(below, top, y, &rules, work)?;
+        let (n, len, layout) = (top.channels(), hi - lo, top.layout);
+        work.spend((len as u64).saturating_mul(n as u64 + 1))?;
+        let fx = (x0 + lo as u32 - top.frame.x0) as usize;
+        self.under.reset(n + 1, len)?;
+        if let Some(row) = top.row_mut(y) {
+            for p in 0..=n {
+                if let Some(old) = row.get(p).and_then(|plane| plane.get(fx..fx + len)) {
+                    self.under.plane_mut(p).copy_from_slice(old);
+                }
+            }
+        }
+        self.mark(y, x0, x1, src, work)?;
+        let Some(mut row) = self.levels.last_mut().and_then(|top| top.row_mut(y)) else {
+            return Err(Error::Order("buffer row is not allocated"));
+        };
+        let alpha = self.under.plane(n);
+        for p in 0..n {
+            let less = less_is_more(layout, p, light);
+            let Some(plane) = row.get_mut(p).and_then(|plane| plane.get_mut(fx..fx + len)) else {
+                continue;
+            };
+            for ((px, &old), a) in plane.iter_mut().zip(self.under.plane(p)).zip(alpha) {
+                if a.get() > 0 && further(old, *px, less) {
+                    *px = old;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Stack::mark`] of pixels that an object in a group of its own paints in part: the top level
+    /// notes them for [`Stack::pop_between`].
+    pub fn mark_noted(
+        &mut self,
+        y: u32,
+        x0: u32,
+        x1: u32,
+        src: &Source<'_, D>,
+        work: &mut Work,
+    ) -> Result<(), Error> {
+        self.mark(y, x0, x1, src, work)?;
+        let Some(top) = self.levels.last_mut() else {
+            return Err(Error::Order("no buffer"));
+        };
+        let (lo, hi) = clip(top.frame, y, x0, x1.saturating_sub(x0) as usize);
+        if lo >= hi {
+            return Ok(());
+        }
+        top.note_part(y, (x0 + lo as u32, x0 + hi as u32), work)
+    }
+
     /// Open a group with the box `frame` (cropped by the parent's box). `layout` — the
     /// process channels of an isolated group with its own `/CS`; not considered for a
     /// non-isolated one.
@@ -986,6 +1112,7 @@ impl<D: Depth> Stack<D> {
             glyph: false,
             alpha_shape: false,
             cover: None,
+            part: Vec::new(),
         };
         self.push_level(level, work)
     }
@@ -1169,6 +1296,241 @@ impl<D: Depth> Stack<D> {
             top.after_mask = true;
         }
         Ok(())
+    }
+
+    /// Close the group of one object that covers each pixel with a least and a greatest opacity:
+    /// `mask` gives the greatest, `least` the least (`None`: that of `mask`), and it is 0 where the
+    /// pixel is painted in part ([`Stack::mark_noted`]). Each channel takes the further of the two
+    /// results, towards more ink or, with `light`, towards the light; the alpha is that of the
+    /// greatest opacity. The group is closed by the rules of [`Stack::pop_group`], with `co` (the
+    /// drawn set and `gs_co`) by those of [`Stack::pop_image_group`]; `state`: `mask` is that of
+    /// the graphics state. `beneath`: the parent is a group of the same object, closed after this
+    /// one: here the greatest opacity acts alone, and the parent notes as painted in part the
+    /// pixels where the two differ. Where they never do, it is one composition without a copy.
+    #[allow(clippy::type_complexity)]
+    pub fn pop_between(
+        &mut self,
+        (mask, least): (Option<&Mask<D>>, Option<&Mask<D>>),
+        state: bool,
+        co: Option<(Drawn<'_>, bool)>,
+        (light, beneath): (bool, bool),
+        work: &mut Work,
+    ) -> Result<(), Error> {
+        if self.levels.len() < 2
+            || !matches!(self.levels.last().map(|l| l.kind), Some(Kind::Group(_)))
+        {
+            return Err(Error::Order("no open group"));
+        }
+        let Some(group) = self.levels.pop() else {
+            return Err(Error::Order("no open group"));
+        };
+        let co = co.map(|(drawn, gs_co)| Co::Image { drawn, gs_co });
+        let mut held = 0;
+        let result = self.compose_between(
+            &group,
+            (mask, least),
+            co,
+            (light, beneath),
+            (&mut held, work),
+        );
+        work.free(held);
+        work.free(group.bytes);
+        result?;
+        if state
+            && mask.is_some()
+            && let Some(top) = self.levels.last_mut()
+        {
+            top.after_mask = true;
+        }
+        Ok(())
+    }
+
+    /// [`Stack::pop_between`] of the group `g`, taken off the stack; `held`: the bytes of the
+    /// copies.
+    #[allow(clippy::type_complexity)]
+    fn compose_between(
+        &mut self,
+        g: &Level<D>,
+        (mask, least): (Option<&Mask<D>>, Option<&Mask<D>>),
+        co: Option<Co<'_>>,
+        (light, beneath): (bool, bool),
+        (held, work): (&mut u64, &mut Work),
+    ) -> Result<(), Error> {
+        let rules = self.rules;
+        let Store::Rows(rows) = &g.store else {
+            return Err(Error::Order("not a group"));
+        };
+        let masks = mask.zip(least);
+        let (width, alpha) = (g.frame.width() as usize, g.channels());
+        // The rows with a pixel whose two opacities differ, from the first to past the last; what is
+        // held of the parent.
+        let mut spans = Vec::new();
+        let mut twice = false;
+        for (y, row) in (g.frame.y0..).zip(rows) {
+            let Some(row) = row else { continue };
+            if row.lo >= row.hi || masks.is_none() && g.part.is_empty() {
+                continue;
+            }
+            work.spend(u64::from(row.hi - row.lo))?;
+            let mut span: Option<(u32, u32)> = None;
+            for i in row.lo..row.hi {
+                let (x, at) = (g.frame.x0 + i, alpha * width + i as usize);
+                if row.data.get(at).is_none_or(|a| a.get() == 0) {
+                    continue;
+                }
+                let part = g.in_part(x, y);
+                if part || masks.is_some_and(|(m, l)| m.value(x, y) != l.value(x, y)) {
+                    twice |= !part;
+                    span = Some((span.map_or(x, |s| s.0), x + 1));
+                }
+            }
+            if let Some(span) = span {
+                reserve(&mut spans, 1)?;
+                spans.push((y, span));
+            }
+        }
+        if beneath {
+            self.compose(g, (mask, None), None, co, &rules, work)?;
+            let Some(top) = self.levels.last_mut() else {
+                return Err(Error::Order("no parent"));
+            };
+            for (y, (x0, x1)) in spans {
+                for x in x0..x1 {
+                    let differ = masks.is_some_and(|(m, l)| m.value(x, y) != l.value(x, y));
+                    if differ || g.in_part(x, y) {
+                        top.note_part(y, (x, x + 1), work)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if spans.is_empty() {
+            return self.compose(g, (mask, None), None, co, &rules, work);
+        }
+        if twice {
+            // Two compositions, and each paints all of the group: every pixel of it is put back
+            // between them, not only those whose opacities differ.
+            spans.clear();
+            for (y, row) in (g.frame.y0..).zip(rows) {
+                if let Some(row) = row
+                    && row.lo < row.hi
+                {
+                    reserve(&mut spans, 1)?;
+                    spans.push((y, (g.frame.x0 + row.lo, g.frame.x0 + row.hi)));
+                }
+            }
+        }
+        // The parent as it is: the result at the opacity 0.
+        let Some((parent, below)) = self.levels.split_last_mut() else {
+            return Err(Error::Order("no parent"));
+        };
+        let (planes, layout, x0) = (parent.planes(), parent.layout, parent.frame.x0);
+        for &(y, _) in &spans {
+            ensure_row(below, parent, y, &rules, work)?;
+        }
+        let mut old = self.held_rows(&spans, planes, (held, work))?;
+        if twice {
+            let counts = (work.gs_differs, work.luminosity_differs, work.ko_iso_zero);
+            self.compose(g, (least, None), None, co, &rules, work)?;
+            (work.gs_differs, work.luminosity_differs, work.ko_iso_zero) = counts;
+            let Some(parent) = self.levels.last_mut() else {
+                return Err(Error::Order("no parent"));
+            };
+            // The parent takes back what it was, `old` the results at the least opacity; that of a
+            // pixel painted in part is 0, whatever the mask, so there `old` stays.
+            let mut from = old.as_mut_slice();
+            for &(y, (a, b)) in &spans {
+                let (fx, len) = ((a - x0) as usize, (b - a) as usize);
+                let Some(mut row) = parent.row_mut(y) else {
+                    return Err(Error::Order("parent row is not allocated"));
+                };
+                for p in 0..planes {
+                    let (Some((held, rest)), Some(plane)) = (
+                        from.split_at_mut_checked(len),
+                        row.get_mut(p).and_then(|v| v.get_mut(fx..fx + len)),
+                    ) else {
+                        return Err(Error::Order("parent row is not allocated"));
+                    };
+                    for (x, (was, now)) in (a..b).zip(held.iter_mut().zip(plane)) {
+                        if g.in_part(x, y) {
+                            *now = *was;
+                        } else {
+                            std::mem::swap(was, now);
+                        }
+                    }
+                    from = rest;
+                }
+            }
+        }
+        self.compose(g, (mask, None), None, co, &rules, work)?;
+        let Some(parent) = self.levels.last_mut() else {
+            return Err(Error::Order("no parent"));
+        };
+        let (n, mut at) = (parent.channels(), 0);
+        for &(y, (a, b)) in &spans {
+            let (fx, len) = ((a - x0) as usize, (b - a) as usize);
+            let Some(mut row) = parent.row_mut(y) else {
+                return Err(Error::Order("parent row is not allocated"));
+            };
+            let least = |p: usize| old.get(at + p * len..at + (p + 1) * len);
+            for (i, x) in (a..b).enumerate() {
+                let differ =
+                    g.in_part(x, y) || masks.is_some_and(|(m, l)| m.value(x, y) != l.value(x, y));
+                let drawn = least(n).and_then(|v| v.get(i)).is_some_and(|a| a.get() > 0);
+                if !differ || !drawn {
+                    continue;
+                }
+                for p in 0..n {
+                    if let (Some(&old), Some(px)) = (
+                        least(p).and_then(|v| v.get(i)),
+                        row.get_mut(p).and_then(|v| v.get_mut(fx + i)),
+                    ) && further(old, *px, less_is_more(layout, p, light))
+                    {
+                        *px = old;
+                    }
+                }
+            }
+            at += planes * len;
+        }
+        Ok(())
+    }
+
+    /// The top level's samples in `spans`, plane after plane of each.
+    #[allow(clippy::type_complexity)]
+    fn held_rows(
+        &mut self,
+        spans: &[(u32, (u32, u32))],
+        planes: usize,
+        (held, work): (&mut u64, &mut Work),
+    ) -> Result<Vec<D::S>, Error> {
+        let samples = (spans.iter())
+            .fold(0u64, |n, (_, (a, b))| n + u64::from(b - a))
+            .saturating_mul(planes as u64);
+        let bytes = sample_bytes::<D>(samples);
+        work.spend(samples)?;
+        work.alloc(bytes)?;
+        *held += bytes;
+        let mut out = Vec::new();
+        reserve(&mut out, usize::try_from(samples).unwrap_or(usize::MAX))?;
+        let Some(top) = self.levels.last_mut() else {
+            return Err(Error::Order("no parent"));
+        };
+        let x0 = top.frame.x0;
+        for &(y, (a, b)) in spans {
+            let Some(row) = top.row_mut(y) else {
+                return Err(Error::Order("parent row is not allocated"));
+            };
+            for p in 0..planes {
+                match row
+                    .get(p)
+                    .and_then(|v| v.get((a - x0) as usize..(b - x0) as usize))
+                {
+                    Some(plane) => out.extend_from_slice(plane),
+                    None => return Err(Error::Order("parent row is not allocated")),
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn pop_co(&mut self, co: Option<Co<'_>>, work: &mut Work) -> Result<(), Error> {
@@ -1637,6 +1999,7 @@ impl<D: Depth> Stack<D> {
             glyph: false,
             alpha_shape: false,
             cover: None,
+            part: Vec::new(),
         };
         self.push_level(level, work)
     }

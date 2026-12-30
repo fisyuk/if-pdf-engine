@@ -568,7 +568,8 @@ is one row of output pixels of one plane, a `BlockRow`: the name of the ink (`No
 buffer of free places) and k rows of k · w samples, where pixel x has the samples k·x to
 k·x + k − 1 of every row. It writes one byte a pixel into a row that comes as zeros. The samples
 are those of the raster the mean is made of, 8 bits each: paper is 0, so is a sample outside the
-raster, and so is a tint under 1/256 (0.39 %). `PreviewPlates::plates` is the mean, with the same
+raster, and so is a tint under 1/256 (0.39 %) unless `PreviewOptions::keep_faint` is set
+([lone dots and faint tints](#lone-dots-and-faint-tints)). `PreviewPlates::plates` is the mean, with the same
 bytes at the same k as without functions, and `PreviewPlates::beside` has one set of plates for
 each function, in the order given. The functions run on up to `threads` threads at once and in no
 promised order, and an attempt at a larger k that a limit refuses may have called them already:
@@ -1157,7 +1158,8 @@ So before drawing with a choice of layers, take the list of the page's entry if 
 else `features` of the page. For example, `ImageFilter::Off` ([Image sample
 values](#image-sample-values)) can differ from `ImageFilter::Document` only where that list has
 `image_interpolate`, `image_smask_interpolate`, or `tiling_colored` or `tiling_uncolored`
-together with `image` or `inline_image`. An annotation that its `/F` flags or the engine's
+together with `image` or `inline_image`; `ImageFilter::Greatest` ([Lone dots and faint
+tints](#lone-dots-and-faint-tints)) can differ from it on any page with an image. An annotation that its `/F` flags or the engine's
 reading leave out of print is in neither list, as for the inks of each layer.
 
 The list comes from a second run of the page with every optional content shown, under the same
@@ -1221,6 +1223,12 @@ its neighbours; a page refused for one object is refused without it too.
 paint left out, never a wrong "no". `Rendered::omitted` and `Rendered::repaired` hold no record of a
 paint left out, with one exception: the record that an inline image took in the content after it
 speaks of that content and stays. `Rendered::warnings` may still name a paint left out.
+
+**The objects and the text of the page.** `ifpdf_geometry::Options::left_out` and
+`ifpdf_text::Options::left_out` take the same set, so what is hidden on the screen is not snapped to,
+outlined or read, and covers no glyph for `Glyph::shown`. Both walks run with the settings named above.
+The objects that are left are numbered anew: an index found with one set does not name an object of
+another. `ifpdf_geometry::markup_on_screen` does not read the set.
 
 **What a change costs.** With a [`KeptDocument`](#repeated-renders) a new set costs one walk of the
 page and one drawing, for one name or for a thousand, where the store keeps the page's ink list: the
@@ -1404,6 +1412,67 @@ holds. A viewer whose tools read plate values sets `Options::image_filter` to
 `ifpdf_render::ImageFilter::Off` (for the previews, `PreviewOptions::render.image_filter`):
 each painted pixel of an image or a stencil mask then takes one sample. A preview with
 k > 1 still averages k × k pixels, so sample values come from `max_k` 1.
+
+## Lone dots and faint tints
+
+A search of a plate for lone dots loses them in two places, and each has a switch of its own.
+Both act only on request. The mean of a call with either is not the mean of the usual picture, so
+a viewer that shows both makes two calls.
+
+**Dots in images.** By ISO 32000-2, 10.7.4 a pixel takes the one sample at its centre: of a
+plate of 2400 ppi drawn at 240 that is one sample of a hundred. `Options::image_filter` set to
+`ImageFilter::Greatest` (for the previews, `PreviewOptions::render.image_filter`) makes a pixel
+take for each ink the greatest value of all samples it meets, after their conversion to the
+plates. On a gray or RGB device, and in a group of such a space, it takes the least of each
+additive component; in a luminosity mask the other way round, towards the light, unless the `/TR`
+of that mask ends lower than it starts. This holds for every image, stencil mask, `/Mask`,
+`/SMask` and inline image, in pattern cells and Type 3 glyphs too; a stencil painted with a
+pattern takes every pixel that any sample paints. A sample counts whole or not at all.
+
+The filter departs from the clause above on purpose, so no warning tells of it, and
+`/Interpolate` has no effect. It is refused together with `Options::gs_mode` (`render.options`),
+and the command line has no switch for it. What it changes beside bringing the dots back:
+
+- Where samples are large the rule of the centre stays: along an axis where a sample is a pixel
+  or more, for an image upright or turned by 90 degrees, and at another angle where a sample is
+  at least √2 pixels high. Along a finer axis an image grows by up to a pixel a side.
+- Tints are overstated where a mask or a colour key ends within a pixel, and under an `/SMask`.
+  A colour that the mask hides can show for one pixel.
+
+A dot stays lost under a paint of another object, also one of tint 0; under a light object
+painted through a soft mask of the graphics state; where the blend mode makes it of the lesser
+tint (Difference, Exclusion) or of several channels at once (Hue, Saturation, Color,
+Luminosity); under a pixel painted in part inside a transparency group, a pattern cell or a
+glyph; at the edge of a clip that another image shares; in the last part pixel of a pattern
+cell, under the next tile; where tint times alpha is under 1/65535; and in a glyph smaller than
+a pixel.
+
+Memory: an image turned by another angle than 90 degrees takes a buffer of 2 bytes for each
+channel it paints and 1 more for every pixel of its visible area, and 1 more a channel where its
+samples differ in the channels they paint. What does not fit is the `memory` refusal, on which a
+render by rows, every preview call among them, halves the rows of its pass and repeats it. An
+image with a `/Matte` takes 2n + 4 bytes for each sample of the whole image, n its components;
+where that does not fit, the call can end in the `memory` refusal although the usual picture is
+drawn. Raise `limits.memory` by these.
+
+**Faint tints.** A tint under 1/256 (0.39 %) is 0 in a raster of 8 bits.
+`PreviewOptions::keep_faint` (`false` by default) draws the page in 16 bits and takes each sample
+to 8 bits once: 0 stays 0, a sample over 0 is at least 1. `preview`, `preview_max_k`,
+`preview_plates_max_k`, `preview_plates_beside` and `spot_colours` read it; `proof_image_max_k`,
+`proof_rows_max_k`, `device_max_k`, `device_rows_max_k` and `screen_page` set their own bits and
+do not. With a process of RGB or gray it is the `render.options` refusal. A plate of one bit in
+solid ink does not need it: its dots are whole.
+
+It costs memory and time. The raster takes twice the memory, so near `limits.memory` a render
+takes more passes: it then puts no page record, so a repeat is a full render, and near a limit
+summed over passes it can end at a smaller k (`PreviewPlates::k`). CPU time was measured at 1.2
+times that of the usual call on a page of many nested groups and 1.9 times on one without
+transparency. On a page with transparency `Plates::shared` can be there, all 0, where the usual
+call has none, and a function of `preview_plates_beside` is then called for it with no ink.
+
+A preview with k > 1 lowers a lone dot in its mean: to keep it visible on the output grid, take
+the greatest sample of each block with `preview_plates_beside` ([windows of a
+page](#windows-of-a-page)).
 
 ## Repeated renders
 

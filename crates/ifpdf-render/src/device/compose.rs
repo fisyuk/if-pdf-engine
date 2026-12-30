@@ -71,6 +71,8 @@ pub(crate) struct Compose {
     /// The searches past the window made for the page's first paint and for the notes of the soft
     /// masks ([`Device::first_open`], [`Compose::may_search`]).
     searches: Cell<u32>,
+    /// [`Device::compose_own_light`].
+    own_light: Option<bool>,
     /// The buffer stack; `None` — before the event `Scope::Page` (it is built then).
     stack: Option<Blend>,
     /// The fill list: the stack is built by writing the commands to the bands.
@@ -252,6 +254,28 @@ pub(crate) struct Source<'a> {
     shape: Alpha,
     mode: Mode,
     overprint: Option<Drawn<'a>>,
+    /// The pixels are painted in part.
+    part: Option<InPart>,
+}
+
+/// How a pixel that an image paints in part keeps the further of what is there and what the paint
+/// gives.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InPart {
+    /// At the mark, towards the light or more ink ([`ifpdf_blend::Stack::mark_part`]).
+    Mark { light: bool },
+    /// The image has a group of its own: at its end ([`ifpdf_blend::Stack::pop_between`]).
+    Group,
+}
+
+/// The ends of a scale an image reduced by its greatest tint goes to.
+pub(crate) struct Towards {
+    /// The planes, each with whether its least value counts.
+    pub(crate) least: Vec<bool>,
+    /// Towards the light: in a luminosity mask, unless its `/TR` falls.
+    pub(crate) light: bool,
+    /// In an alpha mask whose `/TR` falls a pixel is painted only if all of it is.
+    pub(crate) whole: bool,
 }
 
 /// A ready soft mask of the stack's bit depth.
@@ -287,6 +311,16 @@ impl Mask {
 pub(crate) enum Transfer {
     D8(Box<[u8; 256]>),
     D16(Box<[u16; 257]>),
+}
+
+impl Transfer {
+    /// It ends lower than it starts.
+    fn falls(&self) -> bool {
+        match self {
+            Transfer::D8(t) => t.last() < t.first(),
+            Transfer::D16(t) => t.last() < t.first(),
+        }
+    }
 }
 
 /// The plates of the page buffer.
@@ -476,6 +510,7 @@ impl Blend {
         src: &Source<'_>,
         work: &mut Work,
     ) -> Result<(), ifpdf_blend::Error> {
+        let part = src.part;
         match self {
             Blend::D8(s) => {
                 let ink = match src.ink {
@@ -490,7 +525,11 @@ impl Blend {
                     mode: src.mode,
                     overprint: src.overprint,
                 };
-                s.mark(y, x0, x1, &src, work)
+                match part {
+                    Some(InPart::Mark { light }) => s.mark_part(y, x0, x1, &src, light, work),
+                    Some(InPart::Group) => s.mark_noted(y, x0, x1, &src, work),
+                    None => s.mark(y, x0, x1, &src, work),
+                }
             }
             Blend::D16(s) => {
                 let ink = match src.ink {
@@ -505,7 +544,11 @@ impl Blend {
                     mode: src.mode,
                     overprint: src.overprint,
                 };
-                s.mark(y, x0, x1, &src, work)
+                match part {
+                    Some(InPart::Mark { light }) => s.mark_part(y, x0, x1, &src, light, work),
+                    Some(InPart::Group) => s.mark_noted(y, x0, x1, &src, work),
+                    None => s.mark(y, x0, x1, &src, work),
+                }
             }
             Blend::List(r) => {
                 r.mark(y, x0, x1, src);
@@ -760,6 +803,57 @@ impl Blend {
         }
     }
 
+    /// [`ifpdf_blend::Stack::pop_between`].
+    fn pop_between(
+        &mut self,
+        ((mask, least), state, co, to): Between<'_>,
+        work: &mut Work,
+    ) -> Result<(), ifpdf_blend::Error> {
+        let drawn = co.as_ref().map(|(channels, gs_co)| {
+            let drawn = Drawn {
+                channels,
+                opm1: false,
+                flat: false,
+            };
+            (drawn, *gs_co)
+        });
+        match self {
+            Blend::D8(s) => {
+                fn depth(
+                    mask: Option<&Mask>,
+                ) -> Result<Option<&ifpdf_blend::Mask<D8>>, ifpdf_blend::Error> {
+                    match mask {
+                        Some(Mask::D8(m)) => Ok(Some(m)),
+                        Some(_) => Err(DEPTH_MISMATCH),
+                        None => Ok(None),
+                    }
+                }
+                s.pop_between((depth(mask)?, depth(least)?), state, drawn, to, work)
+            }
+            Blend::D16(s) => {
+                fn depth(
+                    mask: Option<&Mask>,
+                ) -> Result<Option<&ifpdf_blend::Mask<D16>>, ifpdf_blend::Error> {
+                    match mask {
+                        Some(Mask::D16(m)) => Ok(Some(m)),
+                        Some(_) => Err(DEPTH_MISMATCH),
+                        None => Ok(None),
+                    }
+                }
+                s.pop_between((depth(mask)?, depth(least)?), state, drawn, to, work)
+            }
+            Blend::List(r) => {
+                let masks = (list_mask(mask)?, list_mask(least)?);
+                r.pop(BlendCmd::PopBetween {
+                    masks,
+                    state,
+                    co,
+                    to,
+                })
+            }
+        }
+    }
+
     /// Finish the page: plates or, at `device` (the channels of an RGB or gray device and
     /// alpha), the device output ([`Stack::finish_device`]).
     fn finish(
@@ -856,6 +950,7 @@ pub(crate) struct OwnSource {
     shape: Alpha,
     mode: Mode,
     overprint: Option<OwnDrawn>,
+    part: Option<InPart>,
 }
 
 impl OwnSource {
@@ -871,6 +966,7 @@ impl OwnSource {
             shape: src.shape,
             mode: src.mode,
             overprint: src.overprint.as_ref().map(OwnDrawn::of),
+            part: src.part,
         }
     }
 
@@ -897,6 +993,7 @@ impl OwnSource {
             && self.alpha == src.alpha
             && self.shape == src.shape
             && self.mode == src.mode
+            && self.part == src.part
     }
 
     fn source(&self) -> Source<'_> {
@@ -911,6 +1008,7 @@ impl OwnSource {
             shape: self.shape,
             mode: self.mode,
             overprint: self.overprint.as_ref().map(OwnDrawn::drawn),
+            part: self.part,
         }
     }
 
@@ -952,6 +1050,7 @@ impl OwnSource {
             && self.alpha == src.alpha
             && self.shape == src.shape
             && self.mode == src.mode
+            && self.part == src.part
     }
 
     /// This template's object with the ink `ink`.
@@ -962,6 +1061,7 @@ impl OwnSource {
             shape: self.shape,
             mode: self.mode,
             overprint: self.overprint.as_ref().map(OwnDrawn::drawn),
+            part: self.part,
         }
     }
 
@@ -1497,6 +1597,7 @@ impl EntryForm {
                 opm1,
                 flat: false,
             }),
+            part: None,
         };
         inks.push(&src).map(Some)
     }
@@ -1826,6 +1927,14 @@ pub(crate) enum BlendCmd {
         /// cv → 8 bit of `matte` ([`Compose::eight`]).
         eight: fn(u16) -> u8,
     },
+    /// [`ifpdf_blend::Stack::pop_between`]: the greatest and the least mask, `state`, `co`,
+    /// `(light, beneath)`.
+    PopBetween {
+        masks: (Option<usize>, Option<usize>),
+        state: bool,
+        co: Option<(Vec<bool>, bool)>,
+        to: (bool, bool),
+    },
     /// The mask is no longer needed.
     Release(usize),
     /// Marks recorded as a run: its parts are `Mark` calls.
@@ -1977,6 +2086,7 @@ impl BlendCmd {
             BlendCmd::PopImage {
                 matte, drawn: d, ..
             } => matte.as_ref().map_or(0, vec_block) + vec_block(d),
+            BlendCmd::PopBetween { co, .. } => co.as_ref().map_or(0, |(d, _)| vec_block(d)),
             BlendCmd::Marks(run) => {
                 let strip = match &run.strip {
                     MarkStrip::D8(strip) => strip.blocks(),
@@ -2736,7 +2846,10 @@ impl Recorder {
         // The coverage O7 (16 bit) — from the page; the composition touches the parent on the
         // group's rows.
         if let Some(bbox) = self.levels.pop().and_then(|l| l.bbox) {
-            if matches!(cmd, BlendCmd::PopGroup { .. } | BlendCmd::PopImage { .. }) {
+            if matches!(
+                cmd,
+                BlendCmd::PopGroup { .. } | BlendCmd::PopImage { .. } | BlendCmd::PopBetween { .. }
+            ) {
                 self.record(BlendCmd::Cover(bbox), 0);
             }
             if self.levels.len() > 1
@@ -3015,6 +3128,19 @@ impl Replay {
                     (drawn, *gs_co),
                     work,
                 )
+            }
+            BlendCmd::PopBetween {
+                masks,
+                state,
+                co,
+                to,
+            } => {
+                let mask = |id: Option<usize>| {
+                    id.and_then(|id| self.masks.get(id))
+                        .and_then(Option::as_ref)
+                };
+                let ends = ((mask(masks.0), mask(masks.1)), *state, co.clone(), *to);
+                stack.pop_between(ends, work)
             }
         };
         result.map_err(blend_error)
@@ -3463,15 +3589,36 @@ enum Close {
 
 struct Own {
     mask: Mask,
+    /// [`OwnMask::least`].
+    least: Option<Box<Mask>>,
     /// The m₁₆ of `/Matte` (8 bit — ≫ 8 at composition).
     matte: Option<Vec<u16>>,
     convert: Option<BufferConvert>,
     target: Target,
 }
 
+/// How [`Blend::pop_between`] closes a group: the greatest and the least mask, `state`, `co`,
+/// `(light, beneath)`.
+type Between<'a> = (
+    (Option<&'a Mask>, Option<&'a Mask>),
+    bool,
+    Option<(Vec<bool>, bool)>,
+    (bool, bool),
+);
+
+fn pop_between(stack: Option<&mut Blend>, ends: Between<'_>, work: &mut Work) -> Result<(), Error> {
+    match stack {
+        Some(stack) => stack.pop_between(ends, work).map_err(blend_error),
+        None => Ok(()),
+    }
+}
+
 /// The own mask of an image (§8.6): the ready mask and `/Matte`.
 pub(crate) struct OwnMask {
     pub(crate) mask: Mask,
+    /// The least values of the mask's samples in each pixel, `mask` the greatest; `None`: the
+    /// same.
+    pub(crate) least: Option<Box<Mask>>,
     /// The m₁₆ of `/Matte` by the channels of the group buffer: ⌊65535·v + ½⌋ (8 bit — ≫ 8).
     pub(crate) matte: Option<Vec<u16>>,
     /// The image group of the `/Matte`, built once by [`Device::matte_group`].
@@ -4055,6 +4202,7 @@ impl Compose {
             after_own: HashMap::new(),
             texts: Vec::new(),
             searches: Cell::new(0),
+            own_light: None,
             glyph: 0,
             ink: Vec::new(),
             ink16: Vec::new(),
@@ -4775,6 +4923,18 @@ impl Compose {
         ink: SpanInk<'_>,
         drawn: &[bool],
     ) -> Result<(), Error> {
+        self.object_part(y, (x0, x1), ink, drawn, None)
+    }
+
+    /// [`Compose::object_span`]; `part`: its pixels are painted in part ([`Source::part`]).
+    fn object_part(
+        &mut self,
+        y: i32,
+        (x0, x1): (i32, i32),
+        ink: SpanInk<'_>,
+        drawn: &[bool],
+        part: Option<InPart>,
+    ) -> Result<(), Error> {
         let Some(marking) = self.object.as_ref() else {
             return Ok(());
         };
@@ -4851,6 +5011,7 @@ impl Compose {
             shape,
             mode,
             overprint,
+            part,
         };
         stack
             .mark(y as u32, a as u32, b as u32, &src, &mut self.work)
@@ -6891,6 +7052,7 @@ impl Device<'_> {
                 shape: FULL,
                 mode: inner,
                 overprint: ov,
+                part: None,
             };
             // Inside a temporary group gs paints a pixel touched twice by the raster also twice:
             // visible if the repeat changes the result in the group — the mode is not Normal (the
@@ -6926,6 +7088,7 @@ impl Device<'_> {
                 shape: FULL,
                 mode: inner,
                 overprint: ov,
+                part: None,
             };
             let frame = runs_rect(runs);
             let space = compose.top_space().cloned();
@@ -6960,6 +7123,7 @@ impl Device<'_> {
                 shape: object_alpha(1.0, shape),
                 mode: inner,
                 overprint: ov,
+                part: None,
             };
             // A pixel the raster covered twice gs composes twice — where this changes the result
             // (not in a knockout group: there the second painting is onto the same backdrop). The
@@ -7491,7 +7655,9 @@ impl Device<'_> {
         let op = op && !(rollback.process_no_overprint && !overprint_space(space));
         let release = |compose: &mut Compose, own: Option<OwnMask>| {
             if let Some(own) = own {
-                own.mask.release(&mut compose.work);
+                for mask in (own.least.into_iter().map(|m| *m)).chain([own.mask]) {
+                    mask.release(&mut compose.work);
+                }
             }
         };
         if mode == Mode::CompatibleOverprint && !op {
@@ -7657,6 +7823,7 @@ impl Device<'_> {
                 Some(group(true)),
                 Close::Own(Own {
                     mask: own.mask,
+                    least: own.least,
                     matte: own.matte,
                     convert,
                     target: target.clone(),
@@ -7675,7 +7842,9 @@ impl Device<'_> {
                     compose.with_stack(|stack, work| stack.push_group(frame, params, layout, work));
                 if let Err(error) = pushed {
                     if let Close::Own(own) = close {
-                        own.mask.release(&mut compose.work);
+                        for mask in (own.least.into_iter().map(|m| *m)).chain([own.mask]) {
+                            mask.release(&mut compose.work);
+                        }
                     }
                     return Err(error);
                 }
@@ -7732,6 +7901,65 @@ impl Device<'_> {
         match self.compose.as_mut() {
             Some(compose) => compose.object_span(y, x0, x1, SpanInk::Planes(values), drawn),
             None => Ok(()),
+        }
+    }
+
+    /// [`Device::compose_image_span`] of pixels painted in part: each channel keeps the further of
+    /// the two values.
+    pub(crate) fn compose_part_span(
+        &mut self,
+        y: i32,
+        (x0, x1): (i32, i32),
+        values: &[u16],
+        drawn: &[bool],
+        light: bool,
+    ) -> Result<(), Error> {
+        let Some(compose) = self.compose.as_mut() else {
+            return Ok(());
+        };
+        let grouped = (compose.object.as_ref()).is_some_and(|o| !matches!(o.close, Close::Nothing));
+        let part = match grouped {
+            true => InPart::Group,
+            false => InPart::Mark { light },
+        };
+        compose.object_part(y, (x0, x1), SpanInk::Planes(values), drawn, Some(part))
+    }
+
+    /// Where an image of `planes` planes goes by the greatest tint in the top buffer.
+    pub(crate) fn compose_towards(&self, planes: usize) -> Towards {
+        let compose = self.compose.as_ref();
+        let (mut light, mut whole) = (false, false);
+        let innermost = compose.and_then(|c| {
+            (c.opens.iter().rev()).find_map(|(_, open)| match open {
+                Open::Mask {
+                    alpha, transfer, ..
+                } => Some((*alpha, transfer.falls())),
+                _ => None,
+            })
+        });
+        match (compose.and_then(|c| c.own_light), innermost) {
+            (Some(towards), _) => light = towards,
+            (None, Some((true, falls))) => whole = falls,
+            (None, Some((false, falls))) => light = !falls,
+            (None, None) => {}
+        }
+        let layout = compose
+            .and_then(|c| c.stack.as_ref())
+            .map(Blend::top_layout);
+        let additive =
+            |p: usize| layout.is_some_and(|l| l.additive() && p < usize::from(l.process));
+        Towards {
+            least: (0..planes).map(|p| additive(p) != light).collect(),
+            light,
+            whole,
+        }
+    }
+
+    /// The values of the own mask of an image being built go to the light or away from it; `None`:
+    /// no such mask is built.
+    pub(crate) fn compose_own_light(&mut self, light: Option<bool>) {
+        if let Some(compose) = self.compose.as_mut() {
+            compose.own_light = light;
         }
     }
 
@@ -7865,6 +8093,9 @@ impl Device<'_> {
         if beside && matches!(marking.close, Close::Nothing) {
             self.first_event(true)?;
         }
+        if self.image_filter == crate::ImageFilter::Greatest {
+            return self.image_end_between(marking.close, co, outer);
+        }
         let Some(compose) = self.compose.as_mut() else {
             return Ok(());
         };
@@ -7896,6 +8127,59 @@ impl Device<'_> {
                 Ok(())
             }),
             _ => result,
+        }
+    }
+
+    /// [`Device::compose_image_end`] by the greatest tint.
+    fn image_end_between(
+        &mut self,
+        close: Close,
+        co: Option<(Vec<bool>, bool)>,
+        outer: bool,
+    ) -> Result<(), Error> {
+        let Towards { light, whole, .. } = self.compose_towards(0);
+        let Some(compose) = self.compose.as_mut() else {
+            return Ok(());
+        };
+        let state = matches!(close, Close::Group(Some(_)));
+        match close {
+            Close::Nothing => return Ok(()),
+            Close::Group(mask) => {
+                let mask = mask
+                    .and_then(|i| compose.masks.get(i))
+                    .and_then(|built| built.mask.as_ref());
+                let stack = compose.stack.as_mut();
+                let ends = ((mask, None), state, co, (light, outer));
+                pop_between(stack, ends, &mut compose.work)?;
+                compose.spaces.pop();
+            }
+            Close::Own(own) => {
+                let least = own.least.as_deref();
+                let masks = match whole {
+                    true => (least.or(Some(&own.mask)), None),
+                    false => (Some(&own.mask), least),
+                };
+                let ends = (masks, false, co, (light, outer));
+                let result = pop_between(compose.stack.as_mut(), ends, &mut compose.work);
+                for mask in (own.least.into_iter().map(|m| *m)).chain([own.mask]) {
+                    mask.release(&mut compose.work);
+                }
+                compose.spaces.pop();
+                self.set_target(own.target);
+                result?;
+            }
+        }
+        match self.compose.as_mut() {
+            Some(compose) if outer => {
+                let ends = ((None, None), false, None, (light, false));
+                pop_between(compose.stack.as_mut(), ends, &mut compose.work)?;
+                compose.spaces.pop();
+                if state {
+                    compose.mask_state(true);
+                }
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 
@@ -8526,6 +8810,7 @@ mod joined_tests {
                     shape: FULL,
                     mode: Mode::Normal,
                     overprint: None,
+                    part: None,
                 };
                 inks.push(&src).expect("an entry");
             }
@@ -8606,6 +8891,7 @@ mod mark_rows_tests {
             shape: FULL,
             mode: Mode::Normal,
             overprint: None,
+            part: None,
         };
         let shared = Arc::new(OwnSource::of(&src(0)));
         let mut cmd = BlendCmd::run(10, rows[0].0, &src(0), shared).expect("a run");

@@ -21,6 +21,11 @@ const DIVIDE_BY_ZERO: &str = "{ pop 1 0 div 0 0 0 }";
 /// A one-page PDF: `media`, the colour spaces `/S0`, `/S1`, `/S2`, `/SA` (`All`), `/S3` (`Spare`,
 /// never painted) and `content`.
 fn pdf(media: &str, content: &str) -> Vec<u8> {
+    pdf_with(media, content, "", &[])
+}
+
+/// [`pdf`] with more resources and the objects 6 and on.
+fn pdf_with(media: &str, content: &str, resources: &str, more: &[String]) -> Vec<u8> {
     let sep = |name: &str, c0: &str, c1: &str| {
         format!(
             "[/Separation /{name} /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [{c0}] \
@@ -38,11 +43,11 @@ fn pdf(media: &str, content: &str) -> Vec<u8> {
         sep("All", "0 0 0 0", "1 1 1 1"),
         sep("Spare", "0 0 0 0", "0.3 0 0.5 0"),
     );
-    let objects = [
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [{media}] /Resources << {spaces} >> \
+            "<< /Type /Page /Parent 2 0 R /MediaBox [{media}] /Resources << {spaces} {resources} >> \
              /Contents 4 0 R >>"
         ),
         format!(
@@ -55,6 +60,7 @@ fn pdf(media: &str, content: &str) -> Vec<u8> {
             DIVIDE_BY_ZERO.len()
         ),
     ];
+    objects.extend_from_slice(more);
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in objects.iter().enumerate() {
@@ -97,6 +103,7 @@ fn options(transparent: bool, pass_rows: u32) -> PreviewOptions {
         render,
         antialias: true,
         transparent,
+        keep_faint: false,
     }
 }
 
@@ -501,6 +508,81 @@ fn preview_plates_are_averaged_render_plates() {
     assert_eq!((p.k, &p.plates), (alone.k, &alone.plates));
     assert_eq!(format!("{:?}", p.warnings), format!("{:?}", alone.warnings));
     assert_eq!(p.beside, [greatest, curved]);
+}
+
+/// With `keep_faint` a tint over 0 is at least 1 in the samples lent, also where two groups of
+/// alpha 0.4 make it faint, and another is as without; the names and the places are the same, and
+/// the free one that a page with transparency may have is empty. Catches a lift before the groups,
+/// which their alphas take back to 0.
+#[test]
+fn faint_tints_stay_over_zero() {
+    let tints = [0.0, 0.001, 0.0038, 0.004, 0.5];
+    let row = |colour: &dyn Fn(f64) -> String, y: u32| -> String {
+        (tints.iter().zip(0u32..))
+            .map(|(&t, n)| format!("{} {} {y} 8 8 re f ", colour(t), 4 + 10 * n))
+            .collect()
+    };
+    let content = format!(
+        "{} /S0 cs {} /Faint gs /F Do",
+        row(&|t| format!("0 0 0 {t} k"), 4),
+        row(&|t| format!("{t} scn"), 16)
+    );
+    let form = |inside: &str, resources: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 60 48] /Group << /S /Transparency >> \
+             /Resources << {resources} >> /Length {} >>\nstream\n{inside}\nendstream",
+            inside.len() + 1
+        )
+    };
+    let gs = "/ExtGState << /Faint << /ca 0.4 >> >>";
+    let doc = open(pdf_with(
+        "0 0 60 48",
+        &content,
+        &format!("/XObject << /F 6 0 R >> {gs}"),
+        &[
+            form("/Faint gs /F Do", &format!("/XObject << /F 7 0 R >> {gs}")),
+            form("0 0 0 0.01 k 4 28 8 8 re f", ""),
+        ],
+    ));
+    let page = doc.page(1).unwrap().unwrap();
+    let greatest = |b: &BlockRow<'_>, out: &mut [u8]| {
+        for (x, out) in out.iter_mut().enumerate() {
+            let samples = b.rows.iter().flat_map(|row| &row[4 * x..4 * x + 4]);
+            *out = samples.copied().max().unwrap();
+        }
+    };
+    let mut o = options(false, 0);
+    let mut call = |keep_faint: bool| {
+        o.keep_faint = keep_faint;
+        preview_plates_beside(&doc, &page, &o, 4, &[&greatest]).unwrap()
+    };
+    let (usual, faint) = (call(false), call(true));
+    // The middle of the rectangle `n` whose lower edge is at `y`.
+    let at = |plates: &Plates, name: &[u8], n: usize, y: usize| {
+        let plane = plates.planes.iter().find(|p| p.name.as_bytes() == name);
+        match &plane.expect("the plane").samples {
+            ifpdf_render::Samples::U8(v) => v[(48 - y - 4) * 60 + 8 + 10 * n],
+            ifpdf_render::Samples::U16(_) => panic!("8-bit plates expected"),
+        }
+    };
+    for (ink, y) in [(&b"Black"[..], 4), (b"Spot0", 16)] {
+        let of = |p: &Plates| -> Vec<u8> { (0..5).map(|n| at(p, ink, n, y)).collect() };
+        let known = of(&usual.beside[0])[4];
+        assert!(known >= 127, "{known}");
+        assert_eq!(of(&usual.beside[0]), [0, 0, 0, 1, known]);
+        assert_eq!(of(&faint.beside[0]), [0, 1, 1, 1, known]);
+    }
+    assert_eq!(at(&usual.beside[0], b"Black", 0, 28), 0);
+    assert_eq!(at(&faint.beside[0], b"Black", 0, 28), 1);
+    let head = |p: &Plates| {
+        let names = p.planes.iter().map(|plane| plane.name.clone());
+        (names.collect::<Vec<_>>(), p.capacity, p.free, p.bits)
+    };
+    assert_eq!(head(&faint.plates), head(&usual.plates));
+    match &faint.plates.shared {
+        Some(ifpdf_render::Samples::U8(v)) => assert!(v.iter().all(|&v| v == 0)),
+        other => panic!("no shared buffer of 8 bits: {other:?}"),
+    }
 }
 
 /// The result is reserved at its bound, (4 + `color.spots`) · w · h bytes, so a memory limit one

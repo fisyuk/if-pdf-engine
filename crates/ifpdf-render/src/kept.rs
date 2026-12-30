@@ -1841,7 +1841,14 @@ mod charge_tests {
             options.image_filter = filter;
             PageKey::of(&page, &options, false)
         };
-        assert!(key(ImageFilter::Document) != key(ImageFilter::Off));
+        let filters = [
+            ImageFilter::Document,
+            ImageFilter::Off,
+            ImageFilter::Greatest,
+        ];
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            assert!(key(filters[a]) != key(filters[b]));
+        }
     }
 
     /// Two renders that differ in [`Options::crop_clip`] share no page record, no prepared page

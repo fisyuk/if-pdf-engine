@@ -53,8 +53,9 @@ fn depth(node: Option<&Arc<Node>>) -> usize {
 
 /// The place of a run on the page, ordered by drawing order: equal for the same show of the same
 /// page whatever the options. The text of a pattern cell is the exception: it is listed once, under
-/// the first object the chosen layers show with that pattern, so another choice of layers can move
-/// it. Meaningful only within one page of one opened document; not for storing.
+/// the first object the chosen layers show with that pattern, so another choice of layers or of
+/// [`Options::left_out`](crate::Options::left_out) can move it. So can that set move the texts of an
+/// appearance the engine makes itself, which it counts. Meaningful only within one page of one opened document; not for storing.
 #[derive(Clone, Debug)]
 pub struct Place {
     nesting: Nesting,

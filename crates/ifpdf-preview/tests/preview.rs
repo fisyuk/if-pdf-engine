@@ -482,6 +482,7 @@ fn options() -> PreviewOptions {
         render,
         antialias: false,
         transparent: true,
+        keep_faint: false,
     }
 }
 

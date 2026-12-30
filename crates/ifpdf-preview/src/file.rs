@@ -185,6 +185,7 @@ impl FileOptions {
             render,
             antialias: self.antialias,
             transparent: self.transparent,
+            keep_faint: false,
         }
     }
 }

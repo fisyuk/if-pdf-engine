@@ -35,6 +35,19 @@ pub struct PreviewOptions {
     pub antialias: bool,
     /// A transparent background: alpha by the share of subpixels with ink (R5 item 6).
     pub transparent: bool,
+    /// Every tint over 0 stays over 0 in the raster the picture is averaged from: `false` by
+    /// default, when a tint under 1/256 (0.39 %) is 0 there. The page is then drawn in 16 bits, and
+    /// each sample is taken to 8 bits once, at the end: 0 stays 0, a sample over 0 is at least 1. So
+    /// a faint paint inside groups is seen too, and the means may differ from those of a call without
+    /// it, by that lift and by the rules of the 16-bit compositor. On a page with transparency
+    /// [`Plates::shared`] may be there, all 0, where the usual call has none.
+    ///
+    /// Read by [`preview`], [`preview_max_k`], [`preview_plates_max_k`], [`preview_plates_beside`]
+    /// and [`crate::spot_colours`], which so share a store. [`proof_image_max_k`],
+    /// [`proof_rows_max_k`], [`device_max_k`], [`device_rows_max_k`] and [`screen_page`] set their
+    /// own bits, and it is not read. With a process of RGB or gray 16 bits are refused
+    /// (`render.options`). It costs the raster of 16 bits: twice the memory of the plates.
+    pub keep_faint: bool,
 }
 
 impl Default for PreviewOptions {
@@ -43,6 +56,7 @@ impl Default for PreviewOptions {
             render: Options::default(),
             antialias: true,
             transparent: false,
+            keep_faint: false,
         }
     }
 }
@@ -917,6 +931,7 @@ fn streamed(
 ) -> Result<(Rendered, Composed), Error> {
     let mut composer: Option<Composer> = None;
     let mut sink = |y0: u32, rows: Plates| {
+        let rows = narrowed(rows);
         composer
             .get_or_insert_with(|| {
                 Composer::new(&rows, kh, k, w, h, alpha).with_cancel(options.cancel.clone())
@@ -924,7 +939,8 @@ fn streamed(
             .feed(y0, rows);
         Ok(())
     };
-    let rendered = render_rows(doc, page, options, &mut sink)?;
+    let mut rendered = render_rows(doc, page, options, &mut sink)?;
+    rendered.plates = narrowed(rendered.plates);
     let composed = match composer {
         Some(composer) => composer.finish(),
         None => compose_polled(&rendered.plates, k, w, h, alpha, &options.cancel),
@@ -1180,13 +1196,33 @@ fn finish(
     })
 }
 
-/// The render options of the preview's loop over k: `o.render` with 8 bits and no 'smooth colour'
-/// mask (the preview's own).
+/// The render options of the preview's loop over k: `o.render` with 8 bits, or 16 where a faint tint
+/// is kept ([`PreviewOptions::keep_faint`]), and no 'smooth colour' mask (the preview's own).
 pub(crate) fn base_options(o: &PreviewOptions) -> Options {
     let mut base = o.render.clone();
-    base.bits = Bits::Eight;
+    base.bits = match o.keep_faint {
+        true => Bits::Sixteen,
+        false => Bits::Eight,
+    };
     base.smooth_mask = false;
     base
+}
+
+/// Plates of 16 bits as the composer takes them: 0 stays 0, any other sample is at least 1
+/// ([`PreviewOptions::keep_faint`]). Plates of 8 bits as they are.
+fn narrowed(mut plates: Plates) -> Plates {
+    if plates.bits == Bits::Eight {
+        return plates;
+    }
+    plates.bits = Bits::Eight;
+    let planes = plates.planes.iter_mut().map(|plane| &mut plane.samples);
+    for samples in planes.chain(&mut plates.shared) {
+        if let Plane::U16(wide) = samples {
+            let byte = |&v: &u16| (v >> 8).max(u16::from(v != 0)) as u8;
+            *samples = Plane::U8(wide.iter().map(byte).collect());
+        }
+    }
+    plates
 }
 
 /// The averaged plates of a page ([`preview_plates_max_k`]): the preview's plates on its
@@ -1486,6 +1522,7 @@ fn streamed_plates(
     };
     let mut composer: Option<Composer<PlateStore>> = None;
     let mut sink = |y0: u32, rows: Plates| {
+        let rows = narrowed(rows);
         composer
             .get_or_insert_with(|| compose(&rows, kh))
             .feed(y0, rows);
@@ -1494,7 +1531,8 @@ fn streamed_plates(
     // The bands of a pass go to the composer one by one, never joined.
     let mut banded = options.clone();
     banded.stream_bands = true;
-    let rendered = render_rows(doc, page, &banded, &mut sink)?;
+    let mut rendered = render_rows(doc, page, &banded, &mut sink)?;
+    rendered.plates = narrowed(rendered.plates);
     let composer = match composer {
         Some(composer) => composer,
         None => {

@@ -4,6 +4,9 @@
 use crate::limits::{Error, check};
 use crate::region::PixelRect;
 
+mod met;
+pub use met::Met;
+
 /// The gs branch (§2.8) — the boundary rule along the image row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Branch {

@@ -2,6 +2,8 @@
 //! visibility.
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;
+#[path = "../../ifpdf-content/tests/names/mod.rs"]
+mod names;
 mod support;
 
 use ifpdf_geometry::{Kind, OcEntry, Options, PageGeometry, Paint};
@@ -432,4 +434,36 @@ fn membership_entries() {
     let error = walk(&content, &options).expect_err("over the limit");
     assert_eq!(error.code(), "geometry.limit");
     assert!(error.to_string().contains("optional content"), "{error}");
+}
+
+/// Paints left out by name give no object, a clipping path among them still clips, and one of two
+/// places of a form goes alone.
+#[test]
+fn left_out_paints_give_no_object() {
+    let doc = support::with_content(
+        "/CX cs 1 scn 10 10 20 20 re f q 100 100 30 30 re W f 90 90 100 100 re f Q \
+         /Fm Do q 1 0 0 1 200 0 cm /Fm Do Q",
+    );
+    let page = doc.page(1).expect("page 1").expect("page");
+    let walk = |names: &[ifpdf_content::PaintName]| {
+        let mut options = Options::default();
+        options.left_out = names.iter().cloned().collect();
+        let geometry = PageGeometry::new(&doc, &page, &options).expect("a walk");
+        let objects = geometry.objects().iter();
+        objects
+            .map(|object| (object.kind, object.bounds))
+            .collect::<Vec<_>>()
+    };
+    let names = names::Names::of(&doc);
+    let all = walk(&[]);
+    let kinds: Vec<Kind> = all.iter().map(|(kind, _)| *kind).collect();
+    use Kind::{Form, Path};
+    assert_eq!(kinds, [Path, Path, Path, Form, Path, Form, Path]);
+    assert_eq!(names.len(), all.len(), "a name for each object");
+    assert_eq!(all[2].1, [100.0, 100.0, 130.0, 130.0], "cut by the clip");
+    // The first path, the path that clips, and the second place of the form with its content.
+    let some = [names[0].clone(), names[1].clone(), names[5].clone()];
+    assert_eq!(walk(&some), all[2..5]);
+    // The path inside the second place alone: the form itself stays.
+    assert_eq!(walk(&names[6..]), all[..6]);
 }

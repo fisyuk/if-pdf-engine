@@ -209,6 +209,7 @@ fn aa_options(ppi: u32) -> PreviewOptions {
         render,
         antialias: true,
         transparent: false,
+        keep_faint: false,
     }
 }
 

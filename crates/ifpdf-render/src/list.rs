@@ -89,12 +89,14 @@ pub(crate) enum Cmd {
     Put { runs: Runs, ink: Arc<Ink> },
     /// Image spans recorded as a run: its parts are [`Band::span`] calls.
     Spans(Box<SpanRun>),
-    /// An image run ([`Band::span`]).
+    /// An image run ([`Band::span`]); `part`: its pixels are painted in part and keep the greater
+    /// value.
     Span {
         y: i32,
         x: (usize, usize),
         ink: Arc<Ink>,
         source: Option<Smooth>,
+        part: bool,
     },
     /// The `ImageMask` coverage at a pixel ([`Band::cover`]).
     Cover {
@@ -137,6 +139,8 @@ pub(crate) enum Cmd {
     Blend(BlendCmd),
     /// The spans of an image row ([`crate::image::paint_rows`]).
     SourceRow(Box<SourceRow>),
+    /// A finished row of a reduced image ([`Band::codes`]).
+    PixelRow(Box<PixelRow>),
     /// A test probe: a band panic.
     #[cfg(test)]
     Panic,
@@ -314,6 +318,7 @@ pub(crate) struct SpanRun {
     strip: Strip<u16>,
     mask: Box<[bool]>,
     source: Option<Smooth>,
+    part: bool,
 }
 
 impl Cmd {
@@ -325,6 +330,7 @@ impl Cmd {
                     strip,
                     mask: run.mask.clone(),
                     source: run.source,
+                    part: run.part,
                 }))
             }),
             Cmd::Blend(cmd) => cmd.split().map(Cmd::Blend),
@@ -379,6 +385,9 @@ impl Cmd {
                     + block_of::<u16>(row.values.len())
                     + block_of::<bool>(row.mask.len())
             }
+            Cmd::PixelRow(row) => {
+                block(std::mem::size_of::<PixelRow>() as u64) + block_of::<u8>(row.codes.len())
+            }
             #[cfg(test)]
             Cmd::Panic => 0,
         }
@@ -417,6 +426,42 @@ pub(crate) struct SourceRow {
     /// The palette: `planes` values and drawn flags per entry.
     pub(crate) values: Box<[u16]>,
     pub(crate) mask: Box<[bool]>,
+}
+
+/// One device row of an image of one sample a pixel: a byte a pixel, the entry of a table that rows
+/// share. A row of a reduced plate has a run every few pixels, so a command a run would take more
+/// than the pixels do.
+pub(crate) struct PixelRow {
+    pub(crate) y: i32,
+    /// The device column of the first pixel.
+    pub(crate) x0: i32,
+    pub(crate) codes: Box<[u8]>,
+    pub(crate) table: Arc<CodeInks>,
+    /// The clip.
+    pub(crate) area: Arc<Area>,
+}
+
+/// The table of [`PixelRow`]: `drawn.len()` values an entry, one drawn set for all. The code past
+/// the last entry is of a pixel nothing paints.
+#[derive(PartialEq)]
+pub(crate) struct CodeInks {
+    pub(crate) values: Box<[u16]>,
+    pub(crate) drawn: Box<[bool]>,
+    /// The entries from this one on are of pixels painted in part.
+    pub(crate) parts: usize,
+}
+
+impl CodeInks {
+    /// The bytes of the table and the allocator's blocks of it in its `Arc`.
+    pub(crate) fn size(&self) -> (usize, u64) {
+        use crate::kept::block_of;
+        (
+            std::mem::size_of_val(&*self.values) + self.drawn.len(),
+            crate::kept::arc_block::<CodeInks>()
+                + block_of::<u16>(self.values.len())
+                + block_of::<bool>(self.drawn.len()),
+        )
+    }
 }
 
 /// The draw of the image rows of [`SourceRow`] (one per draw).
@@ -877,9 +922,31 @@ impl Target {
         source: Option<Smooth>,
     ) -> Result<(), Error> {
         match self {
-            Target::Band(band) => band.span(y, x.0, x.1, values, mask, source),
+            Target::Band(band) => band.span(y, x.0, x.1, values, mask, (source, false)),
             Target::List(sink) => {
-                sink.span(y, x, values, mask, source);
+                sink.span(y, x, values, mask, (source, false));
+                sink.check()
+            }
+            Target::Bands(_) => Ok(()),
+            Target::Record(record) => {
+                record.other = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// [`Target::span`] of pixels painted in part.
+    pub(crate) fn part(
+        &mut self,
+        y: i32,
+        x: (usize, usize),
+        values: &[u16],
+        mask: &[bool],
+    ) -> Result<(), Error> {
+        match self {
+            Target::Band(band) => band.span(y, x.0, x.1, values, mask, (None, true)),
+            Target::List(sink) => {
+                sink.span(y, x, values, mask, (None, true));
                 sink.check()
             }
             Target::Bands(_) => Ok(()),
@@ -1689,19 +1756,28 @@ impl Sink {
         x: (usize, usize),
         values: &[u16],
         mask: &[bool],
-        source: Option<Smooth>,
+        (source, part): (Option<Smooth>, bool),
     ) {
         if self.cancelled {
             return;
         }
         let (Ok(x0), Ok(x1)) = (u32::try_from(x.0), u32::try_from(x.1)) else {
             let ink = self.ink(values, mask);
-            self.push(Cmd::Span { y, x, ink, source }, 0);
+            let cmd = Cmd::Span {
+                y,
+                x,
+                ink,
+                source,
+                part,
+            };
+            self.push(cmd, 0);
             return;
         };
         let fits = |open: &mut Option<Box<Cmd>>| match open.as_deref_mut() {
             Some(Cmd::Spans(run)) => {
-                run.source == source && *run.mask == *mask && run.strip.feed(y, (x0, x1), values)
+                (run.source, run.part) == (source, part)
+                    && *run.mask == *mask
+                    && run.strip.feed(y, (x0, x1), values)
             }
             _ => false,
         };
@@ -1711,6 +1787,7 @@ impl Sink {
                 strip: Strip::new(y, (x0, x1), values),
                 mask: mask.into(),
                 source,
+                part,
             }))));
         }
         self.part(i64::from(y), 0);
@@ -2072,8 +2149,14 @@ impl Job {
         let rows = (rows.start as i64, rows.end as i64);
         match cmd {
             Cmd::Spans(run) => run.strip.each(range, rows, |part, y, x, values| {
-                let result =
-                    (self.band).span(y, x.0 as usize, x.1 as usize, values, &run.mask, run.source);
+                let result = (self.band).span(
+                    y,
+                    x.0 as usize,
+                    x.1 as usize,
+                    values,
+                    &run.mask,
+                    (run.source, run.part),
+                );
                 each(self, part, result)
             }),
             Cmd::Blend(blend) if blend.parts().is_some() => {
@@ -2106,9 +2189,13 @@ impl Job {
         let band = &mut self.band;
         match cmd {
             Cmd::Put { runs, ink } => band.put(runs, &ink.values, &ink.mask),
-            Cmd::Span { y, x, ink, source } => {
-                band.span(*y, x.0, x.1, &ink.values, &ink.mask, *source)
-            }
+            Cmd::Span {
+                y,
+                x,
+                ink,
+                source,
+                part,
+            } => band.span(*y, x.0, x.1, &ink.values, &ink.mask, (*source, *part)),
             Cmd::Cover { y, x, a, ink } => band.cover(*y, *x, *a, &ink.values, &ink.mask),
             Cmd::Solid {
                 y,
@@ -2138,6 +2225,7 @@ impl Job {
             Cmd::Periodic(periodic) => band.periodic(periodic),
             Cmd::Slanted(fill) => band.slanted(fill),
             Cmd::SourceRow(row) => crate::image::paint_rows(band, row),
+            Cmd::PixelRow(row) => crate::image::paint_codes(band, row),
             Cmd::Spans(_) => Ok(()),
             Cmd::Blend(cmd) => match self.replay.as_mut() {
                 Some(replay) => replay.apply(cmd, band),
@@ -2373,6 +2461,7 @@ impl Pipeline {
             | Cmd::Linear { y, .. } => (i64::from(*y), i64::from(*y) + 1),
             Cmd::Blend(BlendCmd::Mark { y, .. }) => (i64::from(*y), i64::from(*y) + 1),
             Cmd::SourceRow(row) => row.draw.edges.rows(),
+            Cmd::PixelRow(row) => (i64::from(row.y), i64::from(row.y) + 1),
             Cmd::Spans(run) => run.strip.rows(),
             Cmd::Blend(cmd) => match cmd.rows() {
                 Some(rows) => rows,
@@ -2893,6 +2982,7 @@ mod tests {
                     x: (x, x + 9),
                     ink: ink(3000 + y as u16),
                     source: None,
+                    part: false,
                 },
                 y..y + 1,
             ));

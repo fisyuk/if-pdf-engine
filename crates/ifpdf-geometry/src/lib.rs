@@ -69,6 +69,15 @@ pub struct Options {
     /// The marked content in effect at each object ([`Object::marked`], [`PageGeometry::marked`]).
     /// `false`: nothing is kept and the walk does what it does without it.
     pub marked: bool,
+    /// The paints of the page left out, by name ([`ifpdf_content::PaintName`]): empty by default. An
+    /// explicit choice of the caller, the one it gives `ifpdf_render::Options::left_out`, so that an
+    /// object hidden on the screen is no object here. The names are of the page walked; one that
+    /// names no paint of it does nothing. A paint left out gives no [`Object`], a `Do` none of all
+    /// it draws; the clip, the text position and the graphics state go on as they would.
+    ///
+    /// The indices are those of the objects that are left: with another set an index names another
+    /// object. [`markup_on_screen`] does not read the set.
+    pub left_out: ifpdf_content::PaintNames,
 }
 
 impl Default for Options {
@@ -79,6 +88,7 @@ impl Default for Options {
             limits: Limits::default(),
             cancel: ifpdf_host::Cancel::new(),
             marked: false,
+            left_out: ifpdf_content::PaintNames::default(),
         }
     }
 }
@@ -985,6 +995,7 @@ fn prepare(
     interpreter.set_viewer_appearances(true);
     interpreter.set_cancel(options.cancel.clone());
     interpreter.set_marked_properties(options.marked);
+    interpreter.set_left_out(options.left_out.clone());
     let media = page.media_box();
     let media = [media.left, media.bottom, media.right, media.top];
     let mut walk = walk::Walk::new(doc, fonts, layers, options, media);

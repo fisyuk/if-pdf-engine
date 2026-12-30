@@ -41,6 +41,11 @@ fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
 
 /// A file of one page: the image is object 5, the soft mask's group object 6.
 fn file(content: &str, group: &str, image: Vec<u8>) -> Arc<Document> {
+    file_of(content, group, image, true)
+}
+
+/// [`file`], or without its graphics states, which bring in the compositor.
+fn file_of(content: &str, group: &str, image: Vec<u8>, states: bool) -> Arc<Document> {
     let (w, h) = PAGE;
     let mask = stream(
         &format!(
@@ -49,11 +54,16 @@ fn file(content: &str, group: &str, image: Vec<u8>) -> Arc<Document> {
         ),
         format!("0.4 g 0 0 {w} {h} re f 1 g 15 20 50 40 re f").as_bytes(),
     );
+    let states = match states {
+        true => {
+            "/ExtGState << /A << /ca 0.5 >> /R << /RI /Perceptual /UseBlackPtComp /ON >> \
+             /O << /OP true /op true /SMask << /S /Luminosity /G 6 0 R >> >> >>"
+        }
+        false => "",
+    };
     let page = format!(
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents 4 0 R {group} \
-         /Resources << /XObject << /Im 5 0 R >> /ExtGState << /A << /ca 0.5 >> \
-         /R << /RI /Perceptual /UseBlackPtComp /ON >> \
-         /O << /OP true /op true /SMask << /S /Luminosity /G 6 0 R >> >> >> \
+         /Resources << /XObject << /Im 5 0 R >> {states} \
          /Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceCMYK \
          /Coords [0 0 {w} {h}] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] \
          /C0 [1 0 0 0] /C1 [0 0 1 0.5] /N 1 >> >> >> >> >> >>"
@@ -515,4 +525,347 @@ fn refusals_equal_the_spans() {
             }
         }
     }
+}
+
+/// The plates of a render by name: a sample a byte, a plane nothing is on left out.
+fn plates_of(doc: &Document, options: &Options) -> std::collections::BTreeMap<Vec<u8>, Vec<u8>> {
+    let page = doc.page(1).unwrap().unwrap();
+    let rendered = crate::render(doc, &page, options).unwrap();
+    (rendered.plates.planes.iter())
+        .map(|plane| {
+            let samples = match &plane.samples {
+                crate::Samples::U8(samples) => samples.clone(),
+                crate::Samples::U16(samples) => samples.iter().map(|&v| (v >> 8) as u8).collect(),
+            };
+            (plane.name.as_bytes().to_vec(), samples)
+        })
+        .filter(|(_, samples)| samples.iter().any(|&v| v > 0))
+        .collect()
+}
+
+/// Whether the pixel `x` meets step `k` of an axis of `n` steps from `base` over `d` units of
+/// 1/256 pixel, counted by hand: the centre of the pixel where a step is a pixel or more, else any
+/// point shared.
+fn meets((base, d, n): (i64, i64, i64), k: i64, x: i64) -> bool {
+    let at = |k: i64| base + (k * d).div_euclid(n);
+    let (a, b) = (at(k).min(at(k + 1)), at(k).max(at(k + 1)));
+    if d.abs() >= 256 * n {
+        return (a..b).contains(&(256 * x + 128));
+    }
+    match a < b {
+        true => a < 256 * x + 256 && b > 256 * x,
+        false => a.div_euclid(256) == x,
+    }
+}
+
+/// Whether the axis covers the pixel `x` from end to end; a step of a pixel or more: every pixel
+/// it paints.
+fn covered((base, d, n): (i64, i64, i64), x: i64) -> bool {
+    let (a, b) = (base.min(base + d), base.max(base + d));
+    d.abs() >= 256 * n || a <= 256 * x && 256 * x + 256 <= b
+}
+
+/// The pixels `[x0, x1)` that the convex figure `quad` has in the device row `y`, in units of
+/// 1/256: from the least to the greatest x of its part in the row, in exact fractions.
+fn in_row(quad: &[(i64, i64); 4], y: i64) -> Option<(i64, i64)> {
+    let (top, end) = (256 * y, 256 * y + 256);
+    let (low, high) = (
+        quad.iter().map(|p| p.1).min()?,
+        quad.iter().map(|p| p.1).max()?,
+    );
+    if low.max(top) >= high.min(end) {
+        return None;
+    }
+    let mut found: Vec<(i64, i64)> = (quad.iter())
+        .filter(|p| (top..=end).contains(&p.1))
+        .map(|p| (p.0, 1))
+        .collect();
+    for k in 0..4 {
+        let (a, b) = (quad[k], quad[(k + 1) % 4]);
+        let (a, b) = if a.1 < b.1 { (a, b) } else { (b, a) };
+        for line in [top, end] {
+            if a.1 < line && line < b.1 {
+                let rise = b.1 - a.1;
+                found.push((a.0 * rise + (b.0 - a.0) * (line - a.1), rise));
+            }
+        }
+    }
+    let first = found
+        .iter()
+        .map(|&(x, over)| x.div_euclid(256 * over))
+        .min()?;
+    let last = found
+        .iter()
+        .map(|&(x, over)| (x + 256 * over - 1).div_euclid(256 * over));
+    Some((first, last.max()?))
+}
+
+/// The samples that meet each pixel, counted by hand, and how the image covers it: whole, in part
+/// or, at a hair of a skewed edge, not said.
+struct Met {
+    samples: Vec<Vec<(usize, usize)>>,
+    whole: Vec<Option<bool>>,
+}
+
+/// [`Met`] over the page for an image of `size` samples at `m`, whose corners are whole units.
+fn met_by_hand(m: [f64; 6], size: (usize, usize)) -> Met {
+    let (columns, rows) = (i64::from(PAGE.0), i64::from(PAGE.1));
+    let [a, b, c, d, e, f] = m.map(|v| (v * 256.0) as i64);
+    let (w, h) = (size.0 as i64, size.1 as i64);
+    // Sample (0, 0) has its corner at the end of the column vector; y goes down.
+    let (ox, oy) = (e + c, 256 * rows - f - d);
+    let pixels = (0..rows).flat_map(|y| (0..columns).map(move |x| (x, y)));
+    if (b, c) == (0, 0) || (a, d) == (0, 0) {
+        let (along, across) = match (b, c) {
+            (0, 0) => ((ox, a, w), (oy, d, h)),
+            _ => ((oy, -b, w), (ox, -c, h)),
+        };
+        let (mut samples, mut whole) = (Vec::new(), Vec::new());
+        for (x, y) in pixels {
+            let (u, v) = if b == 0 && c == 0 { (x, y) } else { (y, x) };
+            let columns: Vec<_> = (0..w).filter(|&i| meets(along, i, u)).collect();
+            let rows = (0..h).filter(|&j| meets(across, j, v));
+            let of = |j: i64| columns.iter().map(move |&i| (i as usize, j as usize));
+            samples.push(rows.flat_map(of).collect());
+            whole.push(Some(covered(along, u) && covered(across, v)));
+        }
+        return Met { samples, whole };
+    }
+    let corner = |i: i64, j: i64| (ox + a * i / w - c * j / h, oy - b * i / w + d * j / h);
+    let quad = |i: i64, j: i64, n: i64, k: i64| {
+        [
+            corner(i, j),
+            corner(i + n, j),
+            corner(i + n, j + k),
+            corner(i, j + k),
+        ]
+    };
+    let mut samples = vec![Vec::new(); (columns * rows) as usize];
+    for (i, j) in (0..h).flat_map(|j| (0..w).map(move |i| (i, j))) {
+        for y in 0..rows {
+            let Some((x0, x1)) = in_row(&quad(i, j, 1, 1), y) else {
+                continue;
+            };
+            for x in x0.max(0)..x1.min(columns) {
+                samples[(y * columns + x) as usize].push((i as usize, j as usize));
+            }
+        }
+    }
+    // How far the points of the pixel lie inside the edges, in units: the least of them.
+    let all = quad(0, 0, w, h);
+    let depth = |x: i64, y: i64| {
+        let points =
+            [(0, 0), (256, 0), (256, 256), (0, 256)].map(|(p, q)| (256 * x + p, 256 * y + q));
+        let middle = (
+            (all[0].0 + all[2].0) as f64 / 2.0,
+            (all[0].1 + all[2].1) as f64 / 2.0,
+        );
+        let mut least = f64::MAX;
+        for k in 0..4 {
+            let (from, to) = (all[k], all[(k + 1) % 4]);
+            let (ex, ey) = ((to.0 - from.0) as f64, (to.1 - from.1) as f64);
+            let side = |p: (f64, f64)| {
+                (ex * (p.1 - from.1 as f64) - ey * (p.0 - from.0 as f64)) / ex.hypot(ey)
+            };
+            for p in points {
+                least = least.min(side((p.0 as f64, p.1 as f64)) * side(middle).signum());
+            }
+        }
+        least
+    };
+    let whole = pixels
+        .map(|(x, y)| match depth(x, y) {
+            depth if depth < 0.0 => Some(false),
+            depth if depth > 4.0 => Some(true),
+            _ => None,
+        })
+        .collect();
+    Met { samples, whole }
+}
+
+/// A draw by the greatest tint equals the reduction written out. Each pixel takes of each plate
+/// the greatest value of the samples counted by hand; a sample's value is that of the same image
+/// drawn at one pixel a sample, so it is the greatest after the conversion. Where a colour key
+/// hides a sample of the pixel, or the image covers it in part, the plate keeps what was there if
+/// that is more.
+#[test]
+fn a_filtered_draw_is_the_greatest_of_its_samples() {
+    let seed = 0x5404_0003;
+    let mut rng = Rng(seed);
+    let (mut windows, mut folded, mut keyed, mut parts) = (0, 0, 0, 0);
+    for n in 0..60 {
+        // A palette of tints that fall and rise with the index, or the components as they are.
+        let palette = n % 10 < 3;
+        let (comps, bits) = match n % 10 {
+            0..3 => (1, rng.of(&[1usize, 2, 4, 8])),
+            3..6 => (1, rng.of(&[1, 1, 2, 4, 8])),
+            6 => (1, 16),
+            7 => (3, 8),
+            _ => (4, rng.of(&[1, 4, 8, 16])),
+        };
+        let size = (1 + rng.below(40), 1 + rng.below(40));
+        let most = (1usize << bits) - 1;
+        let space = match (palette, comps) {
+            (true, _) => {
+                let entries: String = (0..4 << bits)
+                    .map(|_| format!("{:02X}", rng.of(&[0, 0, 40, 90, 160, 255])))
+                    .collect();
+                format!("/ColorSpace [/Indexed /DeviceCMYK {most} <{entries}>]")
+            }
+            (_, 3) => "/ColorSpace /DeviceRGB".into(),
+            (_, 4) => "/ColorSpace /DeviceCMYK".into(),
+            _ if rng.below(2) == 1 => "/ColorSpace /DeviceGray".into(),
+            _ => "/ColorSpace /DeviceGray /Decode [1 0]".into(),
+        };
+        let data = samples(&mut rng, size, comps, bits);
+        let key: Option<Vec<(usize, usize)>> = (rng.below(3) == 0).then(|| {
+            let half = |rng: &mut Rng| {
+                if comps == 1 {
+                    0
+                } else {
+                    rng.below(2) * most / 2
+                }
+            };
+            (0..comps)
+                .map(|_| half(&mut rng))
+                .map(|from| (from, from + most / 2))
+                .collect()
+        });
+        let image = |key: &Option<Vec<(usize, usize)>>| {
+            let key = key.iter().flatten();
+            let key: Vec<_> = key.map(|(a, b)| format!("{a} {b}")).collect();
+            let mask = match key.is_empty() {
+                true => String::new(),
+                false => format!("/Mask [{}]", key.join(" ")),
+            };
+            let head = format!(
+                "/Type /XObject /Subtype /Image /Width {} /Height {} /BitsPerComponent {bits} \
+                 {space} {mask}",
+                size.0, size.1
+            );
+            stream(&head, &data)
+        };
+        let raw = |(i, j): (usize, usize), c: usize| {
+            let row = j * (size.0 * comps * bits).div_ceil(8);
+            let first = (i * comps + c) * bits;
+            (first..first + bits).fold(0, |v, at| {
+                v << 1 | usize::from(data[row + at / 8] >> (7 - at % 8) & 1)
+            })
+        };
+        let hides = |at: (usize, usize)| {
+            (key.as_ref()).is_some_and(|key| {
+                (key.iter().enumerate()).all(|(c, &(from, to))| (from..=to).contains(&raw(at, c)))
+            })
+        };
+        // Steps under and over a pixel, in 1/32 of it.
+        let side = |rng: &mut Rng, n: usize| {
+            let step = rng.of(&[0.09, 0.3, 0.7, 1.0, 1.6]);
+            ((n as f64 * step * 32.0).ceil() / 32.0).max(1.0 / 32.0)
+        };
+        let (w, h) = (side(&mut rng, size.0), side(&mut rng, size.1));
+        let at = |rng: &mut Rng| rng.of(&[1.0, 0.5, 1.0 / 32.0]) * rng.below(24) as f64;
+        let (x, y) = (at(&mut rng), at(&mut rng));
+        let turn = rng.below(9);
+        let matrix = match turn {
+            0 => [w, 0.0, 0.0, h, x, y],
+            1 => [-w, 0.0, 0.0, h, x + w, y],
+            2 => [w, 0.0, 0.0, -h, x, y + h],
+            3 => [-w, 0.0, 0.0, -h, x + w, y + h],
+            4 => [0.0, w, -h, 0.0, x + h, y],
+            5 => [0.0, -w, h, 0.0, x, y + w],
+            // Skewed, the corners of every sample whole units and its least height under 1.4.
+            _ => {
+                let mut unit = |n: usize, from: usize, below: usize| {
+                    (n * (from + rng.below(below))) as f64 / 256.0
+                };
+                let (a, b) = (unit(size.0, 30, 200), unit(size.0, 1, 90));
+                let (c, d) = (unit(size.1, 1, 90), unit(size.1, 30, 200));
+                match turn {
+                    6 => [a, b, -c, d, x + c, y],
+                    7 => [-b, a, d, c, x + b, y],
+                    _ => [a, -b, c, d, x, y + b],
+                }
+            }
+        };
+        // With the compositor and without.
+        let composed = rng.below(2) == 1;
+        let page = |content: &str, image: Vec<u8>| file_of(content, "", image, composed);
+        let draw = |m: [f64; 6], under: &str, image: Vec<u8>| {
+            let m = m.map(|v| v.to_string()).join(" ");
+            page(&format!("{under} q {m} cm /Im Do Q"), image)
+        };
+        let mut plain = Options::new(72);
+        plain.image_filter = crate::ImageFilter::Off;
+        plain.threads = 1;
+        let each = [size.0 as f64, 0.0, 0.0, size.1 as f64, 0.0, 0.0];
+        let each = plates_of(&draw(each, "", image(&None)), &plain);
+        let under = "0.2 0.7 0.1 0.05 k 0 0 70 50 re f";
+        let doc = draw(matrix, under, image(&key));
+        let below = plates_of(&page(under, image(&None)), &plain);
+        let mut options = plain.clone();
+        options.image_filter = crate::ImageFilter::Greatest;
+        if rng.below(2) == 1 {
+            options.threads = 4;
+            options.band_rows = 7;
+        }
+        let window = rng.below(2) == 1;
+        let (left, top, width, height) = match window {
+            true => (3, 71, 17, 14),
+            false => (0, 0, PAGE.0 as usize, PAGE.1 as usize),
+        };
+        options.window = window.then_some(Window {
+            x: left as i32,
+            y: top as i32,
+            width: width as u32,
+            height: height as u32,
+        });
+        let label = format!(
+            "{n}, seed {seed:#x}: {comps} of {bits} bits {size:?} turn {turn} {matrix:?} {space} \
+             key {key:?} window {window} composed {composed}"
+        );
+        let got = plates_of(&doc, &options);
+        let met = met_by_hand(matrix, size);
+        let names: std::collections::BTreeSet<_> = each.keys().chain(below.keys()).collect();
+        for (row, col) in (0..height).flat_map(|y| (0..width).map(move |x| (y, x))) {
+            let at = (top + row) * PAGE.0 as usize + left + col;
+            let samples = &met.samples[at];
+            let shown: Vec<_> = samples.iter().filter(|&&at| !hides(at)).collect();
+            folded += usize::from(samples.len() > 1);
+            keyed += usize::from(!shown.is_empty() && shown.len() < samples.len());
+            let part = match shown.len() < samples.len() {
+                true => Some(true),
+                false => met.whole[at].map(|whole| !whole),
+            };
+            parts += usize::from(part == Some(true) && !shown.is_empty());
+            for name in names.iter().copied().chain(got.keys()) {
+                // Row j of the image is row 90 − h + j of its own draw.
+                let sample = |&&(i, j): &&(usize, usize)| {
+                    let at = (PAGE.1 as usize - size.1 + j) * PAGE.0 as usize + i;
+                    each.get(name).map_or(0, |plane| plane[at])
+                };
+                let old = below.get(name).map_or(0, |plane| plane[at]);
+                let new = shown.iter().map(sample).max();
+                let got = got.get(name).map_or(0, |plane| plane[row * width + col]);
+                let kept = new.map_or(old, |new| new.max(old));
+                let right = match part {
+                    Some(true) => got == kept,
+                    Some(false) => got == new.unwrap_or(old),
+                    None => got == kept || got == new.unwrap_or(old),
+                };
+                let name = String::from_utf8_lossy(name);
+                assert!(
+                    right,
+                    "{label}: {name} at {}, {}: {got}, below {old}, painted {new:?}, in part \
+                     {part:?}, samples {samples:?}",
+                    left + col,
+                    top + row,
+                );
+            }
+        }
+        windows += usize::from(window);
+    }
+    assert!(
+        windows > 15 && folded > 5000 && keyed > 300 && parts > 1000,
+        "{windows} {folded} {keyed} {parts}"
+    );
 }

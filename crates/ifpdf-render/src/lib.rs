@@ -1094,6 +1094,31 @@ pub enum ImageFilter {
     /// `Off`, but a stencil mask with `/Interpolate true` at more than 2 pixels per sample is first
     /// smoothed into 4 × 4 samples per sample, as gs `-dNOINTERPOLATE` leaves it.
     OffMasksSmoothed,
+    /// An image is reduced by its greatest tint, for a search of a plate for lone dots: a pixel of
+    /// the raster takes for each ink the greatest value of all samples it meets, after their
+    /// conversion to the plates; on a gray or RGB device, and in a group of such a space, the least
+    /// of each additive component; in a luminosity mask the other way round, towards the light. It
+    /// is for every image, stencil mask, `/Mask`, `/SMask` and inline image.
+    ///
+    /// This departs from ISO 32000-2, 10.7.4, by which a pixel takes the one sample at its centre:
+    /// of a plate of 2400 ppi drawn at 240 that is one sample of a hundred, and a lone dot is lost.
+    /// The caller chose it, so no warning tells of it. `/Interpolate` has no effect. With
+    /// [`Options::gs_mode`] it is refused (`render.options`): gs has no such picture.
+    ///
+    /// Along an axis where a sample is a pixel or more the rule of the centre stays. Along a finer
+    /// one an image grows by up to a pixel a side, and tints are overstated where a mask or a colour
+    /// key ends within a pixel, and under an `/SMask`.
+    ///
+    /// It does not give back a dot that another object covers, also one of tint 0; one that the
+    /// blend mode makes of the lesser tint (Difference, Exclusion) or of several channels at once
+    /// (Hue, Saturation, Color, Luminosity); one under a pixel painted in part inside a transparency
+    /// group, a pattern cell or a glyph.
+    ///
+    /// An image turned by another angle than 90 degrees takes a buffer of 2 bytes for each channel it
+    /// paints and 1 more for every pixel of its visible area, and 1 more a channel where its samples
+    /// differ in the channels they paint; one with a `/Matte` takes 2n + 4 bytes a sample of the
+    /// whole image, n its components: raise [`Limits::memory`] by it.
+    Greatest,
 }
 
 /// Which states of optional content a render draws by ([`Options::layers`]).
@@ -2600,6 +2625,11 @@ fn check_options(options: &Options) -> Result<(), Error> {
             "16 bits only with process Cmyk, or Gray with the screen input, got {:?}",
             options.process
         )));
+    }
+    if options.gs_mode && options.image_filter == ImageFilter::Greatest {
+        return Err(Error::Options(
+            "image_filter Greatest only without gs_mode".into(),
+        ));
     }
     if options.screen && (options.bits != Bits::Sixteen || options.process == Process::Rgb) {
         return Err(Error::Options(format!(

@@ -614,6 +614,8 @@ impl<'d, 'l> Follower<'d, 'l> {
             limits,
             cancel,
             marked: false,
+            // The run that feeds the follower leaves out what its caller names.
+            left_out: ifpdf_content::PaintNames::default(),
         };
         let media = page.media_box();
         let media = [media.left, media.bottom, media.right, media.top];

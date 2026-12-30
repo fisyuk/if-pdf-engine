@@ -1028,7 +1028,13 @@ impl Device<'_> {
         if let Some(active) = self.tilings.last()
             && active.probe.is_some()
             && let [x, y] = active.joints.map(|joint| joint.map(|(pixel, _)| pixel))
-            && placement.may_overhang(x, y)
+            // By the greatest tint there is no overhang along an axis with several samples in a
+            // pixel.
+            && let [fine_x, fine_y] = match self.image_filter {
+                crate::ImageFilter::Greatest => placement.fine_sides(),
+                _ => [false; 2],
+            }
+            && placement.may_overhang(x.filter(|_| !fine_x), y.filter(|_| !fine_y))
         {
             if let Target::Record(record) = &mut self.target {
                 record.other = true;

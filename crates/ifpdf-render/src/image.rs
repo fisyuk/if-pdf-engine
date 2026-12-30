@@ -1159,6 +1159,9 @@ pub(crate) struct Page<'d> {
     /// XObject: false for an inline image, an `/ImageMask true` image XObject and inside the
     /// `/Mask` and `/SMask` routes.
     own: bool,
+    /// A draw by the greatest tint had several samples in a pixel since this was last
+    /// cleared.
+    folded: bool,
     /// The texts of [`ifpdf_image::Error::Drawn`] added to `notes.drawn` (gs does not draw the
     /// image): the `/SMask` route counts them, not the kinds drawn as gs.
     not_drawn: usize,
@@ -1186,6 +1189,7 @@ impl<'d> Page<'d> {
             gray_default_spaces: Vec::new(),
             held_spaces: HeldSpaces::default(),
             own: false,
+            folded: false,
             not_drawn: 0,
             at: None,
             born: None,
@@ -2030,8 +2034,13 @@ fn composed(
                 let before = dev.images.notes.repairs.len()
                     + dev.images.notes.not_ready.len()
                     + dev.images.not_drawn;
+                let greatest = dev.image_filter == ImageFilter::Greatest;
                 let target = dev.compose_smask_begin(frame)?;
                 let own = std::mem::replace(&mut dev.images.own, false);
+                if greatest {
+                    dev.compose_own_light(Some(true));
+                    dev.images.folded = false;
+                }
                 let open = match opacity {
                     Some(opened) => Open::Opacity(opened),
                     None => Open::Smask,
@@ -2044,6 +2053,7 @@ fn composed(
                     release(dev, own);
                 }
                 dev.images.own = own;
+                dev.compose_own_light(None);
                 let mask = dev.compose_smask_end(target)?;
                 drawn?;
                 let after = dev.images.notes.repairs.len()
@@ -2062,18 +2072,31 @@ fn composed(
                     }
                     _ => {}
                 }
+                let least = if greatest && dev.images.folded {
+                    let of = (image, &*smask, in_data);
+                    least_mask(dev, state, of, (frame, area, visible), work)?
+                } else {
+                    None
+                };
                 // The `/Matte` image group, or the de-matte, once the mask is known drawn: a mask
                 // gs does not draw builds no group link (no `intent_do` event).
                 let mut group = crate::device::compose::MatteGroup::Unneeded;
                 if let Some(numbers) = matte.as_deref() {
                     let intent = image_intent(dev.doc, image, state);
-                    if let Some(held) = matte_in_group(dev, &space, intent)? {
+                    // By the greatest tint it leaves each sample before they are reduced.
+                    let held = match greatest {
+                        true => None,
+                        false => matte_in_group(dev, &space, intent)?,
+                    };
+                    if let Some(held) = held {
                         group = held;
                     } else {
                         let smask = (!in_data).then_some(&*smask);
                         let Some(dematted) = dematted(dev, image, smask, numbers, work)? else {
-                            if let (Some(mask), Some(compose)) = (mask, dev.compose.as_mut()) {
-                                mask.release(&mut compose.work);
+                            if let Some(compose) = dev.compose.as_mut() {
+                                for mask in mask.into_iter().chain(least) {
+                                    mask.release(&mut compose.work);
+                                }
                             }
                             return Ok(());
                         };
@@ -2088,7 +2111,12 @@ fn composed(
                     }
                 }
                 let matte = matte_of(&matte);
-                mask.map(|mask| crate::device::compose::OwnMask { mask, matte, group })
+                mask.map(|mask| crate::device::compose::OwnMask {
+                    mask,
+                    least: least.map(Box::new),
+                    matte,
+                    group,
+                })
             }
         }
     } else {
@@ -2115,6 +2143,42 @@ fn composed(
     let result = draw_in(dev, state, image, area, visible, work, masks, false);
     let end = (dev.image_beside(state)).and_then(|beside| dev.compose_image_end(beside));
     result.and(end)
+}
+
+/// The own mask `smask` of `image` once more, by the least value of the samples in each pixel;
+/// `in_data`: it is the opacity channel of the image's data. The notes of its samples are there
+/// from the first time.
+fn least_mask(
+    dev: &mut Device<'_>,
+    state: &GState<'_>,
+    (image, smask, in_data): (&Image, &Image, bool),
+    (frame, area, visible): (ifpdf_blend::Rect, &Arc<Area>, PixelRect),
+    work: &mut Data,
+) -> Result<Option<crate::device::compose::Mask>, Error> {
+    let open = if in_data {
+        let limits = image_limits(dev);
+        match ifpdf_image::opacity(dev.doc, image, &limits, work) {
+            Ok(Opacity::Channel(opened)) => Open::Opacity(opened),
+            Ok(Opacity::Absent(_)) => return Ok(None),
+            Err(error) => return refused(dev, error).map(|()| None),
+        }
+    } else {
+        Open::Smask
+    };
+    let target = dev.compose_smask_begin(frame)?;
+    let own = std::mem::replace(&mut dev.images.own, false);
+    dev.compose_own_light(Some(false));
+    let (held, mended) = (dev.images.held, dev.images.mended.len());
+    let drawn = draw_in_as(dev, state, smask, area, visible, work, true, open, false);
+    if in_data {
+        let own = dev.images.held.saturating_sub(held);
+        release(dev, own);
+    }
+    dev.images.mended.truncate(mended);
+    dev.images.own = own;
+    dev.compose_own_light(None);
+    let mask = dev.compose_smask_end(target)?;
+    drawn.map(|()| mask)
 }
 
 /// The 'by the standard' records of its own `/SMask`.
@@ -2649,7 +2713,7 @@ fn placement_filter(
 ) -> Option<Interpolation> {
     match filter {
         ImageFilter::Document => placement.interpolates(image.interpolate && !off),
-        ImageFilter::Off | ImageFilter::OffMasksSmoothed => None,
+        ImageFilter::Off | ImageFilter::OffMasksSmoothed | ImageFilter::Greatest => None,
     }
 }
 
@@ -2664,7 +2728,7 @@ fn uninterpolated(explicit: bool, space: &ColorSpace, bits: u8, decode: &Decode)
 
 /// Whether a stencil mask goes through the smoothing enlargement into 4w × 4h samples (§4.3).
 fn mask_smoothed(filter: ImageFilter, image: &Image, layout: &Layout, ctm: &[f32; 6]) -> bool {
-    filter != ImageFilter::Off
+    !matches!(filter, ImageFilter::Off | ImageFilter::Greatest)
         && image.interpolate
         && ifpdf_raster::image::mask_upscale_on(ctm, layout.width, layout.height)
 }
@@ -2937,14 +3001,21 @@ fn draw_opened(
         push(&mut dev.images.notes.standard, INTERPOLATE_OFF.into());
     }
     let interp = interp.filter(|_| !switched);
-    // An image that the filter draws keeps its placement.
-    let (place, placement) = if centres && interp.is_none() {
+    // An image that the filter draws keeps its placement. By the greatest tint the image lies where
+    // its matrix puts it, in a glyph too.
+    let greatest = filter == ImageFilter::Greatest;
+    let (place, placement) = if greatest || centres && interp.is_none() {
         (placed.centres(), lay(Context::Centres))
     } else {
         (placed.kept(), placement)
     };
     dev.tile_sampled(&placement);
-    note_mask_fit(dev, place, &visible, lay, |at, placement| {
+    let gs_place = Place {
+        // The caller chose the departure: no record.
+        gs: place.gs.filter(|_| !greatest),
+        ..place
+    };
+    note_mask_fit(dev, gs_place, &visible, lay, |at, placement| {
         // Without the filter by a record of its own: the placements alone.
         if at == Context::Centres || centres && switched {
             return None;
@@ -2958,7 +3029,11 @@ fn draw_opened(
     // image whose function is proven fault-free on `[0, 1]^m` (`tint_safe`) is cut in exact mode
     // too; draws whose visible bounds miss `held` paint nothing and cut eagerly.
     //
-    let bounds = (interp.as_ref()).map_or_else(|| placement.bounds(), |interp| interp.rect);
+    let bounds = match interp.as_ref() {
+        Some(interp) => interp.rect,
+        None if greatest => placement.met_bounds(),
+        None => placement.bounds(),
+    };
     let vis = visible.intersect(&bounds);
     let guards = !key && dev.cuttable();
     let cut = if !guards {
@@ -2979,8 +3054,9 @@ fn draw_opened(
     };
     let upright = placement.orientation != Orientation::Skew;
     // The site of the reading, by today's eligibility. A `Skew` placement keeps no record, nor
-    // does a stream with external data, nor a draw by the filter.
-    let site = if guards && interp.is_none() {
+    // does a stream with external data, nor a draw by the filter. The record holds the samples
+    // of the centre rule, so a draw by the greatest tint has none.
+    let site = if guards && interp.is_none() && !greatest {
         colour_cuttable(dev, &space)
     } else {
         ColourCut::No
@@ -3181,6 +3257,29 @@ fn draw_opened(
             .err();
         return read(dev, &sampler, Ok(kept.notes.clone()), failure);
     }
+    if greatest {
+        let towards = dev.compose_towards(colors.planes);
+        let place = greatest::Place {
+            placement: &placement,
+            held: match upright {
+                true => held,
+                false => dev.pass_part(held),
+            },
+            area,
+            least: &towards.least,
+            light: (!towards.whole).then_some(towards.light),
+            bits: layout.bits,
+            by_row: comps != 1
+                || layout.bits > 8
+                || color_key.as_ref().is_some_and(|key| key.is_coded()),
+            open: open.as_ref(),
+        };
+        opened.room(dev);
+        let with = (&mut colors, &mut sampler);
+        let (notes, failure) = greatest::draw(dev, opened, work, &place, with);
+        opened.spent(dev);
+        return read(dev, &sampler, notes, failure);
+    }
     // The image rows painted in phase B: a `Landscape` placement written to the fill list,
     // outside the compositor and the tiling region collection, without a `/Mask` stream.
     let taken = matches!(dev.target, crate::list::Target::List(_))
@@ -3345,7 +3444,7 @@ fn draw_opened(
                     kept,
                     (order.clone().unwrap_or_default(), len),
                     form,
-                    (&placement, &vis, (j, j1)),
+                    (Some((&placement, &vis)), (j, j1)),
                 );
             }
         }
@@ -3730,10 +3829,12 @@ fn wanted_rows(
 }
 
 mod edges;
+mod greatest;
 mod raw;
 mod skew;
 
 pub(crate) use edges::Edges;
+pub(crate) use greatest::paint_codes;
 pub(crate) use raw::Table;
 use skew::SkewComposed;
 
@@ -4911,7 +5012,7 @@ pub(crate) fn paint_rows(band: &mut Band, row: &SourceRow) -> Result<(), Error> 
         };
         for y in y0..y1 {
             clip_pieces(&draw.area, y, x0, x1, |a, b| match columns(y, a, b) {
-                Some((a, b)) => band.span(y, a, b, values, mask, None),
+                Some((a, b)) => band.span(y, a, b, values, mask, (None, false)),
                 None => Ok(()),
             })?;
         }
@@ -5936,7 +6037,7 @@ impl RowColors {
         kept: Arc<Kept>,
         (order, len): (Vec<u32>, usize),
         form: Option<EntryForm>,
-        (placement, vis, rows): (&Placement, &PixelRect, (u32, u32)),
+        (painting, rows): (Option<(&Placement, &PixelRect)>, (u32, u32)),
     ) -> Option<crate::ahead::colors::Ahead<RowColors>> {
         if colors.plain != Some(true) || colors.palette.is_some() {
             return None;
@@ -5956,7 +6057,8 @@ impl RowColors {
                 })),
             worker: colors.bytes(),
         };
-        let rows = (rows.0..rows.1.min(kept.count())).filter(|&j| placement.row_paints(j, vis));
+        let rows = (rows.0..rows.1.min(kept.count()))
+            .filter(|&j| painting.is_none_or(|(placement, vis)| placement.row_paints(j, vis)));
         crate::ahead::colors::start(dev, measure, rows, |dev| {
             let fork = dev.converter.as_mut()?.image_fork(
                 &colors.space,
@@ -6276,17 +6378,39 @@ struct MaskRaster {
     rect: PixelRect,
     width: usize,
     bits: Vec<u64>,
+    /// By the greatest tint: the pixels that every sample opens. `None`: all the open ones.
+    ///
+    whole: Option<Vec<u64>>,
 }
 
 impl MaskRaster {
+    /// Whether every sample of the open pixel (x, y) opens it.
+    fn whole(&self, y: i32, x: i32) -> bool {
+        self.whole.as_ref().is_none_or(|bits| self.bit(bits, y, x))
+    }
+
+    fn set_whole(&mut self, y: i32, x: i32) {
+        let r = self.rect;
+        if y < r.y0 || y >= r.y1 || x < r.x0 || x >= r.x1 {
+            return;
+        }
+        let i = (y - r.y0) as usize * self.width + (x - r.x0) as usize;
+        if let Some(word) = self.whole.as_mut().and_then(|bits| bits.get_mut(i / 64)) {
+            *word |= 1 << (i % 64);
+        }
+    }
+
     fn at(&self, y: i32, x: i32) -> bool {
+        self.bit(&self.bits, y, x)
+    }
+
+    fn bit(&self, bits: &[u64], y: i32, x: i32) -> bool {
         let r = &self.rect;
         if y < r.y0 || y >= r.y1 || x < r.x0 || x >= r.x1 {
             return false;
         }
         let i = (y - r.y0) as usize * self.width + (x - r.x0) as usize;
-        self.bits
-            .get(i / 64)
+        bits.get(i / 64)
             .is_some_and(|word| word >> (i % 64) & 1 == 1)
     }
 
@@ -6367,7 +6491,9 @@ fn mask_rows(
     let height = rect.y1.saturating_sub(rect.y0).max(0) as usize;
     // The mask raster lives to the end of the image; the mask codec output — to the end of its
     // rows.
-    let need = (width as u64 * height as u64).div_ceil(64) * 8;
+    let greatest = dev.image_filter == ImageFilter::Greatest;
+    let rasters = 1 + u64::from(greatest);
+    let need = (width as u64 * height as u64).div_ceil(64) * 8 * rasters;
     hold(dev, 0, need)?;
     let output = codec_output(&mask);
     hold(dev, 0, output)?;
@@ -6375,6 +6501,7 @@ fn mask_rows(
         rect,
         width,
         bits: vec![0; (width * height).div_ceil(64)],
+        whole: greatest.then(|| vec![0; (width * height).div_ceil(64)]),
     };
     let offset = dev.offset();
     let [joint_x, joint_y] = dev.tile_joints();
@@ -6397,37 +6524,61 @@ fn mask_rows(
     let placement = lay(place.at);
     note_mask_fit(dev, place, &visible, lay, |_, _| None);
     let decode = opened.decode().clone();
-    let vis = rect.intersect(&placement.bounds());
+    let vis = match greatest {
+        true => rect.intersect(&placement.met_bounds()),
+        false => rect.intersect(&placement.bounds()),
+    };
     let mut failure: Option<Error> = None;
     let mut number = [0f32; 1];
     opened.room(dev);
-    let notes = opened.rows(work, |j, row| {
-        if failure.is_some() || vis.is_empty() {
-            return Flow::Continue;
-        }
-        // The cancel flag, once per source row: the rows of one image are one loop over a whole
-        // plane in phase A, between two hand-overs of a window.
-        if dev.cancel.is_cancelled() {
-            failure = Some(Error::Cancelled);
-            return Flow::Stop;
-        }
-        let left = dev.limits.work.saturating_sub(dev.spent.work);
-        let spans = placement.row_spans(j, &vis, left, |y, x0, x1, i| {
-            decode.numbers(row, i, &mut number);
-            if number[0] == 0.0 {
-                raster.set(y, x0, x1);
+    let mut each = |dev: &mut Device<'_>, opened: &mut Reader<'_>, work: &mut Data| {
+        opened.rows(work, |j, row| {
+            if failure.is_some() || vis.is_empty() {
+                return Flow::Continue;
             }
-        });
-        let result = match spans {
-            Ok(done) => charge(dev, done),
-            Err(error) => Err(dev.raster_error(error)),
+            // The cancel flag, once per source row: the rows of one image are one loop over a whole
+            // plane in phase A, between two hand-overs of a window.
+            if dev.cancel.is_cancelled() {
+                failure = Some(Error::Cancelled);
+                return Flow::Stop;
+            }
+            let left = dev.limits.work.saturating_sub(dev.spent.work);
+            let spans = placement.row_spans(j, &vis, left, |y, x0, x1, i| {
+                decode.numbers(row, i, &mut number);
+                if number[0] == 0.0 {
+                    raster.set(y, x0, x1);
+                }
+            });
+            let result = match spans {
+                Ok(done) => charge(dev, done),
+                Err(error) => Err(dev.raster_error(error)),
+            };
+            if let Err(error) = result {
+                failure = Some(error);
+                return Flow::Stop;
+            }
+            Flow::Continue
+        })
+    };
+    let notes = if greatest {
+        let area = Arc::new(Area::Rect(vis));
+        let place = greatest::Place {
+            placement: &placement,
+            held: vis,
+            area: &area,
+            least: &[false],
+            light: None,
+            bits: mask.bits,
+            by_row: false,
+            open: None,
         };
-        if let Err(error) = result {
-            failure = Some(error);
-            return Flow::Stop;
-        }
-        Flow::Continue
-    });
+        let to = (&decode, &mut raster);
+        let (notes, error) = greatest::mask(dev, opened, work, &place, to);
+        failure = error;
+        notes
+    } else {
+        each(dev, opened, work)
+    };
     opened.spent(dev);
     // A mask with kind G or R7+ (broken data) — the image is not drawn, rather than drawn
     // partially. Short data is in `drawn`, not here: the rows the mask does not deliver keep
@@ -6712,13 +6863,18 @@ fn stencil(
         );
     }
     // A mask that the filter draws keeps its placement.
-    let (place, placement) = if centres && interp.is_none() {
+    let greatest = filter == ImageFilter::Greatest;
+    let (place, placement) = if greatest || centres && interp.is_none() {
         (placed.centres(), lay(Context::Centres))
     } else {
         (placed.kept(), placement)
     };
     dev.tile_sampled(&placement);
-    note_mask_fit(dev, place, &visible, lay, |at, placement| {
+    let gs_place = Place {
+        gs: place.gs.filter(|_| !greatest),
+        ..place
+    };
+    note_mask_fit(dev, gs_place, &visible, lay, |at, placement| {
         // Without the filter by a record of its own: the placements alone.
         if at == Context::Centres || centres && switched {
             return None;
@@ -6744,6 +6900,33 @@ fn stencil(
                 }
             },
         );
+    }
+    if greatest {
+        let vis = window_part(dev, visible.intersect(&placement.met_bounds()));
+        // A region takes no ink: the colour in hand is that of an earlier object.
+        let ink = match collecting {
+            true => (&[0][..], &[true][..]),
+            false => (&*values, &*mask),
+        };
+        let towards = dev.compose_towards(ink.0.len());
+        let area = Arc::new(area.clone());
+        let place = greatest::Place {
+            placement: &placement,
+            held: match placement.orientation {
+                Orientation::Skew => dev.pass_part(vis),
+                _ => vis,
+            },
+            area: &area,
+            least: &towards.least,
+            light: (!towards.whole).then_some(towards.light),
+            bits: layout.bits,
+            by_row: false,
+            open: None,
+        };
+        opened.room(dev);
+        let (notes, failure) = greatest::stencil(dev, opened, work, &place, (&decode, ink));
+        opened.spent(dev);
+        return finish(dev, notes, failure, 0);
     }
     let vis = window_part(dev, visible.intersect(&placement.bounds()));
     // The runs of an upright mask; not while a tiling region is collected.
@@ -6958,7 +7141,7 @@ fn draw_upscaled_mask(
     // Without a filter the 4w × 4h samples go to the nearest, at a reduction too, as gs.
     let filtered = |big: &Placement| match filter {
         ImageFilter::Document => big.interpolates(true),
-        ImageFilter::Off | ImageFilter::OffMasksSmoothed => None,
+        ImageFilter::Off | ImageFilter::OffMasksSmoothed | ImageFilter::Greatest => None,
     };
     let interp = filtered(&big);
     // A mask that the filter draws keeps its placement.

@@ -131,7 +131,7 @@ Every raster device of the command line draws pages with this renderer
   (`Options::crop_clip` of `ifpdf-render`;
   [using the engine as a library](embedding.md#windows-of-a-page)).
 - A page drawn without chosen objects, each named by its operator and the forms around it
-  (`Options::left_out` of `ifpdf-render`;
+  (`Options::left_out` of `ifpdf-render`; `ifpdf-geometry` and `ifpdf-text` leave them out too;
   [using the engine as a library](embedding.md#paints-left-out-by-name)).
 - Inks hidden and recoloured on screen without a new render: the composite of chosen plates
   in 16 bits of a wide RGB, the spot inks in the colours the file gives them (`spot_colours`

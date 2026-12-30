@@ -162,6 +162,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   listed in [Ghostscript compatibility](docs/guide/compatibility.md).
 - `ifpdf info` shows the note `info.content_lost`.
 
+#### ifpdf-blend
+
+- `Stack::mark_part`, `Stack::mark_noted` and `Stack::pop_between`: compositing of an object
+  that paints some pixels only in part.
+
 #### ifpdf-color
 
 - `Function::extent`: the least and the greatest value of each output over an interval of the
@@ -294,6 +299,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Query::parts`, a `Parts` with `fill`, `stroke` and `bounds`, all on by default: which parts of
   the objects `PageGeometry::edges` gives. A part left out is not computed and takes nothing from
   the budget, so a caller who needs only strokes no longer waits for the areas of large fills.
+- `Options::left_out`, empty by default: the paints named, those a render leaves out by
+  `ifpdf_render::Options::left_out`, give no object. The clip and the text position go on as they
+  would, and the objects that are left are numbered anew.
 
 #### ifpdf-host
 
@@ -461,6 +469,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - Each such function reserves as much of `limits.memory` as the averaged plates do, so with
   functions a heavy page can take another number of passes, be refused with `memory` or come
   at a smaller k.
+- `PreviewOptions::keep_faint` (`false` by default): every tint over 0 stays over 0 in the
+  raster the picture is averaged from, so a tint under 0.39 % is at least 1 there, also in
+  the samples `preview_plates_beside` lends. The page is then drawn in 16 bits: the raster
+  takes twice the memory, a render takes more CPU time, and the means may differ from those
+  without it. The proof image, device and screen calls do not read it, and a process of RGB
+  or gray refuses it (`render.options`).
 
 #### ifpdf-raster
 
@@ -468,6 +482,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   ISO 32000-2, 10.7.4. A `match` on `Context` that names every variant needs the new one.
 - `image::Joint`, `Placement::with_joints` and `Placement::may_overhang`: the pixel that a
   tiling pattern cell drawn at whole pixels would otherwise lose at its greater end.
+- `image::Met`, and on `image::Placement` `of_pixels`, `met`, `met_lines`, `met_bounds`,
+  `met_rows`, `met_samples`, `met_row`, `fine_sides`, `skew_by_centres` and `covers`: which
+  pixels each sample of an image meets.
 
 #### ifpdf-render
 
@@ -501,6 +518,16 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - Breaking: `FontLimits` has the new fields `call_outline_work` and `outline_work`, with the
   defaults of `ifpdf-freetype`, and `FontSpent` has `outline_work`. A struct literal without
   `..Default::default()` must name them.
+- `ImageFilter::Greatest`, for a search of a plate for lone dots: in every image, stencil
+  mask, `/Mask`, `/SMask` and inline image a pixel takes for each ink the greatest value of
+  all samples it meets (on a gray or RGB device and in groups of such a space the least of
+  each additive component; in a luminosity mask the other way round), so a dot smaller than
+  a pixel stays. It departs from ISO 32000-2, 10.7.4 without a warning, grows an image by up
+  to one pixel a side, can overstate tints under masks and colour keys, and is refused with
+  `Options::gs_mode` (`render.options`). The command line has no switch for it. Renders
+  that do not ask for it are unchanged.
+- With this filter an image turned by another angle than 90 degrees, and an image with a
+  `/Matte`, take more memory, which `Limits::memory` must hold.
 - `Options::left_out`, empty by default: a page is rendered without chosen paints, each named by
   its operator and the `Do` operators above it, so one copy of a form placed many times is left
   out alone. A `Do` left out takes all it draws, and a group is composed without what is left
@@ -525,6 +552,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   the work of finding them reached 16 times that limit. The list is whole; for the runs
   after it, the runs in pattern cells and the parts painted with a coloured pattern
   `Run::paints_known` is `false`.
+- `Options::left_out`, empty by default: a show left out gives no glyph and still moves the text
+  position, and a paint left out covers no glyph for `Glyph::shown`.
 
 #### ifpdf-transform
 
@@ -1336,6 +1365,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `PreviewPlates` has a new public field, `beside`: code that builds the struct, or takes it
   apart without `..`, must name it. `preview_plates_max_k` leaves it empty and gives the same
   plates, k and warnings as before.
+- Breaking: `PreviewOptions` has the new field `keep_faint`; a struct literal without
+  `..PreviewOptions::default()` must name it.
 
 #### ifpdf-render
 
