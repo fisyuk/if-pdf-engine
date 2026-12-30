@@ -388,10 +388,14 @@ fn l_r4() -> Vec<Case> {
         pdf.objects.push(s);
         pdf.bytes()
     };
-    vec![
-        exact("л-р4-тип4", page(t4), &[72]),
-        exact("л-р4-тип6", page(t6), &[72]),
-    ]
+    // Type 4 by 'smooth colour'.
+    let mut four = exact("л-р4-тип4", page(t4), &[72]);
+    let mesh = Mesh::with_function(4, f);
+    four.expect = Expect::Smooth {
+        twin: page(crate::meshes::twin(&mesh, &tri)),
+        blank: crate::meshes::blank(),
+    };
+    vec![four, exact("л-р4-тип6", page(t6), &[72])]
 }
 
 /// The `Order 3` path on a fill: Separation or DeviceN through the alternate DeviceCMYK (`/Non…`

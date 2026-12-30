@@ -231,6 +231,27 @@ impl Hasher for KeyHash {
     }
 }
 
+/// The clamp of the components `c` into `ranges` ([`Colors::restrict`]); whether it diverged from
+/// the clamp into `standard`.
+pub(super) fn adjust(c: &mut [f32], ranges: &[(f32, f32)], standard: &[(f32, f32)]) -> bool {
+    let clamp = |x: f32, (lo, hi): (f32, f32)| {
+        if x.is_nan() || x < lo {
+            lo
+        } else if x > hi {
+            hi
+        } else {
+            x
+        }
+    };
+    let mut limited = false;
+    for ((v, &range), &standard) in c.iter_mut().zip(ranges).zip(standard) {
+        let x = *v;
+        *v = clamp(x, range);
+        limited |= !x.is_nan() && *v != clamp(x, standard);
+    }
+    limited
+}
+
 /// The shading colour: the conversion, the checks, the device colour cache.
 pub(crate) struct Colors<'a, 'd> {
     pub(crate) conv: &'a mut Converter<'d>,
@@ -245,11 +266,6 @@ pub(crate) struct Colors<'a, 'd> {
     pub(crate) standard: Vec<(f32, f32)>,
     /// The clamp diverged from the standard: the `pdf.gs_limit` text.
     pub(crate) limited: Option<&'static str>,
-    /// The last clamp changed the value (the colour of a mesh vertex, `mesh::vertex_col`).
-    pub(crate) changed: bool,
-    /// gs does not clamp the function value at a mesh vertex: type 5 and a function
-    /// array.
-    pub(crate) free_vertices: bool,
     limit_text: &'static str,
     /// The width of the colour domain for normalization, no less than 1 (§6.2, §22.2 item 1).
     pub(crate) domain: Vec<f64>,
@@ -318,8 +334,6 @@ impl<'a, 'd> Colors<'a, 'd> {
             ranges: limits.clamp,
             standard: limits.standard,
             limited: None,
-            changed: false,
-            free_vertices: false,
             limit_text: limits.text,
             domain,
             s,
@@ -445,25 +459,14 @@ impl<'a, 'd> Colors<'a, 'd> {
     /// already the `Range` by the standard and the value noticed it — `pdf.gs_limit`.
     ///
     pub(crate) fn restrict(&mut self, c: &mut [f32]) {
-        let clamp = |x: f32, (lo, hi): (f32, f32)| {
-            if x.is_nan() || x < lo {
-                lo
-            } else if x > hi {
-                hi
-            } else {
-                x
-            }
-        };
-        for ((v, &range), &standard) in c.iter_mut().zip(&self.ranges).zip(&self.standard) {
-            let x = *v;
-            *v = clamp(x, range);
-            if x.is_nan() || *v != x {
-                self.changed = true;
-            }
-            if self.limited.is_none() && !x.is_nan() && *v != clamp(x, standard) {
-                self.limited = Some(self.limit_text);
-            }
+        if adjust(c, &self.ranges, &self.standard) {
+            self.limit();
         }
+    }
+
+    /// The note of a clamp that diverged from the standard.
+    pub(crate) fn limit(&mut self) {
+        self.limited = self.limited.or(Some(self.limit_text));
     }
 
     /// The same parameter and colour (without a function — the same components).

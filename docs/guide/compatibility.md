@@ -346,7 +346,9 @@ same synthetic files, recorded in the repository:
   same way by the engine, also under the switch, while Ghostscript stops with an error,
   and whether it has painted the good part by then depends on where the failure lies
   (measured). Where the tint transform also fails with every tint 0, the engine leaves the
-  shading out whole.
+  shading out whole. A mesh shading of types 4 and 5 is treated so by the engine too: the
+  pixels at which its function or tint transform fails stay unpainted, the others are
+  painted.
 
 A case in these tests where the engine follows the standard instead is marked as such.
 
@@ -394,6 +396,24 @@ what the engine did; what Ghostscript does is listed on this page.
   A type 1 shading may also differ from Ghostscript in the colour at the end of one of
   its division lists (measured: one pixel, 20 of 255 levels against
   Ghostscript at `/SM 0`).
+- A mesh shading of triangles (types 4 and 5): each pixel takes the colour at its centre,
+  the vertex colours or the parameter `t` interpolated linearly in the triangle and the
+  function called for that pixel (ISO 32000-2, 8.7.4.5.5, 8.7.4.5.6), whatever `/SM`.
+  Ghostscript divides the triangle until a part is smooth enough, so its colours differ,
+  mostly within the smoothness, at single pixels by more (measured on pages with small
+  icons: Ghostscript up to 49 of 255 levels off the exact colour, which the engine has
+  there). Both paint the same pixels (measured). Along the edge of an element, outside its
+  triangle, the colour is that of the nearest point of the triangle, and single pixels may
+  differ from Ghostscript (measured: up to 20 pixels of a 100 × 100 page, by 14 to 112 of
+  255 levels).
+- A mesh shading of types 4 and 5 whose `/Decode` gives a vertex a `t` outside the domain
+  of the function: `t` is interpolated as it is, and the function clips each interpolated
+  value to its domain (ISO 32000-2, 7.10.1), with one `pdf.by_standard` note for the
+  shading. Ghostscript clips `t` at the vertex, which moves the colours inside the triangle
+  (measured: 128 against 204 of 255 levels).
+- An edge flag of a type 4 mesh above 3: only its two lowest bits are used (ISO 32000-2,
+  Table 81), with one `pdf.by_standard` note for the shading. Ghostscript reads the whole
+  number and ends the mesh there with "error in shading" (measured).
 - Where the function of a type 1 shading in a shading pattern fails, the pixels keep the
   `/Background` of the shading (ISO 32000-2, Table 77: first the background colour, then
   the shading); Ghostscript leaves them unpainted, without the background (measured).
@@ -1662,7 +1682,8 @@ what the engine did; what Ghostscript does is listed on this page.
   its function once per pixel: on an A0 sheet at 600 ppi, painted once, a function of more
   than 985 units a pixel ends the page with `render.limit`, for example one PostScript
   function (type 4) of 60 operators with 30 `exp` among them. A smaller sheet or a lower
-  resolution is drawn. An image in a DeviceN or Separation space whose colours are converted
+  resolution is drawn. A mesh of types 4 and 5 calls its function once per painted pixel of
+  each triangle, with the same limit. An image in a DeviceN or Separation space whose colours are converted
   to the output pays for its tint function at each sample that differs from the one before
   it, at every draw: with a sampled function (type 0) of 8 bits to CMYK a page at up to
   600 ppi holds about 1,636 million such samples of 4 inks, or 424 million of 6.

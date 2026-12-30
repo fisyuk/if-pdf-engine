@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
+use ifpdf_model::{Bytes, Document, Limits, Repair};
 use ifpdf_render::{Error, Options, Rendered, Spent, render_measured};
 
 /// The multiplier and the margin of the peak formula (initial).
@@ -591,9 +592,9 @@ fn huge_triangle() {
     }
 }
 
-/// Type 5: `VerticesPerRow` 2 147 483 647 with 1 KB of data is an error before allocation (a
-/// complaint, as in gs: data shorter than a row); the 'draft' is `Ok`, empty.
-///
+/// Type 5: `VerticesPerRow` 2 147 483 647 with 1 KB of data fails before allocation (a complaint, as
+/// in gs: data shorter than a row): the shading is left out with a `pdf.gs_repair` note, in the
+/// 'draft' too, and under `-dPDFSTOPONERROR` the page is refused.
 #[test]
 #[ignore]
 fn huge_row_fails_before_allocation() {
@@ -602,10 +603,28 @@ fn huge_row_fails_before_allocation() {
                 /BitsPerComponent 16 /Decode [0 100 0 100 0 1 0 1 0 1 0 1] \
                 /VerticesPerRow 2147483647";
     let bytes = mesh_page("0 0 100 100", "/Sh0 sh", dict, &[0x5a; 1024]);
+    let kind = "a lattice row is longer than the data";
+    let stop = Document::open_gs_reading_stop(
+        Bytes::from(bytes.clone()),
+        &Limits::default(),
+        Repair::off(),
+    )
+    .unwrap();
+    match &run_doc(&stop, &Options::new(72)).result {
+        Err(e @ Error::NotReady(_)) => assert!(e.to_string().contains(kind), "{e}"),
+        other => panic!("expected a refusal, got {:?}", other.as_ref().err()),
+    }
     let r = run(&bytes, &Options::new(72));
     match &r.result {
-        Err(Error::NotReady(_)) => {}
-        other => panic!("expected a refusal, got {:?}", other.as_ref().err()),
+        Ok(drawn) => assert!(
+            drawn
+                .repairs
+                .iter()
+                .any(|w| w.code == "pdf.gs_repair" && w.text.contains(kind)),
+            "{:?}",
+            drawn.repairs
+        ),
+        Err(e) => panic!("VerticesPerRow 2^31: {e}"),
     }
     check_peak("VerticesPerRow 2^31", &r, false);
     let mut draft = Options::new(72);

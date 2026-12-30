@@ -1206,6 +1206,177 @@ impl Function {
         Ok(quirks)
     }
 
+    /// [`Function::eval`] of a function of one input at each of `inputs`: the outputs of the k-th
+    /// at `k * stride` of `outputs`. `told` is given the quirks of each evaluation that has any, in
+    /// order. After a fault the outputs are not to be read. What does not change from one input to
+    /// the next, the segment of type 3 and the ends of type 2, is taken once for many.
+    pub fn eval_run(
+        &self,
+        inputs: &[f32],
+        (outputs, stride): (&mut [f32], usize),
+        reading: Reading,
+        told: &mut dyn FnMut(Quirks),
+    ) -> Result<(), Fault> {
+        if self.inputs != 1 || stride < self.outputs || outputs.len() < inputs.len() * stride {
+            return Err(Fault::StackUnderflow);
+        }
+        match &self.kind {
+            Kind::Exponential { c0, c1, n } => {
+                self.exponential_run(c0, c1, *n, inputs, (outputs, stride))
+            }
+            Kind::Stitching {
+                functions,
+                bounds,
+                rising,
+                encode,
+            } if self.range.is_none() && self.scan == 0 => {
+                let bounds = (&bounds[..], rising.as_deref().unwrap_or(bounds));
+                let out = (outputs, stride);
+                self.stitching_run(functions, bounds, encode, inputs, out, reading, told)
+            }
+            _ => (inputs.iter())
+                .zip(outputs.chunks_exact_mut(stride.max(1)))
+                .try_for_each(|(&x, out)| {
+                    let quirks = self.eval(&[x], out, reading)?;
+                    if !quirks.is_empty() {
+                        told(quirks);
+                    }
+                    Ok(())
+                }),
+        }
+    }
+
+    /// [`Function::eval_exponential`] of [`Function::eval_run`], with its check of the outputs.
+    fn exponential_run(
+        &self,
+        c0: &[f32],
+        c1: &[f32],
+        n: f32,
+        inputs: &[f32],
+        (outputs, stride): (&mut [f32], usize),
+    ) -> Result<(), Fault> {
+        let ends: Vec<(f64, f64)> = (c0.iter().zip(c1).take(self.outputs))
+            .map(|(&a, &b)| (f64::from(a), f64::from(b - a)))
+            .collect();
+        let power = |x: f32| {
+            let x = f64::from(clamp(x, &self.domain, 0));
+            // These powers are exact or rounded once: the same bits.
+            if n == 1.0 {
+                x
+            } else if n == 2.0 {
+                x * x
+            } else if n == 0.5 && x > 0.0 {
+                x.sqrt()
+            } else {
+                libm::pow(x, f64::from(n))
+            }
+        };
+        let mut finite = true;
+        let pixels = inputs.iter().zip(outputs.chunks_exact_mut(stride.max(1)));
+        if let (Ok(ends), 4) = (<[(f64, f64); 4]>::try_from(&ends[..]), stride) {
+            for (&x, out) in pixels {
+                let r = power(x);
+                let value = ends.map(|(a, step)| (a + r * step) as f32);
+                finite &= value.iter().fold(true, |all, v| all & v.is_finite());
+                out.copy_from_slice(&value);
+            }
+        } else {
+            for (&x, out) in pixels {
+                let r = power(x);
+                for (slot, &(a, step)) in out.iter_mut().zip(&ends) {
+                    *slot = (a + r * step) as f32;
+                    finite &= slot.is_finite();
+                }
+            }
+        }
+        let Some(range) = &self.range else {
+            return if finite {
+                Ok(())
+            } else {
+                Err(Fault::NotFinite)
+            };
+        };
+        // The clamp comes before the check.
+        for out in outputs.chunks_exact_mut(stride.max(1)).take(inputs.len()) {
+            for (j, slot) in out.iter_mut().take(self.outputs).enumerate() {
+                *slot = clamp(*slot, range, j);
+                if !slot.is_finite() {
+                    return Err(Fault::NotFinite);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Function::eval_stitching`] of [`Function::eval_run`], without a `/Range` of its own: the
+    /// neighbours in one segment go to its subfunction together. An input outside `/Domain`, on a
+    /// bound or not a number goes alone by [`Function::eval`].
+    #[allow(clippy::too_many_arguments)]
+    fn stitching_run(
+        &self,
+        functions: &[Arc<Function>],
+        (bounds, rising): (&[f32], &[f32]),
+        encode: &[f32],
+        inputs: &[f32],
+        (outputs, stride): (&mut [f32], usize),
+        reading: Reading,
+        told: &mut dyn FnMut(Quirks),
+    ) -> Result<(), Fault> {
+        let at = |list: &[f32], k: usize, other: f32| list.get(k).copied().unwrap_or(other);
+        let (d0, d1) = (at(&self.domain, 0, 0.0), at(&self.domain, 1, 0.0));
+        let (mut inputs, mut outputs) = (inputs, outputs);
+        let mut encoded = [0f32; GROUP];
+        while let Some(&x) = inputs.first() {
+            let (_, index) = segment(rising, x);
+            let below = index.checked_sub(1);
+            let low = below.map_or(f32::NEG_INFINITY, |k| at(rising, k, f32::NAN));
+            let high = at(rising, index, f32::INFINITY);
+            let inside = |x: &&f32| **x >= d0 && **x <= d1 && **x > low && **x < high;
+            let count = inputs.iter().take(GROUP).take_while(inside).count();
+            let (own, rest) = inputs.split_at(count.max(1));
+            let (out, after) = outputs.split_at_mut(own.len() * stride);
+            (inputs, outputs) = (rest, after);
+            if count == 0 {
+                let quirks = self.eval(own, out, reading)?;
+                if !quirks.is_empty() {
+                    told(quirks);
+                }
+                continue;
+            }
+            let b0 = below.map_or(d0, |k| at(bounds, k, d0));
+            let last = index + 1 == functions.len();
+            let b1 = if last { d1 } else { at(bounds, index, d1) };
+            let (e0, e1) = (at(encode, 2 * index, 0.0), at(encode, 2 * index + 1, 0.0));
+            for (e, &x) in encoded.iter_mut().zip(own) {
+                *e = if b1 == b0 {
+                    e0
+                } else {
+                    (x - b0) * (e1 - e0) / (b1 - b0) + e0
+                };
+            }
+            let (Some(function), Some(encoded)) = (functions.get(index), encoded.get(..count))
+            else {
+                return Err(Fault::Range);
+            };
+            if !matches!(function.kind, Kind::Calculator(_)) {
+                function.eval_run(encoded, (out, stride), reading, told)?;
+                continue;
+            }
+            // A type 4 alone may give an infinity, which is a fault of this function: found before
+            // the quirks of its input are told.
+            for (&e, out) in encoded.iter().zip(out.chunks_exact_mut(stride)) {
+                let quirks = function.eval(&[e], out, reading)?;
+                if out.iter().take(self.outputs).any(|v| !v.is_finite()) {
+                    return Err(Fault::NotFinite);
+                }
+                if !quirks.is_empty() {
+                    told(quirks);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Type 2 (§3.2): x is clamped to `/Domain`; r = xᴺ in double; the output f32(C0 + r·f32(C1 −
     /// C0)); the clamp to `/Range`, if it is given.
     fn eval_exponential(
@@ -1894,6 +2065,9 @@ pub(crate) fn clip_output(value: f32, range: &[f32], j: usize) -> (f32, Quirks) 
         (value, Quirks::NONE)
     }
 }
+
+/// The inputs of one segment that [`Function::stitching_run`] takes together, at most.
+const GROUP: usize = 64;
 
 /// The output of type 2 at the power `r` (§3.2).
 #[inline]

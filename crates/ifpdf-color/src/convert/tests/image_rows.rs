@@ -49,7 +49,7 @@ fn press() -> Arc<[u8]> {
 }
 
 /// The spaces of one page, each set once by a fill, in this order.
-const SPACES: [(&str, &str); 12] = [
+const SPACES: [(&str, &str); 23] = [
     ("Gray", "/DeviceGray"),
     ("Rgb", "/DeviceRGB"),
     ("Cmyk", "/DeviceCMYK"),
@@ -68,9 +68,65 @@ const SPACES: [(&str, &str); 12] = [
     ("Wide", "[/ICCBased 14 0 R]"),
     ("Short", "[/Indexed /DeviceRGB 3 <000000>]"),
     ("Press", "[/ICCBased 15 0 R]"),
+    ("Pair", "[/DeviceN [/Cyan /Spot] /DeviceCMYK 16 0 R]"),
+    (
+        "Mix",
+        "[/DeviceN [/Cyan /Spot] /DeviceCMYK 16 0 R << /Subtype /NChannel \
+         /Colorants << /Spot [/Separation /Spot /DeviceCMYK 11 0 R] >> >>]",
+    ),
+    ("GrayIcc", "[/ICCBased 17 0 R]"),
+    ("ShortRange", "[/ICCBased 18 0 R]"),
+    ("Half", "[/ICCBased 19 0 R]"),
+    ("CalCmyk", "[/CalCMYK << /WhitePoint [0.9642 1 0.8249] >>]"),
+    // A colourant by the alternate of its own entry: beside a process one, beside one over
+    // DeviceCMYK, and over a space with a wide `/Range`.
+    (
+        "Own",
+        "[/DeviceN [/Cyan /Spot] /DeviceCMYK 16 0 R << /Subtype /NChannel \
+         /Colorants << /Spot [/Separation /Spot /DeviceRGB 21 0 R] >> >>]",
+    ),
+    (
+        "OwnLab",
+        "[/DeviceN [/Cyan /Spot] /DeviceCMYK 16 0 R << /Subtype /NChannel \
+         /Colorants << /Spot [/Separation /Spot [/Lab << /WhitePoint [0.9505 1 1.089] \
+         /Range [-100 100 -100 100] >>] 22 0 R] >> >>]",
+    ),
+    (
+        "OwnPair",
+        "[/DeviceN [/Spot /Other] /DeviceCMYK 16 0 R << /Subtype /NChannel \
+         /Colorants << /Spot [/Separation /Spot /DeviceCMYK 11 0 R] \
+         /Other [/Separation /Other [/ICCBased 10 0 R] 21 0 R] >> >>]",
+    ),
+    (
+        "OwnHalf",
+        "[/DeviceN [/Cyan /Spot] /DeviceCMYK 16 0 R << /Subtype /NChannel \
+         /Colorants << /Spot [/Separation /Spot [/ICCBased 19 0 R] 21 0 R] >> >>]",
+    ),
+    ("Group", "[/ICCBased 20 0 R]"),
 ];
 
+/// The coated profile without the "from CIE" tables of Perceptual and Saturation.
+fn relative_alone() -> Vec<u8> {
+    let mut iso = testing::recipe(testing::ISO).bytes().unwrap().to_vec();
+    let count = u32::from_be_bytes(iso[128..132].try_into().unwrap()) as usize;
+    for entry in iso[132..132 + 12 * count].as_chunks_mut::<12>().0 {
+        if &entry[..4] == b"B2A0" || &entry[..4] == b"B2A2" {
+            // A signature of no tag, each its own: lcms2 takes no profile with one twice.
+            entry[..3].copy_from_slice(b"zzz");
+        }
+    }
+    iso
+}
+
 fn page() -> (Document, Planes, Vec<Arc<ColorSpace>>) {
+    let (doc, _, spaces) = page_inks("");
+    // No spot plates: a Separation goes by its function.
+    let planes = crate::planes(&Default::default(), &Limits::default()).unwrap();
+    (doc, planes, spaces)
+}
+
+/// The page with its inks, `defaults` among its spaces.
+fn page_inks(defaults: &str) -> (Document, ifpdf_content::Inks, Vec<Arc<ColorSpace>>) {
     let wide = &include_bytes!("../../group/WideGamutCompat-v4.icc")[..];
     let objects = [
         (10, stream("/N 3", wide)),
@@ -88,20 +144,41 @@ fn page() -> (Document, Planes, Vec<Arc<ColorSpace>>) {
         ),
         (14, stream("/N 3 /Range [0 2 0 1 0 1]", wide)),
         (15, stream("/N 4", &press())),
+        (
+            16,
+            stream(
+                "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+                b"{ 0 0 }",
+            ),
+        ),
+        (
+            17,
+            stream("/N 1", testing::recipe(testing::SGREY).bytes().unwrap()),
+        ),
+        (18, stream("/N 3 /Range [0 1]", wide)),
+        (19, stream("/N 3 /Range [0 0.5 0 0.5 0 0.5]", wide)),
+        (20, stream("/N 4", &relative_alone())),
+        (
+            21,
+            b"<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 1 1] /C1 [0 0.2 1] >>".to_vec(),
+        ),
+        (
+            22,
+            b"<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [100 0 0] /C1 [40 60 -50] >>".to_vec(),
+        ),
     ];
     let dict: String = SPACES
         .iter()
         .map(|(name, space)| format!("/{name} {space} "))
+        .chain([defaults.to_owned()])
         .collect();
     let fills: String = SPACES
         .iter()
         .map(|(name, _)| format!("/{name} cs 0 0 1 1 re f "))
         .collect();
-    let (doc, _, spaces) = setup(pdf_with_spaces(&dict, &objects, fills.as_bytes()));
+    let (doc, inks, spaces) = setup(pdf_with_spaces(&dict, &objects, fills.as_bytes()));
     assert_eq!(spaces.len(), SPACES.len());
-    // No spot plates: a Separation goes by its function.
-    let planes = crate::planes(&Default::default(), &Limits::default()).unwrap();
-    (doc, planes, spaces)
+    (doc, inks, spaces)
 }
 
 fn space<'a>(spaces: &'a [Arc<ColorSpace>], name: &str) -> &'a Arc<ColorSpace> {
@@ -260,6 +337,337 @@ fn image_fork_equals_image() {
         }
     }
     assert!(marked);
+}
+
+/// A fork for the pixels of a shading gives the values and the marks of
+/// [`Converter::convert_shade`], in each form it takes, with a link to the output profile of the
+/// kind of the object too, under a `/DefaultCMYK`, and by the tint functions of a space without a
+/// plate of its own, whose steps [`Converter::add_tints`] charges as the converter does; it takes
+/// no Lab and no wide `/Range`. In pieces, as the painter has them: one with an event is converted
+/// again by the converter, whose notes and counts are those of one thread.
+#[test]
+fn shade_fork_equals_convert_shade() {
+    let (doc, inks, spaces) = page_inks("");
+    let (doc_default, _, spaces_default) = page_inks("/DefaultCMYK [/ICCBased 15 0 R]");
+    let plates = crate::planes(&inks, &Limits::default()).unwrap();
+    // The spots are not on the device.
+    let away = [b"Spot".to_vec(), b"Other".to_vec()];
+    let away = crate::planes_device(&inks, &Limits::default(), &away).unwrap();
+    let mut own = Overrides::default();
+    own.kind_mut(Kind::Image).output = Some(press());
+    let own = Options {
+        overrides: Some(Arc::new(own)),
+        ..Options::default()
+    };
+    let page_wide = Options::default();
+    let (page, page_default) = ((&doc, &spaces), (&doc_default, &spaces_default));
+    let forms = [
+        ("Gray", 1, true),
+        ("Rgb", 3, true),
+        ("Cmyk", 4, true),
+        ("Icc", 3, true),
+        ("GrayIcc", 1, true),
+        ("ShortRange", 3, true),
+        ("Cal", 3, true),
+        ("CalCmyk", 4, true),
+        // Every colourant on a plate of its own, or tint functions: of the space, of a colourant.
+        ("Tint", 1, true),
+        ("Pair", 2, true),
+        ("Mix", 2, true),
+        ("Own", 2, true),
+        ("OwnLab", 2, true),
+        ("OwnPair", 2, true),
+        ("Lab", 3, false),
+        ("LabIcc", 3, false),
+        ("Wide", 3, false),
+        ("Half", 3, false),
+    ];
+    // Into a group whose profile has no table for the intent: the link of the default one.
+    let grouped = [("Rgb", 3, true), ("Icc", 3, true), ("OwnPair", 2, true)];
+    let half = [("OwnHalf", 2, false)];
+    let mut marked = 0;
+    for (row, (doc, spaces), options, planes, group, forms) in [
+        ("plates", page, &page_wide, &plates, false, &forms[..]),
+        ("kind", page, &own, &plates, false, &forms),
+        ("away", page, &page_wide, &away, false, &forms),
+        ("away, kind", page, &own, &away, false, &forms),
+        ("default", page_default, &page_wide, &away, false, &forms),
+        ("half", page, &page_wide, &away, false, &half),
+        ("group", page, &page_wide, &away, true, &grouped),
+    ] {
+        let intent = if group { Intent::Perceptual } else { INTENT };
+        let mut seen = BTreeMap::new();
+        for &(name, n, forked) in forms {
+            let at = format!("{row}, {name}");
+            let space = space(spaces, name);
+            let converter = || {
+                let mut c = Converter::new(doc, planes, options).unwrap();
+                c.set_kind(Some(Kind::Image));
+                if group {
+                    into_group(&mut c, self::space(spaces, "Group"));
+                }
+                c
+            };
+            let shade = |c: &mut Converter<'_>, colour: &[f32]| {
+                let mut out = vec![0; planes.count()];
+                let painted = c.convert_shade(space, colour, intent, &mut out);
+                assert!(matches!(painted, Ok(Painted::Ink)), "{at}: {painted:?}");
+                (out, std::mem::take(&mut c.gray_pending))
+            };
+            let colours: Vec<Vec<f32>> = (0..200u32)
+                .map(|i| {
+                    let steps = [i, i * 37, i * 91, i * 151];
+                    let own = steps[..n].iter().map(|v| (v % 211) as f32 / 210.0);
+                    // Every tenth near the white of a gray: other than gs by 16 bits alone.
+                    let near = |v: f32| if i % 10 == 9 { 1.0 - v / 400.0 } else { v };
+                    own.map(near).collect()
+                })
+                .collect();
+            let mut c = converter();
+            shade(&mut c, &colours[0]);
+            let held = c.spent().function_ops;
+            let fork = c.shade_fork(space, &colours[0], intent, 200);
+            assert_eq!(fork.is_some(), forked, "{at}");
+            let Some(mut fork) = fork else {
+                continue;
+            };
+            let mut alone = converter();
+            shade(&mut alone, &colours[0]);
+            // The first colour of the run repeats the last one of the converter, and the next one
+            // there the last of the run.
+            let (mut marks, mut again) = ([0; 2], 0);
+            let mut values = Vec::new();
+            for piece in colours.chunks(20) {
+                let mut made = Vec::new();
+                let event = piece.iter().any(|colour| {
+                    let mut out = Ink::new(planes);
+                    let result = fork.shade(colour, &mut out);
+                    made.push((out.values, fork.take_shade_marks()));
+                    result.is_err()
+                });
+                let tints = fork.take_tints();
+                if event {
+                    again += 1;
+                    made = piece.iter().map(|colour| shade(&mut c, colour)).collect();
+                } else {
+                    c.add_tints(space, tints).unwrap();
+                }
+                for (colour, own) in piece.iter().zip(made) {
+                    let one = shade(&mut alone, colour);
+                    assert_eq!(own, one, "{at}, {colour:?}");
+                    marks[0] |= own.1;
+                    marks[1] |= one.1;
+                    values.push(own.0);
+                }
+            }
+            // The link of the process part into the group, which the colour before the fork did
+            // not ask for.
+            let late = group && name == "OwnPair";
+            assert_eq!(again, u32::from(late), "{at}");
+            assert_eq!(
+                shade(&mut c, &colours[199]),
+                shade(&mut alone, &colours[199])
+            );
+            let called = c.spent().function_ops > held;
+            let tints = ["Tint", "Pair", "Mix", "Own", "OwnLab", "OwnPair"];
+            let calls = !["plates", "kind"].contains(&row) && tints.contains(&name);
+            assert_eq!(called, calls, "{at}");
+            for (c, marks) in [&mut c, &mut alone].into_iter().zip(marks) {
+                c.add_image_marks(marks);
+                c.event();
+            }
+            marked |= marks[0];
+            let spent = (c.spent(), c.cache.total());
+            assert_eq!(spent, (alone.spent(), alone.cache.total()), "{at}");
+            assert_eq!(c.spent().gray_profile[1], u64::from(name == "GrayIcc"));
+            let notes = c.finish();
+            assert_eq!(notes, alone.finish(), "{at}");
+            for (text, noted) in [
+                (ifpdf_content::ICC_RANGE_SHORT_NOTE, name == "ShortRange"),
+                ("the profile of the group /CS has no usable", group),
+            ] {
+                let texts = notes.warnings.iter().filter(|w| w.text.starts_with(text));
+                assert_eq!(texts.count(), usize::from(noted), "{at}: {text}");
+            }
+            seen.insert(name, values);
+        }
+        // CalCMYK is DeviceCMYK, and takes the `/DefaultCMYK` as it does.
+        assert_eq!(seen.get("CalCmyk"), seen.get("Cmyk"), "{row}");
+    }
+    for [_, sixteen] in MARKS {
+        // No intent here but the relative one has a "first event".
+        assert_eq!(marked & sixteen != 0, sixteen != MARK_FIRST[1], "{sixteen}");
+    }
+}
+
+/// Where a plate takes its value straight from a component, it is that of
+/// [`Converter::convert_shade`] on every level of 16 bits, just below each, outside [0, 1] and for
+/// a number that is none; a space that goes through a link has no such plates.
+#[test]
+fn straight_plates_equal_convert_shade() {
+    let (doc, inks, spaces) = page_inks("");
+    let plates = crate::planes(&inks, &Limits::default()).unwrap();
+    let screen = Options {
+        profiles: Profiles::builtin()
+            .with_output(&testing::recipe(testing::SRGB).bytes().unwrap().into()),
+        ..Options::default()
+    };
+    let page_wide = Options::default();
+    for (name, n, options, group, straight) in [
+        ("Cmyk", 4, &page_wide, None, true),
+        ("Tint", 1, &page_wide, None, true),
+        ("Pair", 2, &page_wide, None, true),
+        ("Rgb", 3, &screen, None, true),
+        ("Icc", 3, &page_wide, Some("Icc"), true),
+        ("Rgb", 3, &page_wide, None, false),
+        ("Cmyk", 4, &screen, None, false),
+    ] {
+        let at = format!("{name}, {group:?}");
+        let space = space(&spaces, name);
+        let mut c = Converter::new(&doc, &plates, options).unwrap();
+        if let Some(group) = group {
+            into_group(&mut c, self::space(&spaces, group));
+        }
+        let mut one = vec![0; plates.count()];
+        let first = vec![0.25; n];
+        c.convert_shade(space, &first, INTENT, &mut one).unwrap();
+        let fork = c.shade_fork(space, &first, INTENT, 1 << 18);
+        let mut fork = fork.unwrap_or_else(|| panic!("{at}: no fork"));
+        assert_eq!(!fork.steps.is_empty(), straight, "{at}");
+        if !straight {
+            continue;
+        }
+        let mut ink = Ink::default();
+        let levels = (0..=u32::from(u16::MAX)).map(|v| v as f32 / 65535.0);
+        let below = levels.clone().map(f32::next_down);
+        let all: Vec<f32> = levels.chain(below).chain([-0.25, 1.5]).collect();
+        let (mut colours, mut singles) = (Vec::new(), Vec::new());
+        for i in 0..all.len() {
+            // Each component on a level of its own.
+            let colour: Vec<f32> = (0..n).map(|k| all[(i + k * 16411) % all.len()]).collect();
+            c.convert_shade(space, &colour, INTENT, &mut one).unwrap();
+            let mut own = Vec::new();
+            fork.shade_to(&colour, &mut ink, one.len(), &mut own)
+                .unwrap();
+            assert_eq!(own, one, "{at}, {colour:?}");
+            colours.extend(colour);
+            singles.extend(own);
+        }
+        // The same colours in one call.
+        let mut own = Vec::new();
+        assert!(fork.plain(), "{at}");
+        fork.shade_run((&colours, n), &mut ink, one.len(), &mut own)
+            .unwrap();
+        assert!(own == singles, "{at}");
+        // The first plates alone, one for each component: the short ways where they apply.
+        let mut own = Vec::new();
+        fork.shade_run((&colours, n), &mut ink, n, &mut own)
+            .unwrap();
+        let first = singles.chunks_exact(one.len()).flat_map(|p| &p[..n]);
+        assert!(own.iter().eq(first), "{at}");
+        colours[n * 1000] = f32::NAN;
+        let nan = fork.shade_run((&colours, n), &mut ink, one.len(), &mut Vec::new());
+        assert_eq!(nan, Err(fork::Event), "{at}");
+        let nan = fork.shade_to(&vec![f32::NAN; n], &mut ink, one.len(), &mut Vec::new());
+        assert_eq!(nan, Err(fork::Event), "{at}");
+        assert_eq!(fork.take_shade_marks(), 0, "{at}");
+    }
+}
+
+/// The pixels of a piece that a link converts in one call have the values, quirks, marks and events
+/// of [`fork::ImageFork::shade`] one by one, and leave the converter the counts and the last colour
+/// of [`Converter::convert_shade`]; with repeats, also from one call of the link to the next, and a
+/// number that is none among them.
+#[test]
+fn runs_equal_single_colours() {
+    let (doc, inks, spaces) = page_inks("");
+    let plates = crate::planes(&inks, &Limits::default()).unwrap();
+    let screen = Options {
+        profiles: Profiles::builtin()
+            .with_output(&testing::recipe(testing::SRGB).bytes().unwrap().into()),
+        ..Options::default()
+    };
+    let page_wide = Options::default();
+    for (name, n, options, group, run) in [
+        ("Rgb", 3, &page_wide, None, true),
+        ("Press", 4, &page_wide, None, true),
+        ("Rgb", 3, &page_wide, Some("Group"), true),
+        ("Cmyk", 4, &screen, None, true),
+        ("Tint", 1, &screen, None, true),
+        ("Pair", 2, &screen, None, true),
+        // Its colours leave marks.
+        ("GrayIcc", 1, &page_wide, None, false),
+    ] {
+        let at = format!("{name}, {group:?}");
+        let space = space(&spaces, name);
+        let first = vec![0.25; n];
+        let intent = group.map_or(INTENT, |_| Intent::Perceptual);
+        let mut one = vec![0; plates.count()];
+        let [mut c, mut alone] = [(); 2].map(|()| {
+            let mut c = Converter::new(&doc, &plates, options).unwrap();
+            if let Some(group) = group {
+                into_group(&mut c, self::space(&spaces, group));
+            }
+            c.convert_shade(space, &first, intent, &mut one).unwrap();
+            c
+        });
+        let fork = c.shade_fork(space, &first, intent, 1 << 18);
+        let mut fork = fork.unwrap_or_else(|| panic!("{at}: no fork"));
+        assert_eq!(fork.run.is_some(), run, "{at}");
+        let mut single = fork.clone();
+        // 700 pixels in pairs of one colour, the second and the third call of the link with a pair
+        // across their border; the first colour is the converter's last.
+        let colour = |i: usize| -> Vec<f32> {
+            let i = i.div_ceil(2);
+            (0..n)
+                .map(|k| 0.25 + ((i * (7 + 30 * k)) % 211) as f32 / 260.0)
+                .collect()
+        };
+        let good: Vec<Vec<f32>> = (0..700).map(colour).collect();
+        let mut bad = good.clone();
+        bad[300][0] = f32::NAN;
+        let mut ink = Ink::default();
+        let mut events = 0;
+        for piece in [&good, &bad, &good] {
+            let (mut own, mut told) = (Vec::new(), Vec::new());
+            let event = piece.iter().any(|colour| {
+                let result = fork.shade_to(colour, &mut ink, one.len(), &mut own);
+                told.push(fork.tint_quirks().to_vec());
+                result.is_err()
+            }) || fork.shade_end(one.len(), &mut own).is_err();
+            let (mut wanted, mut quirks) = (Vec::new(), Vec::new());
+            let wants = piece.iter().any(|colour| {
+                let result = single.shade(colour, &mut ink);
+                quirks.push(single.tint_quirks().to_vec());
+                wanted.extend(&ink.values);
+                result.is_err()
+            });
+            assert_eq!(event, wants, "{at}");
+            let marks = (fork.take_shade_marks(), single.take_shade_marks());
+            let tints = fork.take_tints();
+            single.take_tints();
+            if event {
+                events += 1;
+                continue;
+            }
+            assert_eq!((own == wanted, told), (true, quirks), "{at}");
+            assert_eq!(marks.0, marks.1, "{at}");
+            c.add_tints(space, tints).unwrap();
+            for colour in piece {
+                alone
+                    .convert_shade(space, colour, intent, &mut one)
+                    .unwrap();
+            }
+            // The record of the last colour: its values without a call.
+            let mut last = vec![0; one.len()];
+            (c.convert_shade(space, &piece[699], intent, &mut last)).unwrap();
+            assert_eq!(last, one, "{at}");
+            assert_eq!(c.spent().function_ops, alone.spent().function_ops, "{at}");
+        }
+        // A tint that is no number is 0; a leaf has a note for it.
+        let tint = ["Tint", "Pair"].contains(&name);
+        assert_eq!(events, u32::from(!tint), "{at}");
+    }
 }
 
 /// Samples in rows ([`Converter::image_row_begin`]) give the ink, notes, marks, `spent` and cache

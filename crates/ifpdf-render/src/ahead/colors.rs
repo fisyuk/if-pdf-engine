@@ -2,13 +2,14 @@
 //! whole rows, and taken by the calling thread in their order.
 //!
 //! What a row is belongs to the draw ([`Make`]): the row palettes of an upright image
-//! (`crate::image`), or a block of the rows of a turned one (its numbers here are those of the
-//! blocks, a block is a chunk). This module holds the order of the work alone. The rows are
-//! claimed in chunks, in order, by the workers and by the calling thread, which builds the rows of
-//! a chunk it claims as it reaches them. A chunk reserves the bound of its rows in the draw's
-//! window before a worker claims it, and a claimed chunk always ends with a wake-up, so the
-//! calling thread waits for a chunk in work alone, and no worker waits while it holds a claim. A
-//! row that was never reached leaves no trace.
+//! (`crate::image`), a block of the rows of a turned one (its numbers here are those of the
+//! blocks, a block is a chunk), or a piece of a batch of mesh pixels (`crate::shading`). This
+//! module holds the order of the work alone. The rows are claimed in chunks, in order, by the
+//! workers and by the calling thread, which builds the rows of a chunk it claims as it reaches
+//! them. A chunk reserves the bound of its rows in the draw's window before a worker claims it,
+//! and a claimed chunk always ends with a wake-up, so the calling thread waits for a chunk in work
+//! alone, and no worker waits while it holds a claim. A row that was never reached leaves no
+//! trace.
 //!
 
 use std::collections::BTreeMap;
@@ -29,6 +30,8 @@ const CHUNK_ROWS: u32 = 64;
 const BLOCK_ROWS: u32 = 512;
 /// The bounds of a draw's rows made and in work, at most.
 const COLOR_WINDOW: u64 = 32 << 20;
+/// The pieces of a mesh batch made and in work, at most.
+pub(crate) const MESH_WINDOW: u64 = 6 << 20;
 /// The rows of a draw that go ahead, at most: the list of their numbers holds 4 MiB. The later
 /// ones are the calling thread's.
 const ROWS: usize = 1 << 20;
@@ -49,6 +52,12 @@ impl Params {
     pub(super) const BLOCK: Params = Params {
         floor: super::FLOOR,
         rows: BLOCK_ROWS,
+        ..Params::COLOR
+    };
+    /// The values of a batch of mesh pixels: its pieces hold no more than the batch is charged.
+    ///
+    const MESH: Params = Params {
+        window: MESH_WINDOW,
         ..Params::COLOR
     };
 }
@@ -107,11 +116,24 @@ pub(crate) fn start<M: Make>(
         return None;
     }
     let make = make(dev)?;
+    let cancel = dev.cancel.clone();
+    let job = (params, measure, rows, make);
+    Some(send(&mut dev.ahead, workers, cancel, job))
+}
+
+/// The rows of a job sent to the workers of `call`; a row lies within the window.
+fn send<M: Make>(
+    call: &mut super::Call,
+    workers: usize,
+    cancel: ifpdf_host::Cancel,
+    (params, measure, rows, make): (Params, Measure, Vec<u32>, M),
+) -> Ahead<M> {
     let per = measure.samples.map_or(1, |samples| {
         CHUNK_SAMPLES
             .div_ceil(samples)
             .min(u64::from(params.rows.max(1)))
             .min(params.window / measure.row)
+            .max(1)
     });
     let draw = Arc::new(Draw {
         make,
@@ -123,7 +145,7 @@ pub(crate) fn start<M: Make>(
         wait: params.wait,
         #[cfg(test)]
         fault: params.fault,
-        cancel: dev.cancel.clone(),
+        cancel,
         stop: AtomicBool::new(false),
         state: Mutex::new(State {
             next: 0,
@@ -134,15 +156,67 @@ pub(crate) fn start<M: Make>(
         room: Condvar::new(),
         done: Condvar::new(),
     });
-    dev.ahead.send(&draw, workers);
-    Some(Ahead {
+    call.send(&draw, workers);
+    Ahead {
         draw,
         at: 0,
         chunk: None,
         passed: 0,
         over: false,
         taken: 0,
-    })
+    }
+}
+
+/// The workers of a call for the batches of one mesh, whose drawing holds the rest of the device:
+/// their number is taken before it ([`hands`]).
+pub(crate) struct Hands<'c> {
+    pub(crate) call: &'c mut super::Call,
+    pub(crate) workers: usize,
+}
+
+/// The workers for the batches of a mesh: those of the target, on the one-band one without a window
+/// too, where `limits.memory` has the room of [`start`] for them; else 0.
+pub(crate) fn hands(dev: &mut Device<'_>, measure: Measure) -> usize {
+    let workers = dev.ahead_workers();
+    let params = dev.ahead.over(Params::MESH);
+    let need = (params.window).saturating_add((workers as u64).saturating_mul(measure.worker));
+    if workers == 0 || measure.row > params.window || !room(dev, need) {
+        return 0;
+    }
+    workers
+}
+
+impl Hands<'_> {
+    /// Whether a batch of `samples` pixels goes to the workers: there are any, and it has the floor.
+    pub(crate) fn takes(&self, samples: u64) -> bool {
+        self.workers > 0 && samples >= self.call.over(Params::MESH).floor
+    }
+
+    /// The pieces `pieces` of a batch sent to the workers.
+    pub(crate) fn start<M: Make>(
+        &mut self,
+        cancel: &ifpdf_host::Cancel,
+        measure: Measure,
+        pieces: std::ops::Range<u32>,
+        make: M,
+    ) -> Ahead<M> {
+        let job = (
+            self.call.over(Params::MESH),
+            measure,
+            pieces.collect(),
+            make,
+        );
+        send(self.call, self.workers, cancel.clone(), job)
+    }
+
+    /// The most bytes and pixels of a batch: these, or a test's.
+    pub(crate) fn batch(&self, bytes: u64, pixels: u64) -> (u64, u64) {
+        #[cfg(test)]
+        if let Some(batch) = self.call.over(Params::MESH).batch {
+            return (batch, batch / 10);
+        }
+        (bytes, pixels)
+    }
 }
 
 /// The end of a draw's rows ahead: its workers' chunks dropped, its rows taken counted.
@@ -363,8 +437,13 @@ impl<M: Make> Ahead<M> {
             self.passed = r;
             let mut state = lock(&self.draw.state);
             state.held = state.held.saturating_sub(bound);
+            // Workers that wait for room wake together, for many chunks and not for each one. What
+            // is claimed passes here, so the window always gets to its half.
+            let wake = state.held <= self.draw.window / 2;
             drop(state);
-            self.draw.room.notify_all();
+            if wake {
+                self.draw.room.notify_all();
+            }
         }
     }
 

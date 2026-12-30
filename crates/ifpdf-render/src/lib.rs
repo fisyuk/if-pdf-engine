@@ -302,9 +302,10 @@ pub struct ColorLimits {
     /// not counted. 128.
     pub links: u32,
     /// The function steps per page: an area limit, since a type 1 shading calls its function once
-    /// per pixel, and an image in a DeviceN or Separation space its tint function for each sample
-    /// at every draw. 2^39 leaves room for large images of this kind; above 600 ppi
-    /// [`ColorLimits::for_ppi`] raises it as `pixels`.
+    /// per pixel, one of types 4 and 5 once per painted pixel of each triangle, and an image in a
+    /// DeviceN or Separation space its tint function for each sample at every draw. 2^39 leaves
+    /// room for large images of this kind; above 600 ppi [`ColorLimits::for_ppi`] raises it as
+    /// `pixels`.
     pub function_ops: u64,
     /// The decompressed bytes of one function or Indexed table. 64 MiB.
     pub function_bytes: usize,
@@ -874,8 +875,9 @@ pub struct Options {
     /// The same workers convert the colours of the rows of a large upright or quarter-turned image
     /// draw, on the fill list and under a window ([`Options::rough_window`] included), where its
     /// decoded rows are in memory. Under the compositor they also make the rows of a large `Skew`
-    /// draw whose decoded rows are in memory, in blocks of up to 512, in place of its walks. The
-    /// commands and the paints by span stay on the calling thread in content order.
+    /// draw whose decoded rows are in memory, in blocks of up to 512, in place of its walks. They
+    /// compute the pixels of a large mesh shading of types 4 and 5 on every target. The commands
+    /// and the paints by span stay on the calling thread in content order.
     ///
     ///
     ///

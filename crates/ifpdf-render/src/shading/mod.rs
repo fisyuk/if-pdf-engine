@@ -3,7 +3,9 @@
 //! pattern; gs complaints — a refusal (R8).
 
 mod axial;
+mod batch;
 mod color;
+mod cover;
 mod fill;
 mod func;
 mod mesh;
@@ -1455,13 +1457,18 @@ fn draw(
             return Ok(());
         }
     }
-    // The rows of a type 5 lattice (§11.4) — into the memory peak before reading (with the
-    // compositor temporary group, if it is open), beyond the remainder — `Limit`.
-    //
+    // The rows of a type 5 lattice (§11.4) and the batch of types 4 and 5 — into the memory peak
+    // before reading (with the compositor temporary group, if it is open), beyond the remainder —
+    // `Limit`. Of a served draw too.
     if let Geometry::Mesh(m) = &parsed.geometry {
-        let rows = mesh::lattice_memory(m);
-        if rows > 0 {
-            let need = dev.memory_now().saturating_add(rows);
+        let batch = if matches!(m.kind, 4 | 5) {
+            batch::BATCH
+        } else {
+            0
+        };
+        let held = mesh::lattice_memory(m).saturating_add(batch);
+        if held > 0 {
+            let need = dev.memory_now().saturating_add(held);
             dev.spent.memory = dev.spent.memory.max(need);
             if need > dev.limits.memory {
                 return close(
@@ -1499,6 +1506,11 @@ fn draw(
     let full = match dev.target.bits() {
         crate::Bits::Sixteen if !dev.screen_input() => 65535.0,
         _ => 255.0,
+    };
+    // The workers of a mesh, taken before its drawing holds the device.
+    let workers = match parsed.kind {
+        4 | 5 => crate::ahead::colors::hands(dev, batch::measure(planes)),
+        _ => 0,
     };
     let Some(conv) = dev.converter.as_mut() else {
         return close(dev, composed, Ok(()));
@@ -1575,6 +1587,7 @@ fn draw(
         shift,
         cancel: &dev.cancel,
         coverage: None,
+        flat: None,
         probe: false,
     };
     // The exact chain of type 1 to the raster of the geometry.
@@ -1594,7 +1607,12 @@ fn draw(
         far: false,
         gs_reading: None,
         by_standard: None,
-        index_by_standard: false,
+        read: mesh::Read::default(),
+        before: None,
+        hands: matches!(parsed.kind, 4 | 5).then_some(crate::ahead::colors::Hands {
+            call: &mut dev.ahead,
+            workers,
+        }),
         lists: patch::Lists::default(),
         nesting: Default::default(),
         inside: false,
@@ -1624,7 +1642,8 @@ fn draw(
     let far = filler.far;
     let gs_reading = filler.gs_reading;
     let by_standard = filler.by_standard;
-    let index_by_standard = filler.index_by_standard;
+    let read = filler.read;
+    let told = filler.before.take();
     let canvas_error = filler.canvas.error.take();
     let error = filler.error.take();
     let color_error = filler.colors.error.take();
@@ -1689,6 +1708,7 @@ fn draw(
                     shift,
                     cancel: &dev.cancel,
                     coverage: None,
+                    flat: None,
                     probe: true,
                 },
                 colors,
@@ -1702,7 +1722,9 @@ fn draw(
                 far: false,
                 gs_reading: None,
                 by_standard: None,
-                index_by_standard: false,
+                read: mesh::Read::default(),
+                before: None,
+                hands: None,
                 lists: patch::Lists::default(),
                 nesting: Default::default(),
                 inside: false,
@@ -1742,9 +1764,8 @@ fn draw(
     if let Some(text) = by_standard {
         dev.shading.warn(ifpdf_color::BY_STANDARD, text.into());
     }
-    if index_by_standard {
-        dev.shading
-            .warn(ifpdf_color::BY_STANDARD, mesh::INDEX_BY_STANDARD.into());
+    for text in read.notes() {
+        dev.shading.warn(ifpdf_color::BY_STANDARD, text.into());
     }
     if let Some(text) = limited {
         dev.shading.warn("pdf.gs_limit", text.into());
@@ -1752,10 +1773,21 @@ fn draw(
     if let Some(error) = canvas_error.or(error).or(color_error).or(probe_error) {
         return Err(error);
     }
-    // A put keeps what the draw did beside its pixels; a record has no place for the note of an
-    // adjusted index.
-    if broken.is_none() && fault.is_none() && refused.is_none() && !index_by_standard && !uncut_drew
-    {
+    // A put keeps what the draw did beside its pixels; a record has no place for the notes of a
+    // mesh's reading.
+    if broken.is_none() && fault.is_none() && refused.is_none() && !read.any() && !uncut_drew {
+        // Of types 4 and 5 what their elements left belongs to the pixels of this window.
+        let Told {
+            pieces,
+            gs_reading,
+            by_standard,
+            limited,
+        } = told.unwrap_or(Told {
+            pieces,
+            gs_reading,
+            by_standard,
+            limited,
+        });
         let facts = Facts {
             page,
             far,
@@ -1832,6 +1864,14 @@ fn kept_run(
     Ok(())
 }
 
+/// The notes and pieces of a draw so far ([`Facts`]).
+pub(crate) struct Told {
+    pieces: u64,
+    gs_reading: Option<&'static str>,
+    by_standard: Option<&'static str>,
+    limited: Option<&'static str>,
+}
+
 /// What a draw paints once its canvas and colours are set; the probe of a cut draw repeats it.
 ///
 struct Painting<'p, 's> {
@@ -1882,7 +1922,23 @@ impl Painting<'_, '_> {
                 radial::draw(filler, rd, &t.matrix, rect_user, standard);
                 None
             }
-            Geometry::Mesh(m) => mesh::draw(filler, m, &t.matrix, self.palette),
+            Geometry::Mesh(m) => {
+                // A window without pixels of types 4 and 5 is left what stands here, the background
+                // and its conversion in the log.
+                let mut log = None;
+                if matches!(m.kind, 4 | 5) {
+                    log = filler.colors.log.take();
+                    filler.before = Some(Told {
+                        pieces: filler.pieces,
+                        gs_reading: filler.gs_reading,
+                        by_standard: filler.by_standard,
+                        limited: filler.colors.limited,
+                    });
+                }
+                let broken = mesh::draw(filler, m, &t.matrix, self.to_raster, self.palette);
+                filler.colors.log = log.or(filler.colors.log.take());
+                broken
+            }
         }
     }
 }

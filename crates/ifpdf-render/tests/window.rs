@@ -261,14 +261,15 @@ fn family(name: &str) -> Pdf {
         "shadings" => shadings(),
         // A type 1 shading defined in a disc in each half of the page, by `sh` under a clip with
         // slanted sides and as a pattern fill turned by its `/Matrix`: every window has pixels
-        // where the function faults above it, beside it or in it.
+        // where the function faults above it, beside it or in it. Over them a type 4 mesh whose
+        // function faults at one end.
         "shadings-fault" => {
             let mut pdf = Pdf::new(
                 MEDIA,
                 "q 5.2 8.4 m 70.3 3.1 l 66.7 101.6 l 2.3 92.8 l h W n /Sh0 sh Q \
-                 /Pattern cs /P0 scn 72.6 3.3 68.5 100.2 re f",
+                 /Pattern cs /P0 scn 72.6 3.3 68.5 100.2 re f /Sh1 sh",
             );
-            pdf.resources = "/Shading << /Sh0 5 0 R >> \
+            pdf.resources = "/Shading << /Sh0 5 0 R /Sh1 8 0 R >> \
                 /Pattern << /P0 << /PatternType 2 /Shading 6 0 R /Matrix [50 30 -30 50 98 14] >> >>"
                 .into();
             pdf.objects = ["72 0 0 108 0 0", "1 0 0 1 0 0"]
@@ -284,6 +285,17 @@ fn family(name: &str) -> Pdf {
                 "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
                 b"{ 0.5 sub dup mul exch 0.5 sub dup mul add 0.1 exch sub sqrt \
                   3 mul dup 1 exch sub 0.1 0 }",
+            ));
+            pdf.objects.push(stream(
+                "/ShadingType 4 /ColorSpace /DeviceCMYK /BitsPerCoordinate 8 /BitsPerComponent 8 \
+                 /BitsPerFlag 8 /Decode [20 130 5 105 0 1] /Function 9 0 R",
+                &[
+                    0, 10, 0, 0, 0, 250, 60, 255, 0, 90, 240, 120, 1, 255, 255, 10,
+                ],
+            ));
+            pdf.objects.push(stream(
+                "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+                b"{ 0.3 sub sqrt dup 1 exch sub 0.1 0 }",
             ));
             pdf
         }
@@ -4977,6 +4989,30 @@ fn shading_probe_type1() {
         .replace("/Matrix [144 0 0 108 0 0]", "/Matrix [0 108 144 0 0 0]");
     assert_ne!(turned.as_bytes(), pdf.objects[0]);
     pdf.objects[0] = turned.into_bytes();
+    check_probe(&pdf);
+    // The same of a lattice, its rows from the bottom of the page.
+    pdf.objects = lattice_objects();
+    check_probe(&pdf);
+}
+
+/// The page under a lattice of 24 × 18 cells with a function, its rows from the bottom.
+fn lattice_objects() -> Vec<Vec<u8>> {
+    let rows = (0..19u8).flat_map(|j| (0..25u8).flat_map(move |i| [i, j, i.wrapping_mul(97) ^ j]));
+    vec![
+        stream(
+            "/ShadingType 5 /ColorSpace /DeviceCMYK /BitsPerCoordinate 8 /BitsPerComponent 8 \
+             /VerticesPerRow 25 /Decode [0 1530 0 1530 0 1] /Function 6 0 R",
+            &rows.collect::<Vec<u8>>(),
+        ),
+        stream(
+            "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+            b"{ dup 1 exch sub 0 0 }",
+        ),
+    ]
+}
+
+/// The window of [`shading_probe_type1`] on the page `pdf`.
+fn check_probe(pdf: &Pdf) {
     let doc = open(&pdf.bytes());
     let page = doc.page(1).expect("page 1").expect("page");
     let mut options = Options::new(PPI);
@@ -5144,6 +5180,31 @@ fn shading_cut_type1() {
         pdf.objects = type1_objects(PLAIN);
         pdf
     });
+}
+
+/// As [`shading_cut_type1`] for a lattice; the function calls of the window are under half of the
+/// page's too.
+#[test]
+fn shading_cut_mesh() {
+    let page = |rect: &str| {
+        shading_page(
+            &format!("q {rect} re W n /Sh0 sh Q"),
+            "/Shading << /Sh0 5 0 R >>",
+            lattice_objects(),
+        )
+    };
+    check_shading_cut("type 5, sh", true, page);
+    let doc = open(&page("50 10 90 90").bytes());
+    let sheet = doc.page(1).expect("page 1").expect("page");
+    let ops = |window| {
+        let mut options = Options::new(PPI);
+        options.window = window;
+        let (result, spent, _) = ifpdf_render::render_measured(&doc, &sheet, &options);
+        result.unwrap_or_else(|e| panic!("{e}"));
+        spent.color.function_ops
+    };
+    let (window, whole) = (ops(Some(NOTES_WINDOW)), ops(None));
+    assert!(0 < window && 2 * window < whole, "{window} of {whole}");
 }
 
 /// An axial `sh` under the rectangle as a clip.
@@ -6537,25 +6598,33 @@ fn icc_lab_served_reads_no_header() {
 /// T-shade-need: the served window of T-shade under a limit one below its least, then at it:
 /// refused as its fresh render is, then served from the records. The function calls and the
 /// pieces are the same in every window and their limits are in the page key, so one below them
-/// the put is refused too and nothing is kept. The memory is not in the key: a shading fill of
-/// 500 edges at the page's top sets the least.
+/// the put is refused too and nothing is kept. The memory is not in the key: the batch of the
+/// mesh at the page's top sets the least, and without the mesh a shading fill of 500 edges there.
+///
 #[test]
 fn shading_need() {
     let zigzag: String = (0..500)
         .map(|i| format!("{:.3} {} l ", 4.0 + f64::from(i) * 0.01, 84 + (i % 2) * 18))
         .collect();
-    let doc = |before: &str| Arc::new(open(&shades_page(before).bytes()));
-    let (plain, edges) = (
-        doc(""),
-        doc(&format!("/Pattern cs /P7 scn 4 84 m {zigzag}h f")),
-    );
+    // The page without its mesh: the axial shading in its place.
+    let axial = |before: &str| {
+        let mut pdf = shades_page(before);
+        pdf.objects[3] = pdf.objects[2].clone();
+        Arc::new(open(&pdf.bytes()))
+    };
+    let plain = Arc::new(open(&shades_page("").bytes()));
+    let edges = axial(&format!("/Pattern cs /P7 scn 4 84 m {zigzag}h f"));
     let page = plain.page(1).expect("page 1").expect("page");
     let bottom = strip_options(SHADES_BOTTOM, Options::new(PPI).limits.memory, None);
     let count = ifpdf_render::render_measured(&plain, &page, &bottom).1;
     let least = least_memory(&edges, SHADES_BOTTOM);
     let under = strip_options(SHADES_BOTTOM, least - 1, None);
-    let without = ifpdf_render::render(&plain, &page, &under);
+    let bare = axial("");
+    let top = bare.page(1).expect("page 1").expect("page");
+    let without = ifpdf_render::render(&bare, &top, &under);
     assert!(without.is_ok(), "the edges set the least");
+    let mesh = least_memory(&plain, SHADES_BOTTOM);
+    assert!(mesh > least, "the batch sets the least");
     type Set = fn(&mut Options, u64);
     let ops: Set = |o, limit| o.color.function_ops = limit;
     let pieces: Set = |o, limit| o.limits.shade_pieces = limit;
@@ -6564,6 +6633,7 @@ fn shading_need() {
         ("function_ops", &plain, count.color.function_ops, ops, ops),
         ("shade_pieces", &plain, count.shade_pieces, pieces, pieces),
         ("memory", &edges, least, memory, |_, _| {}),
+        ("memory", &plain, mesh, memory, |_, _| {}),
     ] {
         for limit in [least - 1, least] {
             let (fresh, served, before, after) = put_under_then_serve(
@@ -8107,6 +8177,59 @@ fn shading_cull_served() {
         before.prepared_hits + 1,
         "an adjusted index"
     );
+    // The notes of the pixels of a mesh of type 4 are those of its window. The put's window has
+    // pixels whose value is adjusted; the served one has none of the draw, and the conversion of
+    // the background alone is left of it there. First the results of a function in an array leave
+    // the range of a Separation space, then a component of a vertex is outside [0 1] in an ICCBased
+    // space of a wider `/Range`.
+    let gamma = ifpdf_color::transform_api::cal_profile_bytes(
+        [0.9642, 1.0, 0.8249],
+        [0.0; 3],
+        &[1.8, 1.8, 1.8],
+        Some([
+            0.4361, 0.2225, 0.0139, 0.3851, 0.7169, 0.0971, 0.1431, 0.0606, 0.7141,
+        ]),
+    );
+    let head = "/ShadingType 4 /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8";
+    for (name, dict, data, object, note) in [
+        (
+            "an array of functions",
+            "/ColorSpace [/Separation /Spot /DeviceCMYK 6 0 R] /Background [0.4] \
+             /Decode [14 75 84 104 0 1] /Function [<< /FunctionType 2 /Domain [0 1] /C0 [0] \
+             /C1 [1.5] /N 1 >>]",
+            vec![0u8, 0, 0, 0, 0, 255, 0, 128, 0, 0, 255, 255],
+            stream(
+                "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+                b"{ dup 0.5 mul 0 0 }",
+            ),
+            "the colour of a mesh pixel is limited",
+        ),
+        (
+            "a wide range",
+            "/ColorSpace [/ICCBased 6 0 R] /Decode [14 75 84 104 0 2 0 2 0 2]",
+            [
+                [0u8, 0, 0, 10, 20, 30],
+                [0, 255, 0, 200, 90, 40],
+                [0, 0, 255, 70, 90, 40],
+            ]
+            .concat(),
+            stream("/N 3 /Range [0 2 0 2 0 2]", &gamma),
+            "pdf.gs_limit",
+        ),
+    ] {
+        let page = shading_page(
+            "0 1 0 0 k 90 50 20 20 re f /Pattern cs /P0 scn 14.904 84 60 20 re f",
+            "/Pattern << /P0 << /PatternType 2 /Shading 5 0 R >> >>",
+            vec![stream(&format!("{head} {dict}"), &data), object],
+        );
+        let doc = Arc::new(open(&page.bytes()));
+        let own = put_then_serve(&doc, below, meets, |_| {}).0;
+        assert!(own.contains(note), "{name}: {own}");
+        let (fresh, got, before, after) = put_then_serve(&doc, meets, below, |_| {});
+        assert!(!fresh.contains(note), "{name}: {fresh}");
+        assert_eq!(got, fresh, "{name}");
+        assert_eq!(after.prepared_hits, before.prepared_hits + 1, "{name}");
+    }
 }
 
 /// A page of `media` (`0 0 w h`) with what the pages of the random windows

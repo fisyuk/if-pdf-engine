@@ -804,6 +804,14 @@ at most 32 MiB of converted rows per draw and a color map each (1.6 MiB for an R
 four plates), only where `limits.memory` leaves that much above the live bytes; the bytes,
 `Err` values and notes do not change, and `Spent::memory` may differ by a few bytes between
 thread counts.
+The pixels of a mesh shading of types 4 and 5 are computed on the `threads - 1` workers too,
+also where a page renders in one band without a window. This applies where at least 32,768
+painted pixels of the mesh are computed together and `limits.memory` leaves 8 MiB plus 16 KiB
+for each worker above the live bytes. The calling thread computes them itself in Lab and in an
+ICC-based space with a Lab profile or a `/Range` other than [0 1], for example. A Separation or
+DeviceN space goes to the workers, with its tint transform too, but where a call of the tint
+transform for each of those pixels could pass `function_ops`. The plates, notes and errors do
+not depend on the number of threads.
 
 `preview_plates_max_k` also averages its k × k blocks on up to `threads` threads, with the
 same plates as one thread. Where it renders in several passes, it may keep up to 32 MiB of

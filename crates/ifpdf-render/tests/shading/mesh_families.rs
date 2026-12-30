@@ -36,6 +36,88 @@ pub(crate) fn page(env: &str, res: &str, shading: &[u8], objects: &[Vec<u8>], sh
     pdf.bytes()
 }
 
+/// Types 4 and 5: the cases outside the class against gs on their own page, which gs draws at its
+/// smoothness 0.02. They go against gs at `/SM 0`, where gs is nearest to the colour of each
+/// pixel by the standard.
+const FINE: &[&str] = &[
+    "с-012",
+    "с-028",
+    "с-033",
+    "с-040",
+    "цс-004",
+    "цс-008",
+    "цс-010",
+    "р11-lab-003",
+    "р11-lab-019",
+    "р11-icc-lab-013",
+    "р11-т45-008",
+    "р11-ц9-сетка-4",
+];
+
+/// Types 4 and 5: the cases that differ from gs at `/SM 0` too, each with its reason. All their
+/// disputed pixels lie in the strip half a pixel wide along a side of an element, outside its
+/// triangle: the standard names no colour there, the engine takes that of the nearest point of the
+/// triangle, gs another one. Each pixel was checked against the exact value; the distances are in
+/// levels of 255.
+pub(crate) const EDGES: &[(&str, &str)] = &[
+    (
+        "с-028",
+        "6 pixels: the engine 0.6 off the exact value, gs 20",
+    ),
+    (
+        "с-033",
+        "2 pixels: the engine 0.6 off the exact value, gs 19",
+    ),
+    (
+        "с-040",
+        "16 pixels of two sides that coincide with different colours, so the nearest point has two \
+         values: the engine's rule takes the later side",
+    ),
+    (
+        "цс-004",
+        "1 pixel: the engine 0.6 off the exact value, gs 14",
+    ),
+    (
+        "цс-008",
+        "1 pixel: the engine 0.3 off the exact value, gs 21",
+    ),
+    (
+        "цс-010",
+        "20 pixels: the engine 0.7 off the exact value, gs 112",
+    ),
+    (
+        "р11-lab-019",
+        "9 pixels: the engine equal to a page of the exact colour, gs 29 off it",
+    ),
+    (
+        "р11-lab-шире-сетка-4",
+        "2 pixels: the engine equal to a page of the exact colour, gs 27 off it",
+    ),
+    (
+        "р11-icc-шире-сетка-4",
+        "1 pixel: the engine equal to a page of the exact colour, gs 99 off it",
+    ),
+    (
+        "р11-т45-008",
+        "1 pixel: the engine 0.9 off the exact value, gs 15",
+    ),
+    (
+        "р11-ц9-сетка-4",
+        "2 pixels: the engine 0.6 off the exact value, gs 15",
+    ),
+];
+
+/// The environment and the resources `env`, `res` with `/SM 0` in front.
+pub(crate) fn fine(env: &str, res: &str) -> (String, String) {
+    const SM: &str = "/ExtGState << /SM0 << /SM 0 >> ";
+    let res = if res.contains("/ExtGState << ") {
+        res.replacen("/ExtGState << ", SM, 1)
+    } else {
+        format!("{res} {SM}>>")
+    };
+    (format!("/SM0 gs {env}").trim_end().to_string(), res)
+}
+
 /// A 'smooth colour' case: the twin is the shading `twin` with the objects `twin_objects`.
 pub(crate) fn smooth(
     name: String,
@@ -43,14 +125,33 @@ pub(crate) fn smooth(
     (shading, objects): (&[u8], &[Vec<u8>]),
     (twin, twin_objects): (&[u8], &[Vec<u8>]),
 ) -> Case {
+    let pdf = page(env, res, shading, objects, true);
+    let twin = page(env, res, twin, twin_objects, true);
+    let blank = page(env, res, shading, objects, false);
+    let expect = if FINE.contains(&name.as_str()) {
+        let (env, res) = fine(env, res);
+        // `t` up to 1.5 over a function of the domain [0 1]: gs clips it at the vertex, the standard
+        // at the call (D1), so gs gets the function continued by its value at 1.
+        let wide = "/Function << /FunctionType 3 /Domain [0 1.5] /Bounds [1] /Encode [0 1 1 1] \
+                    /Functions [6 0 R 6 0 R] >>";
+        let shading = if find(shading, b" 0 1.5]").is_some() {
+            replace(shading, "/Function 6 0 R", wide)
+        } else {
+            shading.to_vec()
+        };
+        Expect::SmoothStandard {
+            equivalent: page(&env, &res, &shading, objects, true),
+            twin,
+            blank,
+        }
+    } else {
+        Expect::Smooth { twin, blank }
+    };
     Case {
         name,
-        pdf: page(env, res, shading, objects, true),
+        pdf,
         ppis: PPIS.to_vec(),
-        expect: Expect::Smooth {
-            twin: page(env, res, twin, twin_objects, true),
-            blank: page(env, res, shading, objects, false),
-        },
+        expect,
         warning: None,
         built: None,
         sixteen: None,
@@ -592,17 +693,22 @@ fn o() -> Vec<Case> {
     list.push((one(longer, &[]), refuse(), true));
     // 'error in shading', what was drawn before the error stays (Zh16, Zh19, Zh21): the 'draft'
     // draws up to the break, there is no byte-for-byte comparison of the mesh, so none without it;
-    // the first type 6 patch with flag 1 (Zh20) is empty, 'draft' = gs.
+    // the type 4 ones by 'smooth colour'; the first type 6 patch with flag 1 (Zh20) is empty,
+    // 'draft' = gs.
+    let first = || Expect::Smooth {
+        twin: one(twin(&cmyk4, &tri), &[]),
+        blank: page("", "", &full, &[], false),
+    };
     let mut r = tri.clone();
     r.extend(tri_c(TRI, [0.5, 0.5, 0.5]).into_iter().take(2));
-    list.push((one(cmyk4.stream(&r), &[]), refuse(), false));
+    list.push((one(cmyk4.stream(&r), &[]), first(), false));
     let mut r = tri.clone();
     r.push(Record {
         flag: Some(3),
         points: vec![(20.0, 80.0)],
         colors: vec![vec![0.4, 0.0, 0.0, 0.0]],
     });
-    list.push((one(cmyk4.stream(&r), &[]), refuse(), false));
+    list.push((one(cmyk4.stream(&r), &[]), first(), false));
     let m6 = Mesh {
         xy: XY,
         ..Mesh::cmyk(6)

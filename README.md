@@ -96,7 +96,7 @@ Each archive holds the `ifpdf` program with `LICENSE`, `NOTICE`, `README.md`,
 `THIRD-PARTY-LICENSES.md` and `RUST-STD-COPYRIGHT.html`.
 
 <details>
-<summary>Checking the download, and the unsigned program on macOS and Windows</summary>
+<summary>Checking the download, and the first start on macOS and Windows</summary>
 
 Check the archive next to the `SHA256SUMS` file of the release:
 
@@ -107,8 +107,19 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 On Windows, compare the hash that `Get-FileHash <archive>` prints with the line of the archive in
 `SHA256SUMS`.
 
-The program is not signed. On macOS, Gatekeeper stops a downloaded copy; remove the quarantine
-attribute after unpacking:
+On macOS, the programs of releases after 0.6.0 are signed by the developer and checked by Apple
+(notarized), and so are those of every nightly build whose `SOURCE` file says
+`macos-signature developer-id notarized`. They start without an extra step; the first start of a
+downloaded copy needs the network, because macOS asks Apple about it. To check the program yourself:
+
+```text
+codesign --verify --check-notarization -R='notarized' ifpdf
+```
+
+It prints nothing when the program is notarized.
+
+The programs of 0.6.0 and earlier, and of a nightly build without that line, are not signed, and
+Gatekeeper stops a downloaded copy. Remove the quarantine attribute after unpacking:
 
 ```text
 xattr -d com.apple.quarantine ifpdf
@@ -117,8 +128,8 @@ xattr -d com.apple.quarantine ifpdf
 Or allow it once: on macOS 14 and earlier, Control-click it in Finder and choose Open; on macOS 15
 and later, run it once, then choose Open Anyway in System Settings → Privacy & Security.
 
-On Windows, SmartScreen warns before the program runs, and Smart App Control, when it is on,
-blocks it.
+On Windows, the program is not signed: SmartScreen warns before it runs, and Smart App Control, when
+it is on, blocks it.
 
 </details>
 

@@ -999,6 +999,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   alone or under a stitching one (type 3), still 8,000 million samples or more, over 14 sheets
   of A0 at 600 ppi; and where a PostScript function consists for the most part of `exp`, `sin`,
   `cos`, `atan`, `ln` and `log`.
+- The macOS programs of the release archives are signed with a Developer ID and notarized by Apple:
+  a downloaded copy starts without removing the quarantine attribute. Its first start needs the
+  network. The Windows program is still not signed.
 
 #### ifpdf-color
 
@@ -1474,6 +1477,38 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `image_centres` is for an image or a stencil mask away from soft masks and tiling pattern
   cells; `image_cell_fit` now covers every image and stencil mask in a cell, and its text is
   new.
+- A mesh shading of types 4 and 5 takes at each pixel the colour of ISO 32000-2 (8.7.4.5.5,
+  8.7.4.5.6): the vertex colours or `t` interpolated to the centre of the pixel, then the
+  function, whatever `/SM`. Before, each triangle was divided into parts of almost one
+  colour, as Ghostscript divides it; the colours now differ from Ghostscript's, mostly
+  within the smoothness, at single pixels by more (measured: up to 49 of 255 levels on pages
+  with small icons, up to 112 along the edges of the elements). Types 1, 2, 3, 6 and 7 are
+  drawn as before.
+- A pixel of such a mesh whose function or tint transform fails stays unpainted and the
+  drawing goes on, with a `pdf.gs_repair` note; before, the mesh stopped at the first vertex
+  that failed.
+- A vertex `t` outside the domain of the function is interpolated as it is, and the function
+  clips each interpolated value (ISO 32000-2, 7.10.1), with a `pdf.by_standard` note. Before,
+  `t` was clipped at the vertex, as Ghostscript clips it.
+- An edge flag of a type 4 mesh above 3 is read by its two lowest bits (ISO 32000-2,
+  Table 81), with a `pdf.by_standard` note. Before, the mesh ended there, as it does in
+  Ghostscript.
+- `function_ops` counts a call for each painted pixel of each triangle of such a mesh. A very
+  large sheet with a costly function, which was drawn before, can now end in `render.limit`:
+  an A0 sheet at 600 ppi has 558 million pixels, so the default of 2^39 leaves 985 units a
+  pixel for one layer, of which a call takes 16.
+- A mesh of types 4 and 5 counts 8 MiB more against `limits.memory`.
+- A window of such a mesh costs by the window, not by the page: `function_ops` and
+  `Spent::shade_pieces` are below the page's, and a failure of the function or tint transform
+  outside the window gives it no note.
+- The `threads` of a render also compute the pixels of a large mesh of types 4 and 5, those of
+  a Separation or DeviceN space with a tint transform too, with the same output at any number
+  of them.
+- The time of such a mesh now goes by its pixels, not by the parts it was divided into. Many
+  small elements are drawn faster: 1.5 million triangles on a page of 168 x 130 mm at 2304
+  ppi took 19.3 s and take 6.4 s in `png16m`, 11.2 s and 5.2 s in `tiffsep`. A few triangles
+  over the whole page take longer: at 2304 ppi 0.9 s became 1.7 s in `tiffsep`, and with a
+  function 1.8 s became 4.4 s in `png16m`; at 600 ppi the difference is under 0.1 s.
 - A page that goes to the transparency compositor renders under `ifpdf_color::Overrides::proof`.
   `Error::NotReady` with `PROOF_WITH_TRANSPARENCY` stays for a proof profile together with an
   output profile of an object kind; the text of the item is new.

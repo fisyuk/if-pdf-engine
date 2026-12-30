@@ -199,7 +199,7 @@ pub(crate) struct Filler<'c, 'a, 'd> {
     /// `R` in `fixed`: x0, y0, x1, y1.
     pub(crate) r: [i64; 4],
     /// The culling rectangle in `fixed`, read by [`Self::touches`] alone: `R`, in the coverage pass
-    /// of a type 1 shading the drawing rectangle ([`super::func::cover`]).
+    /// of types 1, 4 and 5 the drawing rectangle ([`super::func::near`]).
     pub(crate) cull: [i64; 4],
     pub(crate) fl: i64,
     pub(crate) pieces: u64,
@@ -214,10 +214,14 @@ pub(crate) struct Filler<'c, 'a, 'd> {
     /// Drawn by the standard against gs (decision of 2026-11-29 'The standard is stronger than
     /// gs'): `pdf.by_standard` with this text.
     pub(crate) by_standard: Option<&'static str>,
-    /// An Indexed index of a mesh vertex was not the truncated number of gs: `pdf.by_standard` with
-    /// [`super::mesh::INDEX_BY_STANDARD`], beside the one text of [`Self::by_standard`].
-    ///
-    pub(crate) index_by_standard: bool,
+    /// What the reading of a mesh met where the standard and gs differ, beside the one text of
+    /// [`Self::by_standard`].
+    pub(crate) read: super::mesh::Read,
+    /// What the draw of a mesh of types 4 and 5 left before its first element: the facts of its
+    /// record.
+    pub(crate) before: Option<super::Told>,
+    /// The workers of the call for the batches of types 4 and 5; none in a probe.
+    pub(crate) hands: Option<crate::ahead::colors::Hands<'c>>,
     /// The lists of side division points of the pieces (§19.4 item 2).
     pub(crate) lists: Lists,
     /// The nesting of shading recursions ([`Filler::enter`]).
@@ -1092,8 +1096,9 @@ impl Filler<'_, '_, '_> {
 
     /// A mesh triangle (§11.3): the edge bands (a, b), (b, c), (c, a), then the triangle itself —
     /// with a side longer than 2²¹ `fixed` by Manhattan it is divided by 4, otherwise §6.6 item 7.
-    /// The top triangle starts three lists of its own and closes them itself (§20.4 item 1).
-    pub(crate) fn grid_triangle(&mut self, p: [P; 3], c: [&Col; 3]) {
+    /// The top triangle starts three lists of its own and closes them itself (§20.4 item 1). Of one
+    /// colour: the walk gives the pixels alone.
+    pub(crate) fn grid_triangle(&mut self, p: [P; 3], c: &Col) {
         if self.stopped() {
             return;
         }
@@ -1101,9 +1106,9 @@ impl Filler<'_, '_, '_> {
         if !self.touches(p, PX) {
             return;
         }
-        self.band(p[0], p[1], c[0], c[1]);
-        self.band(p[1], p[2], c[1], c[2]);
-        self.band(p[2], p[0], c[2], c[0]);
+        self.band(p[0], p[1], c, c);
+        self.band(p[1], p[2], c, c);
+        self.band(p[2], p[0], c, c);
         let fl = Flags::default();
         let e = [
             self.list(p[0], p[1]),
@@ -1111,21 +1116,21 @@ impl Filler<'_, '_, '_> {
             self.list(p[2], p[0]),
         ];
         self.big_triangle(p, c, e, fl);
-        for (side, ca, cb) in [(e[0], c[0], c[1]), (e[1], c[1], c[2]), (e[2], c[2], c[0])] {
-            self.close(side, ca, cb, fl);
+        for side in e {
+            self.close(side, c, c, fl);
         }
     }
 
     /// A mesh triangle with a side longer than [`BIG_SIDE`] by Manhattan — into 4 by the midpoints
     /// of the sides with wedges (§11.3 item 2; the order of the parts and lists — as §6.6 item 7,
     /// division by 4 is not checked by measurement, §16 item 5), otherwise §6.6 item 7.
-    fn big_triangle(&mut self, p: [P; 3], c: [&Col; 3], e: [Side; 3], fl: Flags) {
+    fn big_triangle(&mut self, p: [P; 3], c: &Col, e: [Side; 3], fl: Flags) {
         let manhattan = |a: P, b: P| (a.x - b.x).abs() + (a.y - b.y).abs();
         let big = manhattan(p[0], p[1]) > BIG_SIDE
             || manhattan(p[1], p[2]) > BIG_SIDE
             || manhattan(p[2], p[0]) > BIG_SIDE;
         if !big {
-            self.triangle(p, c, e, fl);
+            self.triangle(p, [c; 3], e, fl);
             return;
         }
         let Some(_nest) = self.enter() else {
@@ -1137,21 +1142,18 @@ impl Filler<'_, '_, '_> {
         let p01 = Self::half(p[0], p[1]);
         let p12 = Self::half(p[1], p[2]);
         let p20 = Self::half(p[2], p[0]);
-        let c01 = self.colors.mid(c[0], c[1]);
-        let c12 = self.colors.mid(c[1], c[2]);
-        let c20 = self.colors.mid(c[2], c[0]);
         let (e0a, e0b) = self.halve(e[0], p01);
         let (e1a, e1b) = self.halve(e[1], p12);
         let (e2a, e2b) = self.halve(e[2], p20);
         let cut_a = self.list(p01, p20);
         let cut_b = self.list(p12, p01);
         let cut_c = self.list(p20, p12);
-        self.big_triangle([p[0], p01, p20], [c[0], &c01, &c20], [e0a, cut_a, e2b], fl);
-        self.big_triangle([p[1], p12, p01], [c[1], &c12, &c01], [e1a, cut_b, e0b], fl);
-        self.big_triangle([p[2], p20, p12], [c[2], &c20, &c12], [e2a, cut_c, e1b], fl);
+        self.big_triangle([p[0], p01, p20], c, [e0a, cut_a, e2b], fl);
+        self.big_triangle([p[1], p12, p01], c, [e1a, cut_b, e0b], fl);
+        self.big_triangle([p[2], p20, p12], c, [e2a, cut_c, e1b], fl);
         self.big_triangle(
             [p01, p12, p20],
-            [&c01, &c12, &c20],
+            c,
             [
                 cut_b.rev().second(),
                 cut_c.rev().second(),
@@ -1159,16 +1161,14 @@ impl Filler<'_, '_, '_> {
             ],
             fl,
         );
-        let [e0, e1, e2] = e;
-        let [c0, c1, c2] = c;
-        for (side, ca, cb) in [(e0, c0, c1), (e1, c1, c2), (e2, c2, c0)] {
+        for side in e {
             if side.second {
-                self.close_side(side, ca, cb, fl);
+                self.close_side(side, c, c, fl);
             }
         }
-        self.close(cut_a.rev(), &c20, &c01, fl);
-        self.close(cut_b.rev(), &c01, &c12, fl);
-        self.close(cut_c.rev(), &c12, &c20, fl);
+        for cut in [cut_a, cut_b, cut_c] {
+            self.close(cut.rev(), c, c, fl);
+        }
     }
 
     // ---- §4.2, §6.7 ----

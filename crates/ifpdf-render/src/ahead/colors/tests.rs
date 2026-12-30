@@ -77,6 +77,11 @@ fn varied(j: usize, i: usize) -> u8 {
 /// A file of one page with `content`, which `/G gs` alone makes transparent; `objects` are its
 /// objects 5 on, the first its image `/Im`.
 fn page(content: &str, objects: &[Vec<u8>]) -> Arc<Document> {
+    sheet(content, "/XObject << /Im 5 0 R >>", objects)
+}
+
+/// [`page`] with the resources `more` in place of the image.
+fn sheet(content: &str, more: &str, objects: &[Vec<u8>]) -> Arc<Document> {
     let state = if content.contains("/G gs") {
         "/ExtGState << /G << /ca 0.5 >> >>"
     } else {
@@ -85,7 +90,7 @@ fn page(content: &str, objects: &[Vec<u8>]) -> Arc<Document> {
     let tint = "/FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /N 1";
     let head = format!(
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE} {PAGE}] /Contents 4 0 R /Resources << \
-         /XObject << /Im 5 0 R >> {state} /ColorSpace << \
+         {more} {state} /ColorSpace << \
          /A [/Separation /SpotA /DeviceCMYK << {tint} /C1 [1 0 0 0] >>] \
          /B [/Separation /SpotB /DeviceCMYK << {tint} /C1 [0 1 0 0] >>] >> >> >>"
     );
@@ -488,6 +493,176 @@ fn given_up_chunk_wakes_the_caller() {
     });
     let rows = rx.recv_timeout(Duration::from_secs(10));
     assert_eq!(rows, Ok(AHEAD - 2), "a hang, or a panic of the call");
+}
+
+/// Meshes of four overlapping triangles, whose pieces come from workers, give the plates, the notes
+/// and the work of one thread. The function of the first faults within one triangle and leaves its
+/// range in another; the table of the second reports a quirk at every call. The colours of the
+/// third, drawn before them, go through a tint function, which faults in its second triangle; its
+/// last one has one colour, whose repeats call nothing, and alone reports a quirk. The fourth is a
+/// tint of an ICCBased gray, white in the triangle the calling thread begins with: the note comes
+/// from the marks of the workers alone; its short `/Range` is noted once. The fifth is an NChannel
+/// whose spot goes by the alternate of its own entry. The sixth is a lattice whose function leaves
+/// the range of its space; the seventh, on its lower half, one whose type 3 function has a fault of
+/// its own, an infinity of the type 4 in it. The calling thread computes again only the pieces with
+/// a fault.
+#[test]
+fn mesh_batches_by_threads() {
+    // The vertices and the `t` of a triangle; the function faults for 0.45 < t < 0.5.
+    const FAULTS: [(f64, f64, f64); 3] = [(0.0, 0.0, 0.3), (300.0, 0.0, 0.5), (300.0, 300.0, 0.6)];
+    let corners = [
+        [(0.0, 0.0, 0.05), (300.0, 0.0, 0.2), (0.0, 300.0, 0.4)],
+        FAULTS,
+        [(0.0, 0.0, 0.7), (300.0, 300.0, 0.9), (0.0, 300.0, 1.0)],
+        [(300.0, 0.0, 0.1), (300.0, 300.0, 0.3), (0.0, 300.0, 0.42)],
+    ];
+    let tones = [
+        [(0.0, 0.0, 0.7), (300.0, 0.0, 0.9), (0.0, 300.0, 1.0)],
+        [(0.0, 0.0, 0.42), (300.0, 0.0, 0.5), (300.0, 300.0, 0.6)],
+        [(0.0, 0.0, 0.6), (300.0, 300.0, 0.8), (0.0, 300.0, 0.9)],
+        // On the bound of the tint function.
+        [(300.0, 0.0, 0.4), (300.0, 300.0, 0.4), (0.0, 300.0, 0.4)],
+    ];
+    let grays = [
+        [(0.0, 0.0, 0.0), (300.0, 0.0, 0.0), (0.0, 300.0, 0.0)],
+        tones[2],
+        tones[0],
+        tones[2],
+    ];
+    let mesh = |space: &str, function: &str, corners: [[(f64, f64, f64); 3]; 4]| {
+        let mut data = Vec::new();
+        for (x, y, t) in corners.into_iter().flatten() {
+            data.push(0u8);
+            for v in [x / 300.0, y / 300.0, t] {
+                data.extend_from_slice(&((v * 65535.0) as u16).to_be_bytes());
+            }
+        }
+        stream(
+            &format!(
+                "/ShadingType 4 /ColorSpace {space} /BitsPerCoordinate 16 /BitsPerComponent 16 \
+                 /BitsPerFlag 8 /Decode [0 300 0 300 0 1] {function}"
+            ),
+            &data,
+        )
+    };
+    let tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>";
+    // `t` is the height. The cyan is above 1 for 0.7 < t < 0.8 alone, where each segment is long:
+    // its pixels are computed together.
+    let lattice: Vec<u8> = [0.0, 0.5, 1.0]
+        .into_iter()
+        .flat_map(|y| [[0.0, y, y], [1.0, y, y]])
+        .flatten()
+        .flat_map(|v: f64| ((v * 65535.0) as u16).to_be_bytes())
+        .collect();
+    let flat = |cyan: f64| {
+        format!("<< /FunctionType 2 /Domain [0 1] /C0 [{cyan} 0 0 0] /C1 [{cyan} 0 0 0] /N 1 >>")
+    };
+    let band = |height: u32, middle: &str| {
+        let dict = format!(
+            "/ShadingType 5 /ColorSpace /DeviceCMYK /BitsPerCoordinate 16 /BitsPerComponent 16 \
+             /VerticesPerRow 2 /Decode [0 300 0 {height} 0 1] /Function << /FunctionType 3 \
+             /Domain [0 1] /Bounds [0.7 0.8] /Encode [0 1 0 1 0 1] /Functions [{0} {middle} {0}] >>",
+            flat(0.5)
+        );
+        stream(&dict, &lattice)
+    };
+    let objects = [
+        mesh("/DeviceRGB", "/Function 6 0 R", corners),
+        stream(
+            "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]",
+            b"{ dup 0.45 gt 1 index 0.5 lt and { 0 div } if dup 1.2 mul exch dup 1 exch sub exch }",
+        ),
+        mesh(
+            &format!("[/Separation /SpotA /DeviceCMYK {tint}]"),
+            "/Function 8 0 R",
+            corners,
+        ),
+        stream(
+            "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [6] /BitsPerSample 8 /Order 3 \
+             /Decode [-0.1 0.9]",
+            &[10, 200, 90, 250, 30, 128],
+        ),
+        mesh("[/Separation /SpotC /DeviceCMYK 10 0 R]", "", tones),
+        b"<< /FunctionType 3 /Domain [0 1] /Bounds [0.4] /Encode [0 0.4 0.4 1] \
+          /Functions [11 0 R 11 0 R] >>"
+            .to_vec(),
+        stream(
+            "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+            b"{ dup 0.45 gt 1 index 0.5 lt and { 0 div } if dup 0.5 mul dup dup }",
+        ),
+        mesh(
+            "[/Separation /SpotC [/ICCBased 13 0 R] \
+             << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]",
+            "",
+            grays,
+        ),
+        stream(
+            "/N 1 /Range [0]",
+            include_bytes!("../../../../ifpdf-color/profiles/sGrey-v4.icc"),
+        ),
+        mesh(
+            "[/DeviceN [/Cyan /SpotC] /DeviceCMYK 15 0 R << /Subtype /NChannel /Colorants << \
+             /SpotC [/Separation /SpotC /DeviceRGB << /FunctionType 2 /Domain [0 1] /N 1 \
+             /C0 [1 1 1] /C1 [0 0.2 1] >>] >> >>]",
+            "/Function 16 0 R",
+            tones,
+        ),
+        stream(
+            "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+            b"{ 0 0 }",
+        ),
+        stream(
+            "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1]",
+            b"{ dup 0.5 mul exch }",
+        ),
+        band(300, &flat(1.2)),
+        band(150, "19 0 R"),
+        stream(
+            "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+            b"{ pop 0 ln 0 0 0 }",
+        ),
+    ];
+    let content = "/A cs 0 scn 0 0 1 1 re f /S3 sh /S1 sh /S2 sh /S4 sh /S5 sh /S6 sh /S7 sh";
+    let shadings =
+        "/Shading << /S1 5 0 R /S2 7 0 R /S3 9 0 R /S4 12 0 R /S5 14 0 R /S6 17 0 R /S7 18 0 R >>";
+    let doc = sheet(content, shadings, &objects);
+    // Batches of some 100,000 pixels, in pieces of 8,192.
+    let test = Params {
+        batch: Some(1 << 20),
+        ..TEST
+    };
+    let render = |threads| {
+        let options = Options {
+            threads,
+            // Without a plate: its colours go through its tint function.
+            unavailable: vec![b"SpotC".to_vec()],
+            ..sixteen()
+        };
+        measured(&doc, &options, test)
+    };
+    let ((one, alone), (four, counts)) = (render(1), render(4));
+    assert!(one.starts_with("(Ok("), "{}", &one[..300]);
+    assert!(four == one, "not the render of one thread");
+    assert_eq!(alone.pieces, [0; 2]);
+    // Five meshes of 4 × 45,000 pixels, 22 pieces each, one of 90,000, 11, and one of 45,000, 6; a
+    // triangle with a fault spans 7 at most.
+    let [made, again] = counts.pieces;
+    assert!(made > 99 && (2..=14).contains(&again), "{made}, {again}");
+    for note in [
+        "function evaluation error",
+        "error evaluating the tint function",
+        "a node after /Decode",
+        "an input at a /Bounds boundary",
+        "the colour of a mesh pixel is limited by the space",
+    ] {
+        assert!(one.contains(note), "no note of {note}");
+    }
+    for note in [
+        crate::GRAY_PROFILE_BY_STANDARD,
+        ifpdf_content::ICC_RANGE_SHORT_NOTE,
+    ] {
+        assert_eq!(one.matches(note).count(), 1, "{note}");
+    }
 }
 
 /// T7: the rows go ahead only with the room of the window and of a colour map a worker, its spot

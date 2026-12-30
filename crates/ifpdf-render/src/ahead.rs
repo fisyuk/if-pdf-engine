@@ -26,8 +26,10 @@
 //! a block, and the calling thread records it as one command. Where the draw's space has no fork,
 //! or its rows are not in memory, it sends the walks instead.
 //!
-//! A draw sends tickets of one kind: walks, row colours or blocks. The charges and the commands
-//! stay on the calling thread, in content order, for each kind.
+//! A mesh of types 4 and 5 sends the pixels of its batches.
+//!
+//! A draw sends tickets of one kind: walks, row colours, blocks or mesh pixels. The paints, their
+//! charges and the commands stay on the calling thread, in content order, for each kind.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -92,6 +94,9 @@ pub(crate) struct Params {
     /// Test only: the most paints of a block of turned rows.
     #[cfg(test)]
     pub(crate) bound: Option<usize>,
+    /// Test only: the most bytes of a batch of mesh pixels.
+    #[cfg(test)]
+    pub(crate) batch: Option<u64>,
 }
 
 impl Params {
@@ -107,6 +112,8 @@ impl Params {
         fault: None,
         #[cfg(test)]
         bound: None,
+        #[cfg(test)]
+        batch: None,
     };
     /// The fill list and the targets under a window.
     pub(crate) const NEW: Params = Params {
@@ -120,6 +127,8 @@ impl Params {
         fault: None,
         #[cfg(test)]
         bound: None,
+        #[cfg(test)]
+        batch: None,
     };
     /// G's floor 0, chunks of 2 rows, no wait; only these three are read ([`Params::over`]).
     #[cfg(test)]
@@ -140,6 +149,8 @@ impl Params {
             fault: self.fault,
             #[cfg(test)]
             bound: self.bound,
+            #[cfg(test)]
+            batch: self.batch,
             ..target
         }
     }
@@ -163,6 +174,9 @@ pub(crate) struct Counts {
     pub(crate) colors: u64,
     /// The blocks of turned rows the calling thread took from a worker and used.
     pub(crate) blocks: u64,
+    /// The pieces of mesh batches that workers computed, and those they left to the calling thread
+    /// at an event.
+    pub(crate) pieces: [u64; 2],
     /// The live bytes at the last look for room ([`room`]).
     pub(crate) live: u64,
 }
@@ -176,6 +190,7 @@ impl Counts {
         over: 0,
         colors: 0,
         blocks: 0,
+        pieces: [0; 2],
         live: 0,
     };
 
@@ -192,6 +207,10 @@ impl Counts {
             over: self.over.max(other.over),
             colors: self.colors.saturating_add(other.colors),
             blocks: self.blocks.saturating_add(other.blocks),
+            pieces: [
+                self.pieces[0].saturating_add(other.pieces[0]),
+                self.pieces[1].saturating_add(other.pieces[1]),
+            ],
             live: self.live.max(other.live),
         }
     }

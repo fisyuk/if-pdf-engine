@@ -475,6 +475,13 @@ fn listed(job: &Job<'_>, device: &str, ppi: u32) -> bool {
             .any(|(name, jobs)| *name == job.case.name && jobs.contains(&(device, ppi)))
 }
 
+/// The reason of a case of [`mesh_families::EDGES`]: its colours differ from gs, and the file holds
+/// its own hash with the size `std`.
+fn edge(job: &Job<'_>) -> Option<&'static str> {
+    let mut edges = mesh_families::EDGES.iter();
+    (edges.find(|(name, _)| !job.draft && *name == job.case.name)).map(|(_, why)| *why)
+}
+
 /// The value of a 'smooth colour' file row: `smooth:<plates>:<mask>:<twin>`.
 fn smooth_value(own: &ifpdf_render::Rendered, twin: &ifpdf_render::Rendered) -> String {
     format!(
@@ -1578,12 +1585,13 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         drop(result);
         let (own, twin) = own_smooth(job, twin)?;
         let g = to_gsref(&own.plates);
-        let size =
-            if matches!(job.case.expect, Expect::SmoothOrStandard { .. }) && by_standard(&own) {
-                "std".to_string()
-            } else {
-                format!("{}x{}", g.width, g.height)
-            };
+        let or_standard =
+            matches!(job.case.expect, Expect::SmoothOrStandard { .. }) && by_standard(&own);
+        let size = if or_standard || edge(job).is_some() {
+            "std".to_string()
+        } else {
+            format!("{}x{}", g.width, g.height)
+        };
         return Ok((smooth_value(&own, &twin), size));
     }
     if job.draft {
@@ -1847,7 +1855,8 @@ fn with_gs() {
             // `pdf.by_standard`: a difference from gs is allowed, the size is `std`.
             let or_standard = matches!(job.case.expect, Expect::SmoothOrStandard { .. })
                 && own_smooth(job, twin).is_ok_and(|(own, _)| by_standard(&own));
-            let size = if or_standard {
+            let edge = edge(job);
+            let size = if or_standard || edge.is_some() {
                 "std".to_string()
             } else {
                 format!("{}x{}", reference.width, reference.height)
@@ -1875,6 +1884,14 @@ fn with_gs() {
                         (smooth_value(&own, &own_twin), format!("{why}\t{e}"))
                     })
                 }
+                // Of a listed edge the colours alone: its twin and its mask are those of gs.
+                Err(e) if edge.is_some() && e.starts_with(COLOURS) => {
+                    own_smooth_with(job, twin, &compared_options(job)).map(|(own, own_twin)| {
+                        let why = edge.unwrap_or_default();
+                        (smooth_value(&own, &own_twin), format!("{why}\t{e}"))
+                    })
+                }
+                Ok(_) if edge.is_some() => Err("own = gs: the row of EDGES is stale".into()),
                 other => other,
             };
             match compared {
@@ -2002,6 +2019,9 @@ fn with_gs() {
     );
 }
 
+/// The start of an error of [`smooth_against`] about the colours alone.
+const COLOURS: &str = "own ≠ gs";
+
 /// The 'smooth colour' comparison: the side's twin = the gs twin ('matched'), the side's mask M =
 /// the pixels where the gs twin differs from the page without shading, the own render against gs
 /// with the mask: 'matched' or 'matched within tolerance'. The result is the value of the file
@@ -2082,7 +2102,7 @@ fn smooth_against(
             })
             .collect();
         errors.push(format!(
-            "own ≠ gs ({v:?}): {}; {}",
+            "{COLOURS} ({v:?}): {}; {}",
             units.join(", "),
             differ(&side, reference)
         ));

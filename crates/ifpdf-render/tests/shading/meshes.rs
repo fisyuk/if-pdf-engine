@@ -832,7 +832,24 @@ pub fn research26() -> Vec<Case> {
             vec![1.0],
             vec![2.0],
         )]);
-        out.push(mesh_case(166, 72, &m, &r, "Cyan", "ddaef7afb874"));
+        // The standard interpolates `t` as decoded and clips it at the call of the function (ISO
+        // 32000-2 7.10.1), gs clips it at the vertex: the reference is gs with a function whose
+        // domain holds every `t`.
+        let wide = "<< /FunctionType 3 /Domain [0 2] /Bounds [1] /Encode [0 1 0 1] /Functions [\
+            << /FunctionType 2 /Domain [0 1] /C0 [.2 0 0 0] /C1 [.8 0 0 0] /N 1 >> \
+            << /FunctionType 2 /Domain [0 1] /C0 [.8 0 0 0] /C1 [.8 0 0 0] /N 1 >>] >>";
+        let equivalent = Mesh {
+            cdec: vec![(0.0, 2.0)],
+            ..Mesh::with_function(4, wide)
+        };
+        let mut case = mesh_case(166, 72, &m, &r, "Cyan", "ddaef7afb874");
+        case.warning = Some("pdf.by_standard");
+        case.expect = Expect::SmoothStandard {
+            equivalent: sh_page(equivalent.stream(&r), Vec::new()),
+            twin: sh_page(twin(&m, &r), Vec::new()),
+            blank: blank(),
+        };
+        out.push(case);
     }
     // 167–169: a first flag ≠ 0 is always a refusal (R8); the 'draft' is not compared with gs.
     let rec = |flag: u64, p: (f64, f64), c: f64| Record {

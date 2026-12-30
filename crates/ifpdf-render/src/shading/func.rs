@@ -92,7 +92,7 @@ pub(crate) fn chain(ctm: &[f64; 6], device: &[f64; 6]) -> [f64; 6] {
 
 /// The parts of the drawing rectangle outside the frame of the shading group, in the rows in which
 /// the region is known: above it, below it, left and right of it.
-fn strips(canvas: &Canvas<'_>) -> impl Iterator<Item = PixelRect> + use<> {
+pub(super) fn strips(canvas: &Canvas<'_>) -> impl Iterator<Item = PixelRect> + use<> {
     let r = canvas.r;
     let shift = canvas.shift;
     let raster = |p: PixelRect| PixelRect {
@@ -125,26 +125,29 @@ fn strips(canvas: &Canvas<'_>) -> impl Iterator<Item = PixelRect> + use<> {
     .filter(|p| !p.is_empty())
 }
 
+/// The culling rectangle of the drawing rectangle `r` in `fixed`: `r` widened by a pixel, since a
+/// row of crossed edges paints one pixel past its edge (`row_end` in `fill.rs`), within the layout
+/// rectangle.
+pub(super) fn near([x0, y0, x1, y1]: [i64; 4], r: PixelRect) -> [i64; 4] {
+    [
+        x0.max((i64::from(r.x0) - 1) * 256),
+        y0.max((i64::from(r.y0) - 1) * 256),
+        x1.min((i64::from(r.x1) + 1) * 256),
+        y1.min((i64::from(r.y1) + 1) * 256),
+    ]
+}
+
 /// The coverage pass (D3): the patch with a constant colour without a function, the writers in
 /// coverage mode; the covered pixels, in device coordinates.
 ///
-/// Only the pieces near the drawing rectangle are walked: the culling rectangle is that one
-/// widened by a pixel, since a row of crossed edges paints one pixel past its edge (`row_end` in
-/// `fill.rs`), within the layout rectangle. The layout rectangle itself stays, so a piece that is
-/// walked covers the pixels it covers on the page.
+/// Only the pieces near the drawing rectangle are walked ([`near`]). The layout rectangle itself
+/// stays, so a piece that is walked covers the pixels it covers on the page.
 fn cover(f: &mut Filler<'_, '_, '_>, corners: [P; 4]) -> Coverage {
     let r = f.canvas.r;
     if r.is_empty() {
         return Coverage::new(0, 0);
     }
-    let [x0, y0, x1, y1] = f.r;
-    let cull = [
-        x0.max((i64::from(r.x0) - 1) * 256),
-        y0.max((i64::from(r.y0) - 1) * 256),
-        x1.min((i64::from(r.x1) + 1) * 256),
-        y1.min((i64::from(r.y1) + 1) * 256),
-    ];
-    let cull = std::mem::replace(&mut f.cull, cull);
+    let cull = std::mem::replace(&mut f.cull, near(f.r, r));
     let uncut = std::mem::replace(&mut f.canvas.uncut, r);
     let shift = f.canvas.shift.1;
     f.canvas.coverage = Some(Coverage::new(
@@ -270,7 +273,7 @@ fn paint(f: &mut Filler<'_, '_, '_>, back: &[f64; 6], domain: [f64; 4], coverage
 /// The pixel at which the colours stopped is skipped: its fault or refusal is kept in `fault` or
 /// `refused` if it is the first and taken off the colours. `false`: the drawing stops, an error or
 /// a space that is not ready.
-fn skipped(
+pub(super) fn skipped(
     f: &mut Filler<'_, '_, '_>,
     fault: &mut Option<&'static str>,
     refused: &mut Option<Painted>,

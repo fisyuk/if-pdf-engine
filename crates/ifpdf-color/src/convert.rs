@@ -677,12 +677,15 @@ enum Cached {
     /// [`LinkTable`]: the table does not keep it alive.
     Link(Weak<Held>),
     /// The group target link with the file profile: holds the cache record.
-    Strong(Arc<Transform>),
+    Strong(Arc<Held>),
 }
 
-/// A file link as a leaf and the weak cache record hold it: a render-local `Arc` around a
-/// link that a [`LinkTable`] may share with other converters. So a weak record lives exactly
-/// as long as the leaves of this converter that hold it, with or without a table.
+/// A file link as a leaf and the weak cache record hold it: a render-local `Arc` around a link
+/// that a [`LinkTable`] may share with other converters. So a weak record lives exactly as long
+/// as the leaves of this converter that hold it, with or without a table. The alignment, a
+/// cache line of 128 bytes, keeps the counts of wrappers made one after another on lines of
+/// their own: the forks of the workers count at every colour.
+#[repr(align(128))]
 struct Held(Arc<Transform>);
 
 impl std::fmt::Debug for Held {
@@ -812,6 +815,9 @@ pub struct Converter<'d> {
     /// A tint function faulted in evaluation and the colour was left out
     /// ([`Converter::take_tint_fault`]): an image takes it to leave itself out whole.
     tint_fault: bool,
+    /// Of a fork that takes tint functions ([`Converter::shade_fork`]): the quirks of the function
+    /// calls of the colour in hand, for the converter the fork is of, which gives their notes.
+    told: Option<Vec<Quirks>>,
     planes: Planes,
     work: Work,
     ops_left: u64,
@@ -912,7 +918,21 @@ pub struct Converter<'d> {
     table: Option<LinkTable>,
     /// [`Converter::output_dependence`]: only added to, for the whole life of the converter.
     dependence: OutputDependence,
+    /// The last link of [`Converter::target_link`] that every converter of the set shares, in a
+    /// wrapper of this one: a colour clones what it converts by, and the count of the shared link
+    /// would go from core to core at every colour of every worker.
+    shared: Option<(OwnLink, Arc<Held>)>,
 }
+
+/// A link between the profiles of the set or of the masks (`true`): the set, the source, the
+/// destination, the intent, the compensation mode and the black mode.
+type OwnLink = (
+    (usize, bool),
+    (Own, Own),
+    Intent,
+    ifpdf_icc::BpcMode,
+    KeepCmyk,
+);
 
 /// The state of the converter that the output profile, black point compensation and black mode of
 /// an object kind change: the profiles, the two flags, and everything prepared or computed with
@@ -1390,6 +1410,7 @@ impl<'d> Converter<'d> {
             paint: false,
             filling: false,
             tint_fault: false,
+            told: None,
             planes: planes.clone(),
             work: Work::new(options.limits.decoded),
             ops_left: options.limits.function_ops,
@@ -1431,6 +1452,7 @@ impl<'d> Converter<'d> {
             first_set: 0,
             table,
             dependence: OutputDependence::default(),
+            shared: None,
         };
         // DeviceGray goes through a link on an RGB or gray device, and a proof profile or the
         // output profile of a kind stays while the output moves.
@@ -2389,7 +2411,7 @@ impl<'d> Converter<'d> {
                 }
                 self.count_bpc_key(intent, false);
                 Ok(Ok(BufferConvert {
-                    link: Some(link),
+                    link: Some(link.0.clone()),
                     gray_k: false,
                     from: a,
                     to: b,
@@ -2409,22 +2431,31 @@ impl<'d> Converter<'d> {
         dst: &GroupSpace,
         intent: Intent,
         keep: KeepCmyk,
-    ) -> Result<Result<Arc<Transform>, &'static str>, Error> {
+    ) -> Result<Result<Arc<Held>, &'static str>, Error> {
         // A group in a mask: the link of the service profiles (a process constant); identity
         // (one model) is checked by the caller earlier.
         if let SpaceKind::Mask(to) = &dst.kind {
-            let Ok(profiles) = crate::mask::profiles() else {
-                return Ok(Err("mask profiles are not built"));
-            };
-            return Ok(match profiles.link(mask_model(src), *to, intent) {
-                Ok(link) => link.transform().ok_or("mask link is the identity"),
-                Err(_) => Err("mask link is not built"),
-            });
+            let from = mask_model(src);
+            let ends = (own_of(&SpaceKind::Mask(from)), own_of(&dst.kind));
+            return Ok(self.shared_link(true, ends, intent, keep, |_, _| {
+                let Ok(profiles) = crate::mask::profiles() else {
+                    return Err("mask profiles are not built");
+                };
+                match profiles.link(from, *to, intent) {
+                    Ok(link) => link.transform().ok_or("mask link is the identity"),
+                    Err(_) => Err("mask link is not built"),
+                }
+            }));
         }
         match (src, &dst.kind) {
-            (From::Own(own), kind) if !matches!(kind, SpaceKind::File(_)) => Ok(self
-                .profiles
-                .group_link(*own, own_of(kind), intent, self.link_mode(intent), keep)),
+            (From::Own(own), kind) if !matches!(kind, SpaceKind::File(_)) => {
+                let ends = (*own, own_of(kind));
+                Ok(
+                    self.shared_link(false, ends, intent, keep, |profiles, mode| {
+                        profiles.group_link(ends.0, ends.1, intent, mode, keep)
+                    }),
+                )
+            }
             _ => {
                 let (src_model, src_profile) = match src {
                     // The model of the output profile is the model of the device.
@@ -2481,6 +2512,7 @@ impl<'d> Converter<'d> {
                 };
                 match built {
                     Ok(link) => {
+                        let link = Arc::new(Held(link));
                         let memory = link.memory() + std::mem::size_of::<Transform>() + 64;
                         self.cache.put(key, Cached::Strong(link.clone()), memory)?;
                         Ok(Ok(link))
@@ -2517,6 +2549,27 @@ impl<'d> Converter<'d> {
                 }
             }
         }
+    }
+
+    /// The link `find` gives of those the converters of the set share, in [`Converter::shared`].
+    fn shared_link(
+        &mut self,
+        mask: bool,
+        ends: (Own, Own),
+        intent: Intent,
+        keep: KeepCmyk,
+        find: impl FnOnce(&Profiles, ifpdf_icc::BpcMode) -> Result<Arc<Transform>, &'static str>,
+    ) -> Result<Arc<Held>, &'static str> {
+        let mode = self.link_mode(intent);
+        let asked = ((self.active, mask), ends, intent, mode, keep);
+        if let Some((held, link)) = &self.shared
+            && *held == asked
+        {
+            return Ok(link.clone());
+        }
+        let link = Arc::new(Held(find(&self.profiles, mode)?));
+        self.shared = Some((asked, link.clone()));
+        Ok(link)
     }
 
     /// The cache key of a link of [`Converter::target_link`] with a file profile at one of its
@@ -4016,7 +4069,10 @@ impl<'d> Converter<'d> {
         self.charge_function(function)?;
         match function.eval(input, output, self.reading) {
             Ok(quirks) => {
-                self.quirks(quirks);
+                match &mut self.told {
+                    Some(told) => told.push(quirks),
+                    None => self.quirks(quirks),
+                }
                 Ok(Ok(quirks))
             }
             Err(fault) => Ok(Err(fault)),
@@ -5145,7 +5201,7 @@ impl<'d> Converter<'d> {
                     return Ok(Ok(link));
                 }
             }
-            Some(Cached::Strong(link)) => return Ok(Ok(Arc::new(Held(link.clone())))),
+            Some(Cached::Strong(link)) => return Ok(Ok(link.clone())),
             _ => {}
         }
         self.count_link()?;
@@ -5210,9 +5266,10 @@ impl<'d> Converter<'d> {
                     // and the cache leaf does not hold it. The record holds the link itself, with
                     // its memory in the cache count — otherwise every `sh` would build it anew.
                     //
+                    let link = Arc::new(Held(link));
                     let memory = link.memory() + std::mem::size_of::<Transform>() + 64;
                     self.cache.put(key, Cached::Strong(link.clone()), memory)?;
-                    Ok(Ok(Arc::new(Held(link))))
+                    Ok(Ok(link))
                 }
             }
             Err(error) if error.kind == ifpdf_icc::ErrorKind::Limit => Err(Error::Limit {

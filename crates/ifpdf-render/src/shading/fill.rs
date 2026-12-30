@@ -6,6 +6,7 @@
 use ifpdf_raster::{Area, PixelRect};
 
 use super::color::Few;
+use super::cover::Spans;
 use super::num::{P, Ramp};
 use crate::Error;
 use crate::device::compose::{Compose, SpanInk};
@@ -66,6 +67,8 @@ pub(crate) struct Canvas<'a> {
     /// The coverage mode of a type 1 shading: the writers record their region-clipped
     /// segments here instead of writing, and count no pixels.
     pub(crate) coverage: Option<Coverage>,
+    /// The coverage mode of an element of types 4 and 5: the same, one list.
+    pub(crate) flat: Option<Spans>,
     /// The probe mode of a cut shading draw: the writers take the branch of the coverage mode (no
     /// count, no write; a type 1 shading runs its coverage pass alone), and the first
     /// region-clipped segment that leaves [`Canvas::frame`] (the test of [`Canvas::compose_span`])
@@ -174,7 +177,7 @@ impl Canvas<'_> {
 
     /// The writers record their segments instead of writing them: the coverage or the probe mode.
     fn recording(&self) -> bool {
-        self.coverage.is_some() || self.probe
+        self.coverage.is_some() || self.flat.is_some() || self.probe
     }
 
     /// The device segment `[x0, x1)` of the device row `row` leaves the frame of the gs shading
@@ -276,6 +279,9 @@ impl Canvas<'_> {
         }
         if let Some(coverage) = self.coverage.as_mut() {
             coverage.record(row, x0, x1);
+        }
+        if let Some(flat) = self.flat.as_mut() {
+            flat.record(row, x0, x1);
         }
         true
     }
@@ -1488,6 +1494,7 @@ mod tests {
             shift: (0, 0),
             cancel: &cancel,
             coverage: None,
+            flat: None,
             probe: false,
         };
         if quad {

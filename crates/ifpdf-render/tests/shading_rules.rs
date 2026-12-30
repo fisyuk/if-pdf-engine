@@ -1959,3 +1959,189 @@ fn type1_fault_pixels() {
         assert!(repairs(&twin).is_empty(), "{name}: {:?}", repairs(&twin));
     }
 }
+
+/// A type 4 mesh with 16-bit coordinates over 0 to 100 and 16-bit `t`; `records`: the flag, the
+/// point and `t` of each vertex. The page draws it by `sh`.
+fn flagged_page(records: &[(u8, [f64; 2], f64)], function: &str) -> Vec<u8> {
+    let mut data = Vec::new();
+    for &(flag, point, t) in records {
+        data.push(flag);
+        for v in [point[0] / 100.0, point[1] / 100.0, t] {
+            data.extend(((v * 65535.0).round() as u16).to_be_bytes());
+        }
+    }
+    let head = "/ShadingType 4 /ColorSpace /DeviceCMYK /BitsPerCoordinate 16 /BitsPerComponent 16 \
+                /BitsPerFlag 8 /Decode [0 100 0 100 0 1] /Function 6 0 R";
+    let mut pdf = Pdf::new(MB, "/Sh0 sh");
+    pdf.resources = "/Shading << /Sh0 5 0 R >>".into();
+    pdf.objects = vec![stream(head, &data), function.as_bytes().to_vec()];
+    pdf.bytes()
+}
+
+/// Each pixel of a type 4 mesh, a turned triangle and one joined to it by flag 1, has the value of
+/// the function at its centre (ISO 32000-2 8.7.4.5.5): with a stitched function of 8 steps the
+/// colour of the step of `t` there, computed here from the vertices.
+#[test]
+fn mesh_pixel_takes_centre_value() {
+    let step = |k: usize| {
+        format!(
+            "<< /FunctionType 2 /Domain [0 1] /C0 [{0} 0 0 0] /C1 [{0} 0 0 0] /N 1 >>",
+            (k + 1) as f64 / 10.0
+        )
+    };
+    let function = format!(
+        "<< /FunctionType 3 /Domain [0 1] /Bounds [.125 .25 .375 .5 .625 .75 .875] \
+         /Encode [{}] /Functions [{}] >>",
+        "0 1 ".repeat(8),
+        (0..8).map(step).collect::<String>()
+    );
+    let corners = [
+        ([12.0, 20.0], 0.02),
+        ([83.0, 9.0], 0.98),
+        ([31.0, 88.0], 0.4),
+        ([95.0, 93.0], 0.9),
+    ];
+    let flags = [0, 0, 0, 1];
+    let records: Vec<_> = (flags.iter().zip(corners))
+        .map(|(&f, (p, t))| (f, p, t))
+        .collect();
+    let r = draw(&flagged_page(&records, &function), false).unwrap();
+    let cyan = levels(&r, b"Cyan");
+    let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let mut seen = [0; 8];
+    for j in 0..100usize {
+        for i in 0..100usize {
+            let p = [i as f64 + 0.5, 99.5 - j as f64];
+            let [_, (b, _), (c, _), _] = corners;
+            let shared = cross(b, c, p).abs() / (b[0] - c[0]).hypot(b[1] - c[1]);
+            for k in [0, 1] {
+                let [(a, ta), (b, tb), (c, tc)] = [corners[k], corners[k + 1], corners[k + 2]];
+                let area = cross(a, b, c);
+                let (wb, wc) = (cross(a, p, c) / area, cross(a, b, p) / area);
+                if wb < 0.0 || wc < 0.0 || wb + wc > 1.0 || shared <= 1.0 {
+                    continue;
+                }
+                let t = 8.0 * (ta + wb * (tb - ta) + wc * (tc - ta));
+                // The vertices are 16-bit numbers.
+                if (t - t.round()).abs() < 1e-3 {
+                    continue;
+                }
+                let step = t as usize;
+                let want = 25.5 * (step + 1) as f64;
+                let got = cyan[j * 100 + i];
+                assert!(
+                    (f64::from(got) - want).abs() <= 1.0,
+                    "({i}, {j}): {got}, {want}"
+                );
+                seen[step] += 1;
+            }
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 50), "{seen:?}");
+}
+
+/// Of a flag of type 4 the two lowest bits alone count (ISO 32000-2 Table 81), with one note
+/// against gs; the flags of the second and the third vertex are ignored (8.7.4.5.5) and give none.
+///
+#[test]
+fn mesh_flag_high_bits() {
+    let page = |flags: [u8; 5]| {
+        let vertices = [
+            ([10.0, 10.0], 0.1),
+            ([50.0, 15.0], 0.9),
+            ([20.0, 60.0], 0.5),
+            ([70.0, 65.0], 0.2),
+            ([30.0, 95.0], 0.8),
+        ];
+        let records: Vec<_> = (flags.iter().zip(vertices))
+            .map(|(&f, (p, t))| (f, p, t))
+            .collect();
+        draw(&flagged_page(&records, FL), false).unwrap()
+    };
+    let (high, plain) = (page([4, 0, 0, 5, 6]), page([0, 0xfc, 0x85, 1, 2]));
+    assert_eq!(high.plates, plain.plates);
+    assert!(levels(&high, b"Cyan").iter().filter(|&&v| v > 0).count() > 1500);
+    let notes = |r: &Rendered| {
+        let flags = r.warnings.iter().filter(|w| w.text.contains("edge flag"));
+        flags.map(|w| w.code).collect::<Vec<_>>()
+    };
+    assert_eq!(notes(&high), ["pdf.by_standard"]);
+    assert_eq!(notes(&plain), [""; 0]);
+}
+
+/// A mesh pays one call of its function a painted pixel, and paints the pixels of its elements
+/// alone, each strip pixel once: a triangle its area, perimeter and 4 more. A limit in the middle
+/// stops at one call, though the pixels are charged together. The second page is a lattice of cells
+/// half a pixel wide: 2.12 pixels an element, since a strip is half a pixel longer at both ends; a
+/// painted box is 2.24, strips counted twice 4.6.
+///
+#[test]
+fn mesh_charges_each_pixel() {
+    let function = stream(
+        "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
+        b"{ dup dup mul exch dup 1 exch sub 0 }",
+    );
+    let function = String::from_utf8(function).unwrap();
+    let triangle = flagged_page(
+        &[
+            (0, [0.0, 0.0], 0.0),
+            (0, [99.0, 0.0], 0.5),
+            (0, [0.0, 99.0], 1.0),
+        ],
+        &function,
+    );
+    let mut data = Vec::new();
+    for k in 0..200 * 200u32 {
+        data.extend([(k % 200) as u8, (k / 200) as u8, (k * 7) as u8]);
+    }
+    let mut lattice = Pdf::new(MB, "/Sh0 sh");
+    lattice.resources = "/Shading << /Sh0 5 0 R >>".into();
+    lattice.objects = vec![
+        stream(
+            "/ShadingType 5 /ColorSpace /DeviceCMYK /BitsPerCoordinate 8 /BitsPerComponent 8 \
+             /VerticesPerRow 200 /Decode [0.1 127.6 0.2 127.7 0 1] /Function 6 0 R",
+            &data,
+        ),
+        function.into_bytes(),
+    ];
+    let area = 99.0 * 99.0 / 2.0;
+    for (pdf, bound) in [
+        (triangle, area + 99.0 * (2.0 + 2f64.sqrt()) + 4.0),
+        (lattice.bytes(), 2.2 * (2.0 * 199.0 * 199.0)),
+    ] {
+        let doc = open(&pdf);
+        let page = doc.page(1).unwrap().unwrap();
+        let run = |limit: Option<u64>| {
+            let mut o = Options::new(72);
+            if let Some(limit) = limit {
+                o.color.function_ops = limit;
+            }
+            let (result, spent, _) = ifpdf_render::render_measured(&doc, &page, &o);
+            let need = match result {
+                Ok(_) => None,
+                Err(Error::Limit {
+                    what: "function_ops",
+                    need,
+                    ..
+                }) => Some(need),
+                Err(other) => panic!("{other}"),
+            };
+            (need, spent)
+        };
+        // The first call alone, over a limit of nothing.
+        let cost = run(Some(0)).0.unwrap();
+        let (need, spent) = run(None);
+        assert_eq!(
+            (need, spent.color.function_ops),
+            (None, cost * spent.pixels)
+        );
+        assert!(
+            cost > 1 && spent.pixels > 4000 && spent.pixels as f64 <= bound,
+            "{spent:?}"
+        );
+        let half = spent.pixels / 2 * cost;
+        assert_eq!(run(Some(half)).0, Some(half + cost));
+    }
+}

@@ -344,7 +344,7 @@ Stroking of one path into pieces for the rasteriser. A hit gives the `.limit` co
 
 ## `ifpdf_render::ColorLimits`
 
-Colour conversion inside page rendering. Above 600 ppi, `ifpdf_render::ColorLimits::for_ppi` raises `function_ops` as `pixels`: a type 1 shading calls its function once per pixel. A hit gives `render.limit`.
+Colour conversion inside page rendering. Above 600 ppi, `ifpdf_render::ColorLimits::for_ppi` raises `function_ops` as `pixels`: a type 1 shading calls its function once per pixel, a mesh of types 4 and 5 once per painted pixel of each triangle. A hit gives `render.limit`.
 
 | Field | Default | Meaning |
 |---|---|---|

@@ -64,6 +64,115 @@ fn segment_equals_the_linear_search() {
     assert!(unordered > 1_000, "bounds out of order: {unordered}");
 }
 
+/// [`super::Function::eval_run`] gives at every input the outputs, by their bits, the quirks and
+/// the faults of [`super::Function::eval`]: inputs in segments, on bounds, outside the domain and
+/// none; type 2 of the powers with a way of their own and of four, three and one outputs, with a
+/// `/Range` and past the finite; type 3 in type 3, with a `/Range` and with bounds out of order;
+/// type 3 over types 0 and 4, with quirks of its parts, and over a type 4 whose infinity is a
+/// fault of the type 3 alone. After a fault the quirks told are those before it.
+#[test]
+fn run_equals_eval() {
+    use std::collections::BTreeMap;
+
+    use crate::Reading;
+    let two = |ends: &str, n: &str| format!("<</FunctionType 2 /Domain [0 1] {ends} /N {n}>>");
+    let four = "/C0 [0 1 0.2 0] /C1 [1 0 0.7 0.1]";
+    let stitched = |more: &str, bounds: &str, encode: &str, parts: &[String]| {
+        format!(
+            "<</FunctionType 3 /Domain [0 1] {more} /Bounds [{bounds}] /Encode [{encode}] \
+             /Functions [{}]>>",
+            parts.concat()
+        )
+    };
+    let huge = format!("3{}.0", "0".repeat(38));
+    let powers = ["1", "3", "0.5"].map(|n| two(four, n));
+    let inner = stitched("", "0.5", "0 1 1 0", &powers[..2]);
+    let bodies = [
+        powers[1].clone(),
+        two("/C0 [-0.0 0.1 1] /C1 [0 0.9 0]", "1"),
+        two("", "2.2"),
+        two("", "2"),
+        two("/C0 [0 1] /C1 [2 -1] /Range [0 1 0.25 0.5]", "1"),
+        // The difference of the ends is infinite.
+        two(&format!("/C0 [{huge} 0 0 0] /C1 [-{huge} 0 0 0]"), "1"),
+        stitched("", "0.25 0.625", "0 1 0 1 1 0", &powers),
+        stitched("", "0.625 0.25", "0 1 0 1 1 0", &powers),
+        stitched("", "0.25 0.25", "0 1 0.5 1 1 0", &powers),
+        stitched("/Range [0 0.5 0 1 0 1 0 1]", "0.5", "0 1 0 1", &powers[1..]),
+        stitched("", "0.25", "0 1 0.75 0", &[powers[0].clone(), inner]),
+        // Objects 11 to 15: a table, and type 4 that leaves its range, with an infinity at one
+        // input, from one input on, and with one that is not the first output.
+        stitched("", "0.5", "0 1 1 0", &["11 0 R ".into(), powers[1].clone()]),
+        stitched("", "0.5", "0 1 1 0", &["12 0 R ".into(), powers[1].clone()]),
+        stitched("", "0.5", "0 1 1 0", &["12 0 R ".into(), "13 0 R ".into()]),
+        stitched("", "0.5", "0 1 0 1", &["12 0 R ".into(), "14 0 R ".into()]),
+        stitched("", "0.5", "0 0 0 1", &["15 0 R ".into(), "15 0 R ".into()]),
+    ];
+    let part = |more: &str, data: &[u8]| fault_free::stream(&format!("/Domain [0 1] {more}"), data);
+    let four = "/FunctionType 4 /Range [0 1 0 1 0 1 0 1]";
+    let parts = [
+        part(
+            "/FunctionType 0 /Range [0 1 0 1 0 1 0 1] /Size [3] /BitsPerSample 8",
+            &[0, 90, 255, 7, 255, 80, 3, 90, 40, 200, 100, 0],
+        ),
+        part(four, b"{ 1.5 mul dup 0.5 sub 0 1 }"),
+        part(four, b"{ 0.5 sub abs ln 0 0 0 }"),
+        part(
+            four,
+            b"{ dup 0.5 gt { pop 0 ln } if dup 0 lt { 0 exch 2 0 } { 0 2 0 } ifelse }",
+        ),
+        part("/FunctionType 4 /Range [0 1 0 1]", b"{ dup ln exch }"),
+    ];
+    let mut inputs: Vec<f32> = (0..=640).map(|k| k as f32 / 640.0).collect();
+    inputs.extend([
+        -0.5,
+        -0.0,
+        0.25,
+        0.25,
+        0.25f32.next_up(),
+        0.625,
+        1.0,
+        1.5,
+        0.5,
+        1e-40,
+    ]);
+    let (mut faults, mut met) = (0, 0);
+    for body in bodies {
+        let mut objects: BTreeMap<u32, Vec<u8>> = (11..).zip(parts.clone()).collect();
+        objects.insert(10, body.clone().into_bytes());
+        let function = fault_free::parse_objects(objects);
+        // Room for more outputs than there are, and an input that is no number at the end.
+        for (stride, last) in [(4, 0.5), (5, 0.5), (4, f32::NAN)] {
+            let inputs: Vec<f32> = inputs.iter().copied().chain([last]).collect();
+            let (mut wanted, mut quirks, mut fault) = (Vec::new(), Vec::new(), None);
+            for &x in &inputs {
+                let mut out = vec![9.0; stride];
+                match function.eval(&[x], &mut out, Reading::Gs) {
+                    Ok(met) => quirks.extend(Some(met).filter(|met| !met.is_empty())),
+                    Err(met) => {
+                        fault = Some(met);
+                        break;
+                    }
+                }
+                wanted.extend(out.iter().map(|v| v.to_bits()));
+            }
+            let (mut own, mut told) = (vec![9.0; inputs.len() * stride], Vec::new());
+            let out = (&mut own[..], stride);
+            let result = function.eval_run(&inputs, out, Reading::Gs, &mut |met| told.push(met));
+            assert_eq!(result.err(), fault, "{body}, {last}");
+            assert_eq!(told, quirks, "{body}, {last}");
+            met += told.len();
+            if fault.is_some() {
+                faults += 1;
+                continue;
+            }
+            let own: Vec<u32> = own.iter().map(|v| v.to_bits()).collect();
+            assert!(own == wanted, "{body}");
+        }
+    }
+    assert!(faults >= 10 && met > 20, "faults {faults}, quirks {met}");
+}
+
 mod fault_free {
     use std::collections::BTreeMap;
 

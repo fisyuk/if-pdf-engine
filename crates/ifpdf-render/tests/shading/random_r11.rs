@@ -9,7 +9,7 @@
 use crate::cases::{Case, Expect, WHOLE, sh_page, t2, t3};
 use crate::common::{ISOCOATED, SRGB, stream};
 use crate::families::{Rng, n};
-use crate::mesh_families::{CONST2, Colors, clip, page, ps2, records, smooth};
+use crate::mesh_families::{CONST2, Colors, clip, fine, page, ps2, records, smooth};
 use crate::meshes::{Mesh, Record, num, twin};
 
 const SEED_F1: u64 = 0x5128_0011;
@@ -513,13 +513,18 @@ fn lab_wide() -> Vec<Case> {
 }
 
 /// A mesh 'by the standard': the own render by 'smooth colour' against the gs of the twin
-/// `equivalent`.
+/// `equivalent`, for type 4 at `/SM 0` (`FINE` of `mesh_families.rs`).
 fn mesh_standard(name: String, shading: &[u8], equivalent: &[u8], tw: &[u8]) -> Case {
+    let (env, res) = if name == "lab-шире-сетка-4" {
+        fine("", "")
+    } else {
+        Default::default()
+    };
     case(
         name,
         page("", "", shading, &[], true),
         Expect::SmoothStandard {
-            equivalent: page("", "", equivalent, &[], true),
+            equivalent: page(&env, &res, equivalent, &[], true),
             twin: page("", "", tw, &[], true),
             blank: page("", "", shading, &[], false),
         },
@@ -628,11 +633,23 @@ fn icc_wide() -> Vec<Case> {
         let shading = mesh.stream(&recs);
         let equivalent = mesh.stream(&clamped);
         let tw = twin(&mesh, &recs);
+        // At `/SM 0`, as in [`mesh_standard`].
+        let (env, res) = if kind == 4 {
+            fine("", "")
+        } else {
+            Default::default()
+        };
         out.push(case(
             format!("icc-шире-сетка-{kind}"),
             page("", "", &shading, std::slice::from_ref(&profile), true),
             Expect::SmoothStandard {
-                equivalent: page("", "", &equivalent, std::slice::from_ref(&profile), true),
+                equivalent: page(
+                    &env,
+                    &res,
+                    &equivalent,
+                    std::slice::from_ref(&profile),
+                    true,
+                ),
                 twin: page("", "", &tw, &[], true),
                 blank: page("", "", &shading, &[profile], false),
             },

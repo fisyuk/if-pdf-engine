@@ -172,6 +172,12 @@ impl Converter<'_> {
         self.function(&ifpdf_content::Src::Value(value.clone()))
     }
 
+    /// The reading the shading functions are evaluated by ([`Function::eval`]), for a caller that
+    /// charges its calls by [`Converter::shading_sum`].
+    pub fn reading(&self) -> crate::Reading {
+        self.reading
+    }
+
     /// Evaluation of a shading function with the `function_ops` count (the limit is an error) and
     /// warnings about quirks; an evaluation error is `Ok(Err)`. The quirks of the call are returned
     /// for [`Converter::shading_replay`].

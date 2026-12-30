@@ -150,8 +150,10 @@ the window does not arise there either. A path, a clip and a text built in the r
 do the same: a note or a count of pixels painted twice or of parts that overlap comes from
 those rows alone, and of a stroke cut to the window from its columns too. A shading that fills a path is not evaluated where the path has no pixel in those
 rows, so its notes (an axis whose corners lie outside the fixed range, say) do not arise. A type
-1 (function-based) shading is painted in the window alone, so a failure of its function or tint
-transform at a pixel outside the window gives no note and no repair. A count of
+1 (function-based) shading and a mesh shading of types 4 and 5 are painted in the window alone, so
+a failure of their function or tint transform at a pixel outside the window gives no note and no
+repair; what the reading of the mesh data meets (a broken stream, say) is noted in every window.
+A count of
 colour events, and the place that a note names as the first of them, are
 of the colours that the window converts, so another window or the whole page may name another first. A
 note that depends on what an earlier object outside the window did (a soft mask still in force after

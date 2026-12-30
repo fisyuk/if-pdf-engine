@@ -3,7 +3,8 @@
 //! then `f32`. Here only parsing: the conversion to `fixed`, the vertex colour and drawing —
 //! [`draw`].
 
-use super::color::{Col, Funcs};
+use super::batch::{Painter, Points};
+use super::color::{Col, adjust};
 use super::num::{self, P};
 use super::patch::{Filler, Patch, coons};
 
@@ -155,6 +156,8 @@ pub(crate) struct FreeForm<'a> {
     bits: Bits<'a>,
     /// The vertices a, b, c of the previous triangle; `None` — there have been no triangles yet.
     last: Option<[Vertex; 3]>,
+    /// The flag of the last triangle has bits above its two lowest.
+    high: bool,
 }
 
 impl<'a> FreeForm<'a> {
@@ -163,10 +166,11 @@ impl<'a> FreeForm<'a> {
             layout,
             bits: Bits::new(data),
             last: None,
+            high: false,
         }
     }
 
-    /// The next triangle. Flag 0 — three vertices (the flags of the second and third are read and
+    /// The next triangle, by the two lowest bits of its flag (ISO 32000-2 Table 81). Flag 0 — three vertices (the flags of the second and third are read and
     /// not used); 1 — (b, c, new); 2 — (a, c, new); a first flag ≠ 0 — a refusal always (R8: in gs
     /// the result is not reproducible).
     pub(crate) fn next(&mut self) -> Next<[Vertex; 3]> {
@@ -178,7 +182,8 @@ impl<'a> FreeForm<'a> {
         let Some(flag) = l.flag(&mut self.bits) else {
             return Next::End;
         };
-        let tri = match (flag, self.last.take()) {
+        self.high = flag > 3;
+        let tri = match (flag & 3, self.last.take()) {
             (0, _) => {
                 let mut out: Vec<Vertex> = Vec::with_capacity(3);
                 for k in 0..3 {
@@ -215,11 +220,14 @@ impl<'a> FreeForm<'a> {
     }
 }
 
-/// A row of a type 5 lattice (§11.4) without a `Vec` per vertex (R13): the device points and the
-/// colour components in a row, `n` per vertex. The capacity is exactly a row, allocated once
-/// ([`lattice_memory`]).
+/// A vertex of a [`Row`]: in `fixed` for the geometry, exact for the colour.
+pub(crate) type RowPoint = (P, [f64; 2]);
+
+/// A row of a type 5 lattice (§11.4) without a `Vec` per vertex (R13): the device points, in
+/// `fixed` and exact, and the colour components in a row, `n` per vertex. The capacity is exactly a
+/// row, allocated once ([`lattice_memory`]).
 pub(crate) struct Row {
-    pub(crate) points: Vec<P>,
+    pub(crate) points: Vec<RowPoint>,
     pub(crate) comps: Vec<f32>,
 }
 
@@ -238,13 +246,13 @@ impl Row {
 }
 
 /// The memory of the rows held by the lattice drawing (the row above and the row below, [`Row`]):
-/// `row_vertices` × 2 × (a device point + `n` `f32` components). A lattice that [`Lattice::new`]
+/// `row_vertices` × 2 × (a [`RowPoint`] + `n` `f32` components). A lattice that [`Lattice::new`]
 /// will refuse — 0: a refusal (R8) without allocation.
 pub(crate) fn lattice_memory(mesh: &Mesh) -> u64 {
     if mesh.kind != 5 || Lattice::new(&mesh.layout, &mesh.data, mesh.row_vertices).is_err() {
         return 0;
     }
-    let vertex = std::mem::size_of::<P>() as u64 + 4 * mesh.layout.n as u64;
+    let vertex = std::mem::size_of::<RowPoint>() as u64 + 4 * mesh.layout.n as u64;
     (mesh.row_vertices as u64).saturating_mul(2 * vertex)
 }
 
@@ -296,7 +304,7 @@ impl<'a> Lattice<'a> {
         &mut self,
         row: &mut Row,
         above: &Row,
-        to_p: &mut impl FnMut(f32, f32) -> P,
+        to_p: &mut impl FnMut(f32, f32) -> RowPoint,
     ) -> Next<()> {
         let count = if self.rows > 0 {
             self.rows -= 1;
@@ -499,12 +507,44 @@ pub(crate) fn palette_entry(p: &Palette, value: f32, ranges: &[(f32, f32)]) -> (
     (palette_comps(p, index, ranges), adjusted)
 }
 
-/// The `pdf.by_standard` text: the function value at a mesh vertex is clamped to the space.
-const VERTEX_BY_STANDARD: &str = "shading: the colour of a mesh vertex is limited by the space per ISO 32000-1 Tables 82, 83, also for type 5 and for an array of functions";
-
 /// The `pdf.by_standard` text: an Indexed index of a mesh or of a `/Background` that is not the
 /// truncated number of gs.
 pub(crate) const INDEX_BY_STANDARD: &str = "shading: by the standard (ISO 32000-2 8.6.6.3, 8.7.4.4): an Indexed index is rounded to the nearest integer and adjusted to the nearest one in the range 0 to hival";
+
+/// The `pdf.by_standard` text: `t` of a vertex outside the domain of a function.
+const DOMAIN_BY_STANDARD: &str = "shading: by the standard (ISO 32000-2 7.10.1, 8.7.4.5.5): t of a mesh vertex outside the function domain is interpolated as it is, and the function clips each interpolated value";
+
+/// The `pdf.by_standard` text: a flag of type 4 with more than its two lowest bits.
+const FLAG_BY_STANDARD: &str = "shading: by the standard (ISO 32000-2 Table 81): only the two lowest bits of an edge flag of type 4 are used";
+
+/// What the reading of a mesh met where the standard and gs differ: each a `pdf.by_standard` for
+/// the whole shading, from all its elements in every window, and no record of the draw.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Read {
+    /// An Indexed index of a vertex is not the truncated number of gs.
+    index: bool,
+    /// `t` of a vertex of types 4 and 5 is outside the domain of a function.
+    domain: bool,
+    /// A flag that starts a triangle has bits above the two lowest.
+    flag: bool,
+}
+
+impl Read {
+    /// The texts of the notes.
+    pub(crate) fn notes(self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.index, INDEX_BY_STANDARD),
+            (self.domain, DOMAIN_BY_STANDARD),
+            (self.flag, FLAG_BY_STANDARD),
+        ]
+        .into_iter()
+        .filter_map(|(met, text)| met.then_some(text))
+    }
+
+    pub(crate) fn any(self) -> bool {
+        self.index || self.domain || self.flag
+    }
+}
 
 /// The Indexed index by the standard (ISO 32000-2 8.6.6.3), as at a solid fill: rounded to the
 /// nearest integer, adjusted into [0, `hival`]; and whether it is not the truncated number.
@@ -514,37 +554,55 @@ fn palette_index(p: &Palette, value: f32) -> (usize, bool) {
     (usize::from(index), f32::from(index) != value.trunc())
 }
 
-/// The vertex colour (§11.2, §10.2): with `Function` — `t` clamped into the function domain, and
-/// the colour by the function; Indexed — the entry of the index by the standard; otherwise the
-/// components with the clamp to the space.
+/// The vertex colour of a patch (§11.2, §10.2): with `Function` — `t` clamped into the function
+/// domain, and the colour by the function; otherwise [`components`].
 fn vertex_col(f: &mut Filler<'_, '_, '_>, c: &[f32], palette: Option<&Palette>) -> Col {
-    let first = c.first().copied().unwrap_or(0.0);
     if f.colors.funcs.some() {
+        let first = c.first().copied().unwrap_or(0.0);
         let t = match f.colors.funcs.domain() {
             Some((d0, d1)) => first.max(d0).min(d1),
             None => first,
         };
-        f.colors.changed = false;
-        let col = f.colors.at(t);
-        // Types 4, 5: gs clamps a vertex only for type 4 with one function; for type 5 and an
-        // array — no. We draw by the standard.
-        if f.colors.changed && f.colors.free_vertices && f.by_standard.is_none() {
-            f.by_standard = Some(VERTEX_BY_STANDARD);
-        }
-        return col;
+        return f.colors.at(t);
     }
-    if let Some(p) = palette {
-        let (index, adjusted) = palette_index(p, first);
-        f.index_by_standard |= adjusted;
-        let mut comps = palette_comps(p, index, &f.colors.standard);
-        if !p.raw {
-            f.colors.restrict(&mut comps);
-        }
-        return Col::direct(comps);
+    note_index(f, c, palette);
+    let mut comps = Vec::new();
+    if components(f, c, palette, &mut comps) {
+        f.colors.limit();
     }
-    let mut comps = c.to_vec();
-    f.colors.restrict(&mut comps);
     Col::direct(comps)
+}
+
+/// The components of a vertex without a function, after the last ones of `out`: of Indexed the
+/// entry of the index by the standard, else those of the data, both clamped to the space. Whether
+/// the clamp diverged from the standard ([`adjust`]).
+fn components(
+    f: &Filler<'_, '_, '_>,
+    c: &[f32],
+    palette: Option<&Palette>,
+    out: &mut Vec<f32>,
+) -> bool {
+    let from = out.len();
+    let raw = match palette {
+        Some(p) => {
+            let (index, _) = palette_index(p, c.first().copied().unwrap_or(0.0));
+            out.extend(palette_comps(p, index, &f.colors.standard));
+            p.raw
+        }
+        None => {
+            out.extend_from_slice(c);
+            false
+        }
+    };
+    let own = out.get_mut(from..).unwrap_or_default();
+    !raw && adjust(own, &f.colors.ranges, &f.colors.standard)
+}
+
+/// Whether the index of a vertex of Indexed is the truncated number, for the note.
+fn note_index(f: &mut Filler<'_, '_, '_>, c: &[f32], palette: Option<&Palette>) {
+    if let Some(p) = palette {
+        f.read.index |= palette_index(p, c.first().copied().unwrap_or(0.0)).1;
+    }
 }
 
 /// A mesh point in `fixed` (§11.2, §1.1); outside `fixed` — saturated, outside the reference (R13).
@@ -561,88 +619,24 @@ fn point(f: &mut Filler<'_, '_, '_>, m: &[f32; 6], x: f32, y: f32) -> P {
 
 /// Drawing a mesh (§11.3, §11.4, §12): the elements in stream order, later — on top. `Some(kind)` —
 /// the stream is violated (R8); what was drawn before the violation stays (a 'draft' — as gs).
+/// `to_raster` — the exact chain of the vertices to the raster of the geometry
+/// ([`super::func::chain`]).
 pub(crate) fn draw(
     f: &mut Filler<'_, '_, '_>,
     mesh: &Mesh,
     m: &[f32; 6],
+    to_raster: &[f64; 6],
     palette: Option<&Palette>,
 ) -> Option<&'static str> {
-    // gs does not clamp the function value at a vertex for type 5 and a function array; for
-    // DeviceGray and DeviceRGB the conversion to the device clamps itself — no difference from gs,
-    // `pdf.by_standard` is not needed.
-    //
-    f.colors.free_vertices = matches!(mesh.kind, 4 | 5)
-        && (mesh.kind == 5 || matches!(f.colors.funcs, Funcs::Many(_)))
-        && !matches!(
-            *f.colors.space,
-            ifpdf_content::ColorSpace::DeviceGray | ifpdf_content::ColorSpace::DeviceRGB
-        );
     match mesh.kind {
-        4 => {
-            let mut reader = FreeForm::new(&mesh.layout, &mesh.data);
-            loop {
-                if f.stopped() {
-                    return None;
-                }
-                match reader.next() {
-                    Next::Item(tri) => {
-                        let [a, b, c] = &tri;
-                        let p = [a, b, c].map(|v| point(f, m, v.x, v.y));
-                        let [a, b, c] = [a, b, c].map(|v| vertex_col(f, &v.c, palette));
-                        f.grid_triangle(p, [&a, &b, &c]);
-                    }
-                    Next::End => return None,
-                    Next::Broken(kind) => return Some(kind),
-                }
-            }
-        }
-        5 => {
-            let mut rows = match Lattice::new(&mesh.layout, &mesh.data, mesh.row_vertices) {
-                Ok(rows) => rows,
-                Err(kind) => return Some(kind),
+        4 | 5 => {
+            let mut triangles = Triangles::begin(f, mesh, to_raster, palette);
+            let broken = match mesh.kind {
+                4 => triangles.free_form(f, mesh, m),
+                _ => triangles.lattice(f, mesh, m),
             };
-            // Two rows — points and components in a row; the vertex colour — when drawing a cell
-            // (the memory — [`lattice_memory`], checked before reading).
-            let n = mesh.layout.n;
-            let mut prev = Row::with_capacity(mesh.row_vertices, n);
-            let mut cur = Row::with_capacity(mesh.row_vertices, n);
-            let mut first = true;
-            loop {
-                if f.stopped() {
-                    return None;
-                }
-                match rows.next_row(&mut cur, &prev, &mut |x, y| point(f, m, x, y)) {
-                    Next::Item(()) => {}
-                    Next::End => return None,
-                    Next::Broken(kind) => return Some(kind),
-                }
-                if first {
-                    // The colours of the first row — in order, as for other rows in cells (a
-                    // function complaint — at the first vertex of the stream, also for a lattice of
-                    // one row).
-                    for i in 0..cur.points.len() {
-                        vertex_col(f, cur.color(i, n), palette);
-                    }
-                } else {
-                    // §11.4: the cell between rows r and r + 1, columns i − 1 and i — the diagonal
-                    // (r, i) → (r + 1, i − 1); the upper triangle first.
-                    let mut left: Option<(P, P, Col, Col)> = None;
-                    for (i, (&up, &down)) in prev.points.iter().zip(&cur.points).enumerate() {
-                        if f.stopped() {
-                            return None;
-                        }
-                        let top = vertex_col(f, prev.color(i, n), palette);
-                        let bottom = vertex_col(f, cur.color(i, n), palette);
-                        if let Some((pa, pc, a, c)) = &left {
-                            f.grid_triangle([*pa, up, *pc], [a, &top, c]);
-                            f.grid_triangle([up, *pc, down], [&top, c, &bottom]);
-                        }
-                        left = Some((up, down, top, bottom));
-                    }
-                }
-                first = false;
-                std::mem::swap(&mut prev, &mut cur);
-            }
+            triangles.painter.end(f);
+            broken
         }
         kind => {
             let mut reader = Patches::new(&mesh.layout, &mesh.data, kind == 7);
@@ -668,6 +662,156 @@ pub(crate) fn draw(
                     c: [[c0, c3], [c1, c2]],
                 });
             }
+        }
+    }
+}
+
+/// Types 4 and 5: each pixel of a triangle has the colour of the standard, by the
+/// [`Painter`]; here the numbers of the vertices and the notes of the reading.
+struct Triangles<'m> {
+    painter: Painter,
+    to_raster: &'m [f64; 6],
+    palette: Option<&'m Palette>,
+    /// The common part of the domains of the functions.
+    domain: Option<(f32, f32)>,
+    /// The numbers of the vertices of the triangle in hand.
+    values: Vec<f32>,
+}
+
+impl<'m> Triangles<'m> {
+    fn begin(
+        f: &mut Filler<'_, '_, '_>,
+        mesh: &Mesh,
+        to_raster: &'m [f64; 6],
+        palette: Option<&'m Palette>,
+    ) -> Triangles<'m> {
+        let numbers = if f.colors.funcs.some() { 1 } else { f.colors.n };
+        let domain = (f.colors.funcs.list().iter())
+            .filter_map(|function| function.domain().first_chunk::<2>())
+            .copied()
+            .reduce(|a, b| [a[0].max(b[0]), a[1].min(b[1])]);
+        Triangles {
+            painter: Painter::begin(f, numbers, mesh.kind),
+            to_raster,
+            palette,
+            domain: domain.map(|[lo, hi]| (lo, hi)),
+            values: Vec::new(),
+        }
+    }
+
+    /// The notes of a vertex that was read, painted or not.
+    fn read(&self, f: &mut Filler<'_, '_, '_>, c: &[f32]) {
+        if let Some((lo, hi)) = self.domain {
+            let t = c.first().copied().unwrap_or(0.0);
+            f.read.domain |= !(lo..=hi).contains(&t);
+        } else {
+            note_index(f, c, self.palette);
+        }
+    }
+
+    /// The exact device point (D1).
+    fn exact(&self, x: f32, y: f32) -> [f64; 2] {
+        let [a, b, c, d, e, g] = *self.to_raster;
+        let (x, y) = (f64::from(x), f64::from(y));
+        [a * x + c * y + e, b * x + d * y + g]
+    }
+
+    /// A triangle with the numbers `c` of its vertices: `t` as decoded (each function clips it to
+    /// its own domain at its call, ISO 32000-2 7.10.1), or the components.
+    fn triangle(
+        &mut self,
+        f: &mut Filler<'_, '_, '_>,
+        p: [P; 3],
+        exact: impl FnOnce(&Self) -> Points,
+        c: [&[f32]; 3],
+    ) {
+        if !self.painter.covers(f, p) {
+            return;
+        }
+        let points = exact(self);
+        self.values.clear();
+        let mut limited = false;
+        for c in c {
+            if f.colors.funcs.some() {
+                self.values.push(c.first().copied().unwrap_or(0.0));
+            } else {
+                limited |= components(f, c, self.palette, &mut self.values);
+            }
+        }
+        self.painter.add(f, &points, &self.values, limited);
+    }
+
+    fn free_form(
+        &mut self,
+        f: &mut Filler<'_, '_, '_>,
+        mesh: &Mesh,
+        m: &[f32; 6],
+    ) -> Option<&'static str> {
+        let mut reader = FreeForm::new(&mesh.layout, &mesh.data);
+        loop {
+            if f.stopped() {
+                return None;
+            }
+            match reader.next() {
+                Next::Item(tri) => {
+                    f.read.flag |= reader.high;
+                    let p = tri.each_ref().map(|v| point(f, m, v.x, v.y));
+                    for v in &tri {
+                        self.read(f, &v.c);
+                    }
+                    let exact = |own: &Self| tri.each_ref().map(|v| own.exact(v.x, v.y));
+                    self.triangle(f, p, exact, tri.each_ref().map(|v| &*v.c));
+                }
+                Next::End => return None,
+                Next::Broken(kind) => return Some(kind),
+            }
+        }
+    }
+
+    fn lattice(
+        &mut self,
+        f: &mut Filler<'_, '_, '_>,
+        mesh: &Mesh,
+        m: &[f32; 6],
+    ) -> Option<&'static str> {
+        let mut rows = match Lattice::new(&mesh.layout, &mesh.data, mesh.row_vertices) {
+            Ok(rows) => rows,
+            Err(kind) => return Some(kind),
+        };
+        // Two rows, the memory checked before reading ([`lattice_memory`]).
+        let n = mesh.layout.n;
+        let mut prev = Row::with_capacity(mesh.row_vertices, n);
+        let mut cur = Row::with_capacity(mesh.row_vertices, n);
+        loop {
+            if f.stopped() {
+                return None;
+            }
+            let mut place = |x, y| (point(f, m, x, y), self.exact(x, y));
+            match rows.next_row(&mut cur, &prev, &mut place) {
+                Next::Item(()) => {}
+                Next::End => return None,
+                Next::Broken(kind) => return Some(kind),
+            }
+            for i in 0..cur.points.len() {
+                self.read(f, cur.color(i, n));
+            }
+            // §11.4: the cell between rows r and r + 1, columns i − 1 and i — the diagonal
+            // (r, i) → (r + 1, i − 1); the upper triangle first.
+            for i in 1..prev.points.len().min(cur.points.len()) {
+                if f.stopped() {
+                    return None;
+                }
+                let corners = [(&prev, i - 1), (&prev, i), (&cur, i - 1), (&cur, i)];
+                let [a, b, c, d] = corners.map(|(row, i)| row.points.get(i).copied());
+                let (Some(a), Some(b), Some(c), Some(d)) = (a, b, c, d) else {
+                    break;
+                };
+                let [ca, cb, cc, cd] = corners.map(|(row, i)| row.color(i, n));
+                for (v, c) in [([a, b, c], [ca, cb, cc]), ([b, c, d], [cb, cc, cd])] {
+                    self.triangle(f, v.map(|v| v.0), |_| v.map(|v| v.1), c);
+                }
+            }
+            std::mem::swap(&mut prev, &mut cur);
         }
     }
 }
@@ -791,7 +935,7 @@ mod tests {
         let mut rows = Lattice::new(&l, &data, 2).unwrap();
         let mut row = Row::with_capacity(2, 1);
         let above = Row::with_capacity(2, 1);
-        let mut to_p = |x: f32, y: f32| P::new(x as i64, y as i64);
+        let mut to_p = |x: f32, y: f32| (P::new(x as i64, y as i64), [x, y].map(f64::from));
         for _ in 0..2 {
             assert_eq!(rows.next_row(&mut row, &above, &mut to_p), Next::Item(()));
             assert_eq!((row.points.len(), row.comps.len()), (2, 2));
