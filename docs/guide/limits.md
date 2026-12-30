@@ -47,6 +47,12 @@ one page may take 2147483648 (2^31) units of `ifpdf_geometry::WORK_PER_MS`, abou
 of work. No key changes this. A hit stops the run with `geometry.limit` and exit 1; the
 message names "the work of a page's box".
 
+The output intent profiles that a PDF/X file is drawn through without `-dUsePDFX3Profile`
+share 67108864 (2^26) bytes of decoded data in one file. No key changes this. A profile beyond
+that is not an error: the built-in profile serves, with the warning `pdf.output_intent`. The
+same holds on `jpegcmyk` for a profile over 16707345 bytes, the most a JPEG file can embed (255
+chunks of 65519 bytes; ICC.1:2010, B.4), unless `-sOutputICCProfile` names another one.
+
 ## In a library
 
 Each operation takes a `Limits` value of its crate. `Limits::default()` gives the values
@@ -59,6 +65,12 @@ limits.memory = 1 << 30;
 ```
 
 `ifpdf_flatten::Limits` has no `Default`: start from `Limits::for_ppi`, as its section says.
+
+Decoding a stream takes its cost from the counter the caller gives (`ifpdf_cos::filter::Work`): the
+output of every filter of the chain, or half of the bytes its first filter read where that is more,
+white space after the end of the data included. The values of `/Filter`, `/DecodeParms` and `/F` count
+too: above 64 array items and dictionary pairs in one decode each takes 256. The streams decoded
+while a file opens count their output only.
 
 ## Types and defaults
 
@@ -295,7 +307,7 @@ The JPEG 2000 decoder (OpenJPEG). A hit gives the `.limit` code of the calling o
 
 ## `ifpdf_model::Limits`
 
-The file reader: every operation opens its input with it. A hit gives `pdf.limit`. `entries` and `chain_entries` are ceilings only: the memory of the cross-reference index is bounded by `index_bytes`, and the streams it opens by `structural`. While `by_length` is true (the default) the length of the file bounds both further, so a small file that claims millions of entries is refused before they are allocated. Set it to false only for a file the user has chosen to trust: these two are then bounded by `index_bytes` and `structural` alone, so a file of a few kilobytes may take all of them. A file saved this way may exceed the two bounds itself and then opens only with `by_length` set to false. Counts that repeat one object do not follow `entries` above 100000: in the page tree (pages, nodes, `/Kids` references) they may reach the number of objects of the file where that is more. A save is held to the bounds of an open, also with `SaveOptions::verify` off. It is refused too when its cross-reference table would list more than 100000 numbers without an object, and more than four times both the objects of the output and the entries of the input; and `Store::add` refuses a number that a reference of the input names more than 100000 above the input's numbers, as a save with object streams does for the numbers of its own new streams.
+The file reader: every operation opens its input with it. A hit gives `pdf.limit`. `entries` and `chain_entries` are ceilings only: the memory of the cross-reference index is bounded by `index_bytes`, and the streams it opens by `structural`. While `by_length` is true (the default) the length of the file bounds both further, so a small file that claims millions of entries is refused before they are allocated. Set it to false only for a file the user has chosen to trust: these two are then bounded by `index_bytes` and `structural` alone, so a file of a few kilobytes may take all of them. A file saved this way may exceed the two bounds itself and then opens only with `by_length` set to false. Counts that repeat one object do not follow `entries` above 100000: in the page tree (pages, nodes, `/Kids` references) they may reach the number of objects of the file where that is more. A save is held to the bounds of an open, also with `SaveOptions::verify` off. It is refused too when its cross-reference table would list more than 100000 numbers without an object, and more than four times both the objects of the output and the entries of the input; and `Store::add` refuses a number that a reference of the input names more than 100000 above the input's numbers, as a save with object streams does for the numbers of its own new streams. After a rebuild of the cross-reference table, and for objects the table gives offset 0, a stream may reach over the objects after it, as one that holds an uncompressed PDF does; the bytes that all such streams take past the next object are at most 4 times the file length, a fixed bound and not a field, and a stream beyond it is refused with `pdf.malformed`.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -391,7 +403,7 @@ Page rendering: every raster device, preview and separation. Above 600 ppi, `ifp
 | `work` | 17179869184 (2^34) | fill work per page: edges plus records of all fills and clip areas |
 | `image_bytes` | 1073741824 (2^30) | bytes of one image's data or decoded output |
 | `codec_memory` | 1073741824 (2^30) | bytes of codec memory for one image |
-| `image_work` | 34359738368 (2^35) | bytes decoded by images per page, repeats included; for JPEG 2000 at least one per decoded sample; for JBIG2 one for each pixel of its page, regions and symbols, in each pass over the data, and before symbols are decoded a bound on their pixels; before an image codec (`/JBIG2Globals` too) the output of every filter and at least half of its input, also where the image is then not drawn |
+| `image_work` | 34359738368 (2^35) | bytes decoded by images per page, repeats included; for JPEG 2000 at least one per decoded sample; for JBIG2 one for each pixel of its page, regions and symbols, in each pass over the data, and before symbols are decoded a bound on their pixels; the output of every filter (before an image codec and for `/JBIG2Globals` too) and at least half of what the first one read, also where the image is then not drawn |
 | `image_cache` | 268435456 (2^28) | bytes of the colour cache of one image |
 | `stroke_segments` | 67108864 (2^26) | stroke segments per page after flattening and dashing |
 | `stroke_edges` | 1073741824 (2^30) | edges of stroke pieces per page |
@@ -454,8 +466,8 @@ Document conversion (`pdfwrite` and its colour, ink and transparency steps). A h
 
 | Field | Default | Meaning |
 |---|---|---|
-| `work` | 4294967296 (2^32) | operators and events of the pass over all streams, per document; a stream read outside the run of the pages also counts one for each 64 encoded and one for each 64 decoded bytes; telling apart the results of tint functions that several rendering intents need counts one for each byte of their samples |
-| `memory` | 1073741824 (2^30) | bytes of new streams and objects written, per document; the pass counts against it what it keeps for them before that: the converted tables and functions, each `cs` or `CS` through a resource name with its values and paintings |
+| `work` | 4294967296 (2^32) | operators and events of the pass over all streams, per document; a stream read outside the run of the pages also counts one for each 64 encoded and one for each 64 decoded bytes; telling apart the results of tint functions that several rendering intents need counts one for each byte of their samples; comparing the samples of converted tint functions to find equal ones counts one for each 64 bytes; what no page shows is converted within half of the work that is left, and a pass that such an object ends in a refusal is made again without it and does not count; that half holds for all such passes of a run together |
+| `memory` | 1073741824 (2^30) | bytes of new streams and objects written, per document; the pass counts against it what it keeps for them before that: the converted tables and functions, each `cs` or `CS` through a resource name with its values and paintings, and the colour profiles of JPEG 2000 images without `/ColorSpace`, each once |
 | `depth` | 64 | nesting depth of forms |
 | `color` | defaults of `ifpdf_color::Limits` | colour conversion |
 | `flatten` | none | transparency flattening; none: the values for the render resolution |

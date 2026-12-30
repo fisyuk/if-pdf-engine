@@ -46,9 +46,10 @@ mod walk;
 
 use std::sync::Arc;
 
+use ifpdf_color::{Intent, KeepCmyk, Overrides};
 use ifpdf_model::{Document, EditOptions, Name, ObjId, PageEdit};
 
-pub use detect::{AnnotDetection, Detection, Reason, Touched, detect};
+pub use detect::{AnnotDetection, Detection, Reason, Touched, detect, transparent};
 pub use error::{Error, Warning};
 
 /// Flattening parameters: all fields are mandatory, there are no defaults (decision 2026-12-02);
@@ -83,6 +84,33 @@ pub struct Color {
     /// Black point compensation of the raster where the graphics state has no `/UseBlackPtComp`
     /// `ON` or `OFF` (ISO 32000-2, 8.6.5.9), at every target.
     pub bpc: bool,
+    /// The keys of a printer over the colour the page asks for.
+    pub management: Management,
+}
+
+/// How the raster departs from the colour the page asks for; the default does not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Management {
+    /// Replaces every rendering intent of the page.
+    pub intent: Option<Intent>,
+    /// Replaces the rendering intents of the marks of one kind, stronger than `intent`; at
+    /// [`ifpdf_color::Kind::index`].
+    pub kinds: [Option<Intent>; 3],
+    /// Black of the CMYK marks that go through a profile; no effect with a gray or RGB target.
+    pub keep_black: KeepCmyk,
+}
+
+impl Management {
+    /// The intents as the colour keys of a run; `None`: those of the page.
+    pub(crate) fn overrides(&self) -> Option<Arc<Overrides>> {
+        let mut overrides = Overrides::default();
+        overrides.intent = self.intent;
+        for (kind, intent) in overrides.kinds.iter_mut().zip(self.kinds) {
+            kind.intent = intent;
+        }
+        (overrides != Overrides::default()).then(|| Arc::new(overrides))
+    }
 }
 
 impl Color {

@@ -2,7 +2,8 @@
 //! edit limits.
 use super::*;
 use crate::testing::{
-    Builder, CATALOG, PAGES, RED, Row, flat, object_stream, page, paint, stream_object, zlib,
+    Builder, CATALOG, PAGES, RED, Row, flat, lzw_encode, object_stream, page, paint, stream_object,
+    zlib,
 };
 use crate::{ErrorKind, Repair, RepairKind};
 
@@ -289,6 +290,104 @@ fn decode_reads_filters_through_the_store() {
         })
         .unwrap();
     assert_eq!(out, b"1 0 0 rg");
+}
+
+/// The values a chain reads are charged by their items, each time, above the free ones. Catches: a
+/// value, a direct one or a refused target not counted, the room asked for only after the parse, a
+/// counter that keeps a rest after the refusal, the refusal of `/F` told as another one, and
+/// ordinary chains charged.
+#[test]
+fn chain_values_are_charged_by_their_items() {
+    let pairs: String = (0..1_000).map(|k| format!("/K{k} 1 ")).collect();
+    let heavy = format!("<< {pairs}>>").into_bytes();
+    let hex = |entries: &str| stream_object(b"41>", entries);
+    let plain = (0..4).fold(b"1 0 0 rg".to_vec(), |data, _| {
+        lzw_encode(&data, true, 0).bytes
+    });
+    let distinct = (20..40)
+        .map(|num| format!("{num} 0 R "))
+        .collect::<String>();
+    let mut objects: Vec<(u32, Vec<u8>)> = vec![
+        (1, CATALOG.to_vec()),
+        (2, PAGES.to_vec()),
+        (3, page("4 0 R", "")),
+        (4, paint(RED)),
+        (5, heavy.clone()),
+        (6, hex("/Filter /ASCIIHexDecode /DecodeParms 5 0 R")),
+        (
+            7,
+            hex(&format!(
+                "/Filter /ASCIIHexDecode /DecodeParms << {pairs}>>"
+            )),
+        ),
+        (8, stream_object(b"", &pairs)),
+        (9, hex("/Filter 8 0 R")),
+        (
+            10,
+            hex(&format!(
+                "/Filter /ASCIIHexDecode /DecodeParms [{distinct}]"
+            )),
+        ),
+        (11, hex("/F 5 0 R")),
+        (
+            12,
+            stream_object(&plain, "/Filter 13 0 R /DecodeParms 14 0 R"),
+        ),
+        (13, b"[40 0 R 41 0 R 42 0 R 43 0 R]".to_vec()),
+        (14, b"[44 0 R 45 0 R 46 0 R 47 0 R]".to_vec()),
+    ];
+    objects.extend((15..20).map(|num| (num, b"1".to_vec())));
+    objects.extend((20..40).map(|num| (num, heavy.clone())));
+    objects.extend((40..44).map(|num| (num, b"/LZWDecode".to_vec())));
+    let params = "<< /Predictor 15 0 R /Colors 16 0 R /BitsPerComponent 17 0 R /Columns 18 0 R \
+                  /EarlyChange 19 0 R >>";
+    objects.extend((44..48).map(|num| (num, params.as_bytes().to_vec())));
+    let bodies: Vec<(u32, u16, &[u8])> = (objects.iter())
+        .map(|(num, body)| (*num, 0, &body[..]))
+        .collect();
+    let store = Store::from_file(open(flat("1.7", &bodies)));
+    let decode = |num: u32, room: usize| {
+        let parsed = store.get(id(num)).unwrap().unwrap();
+        let Body::Stream(stream) = &parsed.body else {
+            panic!("{num}: no stream")
+        };
+        let before = store.file().unwrap().parse_count();
+        let mut work = Work::new(room);
+        let mut out: Vec<u8> = Vec::new();
+        let result = store.decode(stream, 1 << 20, &mut work, |block| out.extend(block));
+        let parsed = store.file().unwrap().parse_count() - before;
+        (result.map(|_| out), work.left(), parsed)
+    };
+    let refused = |num: u32, room: usize| {
+        let (result, left, parsed) = decode(num, room);
+        let error = result.expect_err("a limit");
+        assert_eq!(error.kind, ErrorKind::Limit, "{num}: {error}");
+        assert!(
+            error.message.contains("total decompression budget"),
+            "{num}: {error}"
+        );
+        assert_eq!(left, 0, "{num}");
+        parsed
+    };
+    // An empty counter first: nothing is in the cache yet.
+    assert_eq!(refused(6, 0), 0, "a value behind a reference is not read");
+    let small = 256 * 500;
+    for num in [6, 7, 9, 11] {
+        refused(num, small);
+    }
+    assert_eq!(refused(10, small), 1, "the rest of the array is not read");
+    // Each time, not only at the parse.
+    assert_eq!(refused(6, small), 0);
+    let (result, left, _) = decode(12, 1 << 20);
+    assert_eq!(result.unwrap(), b"1 0 0 rg");
+    let outputs: usize = (0..4)
+        .scan(b"1 0 0 rg".to_vec(), |data, _| {
+            let len = data.len();
+            *data = lzw_encode(data, true, 0).bytes;
+            Some(len)
+        })
+        .sum();
+    assert_eq!((1 << 20) - left, outputs, "an ordinary chain");
 }
 
 #[test]

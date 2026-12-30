@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ifpdf_host::{AccessError, open_permitted, open_regular, plain_path};
 use ifpdf_model::{Bytes, Dict, Document, Name, ObjId, Object, Permit, Put, Real, StreamData};
@@ -1321,6 +1322,46 @@ fn show(value: &V) -> Vec<u8> {
 
 // ---------------------------------------------------------------------------------------
 // Applying
+
+/// The output condition the definitions of a run bring, known before they are applied.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Condition {
+    /// No definition sets `/OutputIntents`: those of the document count.
+    Document,
+    /// The last definition that sets them has no CMYK profile among them.
+    NotCmyk,
+    /// The first CMYK profile of the last definition that sets them.
+    Cmyk(Arc<[u8]>),
+}
+
+/// The [`Condition`] of `definitions`, sorted as [`marks::apply`] takes them.
+pub fn condition(definitions: &[(marks::Place, &Definition)]) -> Condition {
+    let last = |(_, d): &(marks::Place, &'_ Definition)| d.intents.is_some();
+    let Some((_, definition)) = definitions.iter().rfind(|d| last(d)) else {
+        return Condition::Document;
+    };
+    let object = |node: &Node| match node {
+        Node::Named(index) => definition.objects.get(*index),
+        _ => None,
+    };
+    let profile = |intent: &Node| {
+        let pairs = match intent {
+            Node::Dict(pairs) => pairs,
+            node => &object(node)?.dict,
+        };
+        let (_, profile) = pairs
+            .iter()
+            .rfind(|(key, _)| key.as_bytes() == b"DestOutputProfile")?;
+        let stream = object(profile).filter(|named| named.stream)?;
+        // The data space of the header: ICC.1:2010, 7.2.6, bytes 16-19.
+        let cmyk = stream.data.get(16..20) == Some(b"CMYK".as_slice());
+        cmyk.then(|| Arc::from(stream.data.as_slice()))
+    };
+    let mut intents = definition.intents.iter().flatten();
+    intents
+        .find_map(profile)
+        .map_or(Condition::NotCmyk, Condition::Cmyk)
+}
 
 /// Apply a definition to an output document (C5, "Applying") in one batch: the
 /// `/OutputIntents` of `{Catalog}` replaced, the named objects reachable from it and from

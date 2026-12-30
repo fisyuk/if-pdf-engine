@@ -1678,3 +1678,57 @@ fn overprint_zero_default_keep() {
     assert_eq!(plain, bytes(&convert_mode(OverprintZero::Keep)));
     assert_ne!(plain, bytes(&convert_mode(OverprintZero::EraseVector)));
 }
+
+/// The clamp of the output profile's `/Range` under overprint: an ink of magenta alone, and a
+/// channel that only the clamp paints, is in the trace. Its twin has DeviceCMYK as the alternate
+/// and the clamp as the `/Range` of the tint function. Yellow as that channel tells the pairs of
+/// the trace's channels from the first pairs of the `/Range`.
+#[test]
+fn clamp_of_the_output_profile_in_the_trace() {
+    let gs = format!("{OPM1} /XObject <</Im 30 0 R /Fm 31 0 R>> /Shading <</Sh 32 0 R>>");
+    for range in ["[.3 1 0 1 0 1 0 1]", "[0 1 0 1 .3 1 0 1]"] {
+        let input = |alternate: &str, tint: &str| {
+            let x = format!(
+                "[/Separation /X {alternate} <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
+                 /C1 [0 .6 0 0] /N 1 {tint}>>]"
+            );
+            let image = stream(
+                "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 \
+                 /ColorSpace 21 0 R",
+                &[64, 255],
+            );
+            let form = stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 100 100]",
+                b".5 scn 40 0 30 30 re f",
+            );
+            let shading = b"<</ShadingType 2 /ColorSpace 21 0 R /Coords [0 0 100 0] /Function \
+                <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>>>";
+            let profile = stream(
+                &format!("/N 4 /Range {range}"),
+                ifpdf_color::builtin_cmyk_profile(),
+            );
+            let page = Page::new(
+                b"0 0 0 .5 k 0 0 100 100 re f /OP gs /X cs 1 scn 0 0 30 30 re f /Fm Do \
+                  q 100 0 0 20 0 40 cm /Im Do Q q 0 70 100 30 re W n /Sh sh Q",
+                &format!("<</ColorSpace <</X 21 0 R>> {gs}>>"),
+            )
+            .extra(" /MediaBox [0 0 100 100]");
+            Doc::new(vec![page])
+                .obj(21, x.as_bytes())
+                .obj(30, &image)
+                .obj(31, &form)
+                .obj(32, shading)
+                .obj(41, &profile)
+                .bytes()
+        };
+        let converted = |input: Vec<u8>| plates(&edit(&input, &convert()).unwrap().bytes);
+        let got = converted(input("[/ICCBased 41 0 R]", ""));
+        let twin = converted(input("/DeviceCMYK", &format!("/Range {range}")));
+        for ((name, got), (_, twin)) in got[0].iter().zip(&twin[0]) {
+            let worst = got.iter().zip(twin).map(|(a, b)| a.abs_diff(*b)).max();
+            assert_eq!(worst, Some(0), "{name}, /Range {range}");
+        }
+        let black = [15, 55].map(|x| at(&got, "Black", x, 15));
+        assert!(black.iter().all(|k| matches!(k, 127 | 128)), "{black:?}");
+    }
+}

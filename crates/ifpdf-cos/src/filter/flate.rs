@@ -33,13 +33,14 @@ pub(super) fn inflate(
     tail: Tail,
     adler32: bool,
 ) -> Result<Vec<Warning>, Error> {
-    inflate_with(data, budget, append, tail, false, adler32)
+    inflate_with(data, budget, append, tail, false, adler32, &mut 0)
 }
 
 /// The same; with `partial`, the bytes inflated by the call that reports a data error go to
-/// `append` before the error (the bytes before the break of an `/ObjStm`); if they take the
-/// output over `budget`, the error is the limit. `adler32` is the repair kind of that name: a
-/// wrong sum is read on ([`finish`]).
+/// `append` before the error (the bytes before the break of an `/ObjStm`); if they take the output
+/// over `budget`, the error is the limit. `adler32` is the repair kind of that name: a wrong sum is
+/// read on ([`finish`]). `read` becomes the count of the bytes of `data` up to the furthest one
+/// looked at, after an error too.
 pub(super) fn inflate_with(
     data: &[u8],
     budget: usize,
@@ -47,7 +48,9 @@ pub(super) fn inflate_with(
     tail: Tail,
     partial: bool,
     adler32: bool,
+    read: &mut usize,
 ) -> Result<Vec<Warning>, Error> {
+    *read = data.len().min(2);
     let Some((header, body)) = data.split_first_chunk::<2>() else {
         // An empty stream or data shorter than the 2-byte header (RFC 1950 §2.2): a truncated
         // stream, whatever the one byte is (gs reads one CR byte as empty).
@@ -67,6 +70,7 @@ pub(super) fn inflate_with(
             .get(previous_in as usize..)
             .ok_or_else(|| malformed(UNREADABLE))?;
         let result = decoder.decompress(input, &mut buffer, FlushDecompress::None);
+        *read = 2 + decoder.total_in() as usize;
         let status = match result {
             Ok(status) => status,
             Err(_) if partial => {
@@ -94,7 +98,7 @@ pub(super) fn inflate_with(
             let rest = body
                 .get(decoder.total_in() as usize..)
                 .ok_or_else(|| malformed(UNREADABLE))?;
-            return finish(rest, adler.value().to_be_bytes(), tail, adler32);
+            return finish(rest, adler.value().to_be_bytes(), tail, adler32, read);
         }
         if decoder.total_in() == previous_in && decoder.total_out() == previous_out {
             return Ok(vec![truncated()]);
@@ -125,40 +129,49 @@ fn valid_cmf(cmf: u8) -> bool {
 /// The checksum and the tail after the end of the deflate data. A sum that is neither the data's
 /// nor a cut start of it followed by white space only is wrong: a refusal, with `adler32` the first
 /// four bytes (all, if fewer) are the wrong sum, `pdf.repair_adler32`, and the rest reads as the
-/// tail after a right sum (RFC 1950 §2.3 asks for an error indication).
+/// tail after a right sum (RFC 1950 §2.3 asks for an error indication). `read` grows by the bytes
+/// of `rest` up to the furthest one looked at.
 pub(super) fn finish(
     rest: &[u8],
     expected: [u8; 4],
     tail: Tail,
     adler32: bool,
+    read: &mut usize,
 ) -> Result<Vec<Warning>, Error> {
     let mut warnings = Vec::new();
-    let after = if let Some(after) = rest.strip_prefix(&expected) {
-        after
+    let start = *read;
+    *read = start + expected.len().min(rest.len());
+    // Whether only white space stands in `rest` from `from` on; the same bytes count once.
+    let mut blank = |from: usize| {
+        let after = rest.get(from..).unwrap_or_default();
+        let other = after.iter().position(|byte| !whitespace(*byte));
+        *read = (*read).max(start + from + other.map_or(after.len(), |at| at + 1));
+        other.is_none()
+    };
+    let from = if rest.starts_with(&expected) {
+        expected.len()
     } else {
         // The sum is missing or cut: the start of the sum, then only white space.
-        let known = (0..expected.len().min(rest.len() + 1)).rev().find(|count| {
-            expected.get(..*count) == rest.get(..*count)
-                && rest
-                    .get(*count..)
-                    .is_some_and(|after| after.iter().all(|byte| whitespace(*byte)))
-        });
+        let known = (0..expected.len().min(rest.len() + 1))
+            .rev()
+            .find(|count| expected.get(..*count) == rest.get(..*count) && blank(*count));
         match known {
             Some(known) => {
                 warnings.push(Warning::new("pdf.flate_checksum", TRUNCATED));
-                rest.get(known..).unwrap_or_default()
+                known
             }
             None if adler32 => {
                 warnings.push(Warning::new(RepairKind::Adler32.code(), WRONG_SUM));
-                rest.get(expected.len()..).unwrap_or_default()
+                expected.len()
             }
             None => return Err(malformed("invalid adler32 checksum in FlateDecode")),
         }
     };
+    let after = rest.get(from..).unwrap_or_default();
     match tail {
         _ if after.is_empty() => {}
         Tail::Padded if matches!(after, b"\r" | b"\n" | b"\r\n") => {}
-        Tail::Padded if after.iter().all(|byte| whitespace(*byte)) => warnings.push(Warning::new(
+        Tail::Padded if blank(from) => warnings.push(Warning::new(
             "pdf.flate_padding",
             "white-space after FlateDecode beyond one EOL",
         )),

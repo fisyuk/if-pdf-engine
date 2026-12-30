@@ -236,14 +236,51 @@ pub fn start(
 ///
 ///
 pub fn converted(doc: &mut Document, label: &str) -> Result<Watch, CliError> {
+    let (known, unknown) = rounds(doc, label, &CONVERTED)?;
+    let lines: Vec<String> = known
+        .iter()
+        .chain(&unknown)
+        .map(|name| {
+            line(
+                label,
+                &format!("claim {name} dropped: colour conversion drops output intents"),
+            )
+        })
+        .collect();
+    Ok(match lines.is_empty() {
+        true => Watch::Plain,
+        false => Watch::Dropped(lines),
+    })
+}
+
+/// Drop the claims of parts the engine does not know, where a colour conversion keeps the output
+/// intent and the known claims go through the guard: what the conversion did to such a claim cannot
+/// be checked. After [`start`], which wants an unedited document. The result is a line per claim.
+///
+pub fn unknown(doc: &mut Document, label: &str) -> Result<Vec<String>, CliError> {
+    let (_, unknown) = rounds(doc, label, &[])?;
+    let text = "dropped: the engine does not know this part and cannot check it after the colour \
+                conversion";
+    Ok(unknown
+        .iter()
+        .map(|name| line(label, &format!("claim {name} {text}")))
+        .collect())
+}
+
+/// The names of the claims of `sets` and of those of unknown parts, all dropped.
+fn rounds(
+    doc: &mut Document,
+    label: &str,
+    sets: &[&'static dyn RuleSet],
+) -> Result<(Vec<String>, Vec<String>), CliError> {
     let limits = Limits::default();
     let (mut known, mut unknown) = (Vec::new(), Vec::new());
     for _ in 0..=ROUNDS {
-        let found = claims(doc, &CONVERTED, &limits, label)?;
+        let found = claims(doc, sets, &limits, label)?;
         let pdfx = ifpdf_pdfx::unknown_claims(doc, &limits);
         let pdfa = ifpdf_pdfa::unknown_claim(doc);
         if found.is_empty() && pdfx.is_empty() && pdfa.is_none() {
-            return Ok(dropped(label, &known, &unknown));
+            return Ok((known, unknown));
         }
         for (_, claim) in &found {
             once(&mut known, claim.part.name.to_owned(), label)?;
@@ -273,7 +310,7 @@ pub fn converted(doc: &mut Document, label: &str) -> Result<Watch, CliError> {
     ))
 }
 
-/// Rounds of [`converted`]: each reads the packet anew, so a packet full of different claims must
+/// Rounds of [`rounds`]: each reads the packet anew, so a packet full of different claims must
 /// not set their number. The sets know ten PDF/X values; a sound file needs one round.
 const ROUNDS: usize = 16;
 
@@ -287,25 +324,6 @@ fn once(names: &mut Vec<String>, name: String, label: &str) -> Result<(), CliErr
     }
     names.push(name);
     Ok(())
-}
-
-/// The result of [`converted`] by the names of the dropped claims.
-fn dropped(label: &str, known: &[String], unknown: &[String]) -> Watch {
-    let lines: Vec<String> = known
-        .iter()
-        .chain(unknown)
-        .map(|name| {
-            line(
-                label,
-                &format!("claim {name} dropped: colour conversion drops output intents"),
-            )
-        })
-        .collect();
-    if lines.is_empty() {
-        Watch::Plain
-    } else {
-        Watch::Dropped(lines)
-    }
 }
 
 /// Write the document by the result of [`begin`]: the write and the `conform.dropped` lines.

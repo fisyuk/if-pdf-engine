@@ -3,7 +3,10 @@
 
 mod bpc;
 mod golden;
+mod inks;
 mod kpreserve;
+#[path = "../../tests/common/inks.rs"]
+mod made;
 mod robust;
 mod threads;
 

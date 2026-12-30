@@ -483,6 +483,7 @@ fn options() -> PreviewOptions {
         antialias: false,
         transparent: true,
         keep_faint: false,
+        target: None,
     }
 }
 

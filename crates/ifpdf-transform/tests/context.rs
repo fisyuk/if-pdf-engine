@@ -173,33 +173,23 @@ fn non_printing_appearance_converted() {
     assert!(lines[0].ends_with(" k"), "{lines:?}");
 }
 
-/// A form under a disabled `/OC` is converted with the caller's `ri`: the same numbers as the same
+/// A form whose `/BBox` has no height, which no pass enters, is converted with the caller's `ri`: the same numbers as the same
 /// form called visibly at the same `ri`, and different from those at Relative.
 #[test]
 fn hidden_form_uses_caller_intent() {
-    let make = |page: &[u8], oc: &str| {
-        document(
-            "/OCProperties << /OCGs [8 0 R] /D << /OFF [8 0 R] >> >>",
-            &[(
-                "/Resources << /XObject << /Fm0 5 0 R >> /Properties << /oc1 8 0 R >> >>",
-                page,
-            )],
-            vec![
-                stream(&format!("{FORM} {oc}"), b"0.2 0.6 0.9 rg 0 0 5 5 re f"),
-                b"<< >>".to_vec(),
-                b"<< >>".to_vec(),
-                b"<< /Type /OCG /Name (off) >>".to_vec(),
-            ],
-        )
-    };
-    let numbers = |page: &[u8], oc: &str| {
-        let mut doc = make(page, oc);
+    let numbers = |page: &[u8], height: u8| {
+        let dict = format!("/Type /XObject /Subtype /Form /BBox [0 0 5 {height}]");
+        let mut doc = document(
+            "",
+            &[("/Resources << /XObject << /Fm0 5 0 R >> >>", page)],
+            vec![stream(&dict, b"0.2 0.6 0.9 rg 0 0 5 5 re f")],
+        );
         run(&mut doc, &plan(|_| {}), &Limits::default()).expect("run");
         ops(&doc, 5)[0].clone()
     };
-    let hidden = numbers(b"/Perceptual ri /Fm0 Do", "/OC 8 0 R");
-    let visible = numbers(b"/Perceptual ri /Fm0 Do", "");
-    let relative = numbers(b"/RelativeColorimetric ri /Fm0 Do", "");
+    let hidden = numbers(b"/Perceptual ri /Fm0 Do", 0);
+    let visible = numbers(b"/Perceptual ri /Fm0 Do", 5);
+    let relative = numbers(b"/RelativeColorimetric ri /Fm0 Do", 5);
     assert_eq!(hidden, visible);
     assert_ne!(hidden, relative);
 }
@@ -207,20 +197,18 @@ fn hidden_form_uses_caller_intent() {
 const OPM: &str = "/ExtGState << /GS0 << /OP true /op true /OPM 1 >> >>";
 
 /// Overprint `OP`/`op` + `OPM 1` with a zero after conversion: `Visible` — the DeviceN of the
-/// process colourants, with ICC = P — `transform.not_ready`, the document is the old one; `Gs` —
-/// conversion and `transform.opm_zero`.
+/// process colourants; `Gs` — conversion and `transform.opm_zero`. ICC = P has the zero rule in
+/// the source too (ISO 32000-2, 8.6.5.7): neither.
 fn overprint(name: &str, make: &dyn Fn() -> Document) {
-    if name == "ICC = P" {
-        refused(name, make(), &plan(|_| {}), code::NOT_READY);
-    } else {
-        let mut doc = make();
-        let report = run(&mut doc, &plan(|_| {}), &Limits::default())
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert!(
-            report.devicen + report.devicen_settings > 0,
-            "{name}: {report}"
-        );
-    }
+    let zero = name != "ICC = P";
+    let mut doc = make();
+    let report =
+        run(&mut doc, &plan(|_| {}), &Limits::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(
+        report.devicen + report.devicen_settings > 0,
+        zero,
+        "{name}: {report}"
+    );
     let mut doc = make();
     let report = run(
         &mut doc,
@@ -228,8 +216,9 @@ fn overprint(name: &str, make: &dyn Fn() -> Document) {
         &Limits::default(),
     )
     .unwrap_or_else(|e| panic!("{name}: {e}"));
-    assert!(
+    assert_eq!(
         report.warnings.iter().any(|w| w.code == code::OPM_ZERO),
+        zero,
         "{name}: {report}"
     );
 }

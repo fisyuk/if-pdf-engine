@@ -1,5 +1,5 @@
 //! Streams without calls (T9): kinds of non-printing annotations, `/D`, `/R`, unselected `/AS`,
-//! forms under a disabled `/OC`, forms that the pass did not reach ([`crate::calls`]). The traversal is lexical (`edit::each_operator`)
+//! forms under `Do` whose `/BBox` has no width or height, forms that the pass did not reach ([`crate::calls`]). The traversal is lexical (`edit::each_operator`)
 //! with its own accounting of `q`/`Q`, `ri`, `gs`, `cs`/`CS` and nested forms; the initial state is
 //! §8.4.1 (RelativeColorimetric), for a hidden form and a nested form — the caller's intent, spaces
 //! and overprint ([`Caller`]).
@@ -9,18 +9,20 @@
 //! `/Default*`, other convertible spaces by resource name, images and `sh` in a convertible space,
 //! patterns, Type 3 fonts and `sc` in the caller's convertible space — `transform.not_ready` with a
 //! place (a refusal, not a half).
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use ifpdf_content::ColorSpace;
-use ifpdf_content::edit::{OpTarget, each_operator, resolve, resolve_dict};
+use ifpdf_content::edit::{OpRecord, OpTarget, each_operator, resolve, resolve_dict};
 use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object};
 
 use crate::Limits;
-use crate::calls::weight;
+use crate::calls::{FontNames, weight};
 use crate::code;
 use crate::pass::{
-    Collected, Colors, Kind, Place, Unit, decode_cost, end_of, last, place_of, rule, zero_tone,
+    Collected, Colors, Drawn, Kind, Place, SetKey, Unit, at_end, bpc_key, decode_cost, end_of,
+    last, place_of, rule, zero_tone,
 };
 use crate::plan::{Model, Overprint};
 
@@ -39,8 +41,8 @@ pub(crate) enum Space {
     Translated,
 }
 
-/// The caller's state that a stream without calls inherits (T9): the fill and stroke spaces
-/// and overprint (`OP`/`op`, `OPM 1`; T5, §8.6.7).
+/// The caller's state that a stream without calls inherits (T9): the fill and stroke spaces,
+/// overprint (`OP`/`op`, `OPM 1`; T5, §8.6.7) and the black point key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Caller {
     pub fill: Space,
@@ -48,7 +50,46 @@ pub(crate) struct Caller {
     pub op_fill: bool,
     pub op_stroke: bool,
     pub opm: bool,
+    /// `/UseBlackPtComp` ([`crate::pass::bpc_key`]).
+    pub bpc: Option<bool>,
 }
+
+/// What a try of a stream that no page shows walks with ([`crate::calls`]).
+#[derive(Default)]
+pub(crate) struct Strict {
+    /// Moved in for the walk and back: a set of the whole document is not copied for each try.
+    pub got: Got,
+    /// Of a glyph: the names of its font.
+    pub font: Option<Rc<FontNames>>,
+    /// The images that a `Do` names, with the state there.
+    pub images: Images,
+}
+
+/// Images with the ways they are drawn, each once, in the order found.
+#[derive(Default)]
+pub(crate) struct Images {
+    pub list: Vec<(ObjId, Drawn)>,
+    pub known: BTreeMap<ObjId, BTreeSet<Drawn>>,
+}
+
+impl Images {
+    pub(crate) fn push(&mut self, id: ObjId, drawn: Drawn) {
+        if self.known.entry(id).or_default().insert(drawn.clone()) {
+            self.list.push((id, drawn));
+        }
+    }
+}
+
+/// What the pass, the walks and the merged tries have already: the streams and images of the region,
+/// and those that only soft masks and kept units reach.
+#[derive(Default)]
+pub(crate) struct Got {
+    pub region: BTreeSet<ObjId>,
+    pub masks: BTreeSet<ObjId>,
+}
+
+/// The refusal of a try that draws what keeps its source colours.
+pub(crate) const KEPT_BELOW: &str = "uncalled stream: an object of a soft mask or left as written";
 
 #[derive(Clone)]
 struct State {
@@ -83,6 +124,18 @@ pub(crate) fn walk(
     if out.work > limits.work {
         return;
     }
+    // A try: what the page has is not read again, whatever the state here; what only a mask or a
+    // kept unit has keeps its source colours.
+    if let Some(strict) = out.strict.as_ref().filter(|_| depth > 0) {
+        if strict.got.region.contains(&id) {
+            return;
+        }
+        if strict.got.masks.contains(&id) || out.unconverted.stream(id) {
+            let place = format!("obj {} {}", id.num, id.r#gen);
+            out.refuse(code::NOT_READY, KEPT_BELOW, place, Unit::Stream(id));
+            return;
+        }
+    }
     // A kept stream is left as written, as a stream of a mask.
     if out.unconverted.stream(id) {
         out.mask_streams.insert(id);
@@ -113,7 +166,20 @@ pub(crate) fn walk(
     }
     out.walked.push((id, out.signature));
     out.foreign_streams.insert(id);
-    let resources = stream_resources(doc, id).unwrap_or_default();
+    // The names of a glyph are those of its font (ISO 32000-2, 9.6.4).
+    let glyph = out.strict.as_ref().filter(|_| depth == 0);
+    let glyph = glyph.and_then(|strict| strict.font.clone());
+    let own;
+    let (dict, resources) = match &glyph {
+        Some(font) => (font.dict, &font.names),
+        None => {
+            own = stream_resources(doc, id).unwrap_or_default();
+            (res_holder(doc, id), &own)
+        }
+    };
+    // The region of the copies: a converted stream draws the copies of the region.
+    out.region_streams.insert(id);
+    out.region_objs.extend(dict.map(|dict| dict.holder));
     let sub = |category: &[u8]| {
         resources
             .get(category)
@@ -172,7 +238,7 @@ pub(crate) fn walk(
                 );
                 return;
             }
-            let intent = colors.intent(&st.intent);
+            let way = colors.way(&st.intent, st.g.bpc);
             match rule(
                 colors,
                 name,
@@ -180,7 +246,7 @@ pub(crate) fn walk(
                 space,
                 comps,
                 Kind::Translate,
-                intent,
+                way,
             ) {
                 Ok(edit) => {
                     let flag = if fill { st.g.op_fill } else { st.g.op_stroke };
@@ -196,18 +262,29 @@ pub(crate) fn walk(
                             Overprint::Gs => out.opm_zero += 1,
                         }
                     }
-                    let entry = out.places.entry(record.span).or_insert_with(|| Place {
-                        name: name.to_vec(),
-                        operands: record.operands.clone(),
-                        painted: BTreeSet::new(),
-                        unpainted: BTreeSet::new(),
-                    });
+                    let entry = out
+                        .places
+                        .entry(SetKey(record.span))
+                        .or_insert_with(|| Place {
+                            name: name.to_vec(),
+                            operands: record.operands.clone(),
+                            painted: BTreeSet::new(),
+                            unpainted: BTreeSet::new(),
+                            also: BTreeSet::new(),
+                        });
                     entry.painted.insert(edit);
                 }
                 Err(message) => refuse(out, &message),
             }
         };
         let operand = record.operands.first().and_then(Object::as_name);
+        // A name that is not found: a viewer may look it up elsewhere (7.8.3), so the stream may stay
+        // unconverted in part.
+        if let Some((category, wanted)) = lookup(name, &record)
+            && !holds_name(doc, resources, category, &wanted)
+        {
+            out.missing.insert(id);
+        }
         match name {
             b"q" => stack.push(state.clone()),
             b"Q" => {
@@ -221,9 +298,19 @@ pub(crate) fn walk(
                 }
             }
             b"gs" => {
-                if let Some(d) = operand.and_then(|n| res_dict(doc, &resources, b"ExtGState", n)) {
+                if let Some(d) = operand.and_then(|n| res_dict(doc, resources, b"ExtGState", n)) {
                     if let Some(ri) = d.get(b"RI").and_then(Object::as_name) {
                         state.intent = Name::new(ri);
+                    }
+                    if let Some(key) = d.get(b"UseBlackPtComp") {
+                        // Null or an undefined object: an absent key (§7.3.7, §7.3.10).
+                        match last(doc, key) {
+                            None | Some(Object::Null) => {}
+                            Some(key) => {
+                                let key = ifpdf_content::black_point_read(key.as_name()).0;
+                                state.g.bpc = bpc_key(key);
+                            }
+                        }
                     }
                     let value =
                         |key: &[u8]| d.get(key).and_then(|v| resolve(doc, v).ok().flatten());
@@ -293,17 +380,18 @@ pub(crate) fn walk(
                         // Spot colourants: an entry that the spot colourants step replaces —
                         // without colour rules; any `/Default*` of the scope is a refusal (to be
                         // safe).
-                        let replaced = res_entry(doc, id, other).and_then(|entry| {
-                            colors
-                                .inks
-                                .as_mut()
-                                .and_then(|inks| inks.output(doc, &entry))
-                        });
+                        let replaced =
+                            dict.map(|dict| (dict, Name::new(other))).and_then(|entry| {
+                                colors
+                                    .inks
+                                    .as_mut()
+                                    .and_then(|inks| inks.output(doc, &entry))
+                            });
                         if replaced.is_some() {
                             if defaults {
                                 refuse(out, "inks under /Default*");
                             }
-                        } else if let Some(value) = entry(doc, &resources, b"ColorSpace", other)
+                        } else if let Some(value) = entry(doc, resources, b"ColorSpace", other)
                             && translatable(doc, colors, &value, 0)
                         {
                             refuse(out, "uncalled stream: named color space");
@@ -333,7 +421,7 @@ pub(crate) fn walk(
             }
             b"sh" => {
                 let space = operand
-                    .and_then(|n| res_dict(doc, &resources, b"Shading", n))
+                    .and_then(|n| res_dict(doc, resources, b"Shading", n))
                     .and_then(|d| d.get(b"ColorSpace").cloned());
                 if defaults || space.is_none_or(|s| translatable(doc, colors, &s, 0)) {
                     refuse(out, "uncalled stream: shading");
@@ -349,7 +437,7 @@ pub(crate) fn walk(
                         b"G" | b"DeviceGray" => false,
                         b"CMYK" | b"DeviceCMYK" => cmyk_translated,
                         b"RGB" | b"DeviceRGB" => rgb_translated,
-                        other => entry(doc, &resources, b"ColorSpace", other)
+                        other => entry(doc, resources, b"ColorSpace", other)
                             .is_none_or(|v| translatable(doc, colors, &v, 0)),
                     },
                     other => translatable(doc, colors, other, 0),
@@ -370,6 +458,11 @@ pub(crate) fn walk(
                             .is_some_and(|s| s == b"Image")
                     {
                         out.lexical_images.insert(xid);
+                        // A try converts the image as a called one ([`crate::calls`]).
+                        if let Some(strict) = &mut out.strict {
+                            strict.images.push(xid, (state.intent.clone(), state.g.bpc));
+                            return true;
+                        }
                         // A stencil is painted with the current fill: its setting is converted
                         // or refuses itself.
                         let mask = d
@@ -387,7 +480,7 @@ pub(crate) fn walk(
             }
             b"Tf" => {
                 let type3 = operand
-                    .and_then(|n| res_dict(doc, &resources, b"Font", n))
+                    .and_then(|n| res_dict(doc, resources, b"Font", n))
                     .and_then(|d| {
                         d.get(b"Subtype")
                             .and_then(Object::as_name)
@@ -555,9 +648,36 @@ fn stream_dict(doc: &Document, id: ObjId) -> Option<Dict> {
     }
 }
 
-/// The `/ColorSpace` entry `name` of the resource dictionary of the stream `id`, as in the pass:
-/// the holder is the stream (direct `/Resources`) or the resource dictionary (a reference).
-fn res_entry(doc: &Document, id: ObjId, name: &[u8]) -> Option<crate::pass::ResEntry> {
+/// The name that the operator `name` looks up in the resources, with its category; `None`: none, or
+/// a name that needs no entry.
+pub(crate) fn lookup(name: &[u8], record: &OpRecord) -> Option<(&'static [u8], Vec<u8>)> {
+    let last = record.operands.last().and_then(Object::as_name);
+    let first = record.operands.first().and_then(Object::as_name);
+    let space = |name: &&[u8]| !crate::pass::inline_device(name) && *name != b"Pattern";
+    let (category, found): (&'static [u8], _) = match name {
+        b"cs" | b"CS" => (b"ColorSpace", first.filter(space)),
+        b"scn" | b"SCN" => (b"Pattern", last),
+        b"sh" => (b"Shading", first),
+        b"Do" => (b"XObject", first),
+        b"gs" => (b"ExtGState", first),
+        b"Tf" => (b"Font", first),
+        b"BI" => {
+            let dict = record
+                .inline
+                .as_ref()
+                .and_then(|inline| inline.dict.as_ref())?;
+            let space_name = dict.get(b"CS").or_else(|| dict.get(b"ColorSpace"));
+            let found = space_name.and_then(Object::as_name).filter(space);
+            (b"ColorSpace", found.filter(|name| *name != b"I"))
+        }
+        _ => return None,
+    };
+    found.map(|name| (category, name.to_vec()))
+}
+
+/// The resource dictionary of the stream `id`, as in the pass: the holder is the stream (direct
+/// `/Resources`) or the resource dictionary (a reference).
+pub(crate) fn res_holder(doc: &Document, id: ObjId) -> Option<crate::pass::ResDict> {
     let dict = stream_dict(doc, id)?;
     let holder = match dict.get(b"Resources")? {
         Object::Ref(resources) => crate::pass::ResDict {
@@ -570,7 +690,7 @@ fn res_entry(doc: &Document, id: ObjId, name: &[u8]) -> Option<crate::pass::ResE
         },
         _ => return None,
     };
-    Some((holder, Name::new(name)))
+    Some(holder)
 }
 
 /// The resource dictionary `name` of the category `category` (a stream — its dictionary).
@@ -594,13 +714,28 @@ fn number(object: &Object) -> Option<f64> {
 }
 
 /// The `/Resources` of the stream `id` (direct or by reference).
-fn stream_resources(doc: &Document, id: ObjId) -> Option<Dict> {
+pub(crate) fn stream_resources(doc: &Document, id: ObjId) -> Option<Dict> {
     let parsed = doc.get(id).ok()??;
     let Body::Stream(stream) = &parsed.body else {
         return None;
     };
     let value = stream.dict.get(b"Resources")?;
     resolve_dict(doc, value).ok().flatten()
+}
+
+/// Whether the resources have an entry of this name with a value.
+fn holds_name(doc: &Document, resources: &Dict, category: &[u8], name: &[u8]) -> bool {
+    let held = |sub: &Object| match sub.as_dict()?.get(name)? {
+        Object::Null => None,
+        value @ Object::Ref(_) => {
+            end_of(doc, value).filter(|id| matches!(doc.get(*id), Ok(Some(_))))?;
+            Some(())
+        }
+        _ => Some(()),
+    };
+    // Asked at every operator: the category is not copied.
+    let sub = resources.get(category);
+    sub.and_then(|sub| at_end(doc, sub, held)).is_some()
 }
 
 fn entry(doc: &Document, resources: &Dict, category: &[u8], name: &[u8]) -> Option<Object> {

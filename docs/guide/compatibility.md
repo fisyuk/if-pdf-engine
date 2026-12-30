@@ -22,8 +22,8 @@ Every switch and every device has a class: supported, no action, ignored with a 
 refused, not ready or by file. The [command line](cli.md) page explains the classes.
 The [full help](cli-help.txt) gives the class of each switch, for raster devices and for
 `pdfwrite`, the list of devices and a short list of differences. Devices marked `*` in
-its `available:` line draw in the device colour space, and also make a print proof with
-`-difPDFProof`.
+its `available:` line draw in the device colour space or as a print proof: the 8-bit ones choose
+by the file, and `-difPDFProof` asks for the proof on all of them.
 
 This page does not repeat those lists. It says which behaviour is checked against
 Ghostscript, and where and why the engine does something else. The Ghostscript version
@@ -359,6 +359,110 @@ for PDF and ICC.1 v4 (ISO 15076-1) for colour profiles. Where the engine meets s
 case in a file, it can report the warning `pdf.by_standard`, which names the clause and
 what the engine did; what Ghostscript does is listed on this page.
 
+- A file that claims PDF/X is drawn through the profile of its own output intent, without a
+  switch, on the CMYK devices and in the print proof (`-difPDFProof`). Ghostscript uses the
+  intent only with `-dUsePDFX3Profile` (measured), and otherwise converts through its default
+  profile.
+  - The standard: ISO 15930-7:2010 (PDF/X-4), 6.4.2.1: one intent with `/S /GTS_PDFX`, and
+    its profile "shall be used to transform the colour data"; 6.4.2.4 and 6.4.2.3: DeviceCMYK,
+    or DeviceRGB, is the colour of that condition. ISO 15930-3:2002 and 15930-6:2003 (PDF/X-3),
+    6.2.2: the same where a colour is outside the process inks. ISO 15930-1:2001 and
+    15930-4:2003 (PDF/X-1, PDF/X-1a): all colour is process and spot, so no plate of a right
+    file changes. ISO 15930-8 (PDF/X-5): as PDF/X-4. ISO 32000-2, 14.11.5, leaves the intent of
+    a file without a claim as information: such a file is drawn as Ghostscript draws it.
+  - The claim is `GTS_PDFXVersion` in XMP or in Info, and it is not checked. The intent is the
+    only one of its list with `/S /GTS_PDFX`, wherever it stands.
+  - Under a claim of PDF/X-6 a page with such an intent of its own goes by it (14.11.5); a file
+    of another part has the intent of its catalog only (15930-7, 6.4.2.1).
+  - Switches come first. `-sOutputICCProfile` replaces the output profile, and DeviceCMYK stays
+    in the profile of the file; `-sDefaultCMYKProfile` replaces the profile of DeviceCMYK, and the
+    output stays that of the file. So with one of the two alone DeviceCMYK is converted between
+    the two profiles, and pure black becomes four inks; with both naming the same profile, or
+    with neither, it keeps its numbers. `-dUsePDFX3Profile` in any form decides alone, and
+    `-dUsePDFX3Profile=false` gives the built-in profile: the intent is then not used, as in
+    Ghostscript without a switch.
+  - An RGB condition is the profile of DeviceRGB (6.4.2.3) on the CMYK devices, unless
+    `-sDefaultRGBProfile` is given; their CMYK profiles stay. The same holds in the print proof.
+  - On the RGB and gray devices the keys differ from the above: `-sOutputICCProfile` is the
+    profile of the device, never that of the press, and `-sDefaultCMYKProfile` alone gives the
+    press, source and output at once, so the CMYK condition of the file is not used.
+  - A condition that cannot be used is never an error: the built-in profile serves, with the
+    warning `pdf.output_intent` ([diagnostic codes](codes.md)). That is a list with no such intent
+    or with several; an intent without a profile, but in a PDF/X-1, PDF/X-1a or PDF/X-3 file,
+    where it is valid; a profile outside the file (`/DestOutputProfileRef`); one that is damaged,
+    is no output profile, is neither CMYK nor RGB or lacks a direction at some rendering intent.
+    The profiles of one file share a limit of 64 MiB of decoded data; on `jpegcmyk` a profile the
+    file would embed is at most 16707345 bytes long.
+  - The black switches (`-dBlackText`, `-dBlackVector`) walk the whole file with one set of
+    profiles, that of the first selected page; a page with another condition gets a warning.
+  - RGB and gray devices that draw a file in their own colour space do not use the intent.
+    `pdfwrite` uses it with `-sColorConversionStrategy=CMYK` only: the items on `pdfwrite` below.
+- Files made for print on the RGB and gray devices of 8 bits (`png16m`, `jpeg`, `pnggray`,
+  `pngalpha` and the others): a file with overprint, or with a claim to PDF/X whose print
+  condition is not an RGB or a gray one, is drawn as the print proof without a switch, with one
+  `pdf.by_standard` line for each input
+  ([output formats](output.md#rgb-and-gray-devices)). Ghostscript draws every file in the colour
+  space of the device and simulates the press only with `-dOverprint=/simulate`.
+  - Why: a PDF/X file is to look as in print (ISO 15930-7, 6.1.4), and its DeviceGray is black
+    ink (6.4.2.4); ISO 32000-2, 8.6.7 and 10.8.3, describe overprint and its simulation on a
+    device without the inks.
+  - What changes: `0.5 g` is 157 instead of 127, and overprinted colours mix instead of knocking
+    out. `-difPDFProof=false` gives the picture of the device.
+  - By file, not by page: Ghostscript's `/simulate` acts on the pages whose resources have an
+    overprint state (measured), so the same gray differs between the pages of one document.
+  - `-dOverprint=/simulate` therefore asks for what the default does, and has no effect on a file
+    without these signs. `-sDefaultCMYKProfile` is the simulated press, as in Ghostscript
+    (measured).
+  - On `pngalpha` and `png16malpha` painted white stays opaque and a translucent object keeps its
+    alpha, as in Ghostscript with `/simulate` (measured).
+- `pdfwrite` with `-sColorConversionStrategy=CMYK` converts to the print profile the file or its
+  definition names. The first of these that applies gives the profile:
+  1. `-sOutputICCProfile`;
+  2. `-dUsePDFX3Profile=false`: the built-in profile;
+  3. `-dUsePDFX3Profile` or `=N`: the CMYK profile of that output intent of the first input, or
+     the built-in profile where there is none;
+  4. a definition file or `-c` that sets `/OutputIntents`: its first CMYK profile, or the built-in
+     profile where it has none;
+  5. a first input that claims PDF/X: the CMYK profile of its output intent, chosen as on the CMYK
+     devices (above), for the first selected page;
+  6. the built-in profile.
+  - The standard: ISO 15930-7:2010, 6.4.2.1: the profile of the intent "shall be used to transform
+    the colour data" (15930-3 and 15930-6, 6.2.2, to the same effect); ISO 32000-2, 14.11.5,
+    Table 401: `/DestOutputProfile` is the transformation from the source colours of the document to
+    the colourants of the output device. DeviceCMYK keeps its numbers in every case.
+  - `-dUsePDFX3Profile` has the meaning it has on the CMYK devices. Ghostscript's `pdfwrite` takes
+    that profile as the source of DeviceCMYK, not as the destination, and never takes the profile
+    of a definition file, with `-dPDFX=4` neither (measured).
+  - A value of the key other than `false` is refused (`switch.unsupported`) with
+    `-sOutputICCProfile`, with a definition that sets `/OutputIntents`, for an output intent profile
+    that is not CMYK, and without `-sColorConversionStrategy=CMYK`.
+  - All inputs and pages of one output file go to one profile. With `%d` each file takes the
+    condition of its page.
+  - An RGB condition of a PDF/X file is the source of DeviceRGB, unless `-sDefaultRGBProfile` is
+    given or one of the cases 2 to 4 applies.
+- `pdfwrite` with `-sColorConversionStrategy=CMYK` keeps the output intent of the first input whose
+  profile is the one the colours went to, wherever that profile comes from, and removes the others.
+  A PDF/X or PDF/A claim then stays if the conversion breaks none of its rules. The intent of a PDF/X
+  file belongs to it (ISO 15930-7, 6.4.2.1) and is still true. All intents go, and the claims with
+  them, when the profile is another one or when a selected page of any input is made for another CMYK
+  condition (warning `pdf.output_intent`); a definition that sets `/OutputIntents` replaces them. A
+  claim of a part the engine does not know is always dropped. Ghostscript removes the intents of the
+  input always (measured).
+- `pdfwrite` with `-sColorConversionStrategy=CMYK` keeps what covers under overprint mode 1 (ISO
+  32000-2, 8.6.7): the rule that a zero component leaves the colour beneath holds for DeviceCMYK
+  only, and for ICC-based colour with the profile of the output (8.6.5.7). RGB, gray and other
+  ICC-based colour marks all four inks, so where it becomes a CMYK colour with a zero it is written in
+  a DeviceN of the four process inks (8.6.6.5). Ghostscript writes DeviceCMYK, and the colour beneath
+  shows through (measured).
+  - Where the engine cannot write such a colour so, the run stops with `transform.not_ready` and
+    names the object: a form that paints with colours it inherits from several settings, a page
+    without a resource dictionary, a resource dictionary shared with a mask, the appearance of an
+    annotation that is not printed (hidden or screen-only), an appearance the page does not show
+    (`/D`, `/R`, another state of `/N`), a form that a resource dictionary names, nothing paints and
+    something else refers to (`/PieceInfo`). `-difPDFKeepUnconverted=true` leaves the object as
+    written. Other content that no page shows (patterns and glyphs that nothing paints, forms with an
+    empty `/BBox`, template pages) does not stop the run: it stays as written, with
+    `transform.uncalled`.
 - 1-bit devices, the halftone and transfer of the file (ISO 32000-2, 10.5, 10.6.5.1,
   3.15):
   - `/HT` in an ExtGState is ignored: the device's default screen stays. Ghostscript
@@ -812,6 +916,9 @@ what the engine did; what Ghostscript does is listed on this page.
 - `/UseBlackPtComp` in a graphics state: the engine follows it (ISO 32000-2, 8.6.5.9);
   Ghostscript ignores it, so `/OFF` at RelativeColorimetric is drawn with black point
   compensation.
+  A conversion by `-sColorConversionStrategy` follows it too, in the `/ExtGState` of a shading
+  pattern as well; Ghostscript gives the same colours with `ON`, `OFF` and `Default`
+  (measured, 10.08.0).
 - An entry that is null or refers to an object the file does not define counts as
   absent (ISO 32000-2, 7.3.7, 7.3.10), except a pattern's `/Resources`, which table 74
   requires: it is read as Ghostscript reads each shape, the page resources when absent
@@ -1749,17 +1856,25 @@ what the engine did; what Ghostscript does is listed on this page.
   `/ebook` the engine leaves it out too, with `transform.uncalled`, but keeps and converts
   one that something else refers to (a structure element, `/PieceInfo`) and the `/D`, `/R`
   and other `/N` appearances of annotations, which Ghostscript does not write for a widget and
-  writes unconverted for a stamp with `/N` states (measured, 10.08.0). A
-  tiling pattern that nothing paints, or only in a layer that is off, with the forms and images
-  that only its resources name, and a Type 3 glyph that no text shows, or only in a layer that
-  is off, stay as written, unconverted and without a message; Ghostscript leaves out those that
-  nothing paints (measured, 10.08.0). The current appearance of an annotation whose own `/OC` is
-  off also stays as written, unconverted and without a message; Ghostscript converts it, but
-  not where `/N` is a dictionary of states (measured on a stamp, 10.08.0). So do a button icon
-  (`/MK`), the overlay of a redaction (`/RO`), the appearances of `/Names /AP`, the template
-  pages of `/Names /Templates` and an image that only `/Alternates` of a painted image names;
-  Ghostscript writes none of these (measured, 10.08.0). In a document with template pages the
-  engine leaves nothing out, as a template can paint whatever its resources name.
+  writes unconverted for a stamp with `/N` states (measured, 10.08.0). In a document with
+  template pages the engine leaves nothing out, as a template can paint whatever its resources
+  name.
+- What a layer that is off hides is converted by `pdfwrite` as if the layer were on, the
+  appearance of an annotation with its own `/OC` included; Ghostscript converts such an
+  appearance too, but not where `/N` is a dictionary of states (measured on a stamp, 10.08.0).
+  `-dBlackText` and `-dBlackVector` reach hidden content too, with or without a conversion.
+  Hidden content can stop the run as visible content does.
+- What no page shows and a viewer or an edit can still paint stays in the output of `pdfwrite`
+  and is converted: a tiling pattern that nothing paints, a Type 3 glyph that no text shows, a
+  form or an appearance whose `/BBox` has no width or height, a button icon (`/MK`), the
+  overlay of a redaction (`/RO`), the appearances of `/Names /AP` and the images of
+  `/Alternates`. One that cannot be converted in full stays as written, and so do an unpainted
+  shading pattern and the template pages of `/Names /Templates`; `transform.uncalled` names
+  them. The black paint keys leave all of these as they are, but for a called form of no area.
+  Ghostscript leaves out the patterns and glyphs that nothing paints, and writes no icon,
+  overlay, named appearance, template page or `/Alternates` image (measured, 10.08.0); a form
+  whose `/BBox` has no height it does not write, and the appearance of a stamp with such a box
+  it writes and converts (measured, 10.08.0).
 - An image that the content draws and whose external file (`/F`) gives no data cannot be
   converted: where a colour conversion of `pdfwrite` would change it, the run stops with
   `transform.not_ready`, which names the objects, and Ghostscript writes the file without the
@@ -1828,7 +1943,7 @@ what the engine did; what Ghostscript does is listed on this page.
   leaving no readable page. `crle` (Modified Huffman, Compression 2) is accepted on
   `tiffsep1` and `tiffscaled`.
 - RGB and gray devices (`png16m`, `jpeg`, `pnggray` and the others marked `*` in the
-  help) without `-difPDFProof` follow the standard where Ghostscript departs from it:
+  help), where they draw in their own colour space, follow the standard where Ghostscript departs from it:
   - anti-aliasing averages k × k samples of everything, images, shadings and the edges of the
     clips of the content too, but not the sides of the page and of its CropBox; Ghostscript has
     its own formula and smooths only fills, strokes and text. Straight horizontal and vertical
@@ -1845,12 +1960,10 @@ what the engine did; what Ghostscript does is listed on this page.
   - overprint inside a CMYK group is not applied on `pnggray` (8.6.7, 11.7.4.1);
     Ghostscript applies it there, not on `png16m`;
   - default profiles are the engine's own: `0 0 0 1 k` is 26, 25, 24 on `png16m` with
-    them, Ghostscript gives 35, 31, 32 with its own; with `-sOutputICCProfile` on an RGB
-    device Ghostscript takes that profile as the device profile, where the print proof of
-    the engine always ends in its own sRGB (TO MEASURE);
-  - `-dOverprint=/simulate` is refused (use `-difPDFProof`), and `-dUsePDFX3Profile` is
-    refused when the file has an output intent (Ghostscript proofs with it; use
-    `-difPDFProof -dUsePDFX3Profile`);
+    them, Ghostscript gives 35, 31, 32 with its own;
+  - `-dOverprint=/simulate` is refused on the 1-bit devices (use `-difPDFProof`), and
+    `-dUsePDFX3Profile` is refused when a file drawn this way has an output intent
+    (Ghostscript proofs with it; use `-difPDFProof -dUsePDFX3Profile`);
   - PNG RGB with the built-in sRGB has an `sRGB` chunk with the `gAMA` chunk the PNG
     specification recommends (11.3.2.5); Ghostscript writes `sRGB` alone.
 - TIFF resolution tags with a fractional `-r`: the engine writes the resolution as a
@@ -1978,6 +2091,9 @@ what the engine did; what Ghostscript does is listed on this page.
   change stops the run. Together with a colour key by kind, `-sProofProfile`,
   `-sDeviceLinkProfile`, `-dKPreserve=1` or `2` or `-sICCProfilesDir` the run is refused with
   `switch.unsupported`, since Ghostscript is not measured for these together. On `pdfwrite`
+  `-dKPreserve`, the intents of the kinds and `-dUseFastColor` run beside them, as in
+  Ghostscript; `-dOverrideICC=true` is refused: in Ghostscript it moves the limit of white
+  (measured). On `pdfwrite`
   Ghostscript writes such an object under overprint with `/OPM 1` in DeviceCMYK, or in an ICC
   CMYK equal to the output profile, as `0 g` (`1 g`) and knocks out, where the engine,
   without a colour conversion or with `-sColorConversionStrategy=CMYK`, writes `0 0 0 1 k`
@@ -2094,19 +2210,37 @@ what the engine did; what Ghostscript does is listed on this page.
   `pdfa3:6.2.11.4.1-1`). Ghostscript embeds such a font of a hidden form and claims
   PDF/A-2b (measured).
 - `-dPDFX` takes 0 to 4; with `=5` Ghostscript writes a PDF/X claim with no value.
-- A version below 1.4 under `-dPDFX=1`, `=3` or `-dPDFA=1` flattens transparency to a CMYK
-  output profile: an output intent of a definition file or of `-c`, or
-  `-sColorConversionStrategy=CMYK`; without one the run stops with `version.lower`. Without
-  `-dPDFX` and `-dPDFA` it flattens into the colour of
-  [`-dHaveTransparency=false`](output.md#-dhavetransparencyfalse): DeviceRGB where there is
+- `-dPDFX=1`, `=3` and `-dPDFA=1` flatten transparency to a CMYK output profile: that of an
+  output intent (of the input, of a definition file or of `-c`), under `-dPDFX` also that of
+  `-sColorConversionStrategy=CMYK`. Without one `-dPDFX=1` and `=3` stop with `version.lower`,
+  and `-dPDFA=1` keeps the transparency and writes no claim. A version below 1.4 without
+  `-dPDFX` and `-dPDFA` flattens as
+  [`-dHaveTransparency=false`](output.md#-dhavetransparencyfalse): into DeviceRGB where there is
   neither a colour strategy nor a CMYK output intent. Ghostscript writes such a page as one
-  RGB image.
+  RGB image. Each of these ways gives the image the same profiles, intents, black point
+  compensation and `-r`, as in Ghostscript, with these differences (measured):
+  - beside a CMYK output intent DeviceCMYK stays the numbers of that condition, and
+    `-sDefaultCMYKProfile` does not replace it; Ghostscript reads DeviceCMYK through that key;
+  - `-dOverrideICC=true` without a strategy and `-dUseFastColor=true` do not act on the image,
+    with the warning `switch.ignored`; in Ghostscript they do;
+  - under `-dPDFX=1`, `=3` and `-dPDFA=1` the image keys leave the image as it is; Ghostscript
+    applies them.
 - `-dHaveTransparency=false`, each measured: with a CMYK output intent the engine writes
   a DeviceCMYK image and Ghostscript DeviceRGB; a CMYK image with a spot ink is
   `/DeviceN` in the engine and DeviceCMYK in Ghostscript; Ghostscript draws annotations
-  that do not print too and drops `/Annots`, links of border width 0 included; the image of
+  that do not print too and drops `/Annots`, links of border width 0 included (at a version
+  below 1.4, `-dPDFX=1`, `=3` and `-dPDFA=1` it keeps the dictionaries of markup and link
+  annotations over the image, and those without `/AP` whole, not drawn in; the engine draws
+  each printed one in and removes it, links of border width 0 excepted); the image of
   a page 200 pt wide at `-r300` is 834 pixels wide in the engine and 833 in Ghostscript;
-  `-r300x150` is refused, where Ghostscript writes an image of those two resolutions.
+  `-r300x150` is refused, where Ghostscript writes an image of those two resolutions; the other
+  ways to flatten take the larger value on both axes, with the warning `switch.ignored`.
+- A page with nothing transparent but an annotation without `/AP` (a Highlight, `/CA` below 1,
+  `/BM`) becomes an image with `-dHaveTransparency=false` and at a version below 1.4, as in
+  Ghostscript. Under `-dPDFX=1`, `=3` and `-dPDFA=1`, and beside a strategy with
+  `-difPDFKeepUnconverted=true`, the engine does not count each of these views: alone on its
+  page such an annotation can stay without its transparency, with `flatten.annotation_view`,
+  or stop the run, where Ghostscript makes an image (measured).
 - `-dPreserveHalftoneInfo`: without the key the engine keeps `/HT`, Ghostscript removes it.
   Under `-dTransferFunctionInfo=/Remove` the engine keeps `/TR` of a soft mask dictionary
   (ISO 32000-2, 11.6.5.1), Ghostscript removes it and the masked page changes (measured).
@@ -2133,9 +2267,12 @@ what the engine did; what Ghostscript does is listed on this page.
   message (measured). `/UserUnit` below 1.6 and a colour key mask whose values would no
   longer fit the converted image stop the run too.
 - In a PDF 1.x input the engine applies such a `/BM` too, so a version below 1.4 does not
-  drop it from a printed annotation without a word: one that is kept stops the run with
-  `version.lower`, with an appearance stream or without; with `-dPreserveAnnots=false` it is
-  painted into the page, which is then flattened. An annotation that is not printed loses the key,
+  drop it from a printed annotation without a word: it makes its page an image with the
+  annotation drawn in. Under `-dPDFX=1` and `=3`, and beside a strategy with
+  `-difPDFKeepUnconverted=true`, one that is kept on a page without other transparency stops
+  the run with `version.lower`, with an appearance stream or without; with
+  `-dPreserveAnnots=false` it is painted into the page, which is then flattened. An annotation
+  that is not printed loses the key,
   with `flatten.annotation_view`, unless its appearance is transparent. Versions 1.4 to 1.7
   keep the key.
 - `/VE` at version 1.5, and `/UseBlackPtComp` and a page's `/OutputIntents` of a PDF 2.0

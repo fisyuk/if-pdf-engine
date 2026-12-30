@@ -485,8 +485,15 @@ pub fn convert(
         version: goal,
         flatten: target.flatten.clone(),
     };
+    let listed = steps::listed(doc);
     let lowered = ifpdf_version::lower(doc, &order, &version_limits).map_err(version_error)?;
     if !lowered.flattened.is_empty() {
+        // An annotation drawn into the image of its page is not kept.
+        let left = steps::listed(doc);
+        kept.retain(|item| {
+            item.object
+                .is_none_or(|id| !listed.contains(&id) || left.contains(&id))
+        });
         fixed.push(Step {
             kind: "flatten",
             objects: lowered.flattened.len(),
@@ -545,16 +552,18 @@ pub fn convert(
     }
     if target.policy == Policy::Remove && !plan.annots.is_empty() {
         let objects = steps::remove_annots(doc, &plan.annots)?;
-        removed.push(Step {
-            kind: "annotations",
-            objects,
-        });
-        warnings.push(Note {
-            code: REMOVED,
-            text: format!(
-                "{objects} annotation(s) not entirely outside the BleedBox removed (ISO 15930-7, 6.17)"
-            ),
-        });
+        if objects > 0 {
+            removed.push(Step {
+                kind: "annotations",
+                objects,
+            });
+            warnings.push(Note {
+                code: REMOVED,
+                text: format!(
+                    "{objects} annotation(s) not entirely outside the BleedBox removed (ISO 15930-7, 6.17)"
+                ),
+            });
+        }
     }
     // Without a date of the edit: the date keys the author has to give, before the metadata step
     // writes over what it reads.

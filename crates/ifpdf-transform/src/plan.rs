@@ -193,10 +193,15 @@ pub enum Blend {
 /// Overprint after conversion (T5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Overprint {
-    /// What is visible is kept (by the standard).
+    /// What is visible is kept, by ISO 32000-2, 8.6.7: under overprint mode 1 a zero of a
+    /// converted colour marks its plate, as it does in the source, so a colour with a zero is
+    /// written in DeviceN of the four process inks. An ICCBased whose own profile is P is written
+    /// in DeviceCMYK: the zero rule holds for it in the source too (8.6.5.7). What cannot be
+    /// written so is refused, `transform.not_ready`.
     #[default]
     Visible,
-    /// As gs does: DeviceCMYK, the warning `transform.opm_zero`.
+    /// As gs does: DeviceCMYK, whose zeros leave what lies beneath; the warning
+    /// `transform.opm_zero`.
     Gs,
 }
 
@@ -243,13 +248,13 @@ pub struct ColorTarget {
     /// - `output_intent: Some(Drop)`, which removes the intent: `false` gives the refusal
     ///   `transform.claim`; `true` gives the warning `transform.claim` if the guard removes every
     ///   claim, otherwise `transform.not_ready`.
-    /// - A Separation space, or a DeviceN without converted `/Colorants` entries, painted under
-    ///   several rendering intents, each `cs` or `CS` under one, whatever `output_intent` is. It
-    ///   needs a colour space `/CV<n>` for each result, and the parts want the Separation arrays
-    ///   of one name alike (PDF/X-4, ISO 15930-7, 6.4.3.4): `false`, also with claims that cannot
-    ///   be identified, gives the refusal `transform.context`; `true` converts, and the guard
-    ///   judges the result. Other uses of a space under several intents with different results
-    ///   (one `cs`, images, shadings, nested spaces, `/Colorants`) are refused with either value.
+    /// - A Separation or DeviceN space painted under several rendering intents, each `cs` or `CS`
+    ///   under one, whatever `output_intent` is. It needs a colour space `/CV<n>` for each result,
+    ///   a DeviceN with the `/Colorants` entries of that result, and the parts want the Separation
+    ///   arrays of one name alike (PDF/X-4, ISO 15930-7, 6.4.3.4): `false`, also with claims that
+    ///   cannot be identified, gives the refusal `transform.context`; `true` converts, and the guard
+    ///   judges the result. Other uses of a space under several intents with different results (one
+    ///   `cs`, images, shadings, nested spaces) are refused with either value.
     pub claims_guarded: bool,
     /// Keep black and gray: passed to the colour conversion as in the render
     /// (`ifpdf_color::Options::keep_black`). The own modes (`cmyk: Pure | KOnly`, `gray:

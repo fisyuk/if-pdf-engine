@@ -13,11 +13,13 @@ use ifpdf_model::{
 
 use super::boxes;
 use super::cond;
+use super::condition::{self, Conditions};
 use super::devices::Family;
 use super::pages;
 use super::parse::{Form, Input, Switch, Value};
 use super::pdfmark;
 use super::plan::{InputKeys, Plan, Source};
+use super::simulated;
 use super::switches::{Cond, Kind};
 use crate::CliError;
 
@@ -44,6 +46,12 @@ pub struct Opened {
     /// set on `doc` and on every document `pdfwrite` opens from `bytes`; `Off` for a blank or
     /// definition input.
     pub external_files: ExternalFiles,
+    /// The printing conditions of the selected pages, read once per input ([`conditions`]);
+    /// empty on a device or under a switch that does not ask for them.
+    pub(crate) conditions: Conditions,
+    /// On an RGB or gray device: the pages are drawn as in print, plates to a composite to the
+    /// device, and not in the colour space of the device. Decided once ([`simulated::decide`]).
+    pub(crate) simulated: bool,
 }
 
 /// The progress lines, warnings and execution data.
@@ -327,6 +335,8 @@ fn open_input(
             past: None,
             definition: None,
             external_files: ExternalFiles::Off,
+            conditions: Conditions::default(),
+            simulated: false,
         };
         return Ok((opened, None));
     }
@@ -351,6 +361,8 @@ fn open_input(
             past: None,
             definition: Some(run),
             external_files: ExternalFiles::Off,
+            conditions: Conditions::default(),
+            simulated: false,
         };
         return Ok((opened, None));
     }
@@ -414,8 +426,24 @@ fn open_input(
         past,
         definition: None,
         external_files,
+        conditions: Conditions::default(),
+        simulated: false,
     };
     Ok((opened, error))
+}
+
+/// The document of an input on a device that draws, opened once more, as [`open_input`] left it.
+pub(super) fn reopened(plan: &Plan, keys: &InputKeys, o: &Opened) -> Result<Document, CliError> {
+    let open = match keys.stop {
+        true => Document::open_gs_reading_stop,
+        false => Document::open_gs_reading,
+    };
+    let repair = repair_set(keys.stop, keys.repair);
+    let mut doc = open(o.bytes.clone(), &Limits::default(), repair)
+        .map_err(|e| repair_hint(model(&o.label, e), keys))?;
+    doc.set_external_files(o.external_files.clone());
+    gs_selection(&mut doc, keys, &mut o.pages.clone(), canvas(plan));
+    Ok(doc)
 }
 
 /// The start size of a page with no `/MediaBox` and whether the canvas is fixed, for a document
@@ -503,9 +531,8 @@ fn past_count(
 /// `CMYK`; otherwise `profile.space`, code 1 before the render, a deliberate difference: the
 /// render will not take such a profile. Gs 10.08.0 gives an `OutputICC` profile of another
 /// colour space code 255 on `png16m`, `pnggray`, `tiff32nc` and code 0 on `tiffsep`; the
-/// `Default*` keys: `TO MEASURE`. On RGB and gray devices without the print proof `OutputICC` is
-/// the device profile: `RGB ` and `GRAY`.
-///
+/// `Default*` keys: `TO MEASURE`. On RGB and gray devices `OutputICC` is the device profile:
+/// `RGB ` and `GRAY`.
 ///
 ///
 pub fn profile(name: &str, raw: &str, path: &str, kind: Kind) -> Result<(), CliError> {
@@ -579,8 +606,8 @@ pub fn profile(name: &str, raw: &str, path: &str, kind: Kind) -> Result<(), CliE
         return Ok(());
     }
     let want: &[u8] = match (name, kind) {
-        ("DefaultGrayProfile", _) | ("OutputICCProfile", Kind::GrayDevice) => b"GRAY",
-        ("DefaultRGBProfile", _) | ("OutputICCProfile", Kind::RgbDevice) => b"RGB ",
+        ("DefaultGrayProfile", _) | ("OutputICCProfile", Kind::Gray | Kind::GrayDevice) => b"GRAY",
+        ("DefaultRGBProfile", _) | ("OutputICCProfile", Kind::Rgb | Kind::RgbDevice) => b"RGB ",
         ("DefaultCMYKProfile" | "OutputICCProfile", _) => b"CMYK",
         _ => return Ok(()),
     };
@@ -747,7 +774,9 @@ fn device(
                 .push("Warning: pages.none: no pages selected".to_owned());
         }
     }
+    simulated::decide(plan, opened, report)?;
     checks(plan, opened, report)?;
+    conditions(plan, opened, report);
     match plan.device.family {
         Family::Null => {
             opening_notes(opened, report);
@@ -843,10 +872,13 @@ fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
                     &o.pages,
                     check.switch.value.int().unwrap_or(0),
                 ),
-                Cond::OutputIntent if matches!(plan.kind, Kind::RgbDevice | Kind::GrayDevice) => {
+                Cond::OutputIntent if simulated::on_device(plan, o) => {
                     cond::device_intent(doc, &plan.switches, &mut notes)?
                 }
-                Cond::OutputIntent => cond::intent(doc, &plan.switches, &mut notes)?,
+                Cond::OutputIntent => {
+                    let additive = simulated::additive(plan.kind);
+                    cond::intent(doc, &plan.switches, additive, &mut notes)?
+                }
                 Cond::CidType0 => cond::cid_type0(known(slot, doc, &source.keys)?, &o.pages),
             };
             if plan.device.family != Family::Pdfwrite {
@@ -866,6 +898,33 @@ fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
         }
     }
     Ok(())
+}
+
+/// The printing conditions of the PDF/X inputs, read once per input for the CMYK devices and the
+/// inputs drawn as in print, and their lines. `-dUsePDFX3Profile` in any form decides alone:
+/// nothing is asked.
+fn conditions(plan: &Plan, opened: &mut [Opened], report: &mut Report) {
+    let key = |s: &Switch| s.name == "UsePDFX3Profile";
+    let additive = simulated::additive(plan.kind);
+    if !(plan.kind == Kind::Cmyk || additive) || plan.switches.iter().any(key) {
+        return;
+    }
+    for o in opened {
+        if additive && !o.simulated {
+            continue;
+        }
+        let Some(doc) = &o.doc else { continue };
+        o.conditions = condition::conditions(doc, &o.pages);
+        for (page, w) in &o.conditions.notes {
+            let page = page.map(|n| format!("page {n}: ")).unwrap_or_default();
+            let line = format!("Warning: {}: {}: {page}{}", w.code, o.label, w.text);
+            if !repair_code(w.code) && !report.warnings.contains(&line) {
+                report.warnings.push(line);
+            }
+        }
+        let lines = condition::lines(plan, &o.label, &o.conditions, &o.pages);
+        report.warnings.extend(lines);
+    }
 }
 
 struct Discard;

@@ -17,7 +17,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use ifpdf_color::Intent;
 use ifpdf_content::{ColorSpace, Flow, Image, Span, Src};
 use ifpdf_image::encode::{Encode, Encoded, Shape};
 use ifpdf_model::filter::Work;
@@ -25,7 +24,9 @@ use ifpdf_model::{Bytes, Dict, Document, Name, ObjId, Object};
 
 use crate::error::{Error, code};
 use crate::numbers;
-use crate::pass::{Collected, Colors, InlineUse, Kind, Unit, contains_ref, name_token};
+use crate::pass::{
+    Collected, Colors, ImageContext, InlineUse, Kind, SetKey, Unit, Way, contains_ref, name_token,
+};
 use crate::plan::{ImageEncode, Model};
 use crate::rows::{Pixels, Rows};
 use crate::spaces::Rewrite;
@@ -68,9 +69,17 @@ pub(crate) struct Converted {
     matte: Option<Vec<f64>>,
 }
 
+impl Converted {
+    /// The bytes that a kept result holds.
+    pub(crate) fn bytes(&self) -> usize {
+        let mask = self.mask.as_ref().map_or(0, |(_, _, data)| data.len());
+        self.encoded.data.len().saturating_add(mask)
+    }
+}
+
 /// Image conversions kept between the repeats of `Plan::keep_unconverted`: number →
-/// (places, intent, result).
-pub(crate) type Reused = BTreeMap<ObjId, (BTreeSet<String>, Intent, Result<Converted, Refusal>)>;
+/// (places, way, result).
+pub(crate) type Reused = BTreeMap<ObjId, (BTreeSet<String>, Way, Result<Converted, Refusal>)>;
 
 /// Pre-blended data (T12, §11.6.5.2): the soft mask, its `/Matte` colour m and α of each
 /// parent pixel (row by row).
@@ -116,27 +125,44 @@ pub(crate) fn decide(
                 out.refuse(code, kind, place.clone(), Unit::Object(*id));
             }
         };
-        let Some((intent, kind, image)) = image_use.contexts.first() else {
+        let Some(ImageContext {
+            way,
+            kind,
+            space,
+            image,
+        }) = image_use.contexts.first()
+        else {
             continue;
         };
         let translate = image_use
             .contexts
             .iter()
-            .any(|(_, k, _)| *k == Kind::Translate);
-        let kinds_differ = image_use.contexts.iter().any(|(_, k, _)| k != kind);
+            .any(|used| used.kind == Kind::Translate);
+        let kinds_differ = image_use.contexts.iter().any(|used| used.kind != *kind);
         if (translate && image_use.contexts.len() > 1) || kinds_differ {
             refuse(out, code::CONTEXT, "image in different contexts");
             continue;
         }
-        let (Src::Value(value), Some(space)) = (&image.dict, &image.space) else {
+        let Src::Value(value) = &image.dict else {
             continue;
         };
         let Some(stream) = value.stream() else {
             continue;
         };
         let mut dict = stream.dict.clone();
-        let old = dict.get(b"ColorSpace").cloned().unwrap_or(Object::Null);
+        // By either name, as the interpreter reads it.
+        let old = dict.get(b"ColorSpace").or_else(|| dict.get(b"CS"));
+        let old = old.cloned().unwrap_or(Object::Null);
         let key = |k: &[u8]| Name::new(k);
+        // `/Decode` of a JPX without `/ColorSpace` has no effect (ISO 32000-2, Table 87); beside a
+        // written space it would have one.
+        let own_space = image.space.is_none();
+        let set_space = |dict: &mut Dict, space: Object| {
+            set(dict, b"ColorSpace", Some(space));
+            if own_space {
+                set(dict, b"Decode", None);
+            }
+        };
         match kind {
             // `gray: KOnly` (decision 2): `/ColorSpace /DeviceGray`, data, `/Decode`, filters,
             // `/BitsPerComponent` and `/SMask` as they are; nothing re-encoded.
@@ -146,7 +172,7 @@ pub(crate) fn decide(
                     if contains_ref(&old) {
                         images.removed_refs += 1;
                     }
-                    dict.insert(key(b"ColorSpace"), gray);
+                    set_space(&mut dict, gray);
                     images.edits.push(ImageEdit {
                         id: *id,
                         dict,
@@ -159,7 +185,7 @@ pub(crate) fn decide(
                 match rewrite.value(colors, &old, space) {
                     Ok(new) => {
                         if !matches!(old, Object::Ref(_)) {
-                            dict.insert(key(b"ColorSpace"), new);
+                            set_space(&mut dict, new);
                             images.edits.push(ImageEdit {
                                 id: *id,
                                 dict,
@@ -176,7 +202,7 @@ pub(crate) fn decide(
                     if contains_ref(&old) {
                         images.removed_refs += 1;
                     }
-                    dict.insert(key(b"ColorSpace"), device.clone());
+                    set_space(&mut dict, device.clone());
                     images.edits.push(ImageEdit {
                         id: *id,
                         dict,
@@ -204,7 +230,7 @@ pub(crate) fn decide(
                 let reused = match (matte.is_none(), colors.converted.get(id)) {
                     (true, Some((places, at, result)))
                         if *places == image_use.places
-                            && at == intent
+                            && at == way
                             && result
                                 .as_ref()
                                 .map_or(true, |c| c.encoded.data.len() <= left) =>
@@ -217,11 +243,12 @@ pub(crate) fn decide(
                     Some(result) => result,
                     None => {
                         let result =
-                            convert(colors, image, space, *intent, encode, left, matte.as_ref())?;
-                        if out.unconverted.on && matte.is_none() {
+                            convert(colors, image, space, *way, encode, left, matte.as_ref())?;
+                        // A try converts here what the run then writes.
+                        if (out.unconverted.on || out.strict.is_some()) && matte.is_none() {
                             colors
                                 .converted
-                                .insert(*id, (image_use.places.clone(), *intent, result.clone()));
+                                .insert(*id, (image_use.places.clone(), *way, result.clone()));
                         }
                         result
                     }
@@ -259,20 +286,17 @@ pub(crate) fn decide(
                         if contains_ref(&old) {
                             images.removed_refs += 1;
                         }
-                        dict.insert(key(b"ColorSpace"), device.clone());
-                        dict.remove(b"Decode");
-                        match encoded.filter {
-                            Some(filter) => dict.insert(key(b"Filter"), Object::Name(filter)),
-                            None => dict.remove(b"Filter"),
-                        };
-                        match encoded.parms {
-                            Some(parms) => dict.insert(key(b"DecodeParms"), Object::Dict(parms)),
-                            None => dict.remove(b"DecodeParms"),
-                        };
-                        dict.insert(
-                            key(b"BitsPerComponent"),
-                            Object::Int(i64::from(encoded.bits)),
-                        );
+                        set(&mut dict, b"ColorSpace", Some(device.clone()));
+                        set(&mut dict, b"Decode", None);
+                        set(&mut dict, b"Filter", encoded.filter.map(Object::Name));
+                        set(&mut dict, b"DecodeParms", encoded.parms.map(Object::Dict));
+                        let bits = Object::Int(i64::from(encoded.bits));
+                        set(&mut dict, b"BitsPerComponent", Some(bits));
+                        // The data are in the stream now: beside `/F` a reader ignores them (ISO
+                        // 32000-2, Table 5).
+                        for name in [&b"F"[..], b"FFilter", b"FDecodeParms"] {
+                            dict.remove(name);
+                        }
                         images.bytes = images.bytes.saturating_add(encoded.data.len());
                         // A colour key (T16): a 1-bit mask from the source samples; a key
                         // the renderer cancels is dropped.
@@ -309,6 +333,24 @@ pub(crate) fn decide(
     }
     decide_inline(doc, colors, out, &mut images, memory)?;
     Ok(images)
+}
+
+/// Writes the full name `key` of an image dictionary, or removes it, and removes its abbreviation:
+/// 8.9.7 of ISO 32000-2 allows those in inline images only, and beside the full name gs takes the
+/// abbreviation, the old value.
+fn set(dict: &mut Dict, key: &[u8], value: Option<Object>) {
+    match value {
+        Some(value) => dict.insert(Name::new(key), value),
+        None => dict.remove(key),
+    };
+    let short = match key {
+        b"ColorSpace" => &b"CS"[..],
+        b"BitsPerComponent" => b"BPC",
+        b"DecodeParms" => b"DP",
+        b"Decode" => b"D",
+        _ => return,
+    };
+    dict.remove(short);
 }
 
 /// Number object: an integer when whole.
@@ -491,11 +533,11 @@ fn mask_stream(width: u32, height: u32, rows: &[u8]) -> std::io::Result<(Dict, V
 /// Result of one inline image call: new text (`None`: kept) or a refusal.
 type InlineResult = Result<Option<Vec<u8>>, Refusal>;
 
-/// Results of one (span, intent) of [`decide_inline`], one per distinct space.
+/// Results of one (span, way) of [`decide_inline`], one per distinct space.
 type InlineBucket = Vec<(Arc<ColorSpace>, InlineResult)>;
 
 /// Inline images of [`Collected::inline_images`]: the new `BI … EI` text per call into
-/// `images.inline`, refusals into `out`. Calls of one span with the same intent and space
+/// `images.inline`, refusals into `out`. Calls of one span with the same way and space
 /// share one result.
 fn decide_inline(
     doc: &Document,
@@ -506,11 +548,11 @@ fn decide_inline(
 ) -> Result<(), Error> {
     let uses = std::mem::take(&mut out.inline_images);
     let pdf2 = doc.version().major >= 2;
-    // Keyed by (span, intent), so a hostile stream of many distinct spans stays linear; the
+    // Keyed by (span, way), so a hostile stream of many distinct spans stays linear; the
     // map is only looked up, never iterated, so output order does not depend on it.
-    let mut done: HashMap<(Span, Intent), InlineBucket> = HashMap::new();
+    let mut done: HashMap<(SetKey, Way), InlineBucket> = HashMap::new();
     for used in &uses {
-        let bucket = done.entry((used.span, used.intent)).or_default();
+        let bucket = done.entry((SetKey(used.span), used.way)).or_default();
         let found = bucket
             .iter()
             .find(|(space, _)| space.same(&used.space))
@@ -583,7 +625,7 @@ fn inline_text(
                 colors,
                 &used.image,
                 &used.space,
-                used.intent,
+                used.way,
                 encode,
                 left,
                 None,
@@ -607,7 +649,7 @@ fn inline_text(
             if colors.kind(base) != Kind::Translate {
                 return Ok(Ok(None));
             }
-            let table = match crate::spaces::converted_table(colors, &used.space, used.intent) {
+            let table = match crate::spaces::converted_table(colors, &used.space, used.way) {
                 Ok(Ok(table)) => table,
                 Ok(Err(kind)) => return Ok(Err((code::NOT_READY, kind.into()))),
                 Err(message) => return Ok(Err((code::NOT_READY, message))),
@@ -766,13 +808,13 @@ fn object_bytes(out: &mut Vec<u8>, object: &Object) {
 }
 
 /// Decoded, converted and encoded data of `image` (an inline one with its data from the
-/// content stream) in `space` at `intent`. `Err`: a limit (`pdf.limit`, the run fails);
+/// content stream) in `space` at `way`. `Err`: a limit (`pdf.limit`, the run fails);
 /// `Ok(Err)`: a refusal of this image.
 fn convert(
     colors: &mut Colors<'_>,
     image: &Image,
     space: &Arc<ColorSpace>,
-    intent: Intent,
+    way: Way,
     encode: ImageEncode,
     memory: usize,
     matte: Option<&Matte>,
@@ -819,7 +861,7 @@ fn convert(
                 "soft mask /Matte or size does not fit the image".to_string(),
             )));
         }
-        let Ok(plates) = colors.plates_sample(space, &matte.m, intent) else {
+        let Ok(plates) = colors.plates_sample(space, &matte.m, way) else {
             return Ok(Err((
                 code::NOT_READY,
                 "image color conversion failed".to_string(),
@@ -880,7 +922,7 @@ fn convert(
                 components: n,
                 width,
             };
-            Rows::new(colors, pixels, space, intent, CACHE, held)
+            Rows::new(colors, pixels, space, way, CACHE, held)
         }
         _ => None,
     };
@@ -936,7 +978,7 @@ fn convert(
                     for (c, v) in components.iter_mut().zip(&values) {
                         *c = f64::from(*v);
                     }
-                    let Ok(plates) = colors.plates_sample(space, &components, intent) else {
+                    let Ok(plates) = colors.plates_sample(space, &components, way) else {
                         failure = true;
                         return Flow::Stop;
                     };

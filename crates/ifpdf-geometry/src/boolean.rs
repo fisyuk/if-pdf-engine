@@ -4,8 +4,11 @@
 //! most 2^500 for `f64`). Its integer grid follows the extent of the operands (about extent /
 //! 2^29 with the `i32` engine).
 use i_overlay::core::fill_rule::FillRule as Rule;
+use i_overlay::core::overlay::ShapeType;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::overlay::FloatOverlay;
+use i_overlay::i_float::adapter::FloatPointAdapter;
+use i_overlay::i_float::float::rect::FloatRect;
 
 use ifpdf_content::FillRule;
 
@@ -69,17 +72,38 @@ pub(crate) fn union_of(areas: &[&Area]) -> Area {
 }
 
 fn united<'a>(areas: impl Iterator<Item = &'a Area>) -> Area {
-    let contours: Vec<&[[f64; 2]]> = areas
-        .flatten()
-        .flatten()
-        .filter(|c| c.len() >= 3)
-        .map(Vec::as_slice)
-        .collect();
+    let contours = closed_rings(areas.flatten().flatten());
     if contours.is_empty() || !valid(contours.iter().flat_map(|c| c.iter())) {
         return Area::new();
     }
     // Normalised shapes wind +1 inside and 0 outside: under non-zero their sum is the union.
     FloatOverlay::with_subj(&contours).overlay(OverlayRule::Subject, Rule::NonZero)
+}
+
+/// The integer grid [`union`] takes for a set of areas, for unions of parts of it: a vertex once on
+/// the grid stays exact in every later union, and only new crossings are rounded.
+pub(crate) struct Grid(FloatPointAdapter<[f64; 2], i32>);
+
+impl Grid {
+    /// The grid of the areas; `None`: no ring, or a point [`union`] takes no area with.
+    pub(crate) fn of(areas: &[Area]) -> Option<Grid> {
+        let contours = closed_rings(areas.iter().flatten().flatten());
+        let points = || contours.iter().flat_map(|c| c.iter());
+        if !valid(points()) {
+            return None;
+        }
+        let rect = FloatRect::with_iter(points()).ok()??;
+        Some(Grid(FloatPointAdapter::new_conservative(rect)))
+    }
+
+    /// The union of some of the grid's areas, or of such unions.
+    pub(crate) fn union(&self, areas: &[Area]) -> Area {
+        let contours = closed_rings(areas.iter().flatten().flatten());
+        let points = contours.iter().map(|c| c.len()).sum();
+        FloatOverlay::with_adapter(self.0.clone(), points)
+            .unsafe_add_source(&contours, ShapeType::Subject)
+            .overlay(OverlayRule::Subject, Rule::NonZero)
+    }
 }
 
 /// The part of a normalised area outside the union of normalised areas.

@@ -19,13 +19,13 @@ include = [
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 ifpdf-blend = { workspace = true }
+ifpdf-color = { workspace = true }
 ifpdf-content = { workspace = true }
 ifpdf-model = { workspace = true }
 ifpdf-render = { workspace = true }
 
 [dev-dependencies]
 ifpdf-cos = { path = "../ifpdf-cos", features = ["testing"] }
-ifpdf-color = { path = "../ifpdf-color" }
 ifpdf-info = { path = "../ifpdf-info" }
 
 # Thread CPU clock of the linearity tests (`ifpdf-cos/tests/cpu_time`).

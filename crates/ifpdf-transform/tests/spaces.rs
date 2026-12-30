@@ -1437,7 +1437,7 @@ fn threads_do_not_change_the_output() {
 /// each.
 ///
 /// The second row is a space whose numbers stay: it is not a reason to refuse a soft mask that
-/// paints with it as the inherited colour, a form of an OFF layer that starts with `scn` in it, a
+/// paints with it as the inherited colour, a form of no height that starts with `scn` in it, a
 /// `/DefaultRGB` on another page beside a `/Colorants` entry over DeviceRGB.
 #[test]
 fn process_of_another_space_is_removed() {
@@ -1488,9 +1488,7 @@ fn process_of_another_space_is_removed() {
             (resources(&space), "/CS0 cs 0.5 scn 0 0 8 8 re f")
         };
         let objects = [
-            b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [9 0 R] /D << /OFF [9 0 R] >> \
-              >> >>"
-                .to_vec(),
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             format!(
                 "<< /Type /Pages /Count {} /Kids [3 0 R{}] /MediaBox [0 0 8 8] >>",
                 1 + usize::from(own),
@@ -1507,10 +1505,10 @@ fn process_of_another_space_is_removed() {
                 b"0 0 4 4 re f",
             ),
             stream(
-                "/Type /XObject /Subtype /Form /BBox [0 0 8 8] /OC 9 0 R",
+                "/Type /XObject /Subtype /Form /BBox [0 0 8 0]",
                 b"0.7 scn 0 0 3 3 re f",
             ),
-            b"<< /Type /OCG /Name (L) >>".to_vec(),
+            b"null".to_vec(),
             format!(
                 "<< /Type /Page /Parent 2 0 R /Contents 11 0 R {} >>",
                 resources(

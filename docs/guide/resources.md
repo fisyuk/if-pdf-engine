@@ -40,11 +40,15 @@ Three ICC profiles are built in (see [Data](../../THIRD-PARTY-LICENSES.md#data))
 |---|---|---|
 | sGrey | DeviceGray colour; the device profile of gray devices | `-sDefaultGrayProfile`, `-sOutputICCProfile` on gray devices |
 | sRGB | DeviceRGB colour; the device profile of RGB devices | `-sDefaultRGBProfile`, `-sOutputICCProfile` on RGB devices |
-| ISO Coated v2 (FOGRA39) | DeviceCMYK colour; the output (print) profile of CMYK devices | `-sDefaultCMYKProfile`, `-sOutputICCProfile` |
+| ISO Coated v2 (FOGRA39) | DeviceCMYK colour; the output (print) profile of CMYK devices | `-sDefaultCMYKProfile`, `-sOutputICCProfile`; without them the output intent of a PDF/X file |
 
-The print proof keeps its own sRGB or sGrey as the target. The
-[help text](cli-help.txt) gives every profile switch with what it does on each device;
-`-dUsePDFX3Profile` takes the profile of the file's output intent instead.
+The print proof ends in the profile of the device too: sRGB or sGrey, or the one of
+`-sOutputICCProfile`. Its print profile is ISO Coated v2, and `-sDefaultCMYKProfile` replaces it.
+The [help text](cli-help.txt) gives every profile switch with what it does on each device.
+A file that claims PDF/X goes through the profile of its own output intent on the CMYK devices
+and in the print proof ([Ghostscript compatibility](compatibility.md)); `-dUsePDFX3Profile` takes
+the output intent of any file, and `-dUsePDFX3Profile=false` the built-in profile. So does `pdfwrite`
+with `-sColorConversionStrategy=CMYK`, which also takes the output intent of a definition file.
 
 ## Other data
 

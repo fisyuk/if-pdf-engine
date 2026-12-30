@@ -544,17 +544,63 @@ fn default_limits_do_not_change_output() {
     );
 }
 
+/// The type 4 function of the first DeviceN image space of page 1.
+fn alternate(doc: &ifpdf_model::Document) -> Vec<u8> {
+    let mut found = None;
+    for number in 1..100 {
+        let Ok(Some(parsed)) = doc.get(common::id(number)) else {
+            continue;
+        };
+        let ifpdf_cos::Body::Stream(stream) = &parsed.body else {
+            continue;
+        };
+        if let Some(Object::Array(space)) = stream.dict.get(b"ColorSpace")
+            && let [_, _, _, Object::Ref(function)] = &space[..]
+        {
+            found = Some(*function);
+        }
+    }
+    let function = found.expect("a DeviceN image");
+    let parsed = doc.get(function).expect("reads").expect("a function");
+    let ifpdf_cos::Body::Stream(stream) = &parsed.body else {
+        panic!("a type 4 function");
+    };
+    let mut out = Vec::new();
+    let budget = 1 << 20;
+    doc.decode(
+        stream,
+        budget,
+        &mut ifpdf_model::filter::Work::new(budget),
+        |b| out.extend_from_slice(b),
+    )
+    .expect("decodes");
+    out
+}
+
+/// The source with every spot colourant unavailable and the raster in a reader without them give
+/// the same CMYK plates within a level (Normal, no overprint). Catches an alternate that is a
+/// line where the tint transform is a curve, and a curve of another intent.
+///
+///
 #[test]
-fn composite_without_spots_is_linear_sum() {
-    // (v): the render with `unavailable` = all spot colourants, source and output — ±1 on the CMYK
-    // plates (Normal, no overprint, linear spot colourants: Separation with DeviceCMYK type 2, C0 =
-    // 0, N = 1; with DeviceGray C0 = [1], N = 1; DeviceN type 4, the contribution is linear and
-    // zero at zero).
+fn composite_without_spots_follows_the_tints() {
+    let mut content = String::from(
+        "0.1 0.2 0 0 k 0 0 100 100 re f /SA cs 0.9 scn 0 0 60 60 re f q /G gs \
+         /SG cs 0.8 scn 30 30 60 60 re f /SC cs 0.6 0.9 scn 10 50 50 40 re f \
+         0 0.5 0 0 k 50 0 40 40 re f Q 0 0 0 0 k 0 90 100 10 re f q /Perceptual ri /SL cs",
+    );
+    for tenth in 1..=10 {
+        let tint = f64::from(tenth) / 10.0;
+        content.push_str(&format!(" {tint} scn {} 90 10 5 re f", tenth * 10 - 10));
+    }
+    content.push_str(" Q /SE cs");
+    for tenth in 1..=10 {
+        let tint = f64::from(tenth) / 10.0;
+        content.push_str(&format!(" {tint} scn {} 95 10 5 re f", tenth * 10 - 10));
+    }
     let objects = doc(
         "/MediaBox [0 0 100 100] /Resources << /ExtGState << /G 5 0 R >> /ColorSpace 6 0 R >>",
-        "0.1 0.2 0 0 k 0 0 100 100 re f /SA cs 0.9 scn 0 0 60 60 re f /G gs \
-         /SG cs 0.8 scn 30 30 60 60 re f /SC cs 0.6 0.9 scn 10 50 50 40 re f \
-         0 0.5 0 0 k 50 0 40 40 re f",
+        &content,
         vec![
             obj(ALPHA),
             obj(
@@ -562,7 +608,12 @@ fn composite_without_spots_is_linear_sum() {
                  /C0 [0 0 0 0] /C1 [0 0.6 1 0] /N 1 >>] \
                  /SG [/Separation /SpotG /DeviceGray << /FunctionType 2 /Domain [0 1] \
                  /C0 [1] /C1 [0.3] /N 1 >>] \
-                 /SC [/DeviceN [/SpotC /SpotD] /DeviceCMYK 7 0 R] >>",
+                 /SC [/DeviceN [/SpotC /SpotD] /DeviceCMYK 7 0 R] \
+                 /SL [/Separation /SpotL [/Lab << /WhitePoint [0.9642 1 0.8249] \
+                 /Range [-128 127 -128 127] >>] << /FunctionType 2 /Domain [0 1] \
+                 /C0 [100 0 0] /C1 [35 60 40] /N 1 >>] \
+                 /SE [/Separation /SpotE /DeviceCMYK << /FunctionType 2 /Domain [0 1] \
+                 /C0 [0 0 0 0] /C1 [0.8 0 0.4 0.1] /N 2 >>] >>",
             ),
             stream_object(
                 b"{ 0.3 mul exch 0.5 mul exch 0 0 }",
@@ -570,7 +621,8 @@ fn composite_without_spots_is_linear_sum() {
             ),
         ],
     );
-    let flatten = params();
+    let mut flatten = params();
+    flatten.max_channels = 32;
     let (report, output) = flattened(&objects, &flatten);
     let mut options = sweep(&flatten);
     options.unavailable = report.pages[0]
@@ -578,7 +630,7 @@ fn composite_without_spots_is_linear_sum() {
         .iter()
         .map(|name| name.as_bytes().to_vec())
         .collect();
-    assert_eq!(options.unavailable.len(), 4);
+    assert_eq!(options.unavailable.len(), 6);
     let before = plates_with(&open(&objects), &options);
     let after = plates_with(&output, &options);
     for (b, a) in before[0].planes.iter().zip(&after[0].planes).take(4) {
@@ -589,6 +641,33 @@ fn composite_without_spots_is_linear_sum() {
         let worst = b.iter().zip(a).map(|(x, y)| x.abs_diff(*y)).max();
         assert!(worst <= Some(1), "composite: divergence {worst:?}");
     }
+}
+
+//
+//
+#[test]
+fn linear_tint_writes_no_curve() {
+    let objects = doc(
+        "/MediaBox [0 0 100 100] /Resources << /ExtGState << /G 5 0 R >> /ColorSpace 6 0 R >>",
+        "/G gs /SA cs 0.9 scn 0 0 60 60 re f",
+        vec![
+            obj(ALPHA),
+            obj(
+                "<< /SA [/Separation /SpotA /DeviceCMYK << /FunctionType 2 /Domain [0 1] \
+                 /C0 [0 0 0 0] /C1 [0 0.6 1 0] /N 1 >>] >>",
+            ),
+        ],
+    );
+    let (_, output) = flattened(&objects, &params());
+    let program = String::from_utf8(alternate(&output)).expect("text");
+    let clip = "dup 1 gt { pop 1 } if";
+    assert_eq!(
+        program,
+        format!(
+            "{{ 4 index {clip} 4 index 2 index 0.6 mul add {clip} 4 index 3 index 1 mul add {clip} \
+             4 index {clip} 9 4 roll pop pop pop pop pop }}"
+        )
+    );
 }
 
 #[test]

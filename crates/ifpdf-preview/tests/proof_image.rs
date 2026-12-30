@@ -104,6 +104,7 @@ fn options(transparent: bool, pass_rows: u32) -> PreviewOptions {
         antialias: true,
         transparent,
         keep_faint: false,
+        target: None,
     }
 }
 

@@ -85,31 +85,30 @@ fn classes_by_row() {
         // P3: gs 10.08.0 changes the output with none of them, nor with `-dUsePDFX3Profile` (P3-A).
         ("-sUseOutputIntent=x", Cmyk, NoAction),
         ("-sDefaultCMYKProfile=a.icc", Cmyk, Supported),
-        // On RGB — the sources of Device spaces; the print profile and DeviceRGB — a
-        // refusal (the proof target is its own sRGB).
+        // On RGB — the sources of Device spaces and the profile of the device.
         ("-sOutputICCProfile=a.icc", Cmyk, Supported),
-        ("-sOutputICCProfile=a.icc", Rgb, Refused),
+        ("-sOutputICCProfile=a.icc", Rgb, Supported),
         ("-sDefaultRGBProfile=a.icc", Cmyk, Supported),
-        ("-sDefaultRGBProfile=a.icc", Rgb, Refused),
+        ("-sDefaultRGBProfile=a.icc", Rgb, Supported),
         ("-sDefaultGrayProfile=a.icc", Rgb, Supported),
         ("-sDefaultCMYKProfile=a.icc", Rgb, Supported),
         // By file, as on CMYK (a class without a condition — no action).
         ("-dUsePDFX3Profile", Rgb, NoAction),
         ("-dUsePDFX3Profile", Gray, NoAction),
         ("-dMaxSpots=1", Rgb, NoAction),
-        // Gray as RGB, except the `gray` and `rgb` slots of the profiles.
+        // Gray as RGB.
         ("-dMaxSpots=1", Gray, NoAction),
-        ("-sDefaultGrayProfile=a.icc", Gray, Refused),
+        ("-sDefaultGrayProfile=a.icc", Gray, Supported),
         ("-sDefaultRGBProfile=a.icc", Gray, Supported),
         ("-sDefaultCMYKProfile=a.icc", Gray, Supported),
-        ("-sOutputICCProfile=a.icc", Gray, Refused),
-        ("-dBlackPtComp=0", Gray, Refused),
+        ("-sOutputICCProfile=a.icc", Gray, Supported),
+        ("-dBlackPtComp=0", Gray, Supported),
         ("-dTextAlphaBits=4", Gray, Supported),
         // P3: the `bpc` field in `main` — the key is passed explicitly (R5).
         ("-dBlackPtComp=1", Cmyk, Supported),
         ("-dBlackPtComp=0", Cmyk, Supported),
         ("-dBlackPtComp=1", Rgb, NoAction),
-        ("-dBlackPtComp=0", Rgb, Refused),
+        ("-dBlackPtComp=0", Rgb, Supported),
         ("-dTextAlphaBits=4", Cmyk, Ignored),
         ("-dTextAlphaBits=4", Rgb, Supported),
         ("-dGraphicsAlphaBits=2", Rgb, Supported),
@@ -1295,7 +1294,8 @@ fn late_colour_keys() {
             true,
         ),
         ("-sColorConversionStrategy=CMYK", "-dKPreserve=1", true),
-        ("-dBlackText", "-dKPreserve=1", true),
+        ("-dBlackText", "-dKPreserve=1", false),
+        ("-dBlackText", "-dOverrideICC", true),
         ("-sColorConversionStrategy=RGB", "-dBlackPtComp=1", false),
         ("-sColorConversionStrategy=RGB", "-dKPreserve=1", false),
         ("-dBlackText", "-dRenderIntent=0", false),
@@ -1305,7 +1305,15 @@ fn late_colour_keys() {
         ("-dHaveTransparency=false", "-r72", true),
         ("-r72 -dHaveTransparency=false", "-r72x36", true),
         ("-dCompatibilityLevel=1.3", "-r72", true),
-        ("-dPDFX=3 -dCompatibilityLevel=1.3", "-r72", false),
+        ("-dPDFX=3 -dCompatibilityLevel=1.3", "-r72", true),
+        ("-dPDFX=3", "-dRenderIntent=0", true),
+        // The way back to the built-in destination, behind the file.
+        (
+            "-sColorConversionStrategy=CMYK",
+            "-dUsePDFX3Profile=false",
+            true,
+        ),
+        ("", "-dUsePDFX3Profile=false", false),
         ("", "-r72", false),
     ];
     for (before, late, warned) in cases {

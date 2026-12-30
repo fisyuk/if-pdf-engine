@@ -398,21 +398,22 @@ pub struct Apart {
 /// polygon operation (a normalisation, an intersection with the clip area, a union of glyphs or
 /// stroke pieces), the pairs of edges its crossing count tests and its crossings, its output
 /// vertices, the stroker's piece edges (a thin stroke's segments), the contour items of its marks,
-/// the edge test of a stroke as a path against a clip area, and a bounds hit.
+/// the edge test of a stroke as a path against a clip area, the points compared to find a ring left
+/// whole among the object's own subpaths, and a bounds hit.
 ///
-/// Measured on 21 production pages (page 1 each) and on synthetic pages: units per ms over the
-/// pages, the largest over the smallest, rows of 1 ms or more: the whole page 1.97x (stroked
-/// paths as paths 1.76x); 100 circles of radius 8.5 pt 2.08x; strips of 48 x 14 px at 50 ppi
-/// 1.68x (turned 24°: 1.92x), at 150 ppi 2.31x (2.25x), at 600 ppi 2.98x (2.70x; 2.98x to 3.22x
-/// over four runs); all of them pooled 3.08x, their median about 103 000 units per ms. Tiles of
-/// 1/64 of the page at a budget of `8 * WORK_PER_MS`: the slowest 17.5 ms. A self-crossing star
-/// and pages of meeting boxes run about 120 000 to 270 000 units per ms.
+/// Measured on 21 production pages (page 1 each) and on synthetic pages, by processor time, the
+/// largest of three runs: units per ms over the pages, the largest over the smallest, rows of 1 ms
+/// or more: the whole page 2.05x (stroked paths as paths 2.17x); 100 circles of radius 8.5 pt
+/// 2.22x; strips of 48 x 14 px at 50 ppi 1.68x (turned 24°: 1.88x), at 150 ppi 1.81x (1.62x), at
+/// 600 ppi 1.92x (1.84x); all of them pooled 2.57x, their median about 80 000 units per ms on a
+/// loaded machine. Tiles of 1/64 of the page at a budget of `8 * WORK_PER_MS`: the slowest 18.9 ms.
+/// Self-crossing stars and pages of meeting boxes run about 100 000 to 220 000 units per ms.
 pub const WORK_PER_MS: u64 = 100_000;
 
 /// The work of an [`PageGeometry::edges`] query after which it gives up ([`Query::budget`]), in
 /// the units of [`WORK_PER_MS`]: 2^21, about 20 ms of reference-machine work. It is at least twice
 /// the largest work of 1 000 small queries on a dense page, rounded up to a power of two (2^20),
-/// and over the work of a whole page of 400 parallel stripes whose boxes meet (1 156 961), so that
+/// and over the work of a whole page of 400 parallel stripes whose boxes meet (1 157 761), so that
 /// query finishes.
 pub const DEFAULT_BUDGET: u64 = 1 << 21;
 
@@ -433,17 +434,20 @@ pub struct Query {
     /// ([`Answer::GaveUp`]). A charge is made before the work it pays for where its size is known
     /// (candidates, paths fed in, flattening steps, a polygon operation's input with its crossing
     /// count, bounds, edge tests); the stroker and the flattening of a hit stop at the budget left;
-    /// outputs and stroke marks are charged as they come, after. A polygon operation whose largest
-    /// charge (every pair of its edges crossing) fits in the budget left runs first and is charged
-    /// after; any other is charged for its crossings, counted, before it runs. A charge that would
-    /// pass the budget is not made: the query gives up there, so its work never passes the budget,
-    /// and a budget the query does not reach changes no hit, no edge and no work. `None`: no bound
-    /// but the limits. [`DEFAULT_BUDGET`] by default.
+    /// outputs, stroke marks and the points compared to find unchanged subpaths are charged as they
+    /// come, after. Stroke pieces that cross more often than they have edges are united in groups,
+    /// each an operation charged before it runs. A charge that would pass the budget is not made:
+    /// the query gives up there, so its work never passes the budget, and a budget the query does
+    /// not reach changes no hit, no edge and no work. `None`: no bound but the limits.
+    /// [`DEFAULT_BUDGET`] by default.
     pub budget: Option<u64>,
     /// The cancel flag, polled at the charges every 4 096 work units: once set,
     /// [`Error::Cancelled`]. An operation runs whole between two polls, so the latency is the
-    /// longest single operation: under a budget, what its charge let run; with none, up to about
-    /// 120 ms on the reference machine for the largest union of stroke pieces measured.
+    /// longest single operation: under a budget, what its charge let run. With none it is the one
+    /// union of a long stroke whose pieces cross less often than they have edges: about 10 s for
+    /// 13 804 points of long curves at a tolerance of 0.005 pt. Pieces that cross more often are
+    /// united in groups, and the wait grows with the outline that results: about 0.2 s for 13 804
+    /// points of a stroke that overlaps itself, about 0.9 s for 3 000 long lines that all cross.
     pub cancel: ifpdf_host::Cancel,
 }
 

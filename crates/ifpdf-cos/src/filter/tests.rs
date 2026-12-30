@@ -353,6 +353,131 @@ fn work_counter_is_charged_on_an_error() {
     assert_eq!(left(SMALL), (ErrorKind::Limit, SMALL));
 }
 
+/// The data of the tests of what a filter reads, 1 MB each.
+const READ: usize = 1 << 20;
+
+/// Flate data that begin with `count` empty stored blocks (RFC 1951, 3.2.4) and end with one of
+/// `last`.
+fn stored(count: usize, last: &[u8]) -> Vec<u8> {
+    let len = last.len() as u16;
+    let mut sum = flate::Adler::default();
+    sum.update(last);
+    [
+        &[0x78, 0x01][..],
+        &[0, 0, 0, 0xff, 0xff].repeat(count),
+        &[1],
+        &len.to_le_bytes(),
+        &(!len).to_le_bytes(),
+        last,
+        &sum.value().to_be_bytes(),
+    ]
+    .concat()
+}
+
+/// One decode with a counter of `room`: the codes of its warnings or the kind of its error, and what
+/// the counter lost.
+fn taken(
+    data: &[u8],
+    filter: Filter,
+    budget: usize,
+    room: usize,
+) -> (Result<Vec<&'static str>, ErrorKind>, usize) {
+    let mut work = Work::new(room);
+    let params = [Params::default()];
+    let result = decode(data, &[filter], &params, budget, &mut work, |_| {});
+    let result = result
+        .map(|warnings| warnings.iter().map(|warning| warning.code).collect())
+        .map_err(|error| error.kind);
+    if filter == Filter::Flate {
+        // The decode with points charges the same.
+        let mut indexed = Work::new(room);
+        let points = 1 << 15;
+        let _ = decode_indexed(data, None, budget, &mut indexed, |_| {}, false, 1, points);
+        assert_eq!(indexed.left(), work.left(), "decode_indexed");
+    }
+    (result, room - work.left())
+}
+
+/// A decode charges at least half of the bytes its first filter looked at. Catches: the output
+/// charged alone, the place of the end marker or the length of the data taken for the bytes read,
+/// an addition that refuses its own call.
+#[test]
+fn work_counter_is_charged_for_bytes_read() {
+    let blanks = vec![b' '; READ];
+    let after = |start: &[u8], rest: &[u8]| [start, rest].concat();
+    let mut clear = BitWriter::default();
+    for _ in 0..READ * 8 / 9 {
+        clear.write(256, 9);
+    }
+    clear.write(257, 9);
+    let empty = zlib(b"");
+    // Input that gives nothing, then blanks after the end: half of the whole.
+    for (name, filter, data) in [
+        ("hex", Filter::AsciiHex, after(&blanks, b">")),
+        ("85", Filter::Ascii85, after(&blanks, b"~>")),
+        ("flate", Filter::Flate, stored(READ / 5, b"")),
+        ("lzw", Filter::Lzw, clear.finish(0)),
+        ("hex tail", Filter::AsciiHex, after(b">", &blanks)),
+        (
+            "85 tail",
+            Filter::Ascii85,
+            [b"~", &blanks[READ / 2..], b">", &blanks[READ / 2..]].concat(),
+        ),
+        ("flate tail", Filter::Flate, after(&empty, &blanks)),
+        (
+            "flate tail without the sum",
+            Filter::Flate,
+            after(&empty[..empty.len() - 4], &blanks),
+        ),
+    ] {
+        let (result, lost) = taken(&data, filter, LARGE, LARGE);
+        assert!(result.is_ok(), "{name}: {result:?}");
+        assert_eq!(lost, data.len() / 2, "{name}");
+    }
+    // Other bytes after the end are not read.
+    let other = vec![b'x'; READ];
+    let (result, lost) = taken(&after(b">", &other), Filter::AsciiHex, LARGE, LARGE);
+    assert_eq!(result, Err(ErrorKind::Malformed));
+    assert!(lost < 16, "{lost}");
+    let (result, lost) = taken(&after(&empty, &other), Filter::Flate, LARGE, LARGE);
+    assert_eq!(result, Ok(vec!["pdf.flate_tail"]));
+    assert!(lost < 16, "{lost}");
+    // An error and a limit after the blanks.
+    let broken = after(&blanks, b"?");
+    let (result, lost) = taken(&broken, Filter::AsciiHex, LARGE, LARGE);
+    assert_eq!(
+        (result, lost),
+        (Err(ErrorKind::Malformed), broken.len() / 2)
+    );
+    let long = after(&blanks, &[&b"41".repeat(2_000)[..], b">"].concat());
+    let (result, lost) = taken(&long, Filter::AsciiHex, 1_000, LARGE);
+    assert_eq!(result, Err(ErrorKind::Limit));
+    assert!((READ / 2..long.len() / 2).contains(&lost), "{lost}");
+    // The addition takes what is left and refuses nothing.
+    let (result, lost) = taken(&after(&blanks, b">"), Filter::AsciiHex, LARGE, READ / 4);
+    assert_eq!((result, lost), (Ok(vec![]), READ / 4));
+}
+
+/// A structural chain keeps the count of its output, which its check of whole rows reads: here
+/// the input is over twice the output.
+#[test]
+fn structural_rows_are_counted_by_the_output() {
+    let row = [0, 1, 2, 3, 4, 5, 6];
+    let data = stored(1_000, &row.repeat(3));
+    let (out, warnings) = decode_structural(
+        &data,
+        &[Filter::Flate],
+        &[Params::default()],
+        Some(pred(15, 1, 8, 6)),
+        None,
+        &mut Work::new(LARGE),
+        false,
+    )
+    .unwrap();
+    assert_eq!(out, row[1..].repeat(3));
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
 // Predictors: the encoding is here, the reverse is the adapter; relations, not numbers.
 //
 

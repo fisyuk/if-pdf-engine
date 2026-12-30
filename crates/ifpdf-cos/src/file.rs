@@ -4,6 +4,7 @@
 //! [`File::open`] checks the bounds and the structure; the values of objects are parsed by
 //! [`File::get`]. The open warnings do not depend on what was read afterwards.
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::btree_map::Entry as Slot;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -19,7 +20,7 @@ use crate::error::{
     Error, ErrorKind, Limits, STRUCTURAL_BASE, Warning, limit, malformed, quote, unsupported,
 };
 use crate::filter::{self, Filter, Params, Predictor, PredictorKind, Work};
-use crate::indirect::{self, Closing, Fix, Head, HeadKind, Length, Word};
+use crate::indirect::{self, Closing, Fix, Head, HeadKind, Length, Reach, Word};
 use crate::ledger::{self, Ledger};
 use crate::lexer::{Lexer, boundary, whitespace};
 use crate::object::{Body, Dict, Name, ObjId, Object, Parsed, Stream, Version};
@@ -272,7 +273,11 @@ pub(crate) enum ZeroFound {
 struct Lazy {
     /// Lexical scan for the point repair of offset 0 (R3a).
     scanned: std::sync::OnceLock<Result<Bodies, Error>>,
-    zeros: Mutex<BTreeMap<ObjId, Result<Zero, Miss>>>,
+    /// All the bodies at offset 0, framed at the first read of any ([`File::zero_frames`]).
+    frames: std::sync::OnceLock<BTreeMap<ObjId, Result<Zero, Miss>>>,
+    /// The bodies at offset 0 read by this time, for [`File::repair_warnings`]; one that is only
+    /// framed is not among them.
+    zeros: Mutex<BTreeSet<ObjId>>,
     /// Body repair of the live direct bodies by the open warnings (R5).
     fixes: std::sync::OnceLock<BTreeMap<u32, BodyFix>>,
     /// The integer of an indirect `/Length` by target; the error is without the place of the owner.
@@ -548,7 +553,8 @@ impl File {
             .zeros
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for zero in zeros.values().filter_map(|zero| zero.as_ref().ok()) {
+        let frames = self.lazy.frames.get();
+        for zero in (zeros.iter()).filter_map(|id| frames?.get(id)?.as_ref().ok()) {
             warnings.extend(zero.warnings.iter().filter(repair).cloned());
         }
         drop(zeros);
@@ -752,24 +758,52 @@ impl File {
 
     /// A point repair of offset 0 (R3a, kind `xref_zero`): the body of the number by lexical scan
     /// (once per file), the last one; if the bodies differ, kind `duplicate` is needed. The body,
-    /// its end and the warning `pdf.repair_xref_zero`; the result is once per number.
+    /// its end and the warning `pdf.repair_xref_zero`.
     fn zero(&self, id: ObjId) -> Result<Zero, Miss> {
-        let known = |zeros: &BTreeMap<ObjId, Result<Zero, Miss>>| zeros.get(&id).cloned();
-        let lock = || {
-            self.lazy
-                .zeros
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        let frames = self.lazy.frames.get_or_init(|| self.zero_frames());
+        let Some(result) = frames.get(&id) else {
+            // The scan failed or found no such body: `zero_head` says which.
+            self.zero_head(id)?;
+            return Err(Miss::Absent(
+                malformed("the xref entry of the object is not at offset 0").at(Some(id), 0),
+            ));
         };
-        if let Some(result) = known(&lock()) {
-            return result;
-        }
-        let result = self.zero_uncached(id);
-        lock().entry(id).or_insert_with(|| result.clone());
-        result
+        let zero = result.clone()?;
+        self.lazy
+            .zeros
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id);
+        Ok(zero)
     }
 
-    fn zero_uncached(&self, id: ObjId) -> Result<Zero, Miss> {
+    /// The bodies of all the entries with offset 0, by ascending offset from one room: what a body
+    /// gives does not depend on the order of the reads. The numbers come from the scan, as a small
+    /// table can name millions without a body.
+    fn zero_frames(&self) -> BTreeMap<ObjId, Result<Zero, Miss>> {
+        let Ok(bodies) = self.scanned() else {
+            return BTreeMap::new();
+        };
+        let mut found: Vec<(usize, ObjId)> = bodies
+            .last
+            .values()
+            .filter_map(|&(last, _)| Some((last, bodies.headers.get(last)?.id)))
+            .filter(|(_, id)| {
+                matches!(
+                    self.index.entries.get(&id.num),
+                    Some(Entry::ZeroOffset { r#gen }) if *r#gen == id.r#gen
+                )
+            })
+            .collect();
+        found.sort_unstable_by_key(|(last, _)| *last);
+        let mut room = indirect::room(self.bytes.len());
+        found
+            .into_iter()
+            .map(|(_, id)| (id, self.zero_frame(id, &mut room)))
+            .collect()
+    }
+
+    fn zero_frame(&self, id: ObjId, room: &mut usize) -> Result<Zero, Miss> {
         let (parsed, mut warnings, limit) = self.zero_head(id)?;
         let start = parsed.start;
         let (data, end) = match parsed.kind {
@@ -782,19 +816,14 @@ impl File {
                     Length::Ref(target) => self.length_integer(target, id, start),
                     Length::Missing => Err(indirect::missing_length(&parsed)),
                 };
-                let keywords = self
-                    .lazy
-                    .scanned
-                    .get()
-                    .and_then(|bodies| bodies.as_ref().ok())
-                    .map(|bodies| &bodies.keywords);
+                let keywords = self.scanned().ok().map(|bodies| &bodies.keywords);
                 let frame = indirect::frame_fixed(
                     &self.bytes,
                     &parsed,
                     keyword,
                     length,
                     limit,
-                    false,
+                    Reach::Scan(room),
                     Fix::of(self.repair),
                     &mut |word, at| Ok(keywords.and_then(|keywords| keywords.from(word, at))),
                 )
@@ -887,10 +916,8 @@ impl File {
         (header != *r#gen).then_some((*r#gen, header))
     }
 
-    /// The header of the body of a number with offset 0 by scan and the body boundary — without
-    /// stream framing and without resolving references: resolving `/Length` does not recurse
-    /// (principle 7).
-    fn zero_head(&self, id: ObjId) -> Result<(Head, Vec<Warning>, usize), Miss> {
+    /// The bodies by the lexical scan of the file, run once.
+    fn scanned(&self) -> Result<&Bodies, &Error> {
         let bodies = self.lazy.scanned.get_or_init(|| {
             // The scan is from `%PDF-` (R3): with a base from byte 0 the bytes before it are not
             // read.
@@ -904,8 +931,15 @@ impl File {
             scan::scan(&self.bytes, from, &self.limits, &ledger)
                 .map(|scanned| Bodies::new(&self.bytes, scanned))
         });
-        let bodies = bodies
-            .as_ref()
+        bodies.as_ref()
+    }
+
+    /// The header of the body of a number with offset 0 by scan and the body boundary — without
+    /// stream framing and without resolving references: resolving `/Length` does not recurse
+    /// (principle 7).
+    fn zero_head(&self, id: ObjId) -> Result<(Head, Vec<Warning>, usize), Miss> {
+        let bodies = self
+            .scanned()
             .map_err(|error| Miss::Failed(error.clone().at(Some(id), 0)))?;
         let not_found = || {
             Miss::Absent(
@@ -1375,7 +1409,7 @@ impl File {
         get: &Getter<'_>,
     ) -> Option<Result<PathBuf, String>> {
         let externals = self.externals();
-        let spec = file_spec(dict, get)?;
+        let spec = file_spec(dict, &|value| resolve_with(value, get))?;
         Some(spec.and_then(|spec| {
             let path = externals.path(&spec)?;
             externals.open(&path, budget)?;
@@ -1397,7 +1431,7 @@ impl File {
         get: &Getter<'_>,
     ) -> Option<Result<Vec<u8>, String>> {
         let externals = self.externals();
-        let spec = file_spec(dict, get)?;
+        let spec = file_spec(dict, &|value| resolve_with(value, get))?;
         Some(spec.and_then(|spec| externals.read(&externals.path(&spec)?, budget)))
     }
 
@@ -1427,7 +1461,8 @@ pub(crate) struct Indexing<'a> {
 /// kind of that name in the set of the file the data belongs to (off for data of no source file).
 /// With `indexing`, the data of an internal stream whose chain is one `/FlateDecode` with no
 /// predictor or one whose row is `row_bytes` is decoded by [`filter::decode_indexed`] (the same
-/// bytes, warnings and work); every other decode is the one without it.
+/// bytes, warnings and work); every other decode is the one without it. The values of the chain and
+/// of `/F` are charged to `work` too ([`Values`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_with(
     stream: &Stream,
@@ -1446,8 +1481,14 @@ pub(crate) fn decode_with(
     // With `/F` the data come from the named file, decoded by `/FFilter` and `/FDecodeParms`;
     // the bytes between `stream` and `endstream` are ignored (§7.3.8.2). Without `/F` the
     // stream is internal and the two keys are not read (Table 5). The file is read within
-    // `budget` and decoded within what it leaves.
-    let external = match file_spec(dict, get) {
+    // `budget` and decoded within what it leaves. Every value of the chain and of `/F` takes
+    // its items from `work`.
+    let values = Values::new(get, work);
+    let resolve = |value: &Object| values.resolve(value);
+    let spec = file_spec(dict, &resolve);
+    // `file_spec` drops the error of a value; without room it is not the answer about `/F`.
+    values.room().map_err(place)?;
+    let external = match spec {
         None => None,
         Some(spec) => {
             let refused =
@@ -1460,22 +1501,13 @@ pub(crate) fn decode_with(
         }
     };
     let (data, chain): (&[u8], Chain) = match &external {
-        None => (&stream.data, codec(dict, get).map_err(place)?),
+        None => {
+            let chain = codec(dict, [b"Filter", b"DecodeParms"], &resolve);
+            (&stream.data, chain.map_err(place)?)
+        }
         Some((_, bytes)) => {
-            let resolve = |value: &Object| resolve_with(value, get);
-            let chain = chain_of(
-                dict.get(b"FFilter")
-                    .map(resolve)
-                    .transpose()
-                    .map_err(place)?,
-                dict.get(b"FDecodeParms")
-                    .map(resolve)
-                    .transpose()
-                    .map_err(place)?,
-                get,
-            )
-            .map_err(place)?;
-            (bytes, chain)
+            let chain = codec(dict, [b"FFilter", b"FDecodeParms"], &resolve);
+            (bytes, chain.map_err(place)?)
         }
     };
     let read = external.as_ref().map_or(0, |(_, bytes)| bytes.len());
@@ -1844,8 +1876,8 @@ fn access_reason(error: AccessError) -> &'static str {
 /// or a reference to no object (7.3.9, 7.3.10); the reason for an `/F` that is neither a string nor
 /// a dictionary with a string `/UF` or `/F`: such a stream has no data, as one whose file is
 /// missing.
-fn file_spec(dict: &Dict, get: &Getter<'_>) -> Option<Result<Spec, String>> {
-    let value = resolve_with(dict.get(b"F")?, get).ok();
+fn file_spec(dict: &Dict, resolve: &Resolve<'_>) -> Option<Result<Spec, String>> {
+    let value = resolve(dict.get(b"F")?).ok();
     if matches!(value, Some(Object::Null)) {
         return None;
     }
@@ -1857,10 +1889,7 @@ fn file_spec(dict: &Dict, get: &Getter<'_>) -> Option<Result<Spec, String>> {
     Some(match value {
         Some(Object::Str(bytes)) => Ok(Spec::Path(text_bytes(&bytes))),
         Some(Object::Dict(spec)) => {
-            let entry = |key: &[u8]| {
-                spec.get(key)
-                    .and_then(|value| resolve_with(value, get).ok())
-            };
+            let entry = |key: &[u8]| spec.get(key).and_then(|value| resolve(value).ok());
             let url = matches!(entry(b"FS"), Some(Object::Name(name)) if name.as_bytes() == b"URL");
             match url {
                 true => string(entry(b"F")).map(Spec::Url),
@@ -1888,12 +1917,20 @@ fn text_bytes(bytes: &[u8]) -> Vec<u8> {
         .into_bytes()
 }
 
+/// Reading a value: [`resolve_with`], or [`Values::resolve`] with its charge.
+type Resolve<'a> = dyn Fn(&Object) -> Result<Object, Error> + 'a;
+
 /// A value with a reference resolved through `get`; a missing one is null.
 fn resolve_with(value: &Object, get: &Getter<'_>) -> Result<Object, Error> {
-    let Object::Ref(id) = value else {
-        return Ok(value.clone());
-    };
-    match get(*id)? {
+    match value {
+        Object::Ref(id) => value_of(get(*id)?.as_deref()),
+        _ => Ok(value.clone()),
+    }
+}
+
+/// The value of the target of a reference; a missing one is null.
+fn value_of(parsed: Option<&Parsed>) -> Result<Object, Error> {
+    match parsed {
         None => Ok(Object::Null),
         Some(parsed) => match &parsed.body {
             Body::Object(object) => Ok(object.clone()),
@@ -1902,12 +1939,109 @@ fn resolve_with(value: &Object, get: &Getter<'_>) -> Result<Object, Error> {
     }
 }
 
-fn codec(dict: &Dict, get: &Getter<'_>) -> Result<Chain, Error> {
-    let resolve = |value: &Object| resolve_with(value, get);
+/// The items a decode reads free of charge: four filters with every value behind a reference of its
+/// own make 52.
+const FREE_ITEMS: usize = 64;
+
+//
+const ITEM_WORK: usize = 256;
+
+/// The values one decode reads for its chain and for `/F`, charged by their items each time, cached
+/// or not, as a copy costs too.
+struct Values<'a, 'w> {
+    get: &'a Getter<'a>,
+    work: RefCell<&'w mut Work>,
+    free: Cell<usize>,
+    /// A value found no room.
+    refused: RefCell<Option<Error>>,
+}
+
+impl<'a, 'w> Values<'a, 'w> {
+    fn new(get: &'a Getter<'a>, work: &'w mut Work) -> Self {
+        Self {
+            get,
+            work: RefCell::new(work),
+            free: Cell::new(FREE_ITEMS),
+            refused: RefCell::new(None),
+        }
+    }
+
+    /// [`resolve_with`] with the charge: a value behind a reference by `Parsed::items`, a refused
+    /// one too, a direct one by all it holds, before the copy, at least 1.
+    fn resolve(&self, value: &Object) -> Result<Object, Error> {
+        let Object::Ref(id) = value else {
+            // The count stops at the first item without room.
+            let room = self.free.get() + self.work.borrow().left() / ITEM_WORK;
+            self.charge(items_up_to(value, room.saturating_add(1)))?;
+            return Ok(value.clone());
+        };
+        // The weight is known only after the parse: one counter pays for at most one value beyond
+        // its room. An empty one refuses it unread, the free items notwithstanding.
+        if self.work.borrow().left() == 0 {
+            self.take(1)?;
+        }
+        self.charge(1)?;
+        let parsed = (self.get)(*id)?;
+        if let Some(parsed) = &parsed {
+            self.charge(parsed.items.saturating_sub(1))?;
+        }
+        value_of(parsed.as_deref())
+    }
+
+    fn charge(&self, items: usize) -> Result<(), Error> {
+        let free = self.free.get();
+        self.free.set(free.saturating_sub(items));
+        self.take(items.saturating_sub(free).saturating_mul(ITEM_WORK))
+    }
+
+    fn take(&self, cost: usize) -> Result<(), Error> {
+        let taken = self.work.borrow_mut().take(cost);
+        if let Err(error) = &taken {
+            *self.refused.borrow_mut() = Some(error.clone());
+        }
+        taken
+    }
+
+    /// The refusal of a value that found no room.
+    fn room(&self) -> Result<(), Error> {
+        self.refused.borrow().clone().map_or(Ok(()), Err)
+    }
+}
+
+/// The array items and dictionary pairs of `value` with everything nested, at least 1, counted up to
+/// `most`.
+fn items_up_to(value: &Object, most: usize) -> usize {
+    if !matches!(value, Object::Array(_) | Object::Dict(_)) {
+        return 1;
+    }
+    let mut items = 0usize;
+    let mut stack = vec![value];
+    while let Some(value) = stack.pop() {
+        let own = match value {
+            Object::Array(own) => own.len(),
+            Object::Dict(own) => own.len(),
+            _ => 0,
+        };
+        items = items.saturating_add(own);
+        if items >= most {
+            return most;
+        }
+        match value {
+            Object::Array(own) => stack.extend(own),
+            Object::Dict(own) => stack.extend(own.iter().map(|(_, value)| value)),
+            _ => {}
+        }
+    }
+    items.max(1)
+}
+
+/// The chain of a stream dictionary by its two `keys`, the filters and their parameters.
+fn codec(dict: &Dict, keys: [&[u8]; 2], resolve: &Resolve<'_>) -> Result<Chain, Error> {
+    let [filter, parms] = keys.map(|key| dict.get(key));
     chain_of(
-        dict.get(b"Filter").map(resolve).transpose()?,
-        dict.get(b"DecodeParms").map(resolve).transpose()?,
-        get,
+        filter.map(resolve).transpose()?,
+        parms.map(resolve).transpose()?,
+        resolve,
     )
 }
 
@@ -1916,9 +2050,8 @@ fn codec(dict: &Dict, get: &Getter<'_>) -> Result<Chain, Error> {
 fn chain_of(
     filter: Option<Object>,
     parms: Option<Object>,
-    get: &Getter<'_>,
+    resolve: &Resolve<'_>,
 ) -> Result<Chain, Error> {
-    let resolve = |value: &Object| resolve_with(value, get);
     let mut names = match filter {
         None | Some(Object::Null) => Vec::new(),
         Some(Object::Name(name)) => vec![name],
@@ -1958,7 +2091,7 @@ fn chain_of(
     if dicts.len() != names.len() {
         return Err(malformed("/DecodeParms length differs from /Filter length"));
     }
-    if crypt_identity(&mut names, &mut dicts, get)? {
+    if crypt_identity(&mut names, &mut dicts, resolve)? {
         warnings.push(Warning::new(
             "pdf.by_standard",
             "/Crypt /Identity passes the data unchanged (ISO 32000-2, 7.4.10, Table 26)",
@@ -1985,7 +2118,7 @@ fn chain_of(
         let filter = Filter::from_name(name.as_bytes()).ok_or_else(|| {
             unsupported(format!("filter /{} in the stream", quote(name.as_bytes())))
         })?;
-        let (link, predictor, is_real) = decode_params(filter, parms.as_ref(), get)?;
+        let (link, predictor, is_real) = decode_params(filter, parms.as_ref(), resolve)?;
         params.push(link);
         predictors.push(predictor);
         real |= is_real;
@@ -2016,7 +2149,7 @@ fn chain_of(
 fn crypt_identity(
     names: &mut Vec<Name>,
     dicts: &mut Vec<Option<Dict>>,
-    get: &Getter<'_>,
+    resolve: &Resolve<'_>,
 ) -> Result<bool, Error> {
     let crypt = |name: &Name| name.as_bytes() == b"Crypt";
     if !names.first().is_some_and(crypt) {
@@ -2027,7 +2160,7 @@ fn crypt_identity(
     }
     let name = match dicts.first().and_then(|parms| parms.as_ref()?.get(b"Name")) {
         None => None,
-        Some(value) => match resolve_with(value, get)? {
+        Some(value) => match resolve(value)? {
             Object::Null => None,
             Object::Name(name) => Some(name),
             _ => {
@@ -2096,7 +2229,7 @@ fn unreadable_filter_with(dict: &Dict, get: &Getter<'_>) -> Option<String> {
         _ => vec![None; names.len()],
     };
     let mut names = names;
-    match crypt_identity(&mut names, &mut dicts, get) {
+    match crypt_identity(&mut names, &mut dicts, &|value| resolve_with(value, get)) {
         Err(error) if error.kind == ErrorKind::Unsupported => Some("/Crypt".to_string()),
         _ => None,
     }
@@ -2112,7 +2245,7 @@ fn unreadable_filter_with(dict: &Dict, get: &Getter<'_>) -> Option<String> {
 fn decode_params(
     filter: Filter,
     dict: Option<&Dict>,
-    get: &Getter<'_>,
+    resolve: &Resolve<'_>,
 ) -> Result<(Params, Option<Predictor>, bool), Error> {
     let mut params = Params::default();
     let Some(dict) = dict else {
@@ -2125,7 +2258,7 @@ fn decode_params(
     for (key, value) in dict.iter() {
         match key.as_bytes() {
             b"Predictor" if predictive => {
-                let (number, is_real) = integer(value, "invalid /Predictor", get)?;
+                let (number, is_real) = integer(value, "invalid /Predictor", resolve)?;
                 predictor = number;
                 real = is_real && number != 1;
             }
@@ -2133,7 +2266,7 @@ fn decode_params(
             b"BitsPerComponent" if predictive => bits = Some(value),
             b"Columns" if predictive => columns = Some(value),
             b"EarlyChange" if filter == Filter::Lzw => {
-                params.early_change = match resolve_with(value, get)? {
+                params.early_change = match resolve(value)? {
                     Object::Int(0) => false,
                     Object::Int(1) => true,
                     Object::Real(real) if real.value() == 0.0 => false,
@@ -2153,7 +2286,7 @@ fn decode_params(
         return Ok((params, None, real));
     }
     let read = |value: Option<&Object>, default: i64, what: &'static str| {
-        value.map_or(Ok(default), |value| Ok(integer(value, what, get)?.0))
+        value.map_or(Ok(default), |value| Ok(integer(value, what, resolve)?.0))
     };
     let colors = read(colors, 1, "invalid /Colors")?;
     let bits = read(bits, 8, "invalid /BitsPerComponent")?;
@@ -2166,8 +2299,12 @@ fn decode_params(
 }
 
 /// An integer parameter value; a fractional spelling of an integer is (number, yes).
-fn integer(value: &Object, what: &'static str, get: &Getter<'_>) -> Result<(i64, bool), Error> {
-    match resolve_with(value, get)? {
+fn integer(
+    value: &Object,
+    what: &'static str,
+    resolve: &Resolve<'_>,
+) -> Result<(i64, bool), Error> {
+    match resolve(value)? {
         Object::Int(number) => Ok((number, false)),
         Object::Real(real)
             if real.value().fract() == 0.0
@@ -2221,11 +2358,12 @@ fn structural_route(
             )));
         }
     }
-    let nested = |id: ObjId| {
-        Err(unsupported(format!(
+    let nested = |value: &Object| match value {
+        Object::Ref(id) => Err(unsupported(format!(
             "reference {} {} R inside /Filter or /DecodeParms of the {kind}",
             id.num, id.r#gen
-        )))
+        ))),
+        _ => Ok(value.clone()),
     };
     chain_of(filter.cloned(), parms.cloned(), &nested).map(Route::General)
 }
@@ -3872,6 +4010,8 @@ impl<'l> Opener<'l> {
             .filter(|body| body.end.is_none())
             .map(|body| body.offset)
             .collect::<Vec<_>>();
+        // The bodies pay by ascending offset, the order of `found`.
+        let mut room = indirect::room(self.bytes.len());
         for offset in offsets {
             let Some(body) = found.get(offset) else {
                 continue;
@@ -3904,9 +4044,12 @@ impl<'l> Opener<'l> {
                     .and_then(|keywords| keywords.from(word, at)))
             };
             // With a readable table the body does not go past the next table offset (T9).
-            let table = !self.tolerant;
+            let reach = match self.tolerant {
+                true => Reach::Scan(&mut room),
+                false => Reach::Table,
+            };
             let frame =
-                indirect::frame_fixed(bytes, &head, keyword, length, limit, table, fix, &mut find);
+                indirect::frame_fixed(bytes, &head, keyword, length, limit, reach, fix, &mut find);
             let frame = match frame {
                 Ok(frame) => frame,
                 // Rebuild: an unreadable body, not an open refusal (R3, 'Index', item 2).

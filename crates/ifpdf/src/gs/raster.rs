@@ -18,6 +18,7 @@
 //! - the files written by this run are deleted on failure (R10).
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -25,7 +26,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ifpdf_content::edit::annots::Drawing;
 use ifpdf_host::{HostFile, MemorySink, OutputSink, Resources, SinkKind};
-use ifpdf_model::{BoxKind, Document};
+use ifpdf_icc::Model;
+use ifpdf_model::{BoxKind, Document, ObjId};
 use ifpdf_separate::{
     Bits, CompositeFormat, Compression, FileNames, Format, KeepBlack, KeepCmyk, OneBit,
     OneBitCompression, Options, PlateKind, Prefix, Screens, Separate,
@@ -33,11 +35,14 @@ use ifpdf_separate::{
 
 use super::boxes;
 use super::cond;
+use super::condition::{self, Choice, Conditions};
 use super::exec::{Opened, Report, repair_code};
 use super::joined::{self, Joined};
 use super::output::Output;
 use super::parse::{Form, Switch, Value};
 use super::plan::{InputKeys, Plan};
+use super::simulated;
+use super::switches::Kind;
 use crate::CliError;
 
 /// Process inks in plate order.
@@ -215,7 +220,7 @@ pub(super) fn onebit_compression(plan: &Plan, default: OneBitCompression) -> One
 }
 
 /// The last key named `name`.
-pub(super) fn last<'a>(switches: &'a [Switch], name: &str) -> Option<&'a Switch> {
+pub(crate) fn last<'a>(switches: &'a [Switch], name: &str) -> Option<&'a Switch> {
     switches.iter().rev().find(|s| s.name == name)
 }
 
@@ -404,13 +409,123 @@ fn api(error: ifpdf_separate::Error, label: &str) -> CliError {
     CliError::new(code, format!("{label}: {}", error.text))
 }
 
-/// Profiles of the keys (R5): files → `ifpdf_render::Profiles::new`; defaults are built in. Without
-/// keys — the built-in set as is (the output equals `separate` with defaults). `-dUsePDFX3Profile`
-/// with a CMYK output intent profile of the input — it is both the output profile and the source of
-/// DeviceCMYK, stronger than `-sDefaultCMYKProfile` (measurement P3, P3-A;
-/// `GhostscriptColorManagement.html`); not CMYK and with `-sOutputICCProfile` — a refusal in the
-/// plan.
-pub(super) fn profiles(plan: &Plan, doc: &Document) -> Result<ifpdf_render::Profiles, CliError> {
+/// The bytes a printing condition gives — RGB, CMYK, output. A CMYK one is the source of
+/// DeviceCMYK and the output profile (ISO 15930-7, 6.4.2.1, 6.4.2.4), an RGB one the source of
+/// DeviceRGB (6.4.2.3), each in the slots no profile key names. On an RGB or gray device
+/// `-sDefaultCMYKProfile` names both slots of a CMYK one, and `-sOutputICCProfile` none: it is the
+/// profile of the device. One the device cannot use gives nothing ([`condition::refused`]): one
+/// too long for the file of `jpegcmyk`. `pdfwrite` asks for a conversion to CMYK only.
+///
+pub(crate) fn fills<'a>(plan: &Plan, choice: &'a Choice) -> [Option<&'a Arc<[u8]>>; 3] {
+    let Choice::Condition(condition) = choice else {
+        return [None; 3];
+    };
+    if condition::refused(plan, condition).is_some() {
+        return [None; 3];
+    }
+    let bytes = |key: &str| free(plan, key).then_some(&condition.bytes);
+    let output = match simulated::additive(plan.kind) {
+        true => "DefaultCMYKProfile",
+        false => "OutputICCProfile",
+    };
+    match condition.model {
+        Model::Cmyk => [None, bytes("DefaultCMYKProfile"), bytes(output)],
+        _ => [bytes("DefaultRGBProfile"), None, None],
+    }
+}
+
+/// The profile key `key` names no file.
+pub(super) fn free(plan: &Plan, key: &str) -> bool {
+    last(&plan.switches, key).is_none_or(|s| s.value.text().is_none())
+}
+
+/// Two pages with the choices `a` and `b` have the same profiles, byte for byte. A slot named by a
+/// key is filled on neither, one a page leaves holds the built-in profile. On `pdfwrite` the source of
+/// DeviceCMYK does not count: its numbers stay.
+pub(super) fn same(plan: &Plan, a: &Choice, b: &Choice) -> bool {
+    let builtin = ifpdf_render::Profiles::default();
+    let own = builtin.bytes();
+    let own = [own.rgb, own.cmyk, own.output];
+    let pairs = fills(plan, a).into_iter().zip(fills(plan, b)).zip(own);
+    let counts = |slot: usize| plan.kind != Kind::Pdfwrite || slot != 1;
+    let pairs = pairs.enumerate().filter(|(slot, _)| counts(*slot));
+    pairs.into_iter().all(|(_, (pair, own))| match pair {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (Some(one), None) | (None, Some(one)) => **one == *own,
+        (None, None) => true,
+    })
+}
+
+/// The profiles of the pages of one input: a set is built once per profile object of a printing
+/// condition, since the links of colour live in it, and dropped after its last page.
+pub(super) struct Sets<'a> {
+    plan: &'a Plan,
+    doc: &'a Document,
+    conditions: &'a Conditions,
+    /// By profile object, `None` — the set without a condition: the pages left, and the set.
+    sets: BTreeMap<Option<ObjId>, (usize, Option<ifpdf_render::Profiles>)>,
+}
+
+impl<'a> Sets<'a> {
+    pub(super) fn new(plan: &'a Plan, doc: &'a Document, o: &'a Opened) -> Sets<'a> {
+        let mut sets = Sets {
+            plan,
+            doc,
+            conditions: &o.conditions,
+            sets: BTreeMap::new(),
+        };
+        for &number in &o.pages {
+            let id = sets.id(&sets.conditions.page(number).choice);
+            sets.sets.entry(id).or_default().0 += 1;
+        }
+        sets
+    }
+
+    fn id(&self, choice: &Choice) -> Option<ObjId> {
+        match choice {
+            Choice::Condition(c) if fills(self.plan, choice).iter().any(Option::is_some) => {
+                Some(c.profile)
+            }
+            _ => None,
+        }
+    }
+
+    /// The set of page `number`, called once per entry of [`Opened::pages`].
+    pub(super) fn of(&mut self, number: u32) -> Result<ifpdf_render::Profiles, CliError> {
+        let choice = self.conditions.page(number).choice;
+        let id = self.id(&choice);
+        let (left, set) = self.sets.entry(id).or_default();
+        let profiles = match set {
+            Some(profiles) => profiles.clone(),
+            None => set.insert(profiles(self.plan, self.doc, &choice)?).clone(),
+        };
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            self.sets.remove(&id);
+        }
+        Ok(profiles)
+    }
+}
+
+/// The profiles of a page: the files of the profile keys (R5), then the printing condition of the
+/// page, `choice` ([`fills`]), then the built-in ones. With neither a key nor a condition — the
+/// built-in set as is (the output equals `separate` with defaults).
+///
+/// `-dUsePDFX3Profile` in any form decides alone: the run then has no conditions
+/// (`exec::conditions`). With a CMYK output intent profile of the input at its number, that profile
+/// is both the output profile and the source of DeviceCMYK, stronger than `-sDefaultCMYKProfile`
+/// (measurement P3, P3-A; `GhostscriptColorManagement.html`); not CMYK and with
+/// `-sOutputICCProfile` — a refusal in the plan.
+///
+/// On an RGB or gray device this is the set of the plates of an input drawn as in print:
+/// `-sDefaultCMYKProfile` is the press, source and output at once, one `Arc`, so that DeviceCMYK
+/// keeps its numbers; DeviceGray is the black ink, so `-sDefaultGrayProfile` is not read, and
+/// `-sOutputICCProfile` is the profile of the device (`proof::device_profile`).
+pub(super) fn profiles(
+    plan: &Plan,
+    doc: &Document,
+    choice: &Choice,
+) -> Result<ifpdf_render::Profiles, CliError> {
     // The notes of the read are printed by the condition on the file (`exec.rs` `checks`).
     let intent = match super::cond::output_profile(doc, &plan.switches)?.profile {
         Some((true, bytes)) => Some(bytes),
@@ -427,18 +542,22 @@ pub(super) fn profiles(plan: &Plan, doc: &Document) -> Result<ifpdf_render::Prof
             .map(|b| Some(Arc::from(b)))
             .map_err(|e| CliError::new("profile.read", format!("{}: {e}", switch.raw)))
     };
-    let given = [
-        read("DefaultGrayProfile")?,
-        read("DefaultRGBProfile")?,
-        match &intent {
-            Some(bytes) => Some(Arc::clone(bytes)),
-            None => read("DefaultCMYKProfile")?,
-        },
-        match intent {
-            Some(bytes) => Some(bytes),
-            None => read("OutputICCProfile")?,
-        },
-    ];
+    let slot = |given: Option<&Arc<[u8]>>, key: &str| match given {
+        Some(bytes) => Ok(Some(Arc::clone(bytes))),
+        None => read(key),
+    };
+    let [rgb, cmyk, output] = fills(plan, choice);
+    let rgb = slot(rgb, "DefaultRGBProfile")?;
+    let cmyk = slot(intent.as_ref().or(cmyk), "DefaultCMYKProfile")?;
+    let given = match simulated::additive(plan.kind) {
+        true => [None, rgb, cmyk.clone(), cmyk],
+        false => [
+            read("DefaultGrayProfile")?,
+            rgb,
+            cmyk,
+            slot(intent.as_ref().or(output), "OutputICCProfile")?,
+        ],
+    };
     if given.iter().all(Option::is_none) {
         return Ok(ifpdf_render::Profiles::default());
     }
@@ -1058,7 +1177,7 @@ fn pages(
         report
             .progress
             .push(format!("Processing pages {first} through {last_page}."));
-        let profiles = profiles(plan, doc)?;
+        let mut sets = Sets::new(plan, doc, o);
         for &number in &o.pages {
             n += 1;
             report.progress.push(format!("Page {number}"));
@@ -1102,7 +1221,7 @@ fn pages(
                 keep_black,
                 keys: keys.clone(),
                 unavailable,
-                profiles: profiles.clone(),
+                profiles: sets.of(number)?,
                 compression,
                 plates: dev.plates() || dev.psd(),
                 composite_format: match dev {

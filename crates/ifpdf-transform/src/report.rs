@@ -1,7 +1,8 @@
 //! The result of `run`: counts by kind, removed references, warnings.
 use std::fmt;
 
-/// Streams without calls, walked lexically (T9), by kind.
+/// Streams without calls, walked lexically (T9), by kind. `hidden`: called forms whose `/BBox` has no
+/// width or height, converted or named.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Uncalled {
     /// Kinds of non-printing annotations.
@@ -15,7 +16,8 @@ pub struct Uncalled {
     /// Forms that the pass did not enter, but a `Do` names, or an object other than a resource
     /// dictionary refers to.
     pub unused_forms: usize,
-    /// Forms under `Do` with `/OC` switched off (the content takes the state of the caller).
+    /// Forms under `Do` that no page shows in any state of the layers, first of all with a `/BBox`
+    /// of no width or height (the content takes the state of the caller).
     pub hidden: usize,
     /// Forms that nothing paints, left out of the output (`transform.uncalled`).
     pub left_forms: usize,
@@ -114,7 +116,11 @@ pub struct Report {
     pub functions: std::collections::BTreeMap<Vec<u32>, usize>,
     /// Of these, those that failed the midpoint threshold and those at the cap.
     pub functions_ceiling: usize,
+    /// What the walks read; what no page shows and stays as written is in [`Report::uncalled_kept`].
     pub uncalled: Uncalled,
+    /// Objects that no page shows and that are not converted in full (the second warning
+    /// `transform.uncalled`).
+    pub uncalled_kept: usize,
     pub annotation_entries: AnnotationEntries,
     /// Transparency groups.
     pub groups: Groups,

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use super::flate::{self, Adler, Tail, UNREADABLE};
 use super::predictor::{Predictor, PredictorKind, Unpredict};
 use super::zran::{Inflater, WINDOW};
-use super::{Fault, Work, charged};
+use super::{Fault, Work, charge_read, charged};
 use crate::error::{Error, Warning, limit, malformed};
 
 /// The output buffer of one round: that of `flate::inflate_with`, so `append` sees the same calls.
@@ -124,6 +124,29 @@ pub fn decode_indexed(
     row_bytes: usize,
     span: u64,
 ) -> Result<(Vec<Warning>, Option<FlateIndex>), Error> {
+    let start = work.left;
+    let mut read = 0;
+    let result = decode_points(
+        data, predictor, budget, work, append, adler32, row_bytes, span, &mut read,
+    );
+    charge_read(work, start, read);
+    result
+}
+
+/// [`decode_indexed`] without the charge for `read`, the bytes of `data` up to the furthest one
+/// looked at.
+#[allow(clippy::too_many_arguments)]
+fn decode_points(
+    data: &[u8],
+    predictor: Option<Predictor>,
+    budget: usize,
+    work: &mut Work,
+    append: impl FnMut(&[u8]),
+    adler32: bool,
+    row_bytes: usize,
+    span: u64,
+    read: &mut usize,
+) -> Result<(Vec<Warning>, Option<FlateIndex>), Error> {
     let unpredict = predictor.map(|p| Unpredict::new(p, budget)).transpose()?;
     let png = predictor.is_some_and(|p| p.kind == PredictorKind::Png);
     let stride = row_bytes as u64 + u64::from(png);
@@ -143,7 +166,7 @@ pub fn decode_indexed(
     let mut warnings = Vec::new();
     let spacing = if indexing { span } else { u64::MAX };
     let result = charged(budget, work, |cap, produced| {
-        let inflated = inflate_points(data, cap, &mut taker, single, adler32, spacing);
+        let inflated = inflate_points(data, cap, &mut taker, single, adler32, spacing, read);
         *produced = usize::try_from(taker.pushed).unwrap_or(usize::MAX);
         warnings.extend(inflated?);
         Ok(())
@@ -264,7 +287,7 @@ impl<A: FnMut(&[u8])> Sink for Taker<A> {
 /// each, the bytes before a data error with `partial`, the no-progress truncation, the adler32
 /// sum and the tail of `flate::finish`. A point is due `span` bytes after the previous: a call's
 /// output ends there, and while one is due the inflater stops at block ends. A point the sink
-/// refuses ends the points.
+/// refuses ends the points. `read` as there.
 fn inflate_points(
     data: &[u8],
     budget: usize,
@@ -272,7 +295,9 @@ fn inflate_points(
     partial: bool,
     adler32: bool,
     mut span: u64,
+    read: &mut usize,
 ) -> Result<Vec<Warning>, Error> {
+    *read = data.len().min(2);
     let Some((header, body)) = data.split_first_chunk::<2>() else {
         return Ok(vec![flate::truncated()]);
     };
@@ -318,6 +343,7 @@ fn inflate_points(
                 .ok_or_else(|| malformed(UNREADABLE))?;
             let step = inflater.run(rest, space, due);
             input += step.used;
+            *read = 2 + input;
             filled += step.wrote;
             if step.failed {
                 failed = true;
@@ -374,7 +400,8 @@ fn inflate_points(
         out = total;
         if end {
             let rest = body.get(input..).ok_or_else(|| malformed(UNREADABLE))?;
-            return flate::finish(rest, adler.value().to_be_bytes(), Tail::Padded, adler32);
+            let sum = adler.value().to_be_bytes();
+            return flate::finish(rest, sum, Tail::Padded, adler32, read);
         }
         if input == previous_in && filled == 0 {
             return Ok(vec![flate::truncated()]);

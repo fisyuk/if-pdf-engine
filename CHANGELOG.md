@@ -161,6 +161,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   resolution, where the engine gives the box of the glyph outlines. The differences are
   listed in [Ghostscript compatibility](docs/guide/compatibility.md).
 - `ifpdf info` shows the note `info.content_lost`.
+- `-dUsePDFX3Profile` on `pdfwrite` with `-sColorConversionStrategy=CMYK`: the colours go to the CMYK
+  profile of the output intent the key names in the first input, whether the file claims PDF/X or
+  not. `=false` gives the built-in profile. Until now the key was refused. Ghostscript takes that
+  profile as the source of DeviceCMYK instead.
 
 #### ifpdf-blend
 
@@ -273,6 +277,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - A flattened page can be a DeviceRGB or DeviceGray image: the new `Target` in
   `Color::target` chooses the space. `Color::bpc` sets black point compensation of the
   raster, at every target, where the graphics state has no `/UseBlackPtComp` `ON` or `OFF`.
+- `Management` and the field `Color::management`: rendering intents (for the whole page and for
+  the marks of one kind) and black preservation for the raster of a flattened page. The default
+  changes nothing.
+- `transparent(doc, limits, threads)`: whether a page of the document is transparent, the views
+  the engine draws of annotations without `/AP` included.
 
 #### ifpdf-font
 
@@ -315,6 +324,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 
 - `Profile::has_from_cie`: whether the profile has the "from CIE" information a blending
   space needs.
+- `Profile::colorants`: the names of the device channels of a profile, in their order, from
+  the tag `clrt`; `None` where there is no usable tag.
+- `Transform::from_inks`: the link of a source profile of five to seven inks, `apply` taking
+  that many words a pixel.
 
 #### ifpdf-image
 
@@ -430,6 +443,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   12.5.6.14). A file that conformed before can fail by either.
 - `info_into_packet` carries `/Info` values into the XMP packet of the catalog in place, and
   `packet_keys` names the `/Info` keys whose property the packet holds.
+- `Converted::flattened`: the pages that became images, from 1. A struct literal of
+  `Converted` or a pattern without `..` must name it.
 
 #### ifpdf-pdfx
 
@@ -475,6 +490,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   takes twice the memory, a render takes more CPU time, and the means may differ from those
   without it. The proof image, device and screen calls do not read it, and a process of RGB
   or gray refuses it (`render.options`).
+- `ScreenLink::with_profile`: the composite of chosen inks through a print profile of five to
+  seven inks, so that the overprint of the further inks comes from the profile. The plates
+  stay those of the file.
+- `ScreenLink::spot_colours`: `spot_colours` with the CMYK definitions of spot inks through
+  the profile of the link.
+- `Show::Channel`: a plane goes through the profile of the link as its channel of this number.
 
 #### ifpdf-raster
 
@@ -574,6 +595,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Plan::settings`, of the type `Settings`, removes overprint, black generation and
   undercolour removal, transfer functions and halftones from the graphics states;
   `Report::states` counts the changed states.
+- `Report::uncalled_kept`: the number of objects that no page shows and that are not
+  converted in full.
+- The warning `transform.uncalled` has a second text, "not converted in full: N objects that
+  no page shows", with the places of the objects.
 
 #### ifpdf-version
 
@@ -1002,6 +1027,138 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - The macOS programs of the release archives are signed with a Developer ID and notarized by Apple:
   a downloaded copy starts without removing the quarantine attribute. Its first start needs the
   network. The Windows program is still not signed.
+- A colour conversion of `pdfwrite` converts what a layer that is off hides, as if the layer
+  were on, and `-dBlackText` and `-dBlackVector` reach it there, with or without a
+  conversion. Hidden content can now stop the run as visible content does.
+- Tiling patterns and Type 3 glyphs that nothing paints, forms and appearances whose `/BBox`
+  has no width or height, button icons, overlays of redactions, appearances of `/Names /AP`
+  and images of `/Alternates` are converted. One that cannot be converted in full stays as
+  written, is named in the warning `transform.uncalled`, and no longer refuses the file.
+- Unpainted shading patterns and the template pages of `/Names /Templates` stay as written,
+  and the same warning names them; for a shading pattern written directly in a resource
+  dictionary it names the object that holds it.
+- A colour conversion no longer refuses `/UseBlackPtComp` in a graphics state: it follows
+  `ON` and `OFF`.
+- A colour conversion also follows `/RI` and `/UseBlackPtComp` in the `/ExtGState` of a
+  shading pattern.
+- A JPEG 2000 image without `/ColorSpace` is converted by the space of its data.
+- Pages that `pdfwrite` flattens at `-dCompatibilityLevel` below 1.4, `-dPDFX=1`, `=3` and
+  `-dPDFA=1` follow `-sDefaultGrayProfile`, `-sDefaultRGBProfile`, `-dRenderIntent`,
+  `-dVectorIntent`, `-dTextIntent`, `-dImageIntent`, `-dBlackPtComp`, `-dKPreserve` and `-r`, as
+  under `-dHaveTransparency=false`. So the bytes of PDF/X-1a, PDF/X-3 and PDF/A-1 files with a
+  flattened page change: black point compensation is on (before, off), `-dBlackPtComp=0` gives
+  the old colour; and `-r` sets the resolution (before, always 720 ppi). Unlike Ghostscript,
+  beside a CMYK output intent DeviceCMYK keeps its numbers, and under `-dPDFX=1`, `=3` and
+  `-dPDFA=1` the image keys do not act on the image.
+- At `-dPDFX=1`, `=3` and `-dPDFA=1` the keys `-r`, `-dRenderIntent`, `-dVectorIntent`,
+  `-dTextIntent`, `-dImageIntent`, `-dBlackPtComp`, `-dKPreserve`, `-dOverrideICC` and
+  `-dUseFastColor` after the first input now give the warning `switch.ignored`, an error with
+  `-difPDFStrict`; before, they were passed over in silence.
+- At `-dPDFX=1`, `=3` and `-dPDFA=1` a `-sDefaultGrayProfile`, `-sDefaultRGBProfile` or
+  `-sDefaultCMYKProfile` of another colour space than its key names now stops a run that can
+  flatten with `profile.space` (before, the keys were not read).
+- `-dHaveTransparency=false` now follows `-dRenderIntent`, `-dVectorIntent`, `-dTextIntent`,
+  `-dImageIntent` and `-dKPreserve` too. Under `-dPDFX=4`, `-dPDFA=2` and `=3` its CMYK image
+  has black point compensation (before, none).
+- Of an `-r` of two values such an image takes the larger, with the warning `switch.ignored`
+  (before, the first value below 1.4, without a message); Ghostscript writes both resolutions.
+  The same warning names `-dOverrideICC=true` without a colour strategy and
+  `-dUseFastColor=true` where a page was flattened, keys that act in Ghostscript; with
+  `-difPDFStrict` it is an error.
+- `-dCompatibilityLevel` below 1.4 on a file with a transparent page, now also on one that is
+  already PDF 1.3, does what `-dHaveTransparency=false` does: the image keys act on the image, the source images leave the
+  file, `/NeedAppearances true` is no obstacle beside a colour strategy. With
+  `-sColorConversionStrategy` the image has the colour of the strategy; a CMYK output intent no
+  longer comes first. A page that cannot be flattened stops the run with the code of the
+  flattening (`flatten.spots`, `flatten.not_ready`, `flatten.render`), no longer with
+  `version.lower`. The image is made before the other steps, so `-dAutoRotatePages` finds no
+  text on such a page.
+- At such a level a page whose only transparency is the view of a printed annotation without
+  `/AP` (a Highlight, `/CA` below 1, `/BM`) becomes an image; before, the annotation lost its
+  opacity, or the run stopped at the `/BM`.
+- Printed annotations of a transparent page are drawn into its image at each of these ways, and
+  the form fields among them leave the form (`flatten.form`). Before, a transparent one stopped
+  the run and the others stayed over the image.
+- `-dBlackText` and `-dBlackVector` on `pdfwrite` run beside `-dKPreserve`, `-dVectorIntent`,
+  `-dTextIntent`, `-dImageIntent`, `-dUseFastColor` and `-dOverrideICC=false`.
+  `-dOverrideICC=true` is still refused, and the raster devices still refuse all of them.
+- A file that claims PDF/X is drawn through the profile of its own output intent, without a
+  switch, on the CMYK devices (`tiffsep`, `tiff32nc` and the others) and in the print proof
+  (`-difPDFProof`), as ISO 15930 says; under a claim of PDF/X-6 each page goes by its own intent
+  where it has one. Until now the built-in ISO Coated v2 served; Ghostscript uses the intent
+  only with `-dUsePDFX3Profile`. Plates can change in PDF/X files with RGB, Lab or ICC-based
+  colour, or spot colours drawn through their alternate; DeviceCMYK and DeviceGray keep their
+  numbers when no profile switch is given. The proof of such a file changes too. A
+  `pdf.by_standard` line names the output condition where it takes the place of a built-in
+  profile; an intent that cannot be used gives a `pdf.output_intent` line and the built-in
+  profile. On the CMYK devices `-sOutputICCProfile` and
+  `-sDefaultCMYKProfile` have priority over the file, each for its own profile. So with one of
+  them alone DeviceCMYK of a PDF/X file is now converted between the profile of the file and the
+  given one, and pure black becomes four inks. To keep the numbers, give both switches the same
+  profile. `-dUsePDFX3Profile=false` gives the former plates. The library crates keep their
+  default.
+- Files made for print are drawn as in print on the 8-bit RGB and gray devices (`png16m`,
+  `jpeg`, `tiff24nc`, `tiffscaled24`, `pngalpha`, `png16malpha`, `pnggray`, `jpeggray`,
+  `tiffgray`, `tiffscaled8`), without a switch: a file with overprint, or one that claims PDF/X
+  (unless every print condition is an RGB or a gray one). The colours of these files change:
+  overprinted inks mix instead of hiding what is below, RGB colours go through the print
+  profile, and DeviceGray is black ink, so `0.5 g` is 157 on `png16m`, not 127. One
+  `pdf.by_standard` line for each such input says so. `-difPDFProof=false` gives the former
+  colours; every other file keeps its former bytes. Ghostscript simulates the press only with
+  `-dOverprint=/simulate`.
+- Such files can take longer to draw: on three measured files up to 1.6 times the CPU time on
+  `png16m` and up to 1.8 times on `pngalpha`, where the page is drawn twice.
+- `-dOverprint=/simulate` is accepted on these devices. With `-dOverprint=/disable` overprint
+  alone does not make a file one for print there; a claim to PDF/X still does, and every object
+  knocks out.
+- The profile keys mean the same with the print proof and without: `-sOutputICCProfile` is the
+  profile of the device and of the file written, `-sDefaultRGBProfile` the source of DeviceRGB,
+  `-sDefaultCMYKProfile` the source of DeviceCMYK and, for a file drawn as in print, the print
+  profile too, so DeviceCMYK keeps its numbers and its overprint. With `-difPDFProof` this
+  changes the picture under `-sDefaultCMYKProfile`, which gave the source alone. An RGB print
+  condition of a PDF/X file is the source of DeviceRGB in the print proof too.
+- The print proof no longer refuses `-sOutputICCProfile` and `-dBlackPtComp=0`, nor
+  `-sDefaultRGBProfile` on RGB devices. `-dUsePDFX3Profile` no longer needs `-difPDFProof`
+  for a file drawn as in print.
+- For a file drawn as in print `-sDefaultGrayProfile` and, without `-difPDFProof`,
+  `-dDeviceGrayToK=false` have no effect and give a `switch.ignored` line, an error with
+  `-difPDFStrict`. With `-difPDFProof` the gray devices used to refuse
+  `-sDefaultGrayProfile`; `-dDeviceGrayToK=false` stays refused.
+- `pngalpha` and `png16malpha` drawn as in print keep painted white opaque and the alpha of a
+  translucent object. With `-difPDFProof` white used to be a hole, and a soft shadow stood in
+  an opaque box.
+- The print proof on RGB and gray devices keeps the thin stems of small text on pages with
+  transparency.
+- `pbmraw`, `pngmono`, `pngmonod` and `tiffscaled` without `-difPDFProof` keep their pixels; a
+  `pdf.by_standard` line tells that the overprint of a file is not applied there.
+- `pdfwrite -sColorConversionStrategy=CMYK` converts to the profile of the output intent of a first
+  input that claims PDF/X, and under a definition file or `-c` that sets `/OutputIntents` to the
+  profile given there. Until now the built-in ISO Coated v2 served, as in Ghostscript. RGB, Lab,
+  ICC-based colour and the alternates of spot colours change in such files; DeviceCMYK keeps its
+  numbers. One `pdf.by_standard` line tells it. `-dBlackText`, `-dBlackVector` and the flattening
+  of such a run use the same profiles. `-sOutputICCProfile` comes first, and
+  `-dUsePDFX3Profile=false` gives the former colours.
+- In the same conversion the RGB profile of the output intent of a first input that claims PDF/X is
+  now the profile of DeviceRGB, unless `-sDefaultRGBProfile` or `-dUsePDFX3Profile` is given or a
+  definition sets `/OutputIntents`.
+- The same conversion keeps the output intent whose profile the colours went to, removes the others,
+  and keeps the PDF/X and PDF/A claims that still hold. Until now all of them were dropped. This
+  holds for a profile given with `-sOutputICCProfile` too, and for a file whose output intent is the
+  built-in ISO Coated v2, with a claim or without. Where a page was made for another CMYK condition
+  all output intents go, with a `pdf.output_intent` line.
+- Where the output intent of such a PDF/X file or of a definition cannot be used, for example because
+  it names its condition without a profile, the built-in profile serves as before, and a new
+  `pdf.output_intent` line gives the reason.
+- The same conversion keeps what covers under overprint mode 1 (ISO 32000-2, 8.6.7): an RGB, gray or
+  ICC-based colour that becomes a CMYK colour with a zero is written in DeviceN of the four process
+  inks, with a `pdf.by_standard` line. Until now it was written in DeviceCMYK, as Ghostscript does, and
+  the colour beneath showed through, with a `transform.opm_zero` line. Where such a colour cannot be
+  written so, the run now stops with `transform.not_ready`: in a form that paints with colours
+  inherited from several settings, on a page without a resource dictionary, in a resource dictionary
+  shared with a mask, in the appearance of an annotation that is not printed (hidden or screen-only),
+  in an appearance the page does not show (`/D`, `/R`, another state of `/N`), and in a form that a
+  resource dictionary names, nothing paints and something else refers to, such as `/PieceInfo`.
+  `-difPDFKeepUnconverted=true` leaves the object as written.
 
 #### ifpdf-color
 
@@ -1092,6 +1249,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - The new variant `ErrorKind::Output`, with the code `output.write`, says that the `Spool`
   of a save failed or stopped it. It breaks code that matches `ErrorKind` with no wildcard
   arm.
+- `filter::Work`: a decode takes at least half of the bytes its first filter read, white space
+  after the end of the data included, on an error too; before only the output of the filters
+  counted. Ordinary streams are charged as before, but for a few bytes more on very short ones
+  and a few per cent more on ASCIIHex data with line breaks.
+- `File::decode` and `Store::decode` also take 256 of `Work` for each array item and dictionary
+  pair above 64 of the values they read for `/Filter`, `/DecodeParms` and `/F`. With the counter
+  at 0 such a value behind a reference is `pdf.limit` before it is read.
 
 #### ifpdf-flatten
 
@@ -1103,6 +1267,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Color::output` is renamed to `Color::cmyk`, and `Color` has the new fields `target` and
   `bpc`. `flatten.target` now means that the profile of the target's space is of another
   colour space.
+- Breaking: `Color` has the new field `management`; a struct literal must name it.
 
 #### ifpdf-font
 
@@ -1136,6 +1301,30 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 #### ifpdf-geometry
 
 - Breaking: `Options::annotations` is an `AnnotationChoice` (was `bool`).
+- `PageGeometry::edges` with `StrokeAs::Outline` is faster on most long strokes. Two strokes
+  of 13,804 points at a tolerance of 0.005 pt: 3.4 s of processor time instead of 36 where the
+  stroke overlaps itself, with a memory peak of 0.6 GB instead of 5.7; 14 s instead of 26
+  where long curves cross, with 2.7 GB instead of 3.3. Some strokes that overlap themselves
+  many times over take as little as 3% to 18% of the time they took. A stroke of some hundred to
+  a thousand long lines that cross one another may take 5% to 10% longer. The vertices of an
+  outline move by about 0.0001 pt at most in the shapes measured.
+- Without a `Query::budget`, `Query::cancel` is heard much sooner in a stroke whose pieces
+  cross more often than they have edges. The wait between two polls grows with the outline that
+  results: about 0.2 s for 13,804 points of a stroke that overlaps itself, about 0.9 s for 3,000
+  long lines that all cross.
+- The `work` of such a stroke is another number, mostly a smaller one. So under a
+  `Query::budget` the query may now finish where it gave up or, more rarely, give up where it
+  finished.
+- `PageGeometry::edges` finds the unchanged subpaths of a fill faster: the time of a path of
+  many letters set apart grows with their number, not with its square. 5,000 letters in one
+  path take 0.044 s instead of 0.25; letters piled on one spot gain nothing and may take about
+  a tenth longer. The points compared are charged to the `work`, so a fill with unchanged
+  subpaths, a text included, has a slightly larger one, and `Query::cancel` is polled while
+  they are compared.
+- A fill that crosses itself many times may take up to a third longer in a release build with
+  the default codegen units: a star of 601 points takes 1.0 s instead of 0.77. With
+  `codegen-units = 1` set for `ifpdf-geometry` in the workspace of your program it takes
+  0.72 s.
 
 #### ifpdf-image
 
@@ -1326,6 +1515,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   kept item under `Policy::Keep`, a refusal otherwise.
 - `write` and `write_with` write a linearized file when `Document::save_options` has
   `linearized`. A failed output is returned as `output.write`, not as `conform.writer`.
+- PDF/A-1 conversion passes on the warnings of the flattening in `Converted::warnings`. A page
+  that becomes an image only for its page group keeps its annotations, also with
+  `Annotations::Render`.
 
 #### ifpdf-pdfx
 
@@ -1370,6 +1562,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   plates, k and warnings as before.
 - Breaking: `PreviewOptions` has the new field `keep_faint`; a struct literal without
   `..PreviewOptions::default()` must name it.
+- `Show` has the new variant `Channel`: a `match` on `Show` without a wildcard arm has to
+  name it.
+- `ScreenLink::compose`: for two process planes of one name the message now says that the
+  channel is taken; the code is still `render.options`.
+- `PreviewOptions` has a new field `target`, hidden from the documentation: the output profile of
+  the picture, apart from the source of DeviceRGB. `None` is the former behaviour. Code that names
+  every field of `PreviewOptions` has to add it.
 
 #### ifpdf-render
 
@@ -1597,6 +1796,19 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   gives `transform.destination`.
 - The nodes of the sampled shadings of a document share the `function_ops` of the colour
   limits; beyond it the conversion ends in `pdf.limit`.
+- `run` does the same.
+- `Uncalled::hidden` counts the called forms that no state of the layers shows, first of all
+  those whose `/BBox` has no width or height; a form under a layer that is off is converted
+  as a shown one and is not counted.
+- `Limits::work`: comparing the samples of tint functions to find equal ones counts too, one
+  for each 64 bytes. What no page shows is converted within half of the work that is left.
+- `Limits::memory`: the colour profile of a JPEG 2000 image without `/ColorSpace` counts,
+  each profile once.
+- An ICC-based colour with the profile of the destination, under overprint mode 1 with a zero tone, is
+  written in DeviceCMYK: `Overprint::Visible` no longer refuses it, and `Overprint::Gs` no longer
+  counts it in `transform.opm_zero`, since both rules give the same result for it. One with another
+  profile, taken by its numbers through `override_embedded`, is written in DeviceN under
+  `Overprint::Visible` in what a page prints, where it was refused too.
 
 #### ifpdf-version
 
@@ -1851,6 +2063,39 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   own `ca` (144 pixels, 59 levels).
 - A `/BM` array of an ExtGState counts by its first name the reader knows (Table 51), so
   `[/Foo /Normal]` no longer passes for transparency.
+- `pdfwrite` with `-dPreserveSeparation=false` or `-dPreserveDeviceN=false`: numbers that an
+  image, a shading or its function writes as indirect references are read as the numbers, and
+  an image XObject with the abbreviated keys `/CS`, `/BPC`, `/W`, `/H` or `/D` is converted by
+  them (the converted image has the full names). Before, the converted colour could be wrong,
+  or the spot ink of such an image could stay.
+- `pdfwrite` with the same options stops with `inks.convert_unsupported` on an image whose
+  `/SMask` with `/Matte` is reached through two or more references, as it does through one.
+  Before, such an image was converted with a wrong colour.
+- Colour conversion: a space that is copied for the page is also copied where an `/Indexed`
+  array or an image dictionary refers to it.
+- Colour conversion: a content stream that is a part of `/Contents` in one page and the
+  whole or another part in the next one gets one edit, not two. Where the two need
+  different results, the run stops with `transform.context`.
+- Black paint with a colour conversion restores the converted colour, not the source one.
+- A DeviceN with `/Colorants` painted under several rendering intents is converted, each
+  version with its own `/Colorants`.
+- A JPEG 2000 image with `/SMaskInData` as a real number is no longer converted without its
+  opacity: it is treated as one with an integer.
+- An abbreviated key of an image dictionary (`/BPC`, `/CS`, `/D`, `/DP`) or an external
+  file (`/F`) goes when the conversion writes the full key or the data.
+- Downsampling: `/SMaskInData` by a reference or as a real number keeps the image as it is,
+  and the keys of an external file go when the new data are written.
+- `-dHaveTransparency=false` sees the output intent of a definition file or of `-c`: the image is
+  in DeviceCMYK beside a CMYK condition, and in DeviceRGB where the definition replaces the CMYK
+  condition of the input by one without a CMYK profile.
+- A small damaged file can no longer make the engine read thousands of times its size: after a
+  rebuild of the cross-reference table, and for objects the table gives offset 0, the bytes
+  that streams take past the next object, by `/Length` or up to `endstream`, are at most 4
+  times the file length in all. A stream beyond that is refused with `pdf.malformed`, the rest
+  of the file is read. Blanks and comments after such streams no longer make the open slow.
+- Data whose first filter reads much and gives little now count at least half of what it read
+  against the decode limits (`image_work`, `decoded` of the colour and ink conversion), images
+  without an image codec too. Filter parameters with many entries count there as well.
 
 #### ifpdf-color
 
@@ -1904,6 +2149,15 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - A downsampled image XObject, `/Mask` or `/SMask` that had abbreviations of inline images (`/W`,
   `/H`, `/BPC`, `/DP`) is written with the full names alone. The old values stayed beside the new
   ones, and Ghostscript, which takes the abbreviation, drew the file wrong.
+- `/SMaskInData` by a reference or as a real number keeps the image from downsampling, as an
+  integer does.
+- The keys of an external file go when the downsampled data are written.
+
+#### ifpdf-flatten
+
+- The `/DeviceN` image of a flattened page with spot inks shows them in a viewer without those
+  inks by the tint curve of their own space. Before, each tint was a straight share of the solid,
+  up to 25 levels of 255 off for a Lab alternate and 63 for an exponent of 2.
 
 #### ifpdf-font
 
@@ -1975,6 +2229,28 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - Where a document has very many different profiles with such a `/Range`, or Lab ones (over about 50
   large ones), the ink conversion reads the rest by the `/Range` as it is written, as it did before,
   or by the Lab range where a Lab profile has no `/Range`.
+- A number written as an indirect reference is read as the number in the arrays and single
+  values the ink conversion reads, `/Decode`, `/Domain`, `/Range`, `/C0` and `/N` among them.
+  Before, the converted colour could be wrong, a fill over the output profile could give a
+  false `inks.convert_not_cmyk`, and a `/Domain` or `/FunctionType` of a function written so
+  was refused with `inks.malformed`.
+- An image XObject with the abbreviated keys `/CS`, `/BPC`, `/W`, `/H` or `/D` is converted by
+  them, and the converted image has the full names. A `/SMask` with `/Matte` reached through
+  two or more references is refused with `inks.convert_unsupported`, as through one.
+- The `/Range` of an ICC-based alternate equal to the output profile clamps the converted
+  colour, as the engine renders the source: fills, images, shadings, inherited colours and
+  overprint. Not where the caller gives a map of alternates.
+- An ICC-based alternate whose profile does not open, with an `/Alternate` that is not a
+  Device space, is read by that `/Alternate` also where the profile's header says RGB. Past
+  the budget of the colour conversion a profile is read as one that opens, with an
+  `info.limit` warning that counts such profiles.
+- Without a colour target and without a map of alternates, the ink of an NChannel space that
+  is its only component is converted by its own `/Colorants` entry, a Separation, as the engine
+  renders it (ISO 32000-2, 8.6.6.5); beside other components, an entry over the output profile
+  without a clamping `/Range` is mixed in as one over DeviceCMYK. The text of
+  `inks.convert_nchannel` has changed.
+- An ink that `/DeviceColorant` names by a reference to a string is in the plan, as one named
+  directly.
 
 #### ifpdf-model
 
@@ -2022,6 +2298,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   carry a language escape; before, it replaced it.
 - The conversion removes `/TR` in the graphics state of a shading pattern and leaves `/TR`
   of its soft mask.
+- With `-dPDFACompatibilityPolicy=1` the message on removed annotations counts those taken out,
+  not those already drawn into the image of their page.
 
 #### ifpdf-preview
 
@@ -2107,6 +2385,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   intents. A space whose inks `Plan::inks` converts in the same run is still refused there.
 - A colour conversion (`-sColorConversionStrategy`) no longer clamps the samples of an image
   to a wrong `/Range` of its ICCBased space; it reads them as the rendering does.
+- With `Plan::inks`, an image XObject that writes `/CS` for `/ColorSpace` is converted as one
+  with the full name, with a colour target too.
+- `run`: the same.
 
 ### Removed
 

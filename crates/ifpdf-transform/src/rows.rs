@@ -4,11 +4,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use ifpdf_color::{ImageFork, Ink, Intent};
+use ifpdf_color::{ImageFork, Ink};
 use ifpdf_content::ColorSpace;
 use ifpdf_image::Decode;
 
-use crate::pass::Colors;
+use crate::pass::{Colors, Way};
 use crate::plan::Model;
 use crate::workers::pieces;
 
@@ -105,7 +105,7 @@ impl Pixels {
 pub(crate) struct Rows {
     pixels: Pixels,
     space: Arc<ColorSpace>,
-    intent: Intent,
+    way: Way,
     workers: Vec<Worker>,
     /// The calling thread's, for the pixels that a fork gives back.
     own: Cache,
@@ -129,11 +129,11 @@ impl Rows {
         colors: &mut Colors<'_>,
         pixels: Pixels,
         space: &Arc<ColorSpace>,
-        intent: Intent,
+        way: Way,
         cache: usize,
         held: usize,
     ) -> Option<Rows> {
-        let fork = colors.fork(space, intent, true)?;
+        let fork = colors.fork(space, way, true)?;
         let threads = colors.threads.max(1);
         let workers = (0..threads).map(|_| Worker {
             fork: fork.clone(),
@@ -143,7 +143,7 @@ impl Rows {
         Some(Rows {
             pixels,
             space: space.clone(),
-            intent,
+            way,
             workers: workers.collect(),
             own: Cache::new(cache),
             batch: Vec::with_capacity(held),
@@ -250,7 +250,7 @@ impl Rows {
                     Some(bytes) => bytes,
                     None => {
                         let components: Vec<f64> = values.iter().map(|v| f64::from(*v)).collect();
-                        let plates = colors.plates_sample(&self.space, &components, self.intent)?;
+                        let plates = colors.plates_sample(&self.space, &components, self.way)?;
                         let bytes = pixels.written(&plates);
                         self.own.put(key, bytes);
                         bytes
@@ -356,7 +356,10 @@ pub(crate) mod tests {
             hival: 2,
             lookup: Src::Inline(Object::Str(b"\x20\x40\x60\xc0\xa0\x80\0\0\0".to_vec())),
         });
-        let intent = Intent::RelativeColorimetric;
+        let way = Way {
+            intent: ifpdf_color::Intent::RelativeColorimetric,
+            bpc: false,
+        };
         let (near, far) = (0.499_995f32, 1.499_995f32);
         // No two equal neighbours: a fork answers a repeat of its last sample from its record.
         let row = vec![0b0101_0101u8; WIDTH as usize / 8];
@@ -366,10 +369,10 @@ pub(crate) mod tests {
             converter.set_target(Target::Process(group.expect("limits").expect("group")));
             let mut colors = Colors::new(&doc, &target, converter);
             colors.threads = threads;
-            let mut fork = colors.fork(&space, intent, true).expect("a fork");
+            let mut fork = colors.fork(&space, way, true).expect("a fork");
             let own = [near, far].map(|v| {
                 assert!(fork.image(&[v], &mut Ink::default()).is_err(), "{v}");
-                let plates = colors.plates_sample(&space, &[f64::from(v)], intent);
+                let plates = colors.plates_sample(&space, &[f64::from(v)], way);
                 crate::images::sample_bytes(Model::Gray, 8, &plates.expect("plates"))[0]
             });
             assert_ne!(own[0], own[1]);
@@ -383,7 +386,7 @@ pub(crate) mod tests {
             };
             let held = Rows::held(row.len(), 2);
             let mut rows =
-                Rows::new(&mut colors, pixels, &space, intent, 1 << 20, held).expect("rows");
+                Rows::new(&mut colors, pixels, &space, way, 1 << 20, held).expect("rows");
             let written = 2 * WIDTH as usize;
             let mut data = Vec::with_capacity(written);
             let peak = heap::peak(|| {

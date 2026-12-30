@@ -909,11 +909,16 @@ fn external_files_stay_with_their_input() {
     for folder in ["a", "b"] {
         std::fs::create_dir(d.join(folder)).expect("a folder");
     }
-    write(&d, "a/first.pdf", &input(&["(own.raw)"]));
+    // The first file names a filter of its data too.
+    write(
+        &d,
+        "a/first.pdf",
+        &input(&["(own.raw) /FFilter /ASCIIHexDecode"]),
+    );
     let later = input(&["(secret.raw)", "10 0 R"]);
     write(&d, "a/later.pdf", &later);
     write(&d, "b/later.pdf", &later);
-    write(&d, "a/own.raw", &[10; 12]);
+    write(&d, "a/own.raw", b"0a0a0a0a0a0a0a0a0a0a0a0a>");
     write(&d, "a/secret.raw", &[200; 12]);
     // Whether each image of page `n` is left as it was: one whose file is read is converted.
     let left = |doc: &Document, n: usize| -> Vec<bool> {
@@ -938,6 +943,31 @@ fn external_files_stay_with_their_input() {
     let (o, err) = join(&d, &[cmyk, "a/first.pdf", "a/later.pdf"]);
     assert_eq!(left(&o, 1), [false], "{err}");
     assert_eq!(left(&o, 2), [false, false], "{err}");
+    // New data stand in the stream: with `/F` a reader would ignore them.
+    let external = |doc: &Document| -> Vec<bool> {
+        let images = dict(doc, page(doc, 1).0.get(b"Resources"));
+        let images = dict(doc, images.get(b"XObject"));
+        let named = |(_, image): (&Name, &Object)| {
+            let image = dict(doc, Some(image));
+            [&b"F"[..], b"FFilter", b"FDecodeParms"]
+                .iter()
+                .any(|key| image.contains_key(key))
+        };
+        images.iter().map(named).collect()
+    };
+    assert_eq!(external(&o), [false], "converted: {err}");
+    let smaller = [
+        "-dDownsampleColorImages=true",
+        "-dColorImageResolution=2",
+        "-dColorImageDownsampleType=/Bicubic",
+        "-dColorImageDownsampleThreshold=1",
+        "a/first.pdf",
+    ];
+    let (o, err) = join(&d, &smaller);
+    let image = dict(&o, page(&o, 1).0.get(b"Resources"));
+    let image = dict(&o, dict(&o, image.get(b"XObject")).get(b"I0"));
+    assert_eq!(image.get(b"Width"), Some(&Object::Int(1)), "{err}");
+    assert_eq!(external(&o), [false], "downsampled: {err}");
     refused(
         &[cmyk, "a/first.pdf", "a/later.pdf", "-dSAFER"],
         "obj 11 0, obj 23 0, obj 24 0",

@@ -309,31 +309,55 @@ pub(crate) fn transfer(doc: &mut Document, mode: Mode) -> Result<usize, Error> {
     })
 }
 
-/// D7, D8: the indirect annotations `annots` removed from the `/Annots` of every page.
-pub(crate) fn remove_annots(doc: &mut Document, annots: &BTreeSet<ObjId>) -> Result<usize, Error> {
+/// The object that holds the `/Annots` array of `page`, the page or the array itself, and the array.
+fn annots(doc: &Document, page: &Page<'_>) -> Option<(ObjId, Vec<Object>)> {
+    let page_id = page.id()?;
+    match page.dict().get(b"Annots")? {
+        Object::Array(items) => Some((page_id, items.clone())),
+        Object::Ref(id) => match body(doc, *id)? {
+            Object::Array(items) => Some((*id, items)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The indirect annotations in the `/Annots` of every page.
+pub(crate) fn listed(doc: &Document) -> BTreeSet<ObjId> {
+    let pages = (1..=doc.page_count()).filter_map(|number| doc.page(number)?.ok());
+    pages
+        .filter_map(|page| annots(doc, &page))
+        .flat_map(|(_, items)| items)
+        .filter_map(|item| match item {
+            Object::Ref(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// D7, D8: the indirect annotations `gone` removed from the `/Annots` of every page; the number
+/// of those found there, for a flattening before may have drawn some.
+pub(crate) fn remove_annots(doc: &mut Document, gone: &BTreeSet<ObjId>) -> Result<usize, Error> {
     let mut edits: Vec<(ObjId, Object)> = Vec::new();
+    let mut removed = BTreeSet::new();
     for number in 1..=doc.page_count() {
         let Some(Ok(page)) = doc.page(number) else {
             continue;
         };
-        let Some(page_id) = page.id() else { continue };
-        let (holder, array) = match page.dict().get(b"Annots") {
-            Some(Object::Array(items)) => (page_id, items.clone()),
-            Some(Object::Ref(id)) => match body(doc, *id) {
-                Some(Object::Array(items)) => (*id, items),
-                _ => continue,
-            },
-            _ => continue,
+        let Some((holder, array)) = annots(doc, &page) else {
+            continue;
         };
-        let kept: Vec<Object> = array
-            .iter()
-            .filter(|item| !matches!(item, Object::Ref(id) if annots.contains(id)))
-            .cloned()
-            .collect();
+        let mut kept = Vec::with_capacity(array.len());
+        for item in &array {
+            match item {
+                Object::Ref(id) if gone.contains(id) => _ = removed.insert(*id),
+                _ => kept.push(item.clone()),
+            }
+        }
         if kept.len() == array.len() {
             continue;
         }
-        let object = if holder == page_id {
+        let object = if page.id() == Some(holder) {
             let mut dict = page.dict().clone();
             dict.insert(Name::new("Annots"), Object::Array(kept));
             Object::Dict(dict)
@@ -348,7 +372,7 @@ pub(crate) fn remove_annots(doc: &mut Document, annots: &BTreeSet<ObjId>) -> Res
         }
         Ok(())
     })?;
-    Ok(annots.len())
+    Ok(removed.len())
 }
 
 //

@@ -20,11 +20,12 @@ use ifpdf_content::edit::annots::{Drawing, flatten_for_drawing};
 use ifpdf_model::Document;
 use ifpdf_transform::{BlackPaint, Limits};
 
+use super::condition::{Choice, Conditions};
 use super::exec::{Opened, Report};
 use super::parse::Switch;
 use super::plan::Plan;
 use super::switches::Kind;
-use super::{proof, raster};
+use super::{proof, raster, simulated};
 use crate::CliError;
 use crate::pdfwrite::{keys, plan as pdfwrite};
 
@@ -52,8 +53,11 @@ pub(super) fn run(
     // text leaves its page as it was.
     let fonts: OnceCell<Option<ifpdf_render::GaugeFonts>> = OnceCell::new();
     for ((source, o), drawing) in plan.inputs.iter().zip(opened).zip(&mut drawings) {
+        let device_path = simulated::on_device(plan, o);
         let Some(doc) = &mut o.doc else { continue };
-        let [gray, rgb, cmyk, output] = profiles(plan, doc)?;
+        let ([gray, rgb, cmyk, output], line) =
+            profiles(plan, device_path, doc, &o.label, &o.conditions, &o.pages)?;
+        report.warnings.extend(line);
         let mut step = ifpdf_transform::Plan::default();
         step.black = Some(BlackPaint {
             sources: Arc::new(ifpdf_color::Profiles::new(gray, rgb, cmyk, output)),
@@ -101,22 +105,46 @@ fn thresholds(switches: &[Switch]) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The profiles of the step for `doc` — gray, RGB, CMYK, output: the bytes its render
-/// gets (`raster::profiles`, on the device path `proof::device_profiles`). They differ from the
-/// profiles of the switches alone under `-dUsePDFX3Profile`, where the output intent of the file is
-/// both the output profile and the source of DeviceCMYK.
-fn profiles(plan: &Plan, doc: &Document) -> Result<[Arc<[u8]>; 4], CliError> {
-    let set = match plan.kind {
-        Kind::RgbDevice => proof::device_profiles(plan, false)?,
-        Kind::GrayDevice => proof::device_profiles(plan, true)?,
-        _ => raster::profiles(plan, doc)?,
+/// Gray, RGB, CMYK, output.
+type Set = [Arc<[u8]>; 4];
+
+/// The profiles of the step for `doc` — gray, RGB, CMYK, output: the bytes the render of its first
+/// selected page gets (`raster::profiles`, on the device path `proof::device_profiles`). They
+/// differ from the profiles of the switches alone where the output intent of the file is taken: by
+/// the claim of a PDF/X file or under `-dUsePDFX3Profile`.
+///
+/// The step walks the whole document with one set, so with them comes the warning line of the first
+/// selected page whose render gets another set.
+fn profiles(
+    plan: &Plan,
+    device_path: bool,
+    doc: &Document,
+    label: &str,
+    conditions: &Conditions,
+    pages: &[u32],
+) -> Result<(Set, Option<String>), CliError> {
+    let first = (pages.first()).map_or(Choice::Nothing, |&n| conditions.page(n).choice);
+    let gray = matches!(plan.kind, Kind::Gray | Kind::GrayDevice);
+    let set = match device_path {
+        true => proof::device_profiles(plan, gray)?,
+        false => raster::profiles(plan, doc, &first)?,
     };
+    let other = (pages.iter()).find(|&&n| !raster::same(plan, &first, &conditions.page(n).choice));
+    let line = other.map(|n| {
+        format!(
+            "Warning: pdf.output_intent: {label}: page {n}: another output intent than that of the first selected page, whose profiles the black step takes for every page"
+        )
+    });
     let b = set.bytes();
-    Ok([b.gray, b.rgb, b.cmyk, b.output].map(Arc::from))
+    Ok(([b.gray, b.rgb, b.cmyk, b.output].map(Arc::from), line))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::condition::{
+        self,
+        tests::{A, B, Carrier, file},
+    };
     use super::*;
     use crate::gs::parse::parse;
     use ifpdf_model::Bytes;
@@ -170,7 +198,9 @@ mod tests {
 
     /// K10 (h): under `-dUsePDFX3Profile` the profiles of the step hold the output intent
     /// of the file as the output profile and as the source of DeviceCMYK; without the
-    /// switch they are the profiles of the switches (here the built-in set).
+    /// switch they are the profiles of the switches (here the built-in set), since the file does
+    /// not claim PDF/X. Two pages of a PDF/X-6 file with different conditions: the set of the first
+    /// selected page, and one line that names the other.
     #[test]
     fn step_profiles_follow_the_output_intent() {
         let pso = std::fs::read(PSO).expect("the profile");
@@ -178,14 +208,26 @@ mod tests {
         let builtin = ifpdf_render::Profiles::default();
         let b = builtin.bytes();
         assert_ne!(b.output, &pso[..], "the intent differs from the default");
+        let step = |keys: &[&str], doc: &Document, pages: &[u32]| {
+            let conditions = condition::conditions(doc, pages);
+            profiles(&plan_of(keys), false, doc, "In.pdf", &conditions, pages).expect("profiles")
+        };
 
-        let [gray, rgb, cmyk, output] =
-            profiles(&plan_of(&["-dUsePDFX3Profile"]), &doc).expect("profiles");
+        let ([gray, rgb, cmyk, output], _) = step(&["-dUsePDFX3Profile"], &doc, &[1]);
         assert_eq!(&output[..], &pso[..]);
         assert_eq!(&cmyk[..], &pso[..]);
         assert_eq!((&gray[..], &rgb[..]), (b.gray, b.rgb));
 
-        let [.., cmyk, output] = profiles(&plan_of(&[]), &doc).expect("profiles");
+        let ([.., cmyk, output], line) = step(&[], &doc, &[1]);
         assert_eq!((&cmyk[..], &output[..]), (b.cmyk, b.output));
+        assert_eq!(line, None);
+
+        let claim = Some((Carrier::Xmp, "PDF/X-6"));
+        let doc = file(claim, [A, "", B], [("", &pso), ("", b.output)]);
+        for (pages, set, other) in [([1, 2], &pso[..], "page 2"), ([2, 1], b.output, "page 1")] {
+            let ([.., cmyk, output], line) = step(&[], &doc, &pages);
+            assert!(cmyk[..] == *set && output[..] == *set, "{pages:?}");
+            assert!(line.is_some_and(|line| line.contains(other)), "{pages:?}");
+        }
     }
 }

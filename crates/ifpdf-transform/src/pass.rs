@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use ifpdf_color::{Converter, Intent, intent_of};
 use ifpdf_content::{
-    Color, ColorSpace, Flow, GState, Lookup, Operator, Paint, PaintKind, PatternRef, Pos, Scope,
-    Sink, Span, Src, StreamRef,
+    BlackPoint, Color, ColorSpace, Flow, GState, Lookup, Operator, Paint, PaintKind, PatternRef,
+    Pos, Scope, Sink, Span, Src, StreamRef,
 };
 use ifpdf_model::filter::Work;
 use ifpdf_model::{
@@ -191,9 +191,18 @@ pub(crate) struct Place {
     pub painted: BTreeSet<Option<Edit>>,
     /// Results by the state after the operator (a place without painting).
     pub unpainted: BTreeSet<Option<Edit>>,
+    /// The operator where its stream is another part of `/Contents` than in the key: for a message.
+    pub also: BTreeSet<Span>,
 }
 
 impl Place {
+    /// The operator ran at `span`; its key is `key`.
+    pub(crate) fn seen(&mut self, key: &SetKey, span: Span) {
+        if key.0 != span {
+            self.also.insert(span);
+        }
+    }
+
     /// The written result: of painting, otherwise of the state after the operator.
     pub(crate) fn results(&self) -> &BTreeSet<Option<Edit>> {
         if self.painted.is_empty() {
@@ -208,7 +217,7 @@ impl Place {
 /// insertion before, a return after, the dictionary of the painting's names).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DnUse {
-    pub wraps: BTreeSet<(Pos, Pos, Option<ResDict>)>,
+    pub wraps: BTreeSet<(PosKey, PosKey, Option<ResDict>)>,
 }
 
 /// Paths of paintings up to the position of the DeviceN wrapper: the painting's colour setting
@@ -219,8 +228,37 @@ pub(crate) struct DnUse {
 /// process colourants paints there as `k` (step 0a).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DnPath {
-    One(Option<Span>),
+    One(Option<SetKey>),
     Many,
+}
+
+/// The way a colour is converted: the intent and whether the black point is compensated
+/// (ISO 32000-2 §8.6.5.9). Made by [`Colors::way`] alone, so that two states that convert
+/// alike are equal: every result is kept by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Way {
+    pub intent: Intent,
+    pub bpc: bool,
+}
+
+/// `/UseBlackPtComp` of a state: `None` for no key, `Default` or an unknown value, where the plan
+/// decides.
+pub(crate) fn bpc_key(key: BlackPoint) -> Option<bool> {
+    match key {
+        BlackPoint::Default => None,
+        BlackPoint::On => Some(true),
+        BlackPoint::Off => Some(false),
+    }
+}
+
+/// One context of an image XObject.
+pub(crate) struct ImageContext {
+    pub way: Way,
+    pub kind: Kind,
+    /// The space of the samples: that of `image`, or of its JPX data ([`Colors::jpx_space`]).
+    pub space: Arc<ColorSpace>,
+    /// The image as it was read: a JPX without `/ColorSpace` has no space here.
+    pub image: ifpdf_content::Image,
 }
 
 /// The use of a `/Default*` entry (T2).
@@ -319,18 +357,21 @@ pub(crate) struct Grp {
 /// indirect object' (otherwise the holder is a page or a form with a direct `/Group`).
 pub(crate) type GroupAt = (ObjId, bool);
 
-/// What gives an image its intent: the state of its paint, or the intent alone.
+/// The intent and the [`bpc_key`] that an image or a stream without a state of its own takes.
+pub(crate) type Drawn = (Name, Option<bool>);
+
+/// What gives an image its way: the state of its paint, or the way alone.
 #[derive(Clone, Copy)]
 enum Painted<'a, 'r> {
     State(&'a GState<'r>),
-    Intent(&'a Name),
+    Drawn(&'a Drawn),
 }
 
 impl<'a> Painted<'a, '_> {
-    fn intent(self) -> &'a Name {
+    fn way(self) -> (&'a Name, Option<bool>) {
         match self {
-            Painted::State(state) => &state.intent,
-            Painted::Intent(intent) => intent,
+            Painted::State(state) => (&state.intent, bpc_key(state.black_point)),
+            Painted::Drawn((intent, bpc)) => (intent, *bpc),
         }
     }
 }
@@ -419,7 +460,7 @@ pub(crate) fn defaults_of(resources: &Resources<'_>) -> Option<ResDefaults> {
 /// The names of the `/Default*` entries by family: gray, RGB, CMYK.
 const DEFAULT_NAMES: [&[u8]; 3] = [b"DefaultGray", b"DefaultRGB", b"DefaultCMYK"];
 
-/// A form under `Do` with a disabled `/OC`: the form, the intent, the page, the caller's state.
+/// A form under `Do` that the interpreter did not enter: the form, the intent, the page, the caller's state.
 pub(crate) type Hidden = (ObjId, Vec<u8>, usize, crate::lexical::Caller);
 
 /// The written bytes of a composite space object: the object — by the `Src` of an Indexed table or
@@ -432,8 +473,8 @@ pub(crate) struct Uses<T> {
     pub places: BTreeSet<String>,
     /// The units of the places (T14: the object kept in all its calls).
     pub units: BTreeSet<Unit>,
-    /// Counted: the intent, the space (after `/Default*`), the result.
-    pub cache: Vec<(Intent, Arc<ColorSpace>, Option<T>)>,
+    /// Counted: the way, the space (after `/Default*`), the result.
+    pub cache: Vec<(Way, Arc<ColorSpace>, Option<T>)>,
     /// The paintings by the `cs`/`CS` that set the space (`None`: an image, a shading, a space
     /// inside another one, no known setting): the index in `cache` → the places.
     pub painters: BTreeMap<Option<SetKey>, BTreeMap<usize, BTreeSet<String>>>,
@@ -441,13 +482,68 @@ pub(crate) struct Uses<T> {
     pub base: Option<Option<T>>,
 }
 
-/// A `cs`/`CS` operator: its stream and the offsets of its ends, without the number of the
-/// `/Contents` part. One stream can be different parts of two pages, and one edit reaches both.
-pub(crate) type SetKey = (ObjId, u64, u64);
+/// The key of an edit of an operator: its place compared by the streams and the offsets, without
+/// the number of the `/Contents` part. One stream can be different parts of two pages, or stand
+/// twice in the `/Contents` of one, and one edit reaches both. A map keeps the key it got first,
+/// so the span inside is the first one seen: for the writing and for a message.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SetKey(pub Span);
 
-fn set_key(span: &Span) -> SetKey {
-    (span.from.stream.id(), span.from.offset, span.to.offset)
+impl SetKey {
+    fn place(&self) -> (PosKey, PosKey) {
+        (PosKey(self.0.from), PosKey(self.0.to))
+    }
+
+    /// The object of the stream it starts in.
+    pub(crate) fn stream(&self) -> ObjId {
+        self.0.from.stream.id()
+    }
 }
+
+/// The key of an insertion: a position, as [`SetKey`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PosKey(pub Pos);
+
+impl PosKey {
+    fn place(&self) -> (ObjId, u64) {
+        (self.0.stream.id(), self.0.offset)
+    }
+
+    /// The empty span of the insertion.
+    pub(crate) fn span(&self) -> Span {
+        Span {
+            from: self.0,
+            to: self.0,
+        }
+    }
+}
+
+macro_rules! by_place {
+    ($($key:ty),*) => {$(
+        impl PartialEq for $key {
+            fn eq(&self, other: &Self) -> bool {
+                self.place() == other.place()
+            }
+        }
+        impl Eq for $key {}
+        impl Ord for $key {
+            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                self.place().cmp(&other.place())
+            }
+        }
+        impl PartialOrd for $key {
+            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+        impl std::hash::Hash for $key {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.place().hash(state);
+            }
+        }
+    )*};
+}
+by_place!(SetKey, PosKey);
 
 /// What a `cs`/`CS` through a resource name found, over all calls.
 pub(crate) struct Setting {
@@ -473,18 +569,18 @@ impl<T> Uses<T> {
     }
 }
 
-/// Image XObject painted in a translatable space: its contexts (intent, kind, the image
+/// Image XObject painted in a translatable space: its contexts (way, kind, the image
 /// with its space after `/Default*`; T7, T9) and places.
 pub(crate) struct ImageUse {
-    pub contexts: Vec<(Intent, Kind, ifpdf_content::Image)>,
+    pub contexts: Vec<ImageContext>,
     pub places: BTreeSet<String>,
 }
 
 /// Shading in a translatable space, painted by `sh` or as a type 2 pattern: its
-/// contexts (intent, kind, space; T7, T9), places and type. `entry`: the value of a
+/// contexts (way, kind, space; T7, T9), places and type. `entry`: the value of a
 /// [`ShadingAt::Entry`].
 pub(crate) struct ShadingUse {
-    pub contexts: Vec<(Intent, Kind, Arc<ColorSpace>)>,
+    pub contexts: Vec<(Way, Kind, Arc<ColorSpace>)>,
     pub places: BTreeSet<String>,
     pub entry: Option<Value>,
     pub shading_type: i64,
@@ -497,7 +593,7 @@ pub(crate) struct InlineUse {
     pub image: ifpdf_content::Image,
     pub space: Arc<ColorSpace>,
     pub kind: Kind,
-    pub intent: Intent,
+    pub way: Way,
     pub place: String,
 }
 
@@ -567,7 +663,7 @@ type PendingCs = (Vec<u8>, ResEntry, Arc<Object>, Option<ObjId>);
 /// The pass result.
 #[derive(Default)]
 pub(crate) struct Collected {
-    pub places: BTreeMap<Span, Place>,
+    pub places: BTreeMap<SetKey, Place>,
     /// Resource entries written as the target's Device space → the previous value.
     pub resources: BTreeMap<ResEntry, Arc<Object>>,
     /// `gray: KOnly`: entries of [`Collected::resources`] written `/DeviceGray`.
@@ -604,7 +700,7 @@ pub(crate) struct Collected {
     pub mask_streams: BTreeSet<ObjId>,
     /// `sc`, `scn`, `SC`, `SCN` under an alpha mask in an inherited space whose operand count the
     /// conversion changes: cut, as the mask ignores the colour.
-    pub cuts: BTreeSet<Span>,
+    pub cuts: BTreeSet<SetKey>,
     /// The `cs`/`CS` settings of the region through resource names.
     pub settings: BTreeMap<SetKey, Setting>,
     /// The entries that the settings found, each once however many settings name it: the number
@@ -637,11 +733,10 @@ pub(crate) struct Collected {
     pub opm_zero: usize,
     /// Forms entered in the pass, by pages.
     pub entered: BTreeSet<ObjId>,
-    /// Forms under `Do` with a disabled `/OC`: the form, the caller's intent, the page,
+    /// Forms under `Do` that the interpreter enters in no state of the layers (a `/BBox` of no
+    /// width or height, a cycle, a limit): the form, the caller's intent, the page,
     /// the caller's spaces and overprint.
     pub hidden: BTreeSet<Hidden>,
-    /// `/UseBlackPtComp` in an `ExtGState` outside masks: places.
-    pub ubpc: BTreeSet<(String, Unit)>,
     /// Forms and group dictionaries found in masks.
     pub mask_objs: BTreeSet<ObjId>,
     /// Groups whose `/CS` `Replace` writes → a place.
@@ -655,15 +750,15 @@ pub(crate) struct Collected {
     pub group_opm: BTreeSet<String>,
     pub group_dev: BTreeSet<String>,
     /// Setting places with paintings under the T5 rule at `Visible`.
-    pub dn: BTreeMap<Span, DnUse>,
+    pub dn: BTreeMap<SetKey, DnUse>,
     /// Setting places that painted outside the rule (in any call): wrappers only.
-    pub dn_plain: BTreeSet<Span>,
+    pub dn_plain: BTreeSet<SetKey>,
     /// Setting places after which, before the next setting of the channel's space (or the `Q` of
     /// its level), comes the channel's `sc`/`scn`, a form's `Do` or Type 3 text: wrappers only.
-    pub dn_blocked: BTreeSet<Span>,
+    pub dn_blocked: BTreeSet<SetKey>,
     /// Paths up to the wrapper position (before, the fill channel) at `Visible`.
     ///
-    pub dn_paths: BTreeMap<(Pos, bool), DnPath>,
+    pub dn_paths: BTreeMap<(PosKey, bool), DnPath>,
     /// `/ColorSpace` names that the interpreter looked up (a DeviceN name does not occupy them).
     pub cs_names: BTreeSet<Vec<u8>>,
     /// Copy on write: streams with operators outside masks, and objects found by name
@@ -679,8 +774,8 @@ pub(crate) struct Collected {
     pub direct_fonts: BTreeMap<ObjId, bool>,
     /// Image XObjects that the pass got, in any frame.
     pub seen_images: BTreeSet<ObjId>,
-    /// The intent at the first `Do` of an image outside masks.
-    pub do_intents: BTreeMap<ObjId, Name>,
+    /// The intent and the black point key at the first `Do` of an image outside masks.
+    pub do_ways: BTreeMap<ObjId, Drawn>,
     /// Streams that the lexical walk read, with the signature of the walk; images that a `Do` names
     /// there.
     pub walked: Vec<(ObjId, usize)>,
@@ -693,6 +788,28 @@ pub(crate) struct Collected {
     pub left: crate::calls::Left,
     pub left_places: Vec<String>,
     pub work: u64,
+    /// The walks try a stream that no page shows.
+    pub strict: Option<crate::lexical::Strict>,
+    /// Walked streams with a name that their resources do not hold.
+    pub missing: BTreeSet<ObjId>,
+    /// The streams, images and template pages that no page shows and that stay as written, and
+    /// what they reach ([`crate::copies::plan_named`]).
+    pub named: BTreeSet<ObjId>,
+    pub originals: Originals,
+    /// The objects that the inks step writes: they are not copied for a named stream.
+    pub ink_objects: std::rc::Rc<BTreeSet<ObjId>>,
+}
+
+/// What the named streams go on finding under their names: the parts of the `mask_*` sets of
+/// [`Collected`].
+#[derive(Clone, Default)]
+pub(crate) struct Originals {
+    pub streams: BTreeSet<ObjId>,
+    pub objs: BTreeSet<ObjId>,
+    pub dicts: BTreeSet<ResDict>,
+    pub spaces: BTreeSet<ObjId>,
+    pub images: BTreeSet<ObjId>,
+    pub shadings: BTreeSet<ShadingAt>,
 }
 
 impl Collected {
@@ -814,7 +931,7 @@ pub(crate) struct Colors<'d> {
     device_gray: Arc<ColorSpace>,
     device_rgb: Arc<ColorSpace>,
     device_cmyk: Arc<ColorSpace>,
-    gray_links: BTreeMap<u8, Arc<ifpdf_icc::Transform>>,
+    gray_links: BTreeMap<(u8, bool), Arc<ifpdf_icc::Transform>>,
     /// The limits for reading alternates' functions (as in `Converter`).
     pub color_limits: ifpdf_color::Limits,
     /// Parsed DeviceN attributes by number and the `Src` value holder.
@@ -826,9 +943,14 @@ pub(crate) struct Colors<'d> {
     /// `gray: KOnly`: the first error of the predicate (a refusal before any edit).
     pub gray_error: Option<String>,
     /// Under `Plan::keep_unconverted`: image conversions of one repeat by number, with the
-    /// places and intent they were made for; the next repeat reuses one whose places are the
+    /// places and the way they were made for; the next repeat reuses one whose places are the
     /// same (no caller of the image became kept).
     pub converted: crate::images::Reused,
+    /// The ICCBased spaces of JPX images without `/ColorSpace`, one per profile and number of
+    /// components, by the hash of the profile.
+    held: std::collections::HashMap<(u64, u8), Vec<Arc<ColorSpace>>>,
+    /// The bytes of their profiles, within `Limits::memory`.
+    held_bytes: usize,
     /// Threads of the conversion ([`crate::Limits::threads`]).
     pub threads: usize,
 }
@@ -877,7 +999,7 @@ impl InksIndex {
     }
 
     /// The kind of output of the image XObject `id`, if the spot colourants step replaces it.
-    fn image(&self, id: ObjId) -> Option<ifpdf_inks::Output> {
+    pub(crate) fn image(&self, id: ObjId) -> Option<ifpdf_inks::Output> {
         self.images.get(&id).copied()
     }
 
@@ -960,6 +1082,8 @@ impl<'d> Colors<'d> {
             gray_replaced: BTreeMap::new(),
             gray_error: None,
             converted: BTreeMap::new(),
+            held: std::collections::HashMap::new(),
+            held_bytes: 0,
             threads: 1,
         }
     }
@@ -1117,6 +1241,10 @@ impl<'d> Colors<'d> {
     fn is_p(&mut self, profile: &Src) -> bool {
         let id = match profile {
             Src::Value(value) => value.id(),
+            // A profile that the file does not name ([`Colors::held_space`]).
+            Src::Inline(Object::Str(held)) => {
+                return same_profile(held, &self.target.destination[..]);
+            }
             Src::Inline(object) => object.as_ref_id(),
         };
         id.is_some_and(|id| self.is_p_id(id))
@@ -1133,6 +1261,80 @@ impl<'d> Colors<'d> {
         } else {
             usize::from(n) == model.components() && self.is_p(profile)
         }
+    }
+
+    /// The space of the samples of a JPX `image` without `/ColorSpace` whose codestream has the
+    /// colour `own`, as the renderer takes it (`image_space` of `ifpdf-render`; ISO 32000-2
+    /// 7.4.9): a Device space gives way to the `/Default*` of the stream, sRGB, sYCC (its samples
+    /// come out as sRGB), the gray of the sRGB curve, ROMM RGB and an embedded profile do not.
+    /// `room` as in [`Colors::held_space`].
+    fn jpx_space(
+        &mut self,
+        image: &ifpdf_content::Image,
+        own: &ifpdf_image::JpxColor,
+        n: u8,
+        room: (usize, usize),
+    ) -> Option<Arc<ColorSpace>> {
+        use ifpdf_image::JpxColor;
+        let device = |default: &Option<Arc<ColorSpace>>, own: ColorSpace| {
+            default.clone().unwrap_or_else(|| Arc::new(own))
+        };
+        Some(match own {
+            JpxColor::Cmyk => device(&image.default_cmyk, ColorSpace::DeviceCMYK),
+            JpxColor::Rgb => device(&image.default_rgb, ColorSpace::DeviceRGB),
+            JpxColor::Gray => device(&image.gray_default_space, ColorSpace::DeviceGray),
+            JpxColor::SRgb | JpxColor::SYcc => {
+                self.held_space(ifpdf_color::builtin_rgb_profile(), 3, room)?
+            }
+            JpxColor::SGray => self.held_space(ifpdf_color::builtin_gray_profile(), 1, room)?,
+            JpxColor::RommRgb => {
+                self.held_space(ifpdf_color::builtin_romm_rgb_profile(), 3, room)?
+            }
+            JpxColor::Icc(profile) => self.held_space(profile, n, room)?,
+            JpxColor::Lab(range) => {
+                let array = |numbers: &[f64]| {
+                    let real = |v: &f64| ifpdf_model::Real::new(*v).ok().map(Object::Real);
+                    Object::Array(numbers.iter().filter_map(real).collect())
+                };
+                let mut dict = Dict::default();
+                dict.insert(Name::new("WhitePoint"), array(&[0.9642, 1.0, 0.8249]));
+                dict.insert(Name::new("Range"), array(&range.get().map(f64::from)));
+                Arc::new(ColorSpace::Lab(Src::Inline(Object::Dict(dict))))
+            }
+        })
+    }
+
+    /// The ICCBased space of `n` components over a profile that the file does not name, kept to the
+    /// end of the run. `room`: the bytes that the pass holds and the limit of the memory; `None`: a
+    /// profile not held yet is past it, beside them or beside the profiles of all passes.
+    fn held_space(&mut self, bytes: &[u8], n: u8, room: (usize, usize)) -> Option<Arc<ColorSpace>> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let key = (hasher.finish(), n);
+        let same = |space: &&Arc<ColorSpace>| {
+            matches!(space.as_ref(), ColorSpace::IccBased {
+                profile: Src::Inline(Object::Str(held)),
+                ..
+            } if held.as_slice() == bytes)
+        };
+        if let Some(space) = self.held.get(&key).and_then(|held| held.iter().find(same)) {
+            return Some(space.clone());
+        }
+        let (used, limit) = room;
+        if used.max(self.held_bytes).saturating_add(bytes.len()) > limit {
+            return None;
+        }
+        let space = Arc::new(ColorSpace::IccBased {
+            n,
+            p: None,
+            alternate: None,
+            alternate_dropped: false,
+            profile: ifpdf_color::held_profile(bytes),
+        });
+        self.held_bytes += bytes.len();
+        self.held.entry(key).or_default().push(space.clone());
+        Some(space)
     }
 
     /// The space kind (§8.6.5.6: the state space is already after `/Default*`).
@@ -1331,7 +1533,7 @@ impl<'d> Colors<'d> {
         }
     }
 
-    /// CMYK plates of the colour `components` of the space `space` under the intent `intent`; for
+    /// CMYK plates of the colour `components` of the space `space` under the way `way`; for
     /// gray and RGB — the values of the target group (the first components of the model). Not a
     /// paint colour: alternates, Indexed tables, annotation entries (own keep-black modes do not
     /// act).
@@ -1339,9 +1541,9 @@ impl<'d> Colors<'d> {
         &mut self,
         space: &Arc<ColorSpace>,
         components: &[f64],
-        intent: Intent,
+        way: Way,
     ) -> Result<[u16; 4], String> {
-        self.plates_with(space, components, intent, Use::Colour)
+        self.plates_with(space, components, way, Use::Colour)
     }
 
     /// [`Colors::plates`] for an image sample, or the `/Matte` of an image, in the space of the
@@ -1351,9 +1553,9 @@ impl<'d> Colors<'d> {
         &mut self,
         space: &Arc<ColorSpace>,
         components: &[f64],
-        intent: Intent,
+        way: Way,
     ) -> Result<[u16; 4], String> {
-        self.plates_with(space, components, intent, Use::Sample)
+        self.plates_with(space, components, way, Use::Sample)
     }
 
     /// What the samples of an image in `space` stand for, by the space the converter converts
@@ -1378,9 +1580,9 @@ impl<'d> Colors<'d> {
         &mut self,
         space: &Arc<ColorSpace>,
         components: &[f64],
-        intent: Intent,
+        way: Way,
     ) -> Result<[u16; 4], String> {
-        self.plates_with(space, components, intent, Use::Paint)
+        self.plates_with(space, components, way, Use::Paint)
     }
 
     /// Plates of an operand of a colour operator. `kept`: the nearest effective group is kept by
@@ -1394,11 +1596,11 @@ impl<'d> Colors<'d> {
         &mut self,
         space: &Arc<ColorSpace>,
         components: &[f64],
-        intent: Intent,
+        way: Way,
         kept: bool,
     ) -> Result<[u16; 4], String> {
         if !kept || self.target.model != Model::Cmyk {
-            return self.plates_paint(space, components, intent);
+            return self.plates_paint(space, components, way);
         }
         let lcms = matches!(
             self.target.keep_black.cmyk,
@@ -1411,7 +1613,7 @@ impl<'d> Colors<'d> {
         if lcms && cmyk_source {
             return Err(KEPT_GROUP_LCMS.to_string());
         }
-        self.plates(space, components, intent)
+        self.plates(space, components, way)
     }
 
     /// A space under an lcms keep-black mode converts a CMYK source (the seam rulings of
@@ -1487,24 +1689,26 @@ impl<'d> Colors<'d> {
     pub(crate) fn fork(
         &mut self,
         space: &Arc<ColorSpace>,
-        intent: Intent,
+        way: Way,
         sample: bool,
     ) -> Option<ifpdf_color::ImageFork> {
         let leaf = self.leaf(space)?.clone();
+        // The fork copies this setting with the rest.
+        self.set_bpc(way);
         let probe = vec![0f32; leaf.components()];
         // A fork copies what the converter keeps of a space it has converted a colour of.
         self.converter
-            .convert(&leaf, &probe, intent, &mut [0u16; 4])
+            .convert(&leaf, &probe, way.intent, &mut [0u16; 4])
             .ok()?;
         self.converter
-            .image_fork(&leaf, &probe, intent, false, 0, false, false, sample)
+            .image_fork(&leaf, &probe, way.intent, false, 0, false, false, sample)
     }
 
     fn plates_with(
         &mut self,
         space: &Arc<ColorSpace>,
         components: &[f64],
-        intent: Intent,
+        way: Way,
         of: Use,
     ) -> Result<[u16; 4], String> {
         let values: Vec<f32> = components.iter().map(|c| *c as f32).collect();
@@ -1514,13 +1718,15 @@ impl<'d> Colors<'d> {
             ColorSpace::IccBased { n: 1, .. }
                 if self.target.override_embedded && model == Model::Cmyk =>
             {
-                return self.override_gray(&values, intent, of == Use::Paint);
+                return self.override_gray(&values, way, of == Use::Paint);
             }
             _ => match self.leaf(space) {
                 Some(leaf) => leaf.clone(),
-                None => return self.override_own(&values, intent),
+                None => return self.override_own(&values, way),
             },
         };
+        self.set_bpc(way);
+        let intent = way.intent;
         let converted = match of {
             Use::Paint => self
                 .converter
@@ -1536,22 +1742,17 @@ impl<'d> Colors<'d> {
 
     /// ICC gray under `override_embedded`: u = ⌊g·65535⌋ (`quant::unit`, as the input of a leaf of
     /// `Converter`), the link `sources.gray` → P with the link parameters of `ifpdf-color` (the
-    /// place's intent, BPC of the target, exact precomputation), plates — by the K path (`path_k`).
+    /// intent and BPC of the place, exact precomputation), plates — by the K path (`path_k`).
     /// A paint colour (`paint`) takes the own keep-black rule of `ifpdf-color` after the link (its
     /// refusal stays as at `OFF`), not at Absolute — as the converter's grey leaf.
-    fn override_gray(
-        &mut self,
-        values: &[f32],
-        intent: Intent,
-        paint: bool,
-    ) -> Result<[u16; 4], String> {
-        let link = self.link(intent)?;
+    fn override_gray(&mut self, values: &[f32], way: Way, paint: bool) -> Result<[u16; 4], String> {
+        let link = self.link(way)?;
         let input = [ifpdf_color::quant::unit(
             values.first().copied().unwrap_or(0.0),
         )];
         let mut out = [0u16; 4];
         link.apply(&input, &mut out).map_err(|e| format!("{e:?}"))?;
-        let fixed = (paint && intent != Intent::AbsoluteColorimetric)
+        let fixed = (paint && way.intent != Intent::AbsoluteColorimetric)
             .then(|| {
                 self.target
                     .keep_black
@@ -1565,8 +1766,8 @@ impl<'d> Colors<'d> {
     /// `sources` of the model → P with the parameters of `override_gray`, input — `quant::unit`,
     /// output — the value of the target group with no K path (as a leaf of `Converter` in the
     /// target group).
-    fn override_own(&mut self, values: &[f32], intent: Intent) -> Result<[u16; 4], String> {
-        let link = self.link(intent)?;
+    fn override_own(&mut self, values: &[f32], way: Way) -> Result<[u16; 4], String> {
+        let link = self.link(way)?;
         let n = self.target.model.components();
         let input: Vec<u16> = (0..n)
             .map(|i| ifpdf_color::quant::unit(values.get(i).copied().unwrap_or(0.0)))
@@ -1579,11 +1780,11 @@ impl<'d> Colors<'d> {
         Ok(out)
     }
 
-    /// The link `sources` of the ICCBased model under `override_embedded` → P at the intent
-    /// `intent`: for CMYK — `sources.gray` → P (T11), for gray and RGB — `sources` of the model →
+    /// The link `sources` of the ICCBased model under `override_embedded` → P at the way
+    /// `way`: for CMYK — `sources.gray` → P (T11), for gray and RGB — `sources` of the model →
     /// P.
-    fn link(&mut self, intent: Intent) -> Result<Arc<ifpdf_icc::Transform>, String> {
-        let key = intent as u8;
+    fn link(&mut self, way: Way) -> Result<Arc<ifpdf_icc::Transform>, String> {
+        let key = (way.intent as u8, way.bpc);
         let (source, from, to) = match self.target.model {
             Model::Cmyk => (
                 &self.target.sources.gray,
@@ -1610,19 +1811,19 @@ impl<'d> Colors<'d> {
                 let p = ifpdf_icc::Profile::from_bytes(&self.target.destination, &limits)
                     .map_err(|e| format!("{e:?}"))?;
                 let options = ifpdf_icc::Options {
-                    intent: match intent {
+                    intent: match way.intent {
                         Intent::Perceptual => ifpdf_icc::Intent::Perceptual,
                         Intent::RelativeColorimetric => ifpdf_icc::Intent::RelativeColorimetric,
                         Intent::Saturation => ifpdf_icc::Intent::Saturation,
                         Intent::AbsoluteColorimetric => ifpdf_icc::Intent::AbsoluteColorimetric,
                     },
-                    black_point_compensation: self.target.bpc,
+                    black_point_compensation: way.bpc,
                     precalc: ifpdf_icc::Precalc::High,
                 };
                 // The same black point compensation mode as the links through
-                // `ifpdf_color::Converter` with `Options::bpc` (ISO 18619 when on), so
+                // `ifpdf_color::Converter` with [`Way::bpc`] (ISO 18619 when on), so
                 // one plan never mixes two modes.
-                let mode = if self.target.bpc {
+                let mode = if way.bpc {
                     ifpdf_icc::BpcMode::Iso18619
                 } else {
                     ifpdf_icc::BpcMode::None
@@ -1638,9 +1839,53 @@ impl<'d> Colors<'d> {
         Ok(link)
     }
 
-    /// The place's intent: the plan's `intent`, else the object's (T7).
-    pub(crate) fn intent(&self, name: &Name) -> Intent {
-        self.target.intent.unwrap_or_else(|| intent_of(name))
+    /// The way of a place: the plan's intent, else the object's (T7); the black point by the key
+    /// `bpc` of its state, else the plan's. Under AbsoluteColorimetric the key "shall be treated
+    /// as OFF" (ISO 32000-2, 8.6.5.9), and the converter compensates nothing there.
+    pub(crate) fn way(&self, name: &Name, bpc: Option<bool>) -> Way {
+        let intent = self.target.intent.unwrap_or_else(|| intent_of(name));
+        Way {
+            intent,
+            bpc: intent != Intent::AbsoluteColorimetric && bpc.unwrap_or(self.target.bpc),
+        }
+    }
+
+    /// [`Colors::way`] of a paint in `state`.
+    fn way_of(&self, state: &GState<'_>) -> Way {
+        self.way(&state.intent, bpc_key(state.black_point))
+    }
+
+    /// The black point of the next conversions of the converter; one before each of them.
+    pub(crate) fn set_bpc(&mut self, way: Way) {
+        self.converter.set_black_point(if way.bpc {
+            BlackPoint::On
+        } else {
+            BlackPoint::Off
+        });
+    }
+
+    /// The way of the shading of the type 2 pattern `pattern` painted in `state`: `/RI` and
+    /// `/UseBlackPtComp` of its `/ExtGState` replace those of the state (ISO 32000-2 §11.6.7), read
+    /// as the renderer reads them.
+    fn pattern_way(&self, pattern: &PatternRef<'_>, state: &GState<'_>) -> Way {
+        let mut intent = state.intent.clone();
+        let mut bpc = bpc_key(state.black_point);
+        if let Some(ext) = pattern.pattern.key(b"ExtGState")
+            && let Some(Object::Dict(ext)) = ext.object().and_then(|ext| last(self.doc, ext))
+        {
+            if let Some(Object::Name(name)) = ext.get(b"RI").and_then(|v| last(self.doc, v)) {
+                intent = ifpdf_content::intent_read(&name).0;
+            }
+            // Null or an undefined object: an absent key (§7.3.7, §7.3.10).
+            match ext.get(b"UseBlackPtComp").map(|v| last(self.doc, v)) {
+                None | Some(None | Some(Object::Null)) => {}
+                Some(Some(value)) => {
+                    let name = value.as_name();
+                    bpc = bpc_key(ifpdf_content::black_point_read(name).0);
+                }
+            }
+        }
+        self.way(&intent, bpc)
     }
 }
 
@@ -1689,11 +1934,9 @@ pub(crate) fn rule(
     space: &Arc<ColorSpace>,
     components: &[f64],
     kind: Kind,
-    intent: Intent,
+    way: Way,
 ) -> Result<Option<Edit>, String> {
-    rule_in(
-        colors, name, operands, space, components, kind, intent, false,
-    )
+    rule_in(colors, name, operands, space, components, kind, way, false)
 }
 
 /// [`rule`] of the pass; `kept` — the place is inside a kept non-CMYK group
@@ -1706,13 +1949,13 @@ fn rule_in(
     space: &Arc<ColorSpace>,
     components: &[f64],
     kind: Kind,
-    intent: Intent,
+    way: Way,
     kept: bool,
 ) -> Result<Option<Edit>, String> {
     let fill = matches!(name, b"rg" | b"g" | b"k" | b"cs" | b"sc" | b"scn");
     let model = colors.target.model;
     let translated = |colors: &mut Colors<'_>| -> Result<String, String> {
-        let plates = colors.plates_operand(space, components, intent, kept)?;
+        let plates = colors.plates_operand(space, components, way, kept)?;
         Ok(numbers::values(model, &plates))
     };
     let set = model.set_op(fill);
@@ -1733,9 +1976,7 @@ fn rule_in(
                     format!("{} {op}", translated(colors)?).into_bytes(),
                 ))
             }
-            Kind::Object => {
-                pattern_operands(colors, name, operands, space, components, intent, kept)?
-            }
+            Kind::Object => pattern_operands(colors, name, operands, space, components, way, kept)?,
             Kind::GrayDevice => None,
             _ => None,
         },
@@ -1784,7 +2025,7 @@ fn pattern_operands(
     operands: &[Object],
     space: &Arc<ColorSpace>,
     components: &[f64],
-    intent: Intent,
+    way: Way,
     kept: bool,
 ) -> Result<Option<Edit>, String> {
     let ColorSpace::Pattern { base: Some(base) } = space.as_ref() else {
@@ -1800,7 +2041,7 @@ fn pattern_operands(
         return Ok(None);
     }
     let base = Arc::new(base.as_ref().clone());
-    let plates = colors.plates_operand(&base, components, intent, kept)?;
+    let plates = colors.plates_operand(&base, components, way, kept)?;
     let op = String::from_utf8_lossy(name);
     Ok(Some(Edit::Replace(
         format!(
@@ -1997,7 +2238,7 @@ pub(crate) struct Pass<'c, 'd> {
     /// The place of an image read without a paint ([`Pass::unpainted`]).
     unpainted: Option<String>,
     /// The form after the `Do` event: the event comes before entering the form, so 'not entered' is
-    /// only when the next event is not entry into it (a disabled `/OC`, a cycle, a limit).
+    /// only when the next event is not entry into it (a `/BBox` of no width or height, a cycle, a limit).
     after_do: Option<Hidden>,
     /// The DeviceN wrapper of the current painting: before, after, the dictionary of
     /// names.
@@ -2090,7 +2331,9 @@ impl<'c, 'd> Pass<'c, 'd> {
     /// Settings of both channels — by wrappers only (`Do` of a form, Type 3 text).
     fn block_last(&mut self) {
         let last = self.last;
-        self.out.dn_blocked.extend(last.into_iter().flatten());
+        self.out
+            .dn_blocked
+            .extend(last.into_iter().flatten().map(SetKey));
     }
 
     /// The `cs` or `CS` in force of the fill or the stroke.
@@ -2119,7 +2362,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 if matches!(op.name, b"sc" | b"scn" | b"SC" | b"SCN")
                     && let Some(prev) = *last
                 {
-                    self.out.dn_blocked.insert(prev);
+                    self.out.dn_blocked.insert(SetKey(prev));
                 }
                 *last = Some(op.span);
                 if !matches!(op.name, b"sc" | b"scn" | b"SC" | b"SCN") {
@@ -2153,14 +2396,17 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
     }
 
-    /// An image XObject that the pass did not get, by the rules of a painted one: `intent`
-    /// holds without its own `/Intent`.
-    pub(crate) fn unpainted(&mut self, image: &ifpdf_content::Image, intent: &Name, place: String) {
+    /// An image XObject that the pass did not get, by the rules of a painted one: the intent
+    /// of `drawn` holds without its own `/Intent`.
+    pub(crate) fn unpainted(&mut self, image: &ifpdf_content::Image, drawn: &Drawn, place: String) {
         self.unpainted = Some(place);
         match &image.space {
-            Some(space) => self.note_image(image, space, Painted::Intent(intent), None),
+            Some(space) => {
+                let kind = self.colors.kind(space);
+                self.note_image(image, space, kind, Painted::Drawn(drawn), None);
+            }
             None if !image.masks.stencil && jpx(image) => {
-                self.note_jpx(image, Painted::Intent(intent), None);
+                self.note_jpx(image, Painted::Drawn(drawn), None);
             }
             None => {}
         }
@@ -2287,10 +2533,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         &mut self,
         image: &ifpdf_content::Image,
         space: &Arc<ColorSpace>,
+        kind: Kind,
         painted: Painted<'_, '_>,
         at: Option<&Span>,
     ) {
-        let kind = self.colors.kind(space);
         let place = self.image_place(at);
         // T1, T6: the unit is the image; a direct one: the stream that draws it.
         let image_id = match &image.dict {
@@ -2377,17 +2623,10 @@ impl<'c, 'd> Pass<'c, 'd> {
             .and_then(|d| d.get(b"Intent"))
             .and_then(Object::as_name)
             .map(Name::new);
-        let intent = self.colors.intent(own.as_ref().unwrap_or(painted.intent()));
-        // The key has a meaning for a JPX alone (ISO 32000-2 Table 87).
-        let jpx = image.filters.last().map(Name::as_bytes) == Some(b"JPXDecode");
-        if kind == Kind::Translate
-            && jpx
-            && dict
-                .and_then(|d| d.get(b"SMaskInData"))
-                .and_then(|value| last(self.colors.doc, value))
-                .and_then(|value| value.as_int())
-                .is_some_and(|v| v != 0)
-        {
+        let (intent, bpc) = painted.way();
+        let way = self.colors.way(own.as_ref().unwrap_or(intent), bpc);
+        // Read as the renderer reads it; an unreadable value may be an opacity.
+        if kind == Kind::Translate && ifpdf_image::smask::in_data(self.colors.doc, image) != Ok(0) {
             if !self.kept_image(Some(id)) {
                 self.out.refuse(
                     crate::code::NOT_READY,
@@ -2399,7 +2638,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             return;
         }
         if kind == Kind::Object {
-            self.note_object(space, intent, true, place.clone(), None);
+            self.note_object(space, way, true, place.clone(), None);
         }
         if !self.out.images.contains_key(&id) {
             self.region_holder(&Object::Ref(id));
@@ -2408,11 +2647,15 @@ impl<'c, 'd> Pass<'c, 'd> {
             contexts: Vec::new(),
             places: BTreeSet::new(),
         });
-        let seen = used.contexts.iter().any(|(i, k, other)| {
-            *i == intent && *k == kind && other.space.as_ref().is_some_and(|s| s.same(space))
-        });
+        let seen = (used.contexts.iter())
+            .any(|used| used.way == way && used.kind == kind && used.space.same(space));
         if !seen {
-            used.contexts.push((intent, kind, image.clone()));
+            used.contexts.push(ImageContext {
+                way,
+                kind,
+                space: space.clone(),
+                image: image.clone(),
+            });
         }
         used.places.insert(place);
     }
@@ -2520,7 +2763,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         targets: Vec<(ShadingAt, Option<Value>)>,
         shading_type: i64,
         space: &Arc<ColorSpace>,
-        state: &GState<'_>,
+        way: Way,
         at: Option<&Span>,
     ) {
         let kind = self.colors.kind(space);
@@ -2575,9 +2818,8 @@ impl<'c, 'd> Pass<'c, 'd> {
             );
             return;
         }
-        let intent = self.colors.intent(&state.intent);
         if kind == Kind::Object {
-            self.note_object(space, intent, true, place.clone(), None);
+            self.note_object(space, way, true, place.clone(), None);
         }
         // Equal direct entries are edited alike: the place kept by every target past the
         // first counts against the memory limit.
@@ -2597,9 +2839,9 @@ impl<'c, 'd> Pass<'c, 'd> {
             if !used
                 .contexts
                 .iter()
-                .any(|(i, k, other)| *i == intent && *k == kind && other.same(space))
+                .any(|(i, k, other)| *i == way && *k == kind && other.same(space))
             {
-                used.contexts.push((intent, kind, space.clone()));
+                used.contexts.push((way, kind, space.clone()));
             }
             if used.places.insert(place.clone()) && index > 0 {
                 stored += 1;
@@ -2610,12 +2852,12 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
     }
 
-    /// JPX image without `/ColorSpace` (decision 1): the source is the colour the renderer
-    /// reads from the codestream: `colr` 12 is DeviceCMYK, `JpxColor::Rgb` DeviceRGB, each
-    /// replaced by the stream's `/DefaultCMYK` or `/DefaultRGB`; then as any image in that
-    /// space. Other own colours (sRGB, grey, an embedded profile, none) depend on the
-    /// renderer's recipe or are not painted by it: `transform.not_ready`. A limit while
-    /// opening the codestream stops the pass (`pdf.limit`).
+    /// JPX image without `/ColorSpace` (decision 1): the space is that of the codestream
+    /// ([`Colors::jpx_space`]), then as any image in that space, but where a kind rewrites the
+    /// object of the space the samples are converted: the file names none. So are those of sYCC:
+    /// beside a written `/ColorSpace` a reader ignores the `colr` box (Table 87) and would take
+    /// Y, Cb and Cr for RGB. No space at all: refused as unreadable. A limit while opening the
+    /// codestream stops the pass (`pdf.limit`).
     fn note_jpx(
         &mut self,
         image: &ifpdf_content::Image,
@@ -2632,7 +2874,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         let own = match ifpdf_image::open(self.colors.doc, image, None, &limits, &mut work)
             .map_err(ifpdf_image::Error::undrawn)
         {
-            Ok(opened) => opened.layout().jpx.clone(),
+            Ok(opened) => {
+                let layout = opened.layout();
+                layout.jpx.clone().map(|own| (own, layout.components))
+            }
             Err(ifpdf_image::Error::Limit { .. }) => {
                 self.memory_out = true;
                 self.stopped = true;
@@ -2640,29 +2885,35 @@ impl<'c, 'd> Pass<'c, 'd> {
             }
             Err(_) => None,
         };
-        let space = match own {
-            Some(ifpdf_image::JpxColor::Cmyk) => image
-                .default_cmyk
-                .clone()
-                .unwrap_or_else(|| Arc::new(ColorSpace::DeviceCMYK)),
-            Some(ifpdf_image::JpxColor::Rgb) => image
-                .default_rgb
-                .clone()
-                .unwrap_or_else(|| Arc::new(ColorSpace::DeviceRGB)),
-            _ => {
+        let id = match &image.dict {
+            Src::Value(value) => value.id(),
+            Src::Inline(_) => None,
+        };
+        let Some((own, n)) = own else {
+            if !self.kept_image(id) {
                 let place = self.image_place(at);
                 self.out.refuse(
                     crate::code::NOT_READY,
-                    "JPX own color other than CMYK or RGB",
+                    "image data unreadable",
                     place,
-                    self.unit_at(at),
+                    id.map_or_else(|| self.unit_at(at), Unit::Object),
                 );
-                return;
             }
+            return;
         };
-        let mut image = image.clone();
-        image.space = Some(space.clone());
-        self.note_image(&image, &space, painted, at);
+        // A profile that is new counts against the memory before it is kept.
+        let (held, room) = (self.colors.held_bytes, (self.new_bytes, self.memory_limit));
+        let Some(space) = self.colors.jpx_space(image, &own, n, room) else {
+            self.memory_out = true;
+            self.stopped = true;
+            return;
+        };
+        self.charge(self.colors.held_bytes - held);
+        let mut kind = self.colors.kind(&space);
+        if kind == Kind::Object || own == ifpdf_image::JpxColor::SYcc {
+            kind = Kind::Translate;
+        }
+        self.note_image(image, &space, kind, painted, at);
     }
 
     /// Inline image (step 1.2): a resource-name `/CS` follows the resource: its entry joins the
@@ -2691,7 +2942,10 @@ impl<'c, 'd> Pass<'c, 'd> {
             return;
         };
         let own = dict.get(b"Intent").and_then(Object::as_name).map(Name::new);
-        let intent = self.colors.intent(own.as_ref().unwrap_or(&state.intent));
+        let way = self.colors.way(
+            own.as_ref().unwrap_or(&state.intent),
+            bpc_key(state.black_point),
+        );
         if kind == Kind::Translate && image.masks.color_key {
             self.out.refuse(
                 crate::code::COLOR_KEY,
@@ -2746,14 +3000,14 @@ impl<'c, 'd> Pass<'c, 'd> {
             }
         }
         if kind == Kind::Object {
-            self.note_object(space, intent, true, place.clone(), None);
+            self.note_object(space, way, true, place.clone(), None);
         }
         self.out.inline_images.push(InlineUse {
             span,
             image: image.clone(),
             space: space.clone(),
             kind,
-            intent,
+            way,
             place,
         });
     }
@@ -2894,7 +3148,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             let pattern = matches!(color.space.as_ref(), ColorSpace::Pattern { base: Some(base) }
                 if self.colors.kind(base) == Kind::Translate);
             if self.in_alpha() && cut {
-                self.out.cuts.insert(op.span);
+                self.out.cuts.insert(SetKey(op.span));
             } else if !self.in_alpha() || pattern {
                 self.out.refuse(
                     crate::code::NOT_READY,
@@ -2983,7 +3237,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         &mut self,
         space: &Arc<ColorSpace>,
         key: Option<ifpdf_inks::DefinitionKey>,
-        intent: Intent,
+        way: Way,
         place: String,
     ) {
         // Decision 5: an alternate the conversion changes here (off P, or a Device space
@@ -3011,7 +3265,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                     .refuse(crate::code::NOT_READY, INKS_KEPT_FRAME, place, Unit::None);
                 return;
             }
-            self.note_function_in(&definition, intent, true, place.clone(), Some(key), None);
+            self.note_function_in(&definition, way, true, place.clone(), Some(key), None);
         }
         if !self.colors.replaced(space)
             && let Some(inks) = self.colors.inks.as_mut()
@@ -3051,20 +3305,21 @@ impl<'c, 'd> Pass<'c, 'd> {
             }
             _ => (false, false),
         };
-        let mut found: Vec<(Arc<ColorSpace>, Option<ifpdf_inks::DefinitionKey>)> = Vec::new();
+        let drawn = self.colors.way_of(state);
+        let mut found: Vec<(Arc<ColorSpace>, Option<ifpdf_inks::DefinitionKey>, Way)> = Vec::new();
         match &paint.kind {
             PaintKind::Image(image) => {
                 if let (Some(space), Src::Value(value)) = (&image.space, &image.dict)
                     && let Some(id) = value.id()
                     && inks.image(id).is_some()
                 {
-                    found.push((space.clone(), crate::inks::key_of(doc, value)));
+                    found.push((space.clone(), crate::inks::key_of(doc, value), drawn));
                 }
             }
             PaintKind::Shading { shading, space } => {
                 if inks.shading(doc, shading).is_some() {
                     let key = crate::inks::key_of(doc, shading);
-                    found.push((Arc::new((*space).clone()), key));
+                    found.push((Arc::new((*space).clone()), key, drawn));
                 }
             }
             PaintKind::Path { .. } | PaintKind::Text { .. } => {
@@ -3075,7 +3330,8 @@ impl<'c, 'd> Pass<'c, 'd> {
                         && let Some(value) = pattern.pattern.key(b"Shading")
                         && inks.shading(doc, &value).is_some()
                     {
-                        found.push((space.clone(), crate::inks::key_of(doc, &value)));
+                        let way = self.colors.pattern_way(pattern, state);
+                        found.push((space.clone(), crate::inks::key_of(doc, &value), way));
                     }
                 }
             }
@@ -3084,9 +3340,8 @@ impl<'c, 'd> Pass<'c, 'd> {
             .spans
             .last()
             .map_or_else(|| format!("page {}", self.page), place_of);
-        let intent = self.colors.intent(&state.intent);
-        for (space, key) in found {
-            self.inks_space(&space, key, intent, place.clone());
+        for (space, key, way) in found {
+            self.inks_space(&space, key, way, place.clone());
         }
     }
 
@@ -3114,10 +3369,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         let (true, Some((before, _, _))) = (visible, self.wrap) else {
             return;
         };
-        let path = color.set_by;
+        let path = color.set_by.map(SetKey);
         self.out
             .dn_paths
-            .entry((before, fill))
+            .entry((PosKey(before), fill))
             .and_modify(|p| {
                 if *p != DnPath::One(path) {
                     *p = DnPath::Many;
@@ -3137,7 +3392,8 @@ impl<'c, 'd> Pass<'c, 'd> {
                 Some(shading) => self.shading_targets(&shading, Some(pattern), &pattern.resources),
                 None => Vec::new(),
             };
-            self.note_shading(targets, i64::from(*shading_type), space, state, at);
+            let way = self.colors.pattern_way(pattern, state);
+            self.note_shading(targets, i64::from(*shading_type), space, way, at);
             return;
         }
         if self.colors.target.blend == Some(crate::Blend::Replace) {
@@ -3178,7 +3434,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         if kind == Kind::GrayDevice {
             return;
         }
-        let intent = self.colors.intent(&state.intent);
+        let way = self.colors.way_of(state);
         if kind == Kind::Object {
             let place = at.map_or_else(|| format!("page {}", self.page), place_of);
             // Ruling on D2-B: the table or the tint function of the object is built through
@@ -3194,7 +3450,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 return;
             }
             let by = *self.set_of(fill);
-            self.note_object(&color.space, intent, true, place, by);
+            self.note_object(&color.space, way, true, place, by);
         }
         let Some(span) = color.set_by else {
             if kind == Kind::Translate {
@@ -3208,7 +3464,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             }
             return;
         };
-        let Some(place) = self.out.places.get(&span) else {
+        let Some(place) = self.out.places.get(&SetKey(span)) else {
             return;
         };
         let (name, operands) = (place.name.clone(), place.operands.clone());
@@ -3220,7 +3476,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             &color.space,
             &color.components,
             kind,
-            intent,
+            way,
             kept,
         ) {
             Ok(edit) => edit,
@@ -3240,49 +3496,41 @@ impl<'c, 'd> Pass<'c, 'd> {
             state.overprint.stroke
         };
         // Identity for `k`/`K` and `cs /DeviceCMYK` — from `/DefaultCMYK` = P: the entry does not
-        // change, rule T5 is not needed.
-        let unchanged = kind == Kind::Identity
-            && (matches!(name.as_slice(), b"k" | b"K")
-                || (matches!(name.as_slice(), b"cs" | b"CS")
-                    && operands
-                        .first()
-                        .and_then(Object::as_name)
-                        .is_some_and(|n| n == b"DeviceCMYK")));
+        // change, rule T5 is not needed. Nor for an ICCBased with the profile P itself: the zero
+        // rule holds for it in the source too (ISO 32000-2, 8.6.5.7). One that is P only by
+        // `override_embedded` covers with its zeros, so it goes by the rule.
+        let own_p = kind == Kind::Identity
+            && matches!(color.space.as_ref(),
+                ColorSpace::IccBased { profile, .. } if self.colors.is_p(profile));
+        let unchanged = own_p
+            || kind == Kind::Identity
+                && (matches!(name.as_slice(), b"k" | b"K")
+                    || (matches!(name.as_slice(), b"cs" | b"CS")
+                        && operands
+                            .first()
+                            .and_then(Object::as_name)
+                            .is_some_and(|n| n == b"DeviceCMYK")));
         // T5 — for CMYK only: for gray and RGB all colourants are marked (§8.6.7).
         let cmyk = self.colors.target.model == Model::Cmyk;
         let visible = cmyk && self.colors.target.overprint == crate::plan::Overprint::Visible;
         let mut wrapped = false;
         if cmyk && flag && state.overprint.mode == 1 && !unchanged {
-            // The kind of zero after the write: DeviceN (a converted Device colour) or a refusal.
-            let zero = match kind {
-                Kind::Translate | Kind::Identity => {
-                    zero_tone(&edit, &color.components, kind).then_some(None)
-                }
-                // Not reached: a replaced grey returns before the T5 rule.
-                Kind::GrayDevice => None,
-                // Indexed and the base of a pattern — as for a composite space (test
-                // `overprint_mode_with_zero_tone`: the render's plates are equal; §8.6.7 — `OPM`
-                // only for the current DeviceCMYK).
-                _ => None,
-            };
-            let zero = match (zero, kind) {
-                (Some(None), Kind::Identity) => Some(Some("ICC = P under OPM 1")),
-                (zero, _) => zero,
-            };
+            // Not Indexed and the base of a pattern — as for a composite space (test
+            // `overprint_mode_with_zero_tone`: the render's plates are equal; §8.6.7 — `OPM` only
+            // for the current DeviceCMYK).
+            let zero = matches!(kind, Kind::Translate | Kind::Identity)
+                && zero_tone(&edit, &color.components, kind);
             match (zero, visible) {
-                (None, _) => {}
-                (Some(_), false) => self.out.opm_zero += 1,
-                (Some(Some(text)), true) => {
-                    self.out.refuse(
-                        crate::code::NOT_READY,
-                        text,
-                        place_of(&span),
-                        Unit::at(&span, self.page),
-                    );
-                }
-                (Some(None), true) => match self.wrap {
+                (false, _) => {}
+                (true, false) => self.out.opm_zero += 1,
+                (true, true) => match self.wrap {
                     Some(wrap) => {
-                        self.out.dn.entry(span).or_default().wraps.insert(wrap);
+                        let (before, after, dict) = wrap;
+                        self.out.dn.entry(SetKey(span)).or_default().wraps.insert((
+                            PosKey(before),
+                            PosKey(after),
+                            dict,
+                        ));
                         wrapped = true;
                     }
                     None => self.out.refuse(
@@ -3295,21 +3543,21 @@ impl<'c, 'd> Pass<'c, 'd> {
             }
         }
         if visible && !wrapped {
-            self.out.dn_plain.insert(span);
+            self.out.dn_plain.insert(SetKey(span));
         }
-        if let Some(place) = self.out.places.get_mut(&span) {
+        if let Some(place) = self.out.places.get_mut(&SetKey(span)) {
             place.painted.insert(edit);
         }
     }
 
-    /// The composite space object `space` (itself or the base of a pattern) at the intent `intent` — into
-    /// the set of the object: an Indexed table (the base is converted itself) or the function of the
-    /// alternate (Separation, DeviceN, including as the base of Indexed). `by`: the operator that set
-    /// the space painted with.
+    /// The composite space object `space` (itself or the base of a pattern) at the way `way` — into
+    /// the set of the object: an Indexed table (the base is converted itself) or the function of
+    /// the alternate (Separation, DeviceN, including as the base of Indexed). `by`: the operator
+    /// that set the space painted with.
     fn note_object(
         &mut self,
         space: &Arc<ColorSpace>,
-        intent: Intent,
+        way: Way,
         painted: bool,
         place: String,
         by: Option<SetKey>,
@@ -3322,14 +3570,14 @@ impl<'c, 'd> Pass<'c, 'd> {
             ColorSpace::Indexed { base, .. } => {
                 if self.colors.kind(base) == Kind::Object {
                     let base = Arc::new(base.as_ref().clone());
-                    self.note_tints(&base, intent, painted, place, None);
+                    self.note_tints(&base, way, painted, place, None);
                 } else {
-                    self.note_table(&inner, intent, painted, place);
+                    self.note_table(&inner, way, painted, place);
                 }
             }
             ColorSpace::Separation { .. } | ColorSpace::DeviceN { .. } => {
                 let by = by.filter(|_| !matches!(space.as_ref(), ColorSpace::Pattern { .. }));
-                self.note_tints(&inner, intent, painted, place, by);
+                self.note_tints(&inner, way, painted, place, by);
             }
             _ => {}
         }
@@ -3342,7 +3590,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     fn note_tints(
         &mut self,
         space: &Arc<ColorSpace>,
-        intent: Intent,
+        way: Way,
         painted: bool,
         place: String,
         by: Option<SetKey>,
@@ -3353,14 +3601,14 @@ impl<'c, 'd> Pass<'c, 'd> {
             ..
         } = space.as_ref()
         else {
-            self.note_function(space, intent, painted, place, by);
+            self.note_function(space, way, painted, place, by);
             return;
         };
         if matches!(
             self.colors.kind(alternate),
             Kind::Translate | Kind::Identity | Kind::GrayDevice
         ) {
-            self.note_function(space, intent, painted, place.clone(), by);
+            self.note_function(space, way, painted, place.clone(), by);
         }
         let Some(src) = attributes else {
             return;
@@ -3395,7 +3643,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 self.colors.kind(alternate),
                 Kind::Translate | Kind::Identity | Kind::GrayDevice
             ) {
-                self.note_function(&colorant.space, intent, painted, place.clone(), None);
+                self.note_function(&colorant.space, way, painted, place.clone(), by);
             }
         }
     }
@@ -3422,7 +3670,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         id: Option<ObjId>,
         value: &Arc<Object>,
     ) -> bool {
-        let key = set_key(&span);
+        let key = SetKey(span);
         *self.set_of(fill) = Some(key);
         let known = self.out.settings.get(&key);
         if known.is_some_and(|setting| setting.entries.contains(entry)) {
@@ -3466,13 +3714,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     }
 
     /// The Indexed table `indexed` (the base is converted).
-    fn note_table(
-        &mut self,
-        indexed: &Arc<ColorSpace>,
-        intent: Intent,
-        painted: bool,
-        place: String,
-    ) {
+    fn note_table(&mut self, indexed: &Arc<ColorSpace>, way: Way, painted: bool, place: String) {
         if self.stopped {
             return;
         }
@@ -3485,7 +3727,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         let cached = self.out.tables.get(slot).and_then(|used| {
             used.cache
                 .iter()
-                .find(|(i, s, _)| *i == intent && s.same(indexed))
+                .find(|(i, s, _)| *i == way && s.same(indexed))
                 .map(|(_, _, table)| table.clone())
         });
         let table = match cached {
@@ -3494,7 +3736,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 let table = if self.colors.kind(base).as_is() {
                     None
                 } else {
-                    match crate::spaces::converted_table(self.colors, indexed, intent) {
+                    match crate::spaces::converted_table(self.colors, indexed, way) {
                         Ok(Ok(table)) => Some(table),
                         Ok(Err(kind)) => {
                             self.out
@@ -3516,7 +3758,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                     return;
                 }
                 if let Some(used) = self.out.tables.get_mut(slot) {
-                    used.cache.push((intent, indexed.clone(), table.clone()));
+                    used.cache.push((way, indexed.clone(), table.clone()));
                 }
                 table
             }
@@ -3532,12 +3774,12 @@ impl<'c, 'd> Pass<'c, 'd> {
     fn note_function(
         &mut self,
         space: &Arc<ColorSpace>,
-        intent: Intent,
+        way: Way,
         painted: bool,
         place: String,
         by: Option<SetKey>,
     ) {
-        self.note_function_in(space, intent, painted, place, None, by);
+        self.note_function_in(space, way, painted, place, None, by);
     }
 
     /// The function uses: the inks step's (`inks`) or the colors'.
@@ -3553,7 +3795,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     fn note_function_in(
         &mut self,
         space: &Arc<ColorSpace>,
-        intent: Intent,
+        way: Way,
         painted: bool,
         place: String,
         inks: Option<ifpdf_inks::DefinitionKey>,
@@ -3604,7 +3846,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             used.cache
                 .iter()
                 .enumerate()
-                .find(|(_, (i, s, _))| *i == intent && s.same(space))
+                .find(|(_, (i, s, _))| *i == way && s.same(space))
                 .map(|(index, (_, _, sampled))| (index, sampled.clone()))
         });
         let (index, sampled) = match cached {
@@ -3621,7 +3863,7 @@ impl<'c, 'd> Pass<'c, 'd> {
                 } else {
                     let left = self.work_limit.saturating_sub(self.out.work);
                     let mut work = crate::spaces::Meter::new(left);
-                    let sampled = crate::spaces::sampled(self.colors, space, intent, &mut work);
+                    let sampled = crate::spaces::sampled(self.colors, space, way, &mut work);
                     self.out.work = self.out.work.saturating_add(work.spent);
                     match sampled {
                         Ok(sampled) => {
@@ -3646,13 +3888,16 @@ impl<'c, 'd> Pass<'c, 'd> {
                         }
                     }
                 };
+                let Some(sampled) = self.known_samples(inks, slot, sampled) else {
+                    return;
+                };
                 if sampled.as_ref().is_some_and(|s| !self.charge(s.data.len())) {
                     return;
                 }
                 let mut index = 0;
                 if let Some(used) = self.function_uses(inks).get_mut(slot) {
                     index = used.cache.len();
-                    used.cache.push((intent, space.clone(), sampled.clone()));
+                    used.cache.push((way, space.clone(), sampled.clone()));
                 }
                 (index, sampled)
             }
@@ -3661,9 +3906,71 @@ impl<'c, 'd> Pass<'c, 'd> {
             return;
         }
         let unit = self.here.clone();
+        let Some(used) = self.function_uses(inks).get_mut(slot) else {
+            return;
+        };
+        // Equal samples of one use are one `Arc` ([`Self::known_samples`]), so a result that a set
+        // holds is found without its bytes; a new one is compared with the others.
+        let set = match painted {
+            true => &used.painted,
+            false => &used.unpainted,
+        };
+        if let Some(new) = &sampled {
+            let known = (set.iter().flatten()).any(|one| Arc::ptr_eq(&one.data, &new.data));
+            if known {
+                used.units.insert(unit);
+                used.places.insert(place);
+                return;
+            }
+            if !set.is_empty() && !self.count_compared(new) {
+                return;
+            }
+        }
         if let Some(used) = self.function_uses(inks).get_mut(slot) {
             note_result(used, sampled, painted, place, unit);
         }
+    }
+
+    /// Counts the comparison of the bytes of `sampled` against the work; over the limit: `false`.
+    fn count_compared(&mut self, sampled: &crate::spaces::Sampled) -> bool {
+        self.out.work = self.out.work.saturating_add(sampled.compared());
+        self.stopped |= self.out.work > self.work_limit;
+        !self.stopped
+    }
+
+    /// The new result `sampled` of the use `slot`, with the samples of an equal result that the use
+    /// has already, so that the bytes are compared here once and not at every painting. Each
+    /// comparison counts against the work; over the limit: `None`.
+    fn known_samples(
+        &mut self,
+        inks: bool,
+        slot: usize,
+        sampled: Option<crate::spaces::Sampled>,
+    ) -> Option<Option<crate::spaces::Sampled>> {
+        let Some(new) = sampled else {
+            return Some(None);
+        };
+        let others = self.function_uses(inks).get(slot);
+        let others: Vec<crate::spaces::Sampled> = others
+            .into_iter()
+            .flat_map(|used| &used.cache)
+            .filter_map(|(_, _, other)| other.clone())
+            .filter(|other| other.data.len() == new.data.len())
+            .collect();
+        let mut seen: Vec<*const u8> = Vec::new();
+        for other in others {
+            if seen.contains(&other.data.as_ptr()) {
+                continue;
+            }
+            seen.push(other.data.as_ptr());
+            if !self.count_compared(&new) {
+                return None;
+            }
+            if other == new {
+                return Some(Some(other));
+            }
+        }
+        Some(Some(new))
     }
 
     /// An untouched Device colour of the model after `Replace` (T13): under `OPM 1` with the flag
@@ -4117,8 +4424,8 @@ impl Sink for Pass<'_, '_> {
                 b"cs" => &op.state.fill.space,
                 _ => &op.state.stroke.space,
             };
-            let intent = self.colors.intent(&op.state.intent);
-            self.inks_space(space, key, intent, place_of(&op.span));
+            let way = self.colors.way_of(op.state);
+            self.inks_space(space, key, way, place_of(&op.span));
         }
         let stream = op.span.from.stream.id();
         // A kept glyph or appearance stream: the kept frame from its first operator.
@@ -4170,9 +4477,9 @@ impl Sink for Pass<'_, '_> {
             b"Do" => {
                 if let Some(image) = self.pending_image.take() {
                     self.out
-                        .do_intents
+                        .do_ways
                         .entry(image)
-                        .or_insert_with(|| state.intent.clone());
+                        .or_insert_with(|| (state.intent.clone(), bpc_key(state.black_point)));
                 }
                 if let Some((form, _)) = self.pending_form.take() {
                     self.block_last();
@@ -4182,6 +4489,7 @@ impl Sink for Pass<'_, '_> {
                         op_fill: state.overprint.fill,
                         op_stroke: state.overprint.stroke,
                         opm: state.overprint.mode == 1,
+                        bpc: bpc_key(state.black_point),
                     };
                     let intent = state.intent.as_bytes().to_vec();
                     self.after_do = Some((form, intent, self.page, caller));
@@ -4233,9 +4541,9 @@ impl Sink for Pass<'_, '_> {
                         _ => {}
                     }
                 }
-                let intent = self.colors.intent(&state.intent);
+                let way = self.colors.way_of(state);
                 if kind == Kind::Object {
-                    self.note_object(&color.space, intent, false, place_of(&op.span), None);
+                    self.note_object(&color.space, way, false, place_of(&op.span), None);
                 }
                 let kept = self.kept_non_cmyk();
                 let edit = match rule_in(
@@ -4245,7 +4553,7 @@ impl Sink for Pass<'_, '_> {
                     &color.space,
                     &color.components,
                     kind,
-                    intent,
+                    way,
                     kept,
                 ) {
                     Ok(edit) => edit,
@@ -4259,12 +4567,16 @@ impl Sink for Pass<'_, '_> {
                         return Flow::Continue;
                     }
                 };
-                let place = self.out.places.entry(op.span).or_insert_with(|| Place {
+                let place = self.out.places.entry(SetKey(op.span));
+                let key = *place.key();
+                let place = place.or_insert_with(|| Place {
                     name: op.name.to_vec(),
                     operands: op.operands.to_vec(),
                     painted: BTreeSet::new(),
                     unpainted: BTreeSet::new(),
+                    also: BTreeSet::new(),
                 });
+                place.seen(&key, op.span);
                 place.unpainted.insert(edit);
             }
             _ => {}
@@ -4323,7 +4635,10 @@ impl Sink for Pass<'_, '_> {
                 }
             }
             PaintKind::Image(image) => match &image.space {
-                Some(space) => self.note_image(image, space, Painted::State(state), at),
+                Some(space) => {
+                    let kind = self.colors.kind(space);
+                    self.note_image(image, space, kind, Painted::State(state), at);
+                }
                 None if !image.masks.stencil && jpx(image) => {
                     self.note_jpx(image, Painted::State(state), at);
                 }
@@ -4337,7 +4652,8 @@ impl Sink for Pass<'_, '_> {
                     .unwrap_or(0);
                 let space = Arc::new((*space).clone());
                 let targets = self.shading_targets(shading, None, paint.resources);
-                self.note_shading(targets, shading_type, &space, state, at);
+                let way = self.colors.way_of(state);
+                self.note_shading(targets, shading_type, &space, way, at);
             }
         }
         Flow::Continue
@@ -4433,24 +4749,6 @@ impl Sink for Pass<'_, '_> {
                     .filter(|_| lookup.found.is_some_and(|(value, _)| is_form(value)))
                     .map(|id| (id, false));
             }
-            Category::ExtGState => {
-                if frame != Frame::Plain {
-                    return;
-                }
-                if let Some((value, _)) = lookup.found
-                    && value
-                        .dict()
-                        .is_some_and(|d| d.get(b"UseBlackPtComp").is_some())
-                {
-                    let place = format!(
-                        "page {} ExtGState {}",
-                        self.page,
-                        String::from_utf8_lossy(lookup.name)
-                    );
-                    let unit = self.here.clone();
-                    self.out.ubpc.insert((place, unit));
-                }
-            }
             _ => {}
         }
     }
@@ -4466,7 +4764,7 @@ fn shading_holder(at: &ShadingAt, entry: Option<&Value>) -> Option<Object> {
 
 /// The `/ColorSpace` of an image, a shading or a type 2 pattern: no resource names it, so a
 /// lookup does not see it.
-fn held_space(doc: &Document, holder: &Object) -> Option<Object> {
+pub(crate) fn held_space(doc: &Document, holder: &Object) -> Option<Object> {
     let dict = |object: &Object| -> Option<Dict> {
         match object {
             Object::Dict(dict) => Some(dict.clone()),
@@ -4496,7 +4794,11 @@ fn found_space(value: &Value) -> Option<Object> {
 /// The objects of a colour space at any depth. They go into `found`; the ones that were not
 /// there are the answer. An object already in `found` is not read again: whoever put it there
 /// put its children too, so nothing else may write into such a set.
-fn space_objects(doc: &Document, space: &Object, found: &mut BTreeSet<ObjId>) -> Vec<ObjId> {
+pub(crate) fn space_objects(
+    doc: &Document,
+    space: &Object,
+    found: &mut BTreeSet<ObjId>,
+) -> Vec<ObjId> {
     let mut new = Vec::new();
     let mut work = vec![space.clone()];
     while let Some(object) = work.pop() {

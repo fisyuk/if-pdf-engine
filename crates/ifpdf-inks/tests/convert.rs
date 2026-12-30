@@ -8,7 +8,9 @@ mod cpu_time;
 mod support;
 
 use common::{Doc, Page, stream};
-use ifpdf_inks::{Convert, OverprintZero, Ticket};
+use ifpdf_inks::{
+    Compose, Convert, Destination, Filter, Limits, OverprintZero, Ticket, plan_composed,
+};
 use support::*;
 
 const BACK: &str = "0 1 0 0 k 0 0 100 100 re f\n";
@@ -268,6 +270,66 @@ fn b9_inherited_color() {
     .obj(form(30).0, &form(30).1)
     .bytes();
     assert_eq!(refused(&two, &convert(&["X"])), "inks.convert_context");
+}
+
+/// A form that inherits X over the output profile with a `/Range`: the profile is read once, not
+/// for each `scn` from the budget of the document; and for a caller's scope of DeviceCMYK
+/// alternates it is not DeviceCMYK, so the space and the form both stay.
+#[test]
+fn inherited_color_over_the_output_profile() {
+    let mut body = String::new();
+    for k in 0..300 {
+        let (x, y) = (k % 20 * 5, k / 20 * 5);
+        body += &format!("{} scn {x} {y} 5 5 re f ", f64::from(k) / 299.0);
+    }
+    let x = X.replace("/DeviceCMYK", "[/ICCBased 41 0 R]");
+    let input = Doc::new(vec![page(
+        "/X cs /F Do",
+        &format!("<</ColorSpace <</X {x}>> /XObject <</F 30 0 R>>>>"),
+    )])
+    .obj(
+        30,
+        &stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources <<>>",
+            body.as_bytes(),
+        ),
+    )
+    .obj(
+        41,
+        &stream(
+            "/N 4 /Range [0 .5 0 .5 0 .5 0 .5] /Filter /FlateDecode",
+            &ifpdf_cos::testing::zlib(ifpdf_color::builtin_cmyk_profile()),
+        ),
+    )
+    .bytes();
+    let edited = edit(&input, &convert(&["X"])).unwrap();
+    let samples = |plates: Vec<Vec<(String, Vec<u8>)>>| {
+        let planes = plates.concat().into_iter();
+        planes.flat_map(|plane| plane.1).collect::<Vec<_>>()
+    };
+    let got = samples(plates(&edited.bytes));
+    let want = samples(plates_device(&input, &["X"]));
+    assert_eq!(got.len(), want.len());
+    assert!(got.iter().zip(&want).all(|(a, b)| a.abs_diff(*b) <= 1));
+
+    let doc = open(&input);
+    let edits = |alternate: Option<ifpdf_model::Name>| {
+        let compose = Compose {
+            scope: Filter::new(true, true, alternate),
+            ..Default::default()
+        };
+        let plan = plan_composed(
+            &doc,
+            &convert(&["X"]),
+            &Limits::default(),
+            Destination::Render,
+            compose,
+        )
+        .expect("plan");
+        (plan.replaced().len(), plan.stream_edits().count())
+    };
+    assert!(edits(None) > (1, 299), "the form is converted");
+    assert_eq!(edits(Some(ifpdf_model::Name::new("DeviceCMYK"))), (0, 0));
 }
 
 /// Bomb: 10⁵ different `scn` with an expensive replacement function — the work estimate

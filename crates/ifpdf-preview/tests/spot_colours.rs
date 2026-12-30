@@ -5,6 +5,9 @@
 #[path = "../../ifpdf-render/tests/common/mod.rs"]
 mod common;
 
+#[path = "../../ifpdf-icc/tests/common/inks.rs"]
+mod made;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -12,8 +15,8 @@ use common::{PSO, Pdf, stream};
 use ifpdf_icc::{Intent, Model, Options as LinkOptions, Precalc, Profile, Transform};
 use ifpdf_model::{Bytes, Document, LayerChoice, Limits, Name, Page};
 use ifpdf_preview::{
-    PreviewOptions, PreviewPlates, SpotColour, SpotColours, preview_plates_max_k, spot_colours,
-    wide_profile,
+    PreviewOptions, PreviewPlates, ScreenLink, SpotColour, SpotColours, preview_plates_max_k,
+    spot_colours, wide_profile,
 };
 use ifpdf_render::{Bits, KeptDocument, Options, Profiles};
 
@@ -194,6 +197,60 @@ fn spots_alone_are_the_files_definition() {
         "no jump at 0: {:?}",
         tinted[1]
     );
+}
+
+/// Through a link of a print profile a CMYK definition is the profile's own colour at the channels
+/// of its process inks, a Lab one stays the file's; a link of [`ScreenLink::new`] gives what the
+/// free function gives. Defects: CMYK taken as the first four channels, a Lab colour sent through
+/// the press.
+#[test]
+fn spots_through_a_print_profile() {
+    let mut pdf = Pdf::new(
+        "0 0 72 72",
+        "/A cs 1 scn 0 0 9 9 re f /B cs 1 scn 0 0 9 9 re f",
+    );
+    pdf.resources = format!(
+        "/ColorSpace << /A {} /B [/Separation /Lab {}] >>",
+        sep("Cmyk", "0.1 0.5 1 0.2"),
+        exponential(LAB, "100 0 0", "50 60 40")
+    );
+    let doc = open(&pdf);
+    let (page, options) = (first(&doc), options());
+    let bytes = made::Inks::new(7).bytes();
+    let process = made::process(7);
+    let link = ScreenLink::with_profile(&bytes, process, 1).expect("the link");
+    let through = link.spot_colours(&doc, &page, &options).expect("colours");
+    let free = spot_colours(&doc, &page, &options).expect("the colours");
+    let limits = ifpdf_icc::Limits::default();
+    let press = Profile::from_bytes(&bytes, &limits).expect("the made profile");
+    let target = Profile::from_bytes(wide_profile(), &limits).expect("the wide RGB");
+    let direct = LinkOptions {
+        intent: Intent::RelativeColorimetric,
+        black_point_compensation: true,
+        precalc: Precalc::Off,
+    };
+    let direct = Transform::from_inks(&press, &target, Model::Rgb, &direct, &limits);
+    let direct = direct.expect("the direct link");
+    let printed = |cmyk: [f64; 4]| {
+        let mut inks = [0; 7];
+        for (at, ink) in process.into_iter().zip(cmyk) {
+            inks[at] = (ink * 65535.0) as u16;
+        }
+        let mut out = [0; 3];
+        direct.apply(&inks, &mut out).expect("converts");
+        out
+    };
+    let solid = colour(&through, "Cmyk").tints()[255];
+    let expected = printed([0.1, 0.5, 1.0, 0.2]);
+    assert!(off(solid, expected) <= 64, "{solid:?} {expected:?}");
+    assert_eq!(colour(&through, "Lab"), colour(&free, "Lab"));
+    let magenta = link.recipe([0, 32760, 0, 0]).expect("a recipe").tints()[255];
+    let expected = printed([0.0, 1.0, 0.0, 0.0]);
+    assert!(off(magenta, expected) <= 64, "{magenta:?} {expected:?}");
+
+    let cmyk = ScreenLink::new(&options.render.profiles, 1).expect("the link");
+    let same = cmyk.spot_colours(&doc, &page, &options).expect("colours");
+    assert_eq!(same.colours, free.colours);
 }
 
 /// The page of tests 7, 8, 11 and 12. The inks "Own" and "Marked" are set first in a form with a

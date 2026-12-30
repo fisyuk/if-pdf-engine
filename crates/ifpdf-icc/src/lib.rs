@@ -318,6 +318,25 @@ impl Profile {
             .map_err(|f| Error::from_failure(f, limits.max_memory))
     }
 
+    /// The names of the device channels, in their order, from the tag `clrt` (ICC.1:2022 9.2.19 and
+    /// 10.5: the first name is the first channel). `None`: no tag, one that does not read, or one
+    /// with another number of names than the profile has channels. Bytes that are not UTF-8 are read
+    /// with replacement characters. Only the memory limit is an error.
+    pub fn colorants(&self, limits: &Limits) -> Result<Option<Vec<String>>, Error> {
+        limits.check_memory()?;
+        let names = ffi::profile_colorants(self.source(), limits.max_memory)
+            .map_err(|f| Error::from_failure(f, limits.max_memory))?;
+        if names.is_empty() || Some(names.len()) != self.channels().map(usize::from) {
+            return Ok(None);
+        }
+        let names = names.iter();
+        Ok(Some(
+            names
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+                .collect(),
+        ))
+    }
+
     /// Profile memory: the byte length and the size of the parsed header; for the built-in one,
     /// only the header. For counting caches.
     pub fn memory(&self) -> usize {
@@ -431,6 +450,15 @@ pub enum BpcMode {
 }
 
 impl BpcMode {
+    /// The mode of [`Options::black_point_compensation`].
+    fn of(options: &Options) -> BpcMode {
+        if options.black_point_compensation {
+            BpcMode::Lcms
+        } else {
+            BpcMode::None
+        }
+    }
+
     fn code(self) -> c_int {
         match self {
             BpcMode::None => 0,
@@ -488,7 +516,7 @@ impl Default for Options {
 /// be shared between threads.
 pub struct Transform {
     handle: ffi::Handle,
-    src_model: Model,
+    src_channels: usize,
     dst_model: Model,
     /// The 'Keep black' mode, if the link was built with it.
     black: Option<BlackPreservation>,
@@ -499,7 +527,7 @@ pub struct Transform {
 impl fmt::Debug for Transform {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Transform")
-            .field("src_model", &self.src_model)
+            .field("src_channels", &self.src_channels)
             .field("dst_model", &self.dst_model)
             .field("memory", &self.memory())
             .finish()
@@ -551,6 +579,40 @@ impl Transform {
             mode,
             limits,
         )
+    }
+
+    /// The link of a profile of five to seven inks: `apply` takes that many words a pixel, in the
+    /// order of the profile's channels. Another number of channels is [`ErrorKind::Usage`]; the
+    /// options and limits are those of [`Transform::new`].
+    ///
+    /// With [`Precalc::High`] and [`Precalc::Default`] lcms2 samples a table over all inputs, which
+    /// is coarse and slow to build; [`Precalc::Off`] applies the profile's own tables.
+    pub fn from_inks(
+        src: &Profile,
+        dst: &Profile,
+        dst_model: Model,
+        options: &Options,
+        limits: &Limits,
+    ) -> Result<Transform, Error> {
+        let Some(inks @ 5..=7) = src.channels() else {
+            return Err(Error::new(
+                ErrorKind::Usage,
+                format!(
+                    "a source profile of {} channels, 5 to 7 inks are taken",
+                    src.channels()
+                        .map_or("unknown".to_string(), |n| n.to_string())
+                ),
+            ));
+        };
+        let src_side = ffi::Side {
+            source: src.source(),
+            // The shim's code of so many inks is their number (`model_format`).
+            model: c_int::from(inks),
+            channels: usize::from(inks),
+        };
+        let mode = BpcMode::of(options);
+        let intent = options.intent.code();
+        Transform::link(&src_side, dst, dst_model, options, intent, mode, limits)
     }
 
     /// The link is in [`BpcMode::Iso18619`] or [`BpcMode::Lcms`] at Perceptual or
@@ -633,11 +695,7 @@ impl Transform {
         limits: &Limits,
     ) -> Result<Transform, Error> {
         limits.check_memory()?;
-        let mode = if options.black_point_compensation {
-            BpcMode::Lcms
-        } else {
-            BpcMode::None
-        };
+        let mode = BpcMode::of(options);
         let sources: Vec<ffi::Source<'_>> = profiles.iter().map(|p| p.source()).collect();
         let first = match sources.first() {
             Some(&first) if sources.len() <= Transform::CHAIN_MAX => first,
@@ -670,7 +728,7 @@ impl Transform {
         let not_lcms = handle.not_lcms();
         Ok(Transform {
             handle,
-            src_model,
+            src_channels: src_model.channels(),
             dst_model,
             black: None,
             not_lcms,
@@ -707,11 +765,7 @@ impl Transform {
         intent: c_int,
         limits: &Limits,
     ) -> Result<Transform, Error> {
-        let mode = if options.black_point_compensation {
-            BpcMode::Lcms
-        } else {
-            BpcMode::None
-        };
+        let mode = BpcMode::of(options);
         Transform::build_mode(
             src, src_model, dst, dst_model, options, intent, mode, limits,
         )
@@ -728,19 +782,31 @@ impl Transform {
         mode: BpcMode,
         limits: &Limits,
     ) -> Result<Transform, Error> {
-        limits.check_memory()?;
         let src_side = ffi::Side {
             source: src.source(),
             model: src_model.code(),
             channels: src_model.channels(),
         };
+        Transform::link(&src_side, dst, dst_model, options, intent, mode, limits)
+    }
+
+    fn link(
+        src_side: &ffi::Side<'_>,
+        dst: &Profile,
+        dst_model: Model,
+        options: &Options,
+        intent: c_int,
+        mode: BpcMode,
+        limits: &Limits,
+    ) -> Result<Transform, Error> {
+        limits.check_memory()?;
         let dst_side = ffi::Side {
             source: dst.source(),
             model: dst_model.code(),
             channels: dst_model.channels(),
         };
         let handle = ffi::Handle::new(
-            &src_side,
+            src_side,
             &dst_side,
             intent,
             options.precalc.code(),
@@ -751,7 +817,7 @@ impl Transform {
         let not_lcms = handle.not_lcms();
         Ok(Transform {
             handle,
-            src_model,
+            src_channels: src_side.channels,
             dst_model,
             black: None,
             not_lcms,
@@ -762,7 +828,7 @@ impl Transform {
     /// output one. Lengths are multiples of the channel count, the pixel count is the same,
     /// otherwise [`ErrorKind::Usage`]. More than `u32::MAX` pixels go in parts.
     pub fn apply(&self, input: &[u16], output: &mut [u16]) -> Result<(), Error> {
-        let in_ch = self.src_model.channels();
+        let in_ch = self.src_channels;
         let out_ch = self.dst_model.channels();
         if !input.len().is_multiple_of(in_ch)
             || !output.len().is_multiple_of(out_ch)
@@ -771,10 +837,9 @@ impl Transform {
             return Err(Error::new(
                 ErrorKind::Usage,
                 format!(
-                    "buffer lengths {} and {} do not match the models {:?} and {:?}",
+                    "buffer lengths {} and {} do not match {in_ch} channels and the model {:?}",
                     input.len(),
                     output.len(),
-                    self.src_model,
                     self.dst_model
                 ),
             ));

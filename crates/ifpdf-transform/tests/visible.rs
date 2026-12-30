@@ -285,6 +285,37 @@ fn at(ops: &[String], what: &str) -> usize {
         .unwrap_or_else(|| panic!("{what}: {ops:?}"))
 }
 
+/// An ICCBased of four components under `OPM 1`, painted `0 1 1 0 sc`. Its own profile is P: the
+/// source has the zero rule itself (ISO 32000-2, 8.6.5.7), so the plates are those of the source.
+/// It is P only by `override_embedded`: the numbers stay and cover, as `k` of the same numbers
+/// under `OPM 0`.
+#[test]
+fn visible_icc_based_cmyk() {
+    let make = |profile: &[u8], gs: &str, paint: &str| {
+        bg(
+            "/ColorSpace << /CS0 [/ICCBased 5 0 R] >>",
+            &format!("/{gs} gs {paint} 30 30 40 40 re f"),
+            vec![stream("/N 4", profile)],
+        )
+    };
+    let icc = "/CS0 cs 0 1 1 0 sc";
+    let (report, _) = visible("ICC = P", &|| make(&coated(), "G1", icc));
+    assert_eq!(report.devicen + report.devicen_settings, 0);
+
+    let pso = profile("ifpdf-icc/tests/fixtures/icc/PSO_Uncoated_ISO12647_bas.ICC");
+    let mut after = make(&pso, "G1", icc);
+    let report = run(
+        &mut after,
+        &plan(|t| t.override_embedded = true),
+        &Limits::default(),
+    )
+    .expect("run");
+    assert!(report.devicen + report.devicen_settings > 0, "{report}");
+    let covers = make(&pso, "G0", "0 1 1 0 k");
+    assert_eq!(pixel(&covers, 50, 50), [0, 255, 255, 0]);
+    same_plates("override", &covers, &after);
+}
+
 /// A setting used for painting both under the rule and without it: a wrapper — DeviceN before the
 /// first span of the path construction, the return `k` after the painting operator; the next
 /// painting without `OPM` — with the old `k`; the DeviceN numbers — the `k` numbers at `Gs`.

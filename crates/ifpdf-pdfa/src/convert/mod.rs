@@ -122,6 +122,8 @@ pub struct Converted {
     pub unchanged: bool,
     pub fixed: Vec<Step>,
     pub removed: Vec<Step>,
+    /// Pages (from 1) whose content was replaced by a raster.
+    pub flattened: Vec<usize>,
     /// Violations kept under `Keep` and what else keeps R1 from the claim.
     pub kept: Vec<Item>,
     /// R1 allows the claim.
@@ -210,47 +212,109 @@ fn grouped(doc: &Document, page: &ifpdf_cos::Dict) -> bool {
         .is_some_and(|kind| kind.as_name() == Some(b"Transparency".as_slice()))
 }
 
-/// The `flatten` field (T109): the part limit on channels, part 1 pages with a
-/// transparency group forced; the number of objects changed: the pages flattened, the objects with
-/// a key neutralized, the annotations dropped.
+/// What the `flatten` field changed.
+#[derive(Default)]
+struct Flattened {
+    /// Pages (from 1) that became images, ascending.
+    pages: Vec<usize>,
+    /// The page objects among them, the objects with a key neutralized, the annotations dropped.
+    objects: std::collections::BTreeSet<ifpdf_cos::ObjId>,
+    /// Direct annotations dropped, counted by their place.
+    direct: usize,
+    warnings: Vec<Note>,
+}
+
+/// The `flatten` field (T109) with the part limit on channels. Under part 1 a page that is opaque
+/// but has a transparency group becomes an image too: a run of its own with the group forced,
+/// where an annotation stays, for nothing on an opaque page asks to draw it.
 fn flatten_field(
     doc: &mut Document,
     flatten: &ifpdf_flatten::Flatten,
     number: u8,
-) -> Result<usize, Error> {
+) -> Result<Flattened, Error> {
     let mut order = flatten.clone();
     order.max_channels = order.max_channels.min(if number == 1 { 8 } else { 32 });
+    let mut done = Flattened::default();
+    flatten_run(doc, &order, &mut done)?;
     if number == 1 {
-        for page in 1..=doc.page_count() {
-            let grouped = match doc.page(page) {
-                Some(Ok(read)) => grouped(doc, read.dict()),
-                _ => false,
-            };
-            let index = u32::try_from(page - 1).unwrap_or(u32::MAX);
-            if grouped && !order.force.contains(&index) {
-                order.force.push(index);
-            }
+        let groups = (1..=doc.page_count()).filter(|&page| match doc.page(page) {
+            Some(Ok(read)) => grouped(doc, read.dict()),
+            _ => false,
+        });
+        order.force = groups
+            .filter_map(|page| u32::try_from(page - 1).ok())
+            .collect();
+        order.annotations = ifpdf_flatten::Annotations::Keep;
+        if !order.force.is_empty() {
+            flatten_run(doc, &order, &mut done)?;
         }
     }
+    done.pages.sort_unstable();
+    Ok(done)
+}
+
+/// One run of `order`, its result added to `done`.
+fn flatten_run(
+    doc: &mut Document,
+    order: &ifpdf_flatten::Flatten,
+    done: &mut Flattened,
+) -> Result<(), Error> {
     let limits = ifpdf_flatten::Limits::for_ppi(order.ppi);
-    let report = ifpdf_flatten::flatten(doc, &order, &limits).map_err(|error| {
+    let report = ifpdf_flatten::flatten(doc, order, &limits).map_err(|error| {
         Error::new(
             fields::FIELD,
             format!("flatten: {}: {}", error.code, error.text),
         )
     })?;
-    // Page numbers from 0. A direct annotation is counted by its place.
-    let pages = report.pages.iter().filter_map(|page| {
-        let number = usize::try_from(page.page).ok()?;
-        doc.page(number + 1)?.ok()?.id()
-    });
-    let dropped = report.dropped_annotations.iter();
-    let direct = dropped.clone().filter(|at| at.id.is_none()).count();
-    let objects: std::collections::BTreeSet<ifpdf_cos::ObjId> = pages
-        .chain(report.neutralized.iter().map(|(id, _)| *id))
-        .chain(dropped.filter_map(|at| at.id))
-        .collect();
-    Ok(objects.len() + direct)
+    // Page numbers from 0.
+    let numbers = report.pages.iter();
+    let numbers = numbers.filter_map(|page| Some(usize::try_from(page.page).ok()? + 1));
+    done.pages.extend(numbers.clone());
+    done.objects
+        .extend(numbers.filter_map(|number| doc.page(number)?.ok()?.id()));
+    done.objects
+        .extend(report.neutralized.iter().map(|(id, _)| *id));
+    for dropped in &report.dropped_annotations {
+        match dropped.id {
+            Some(id) => _ = done.objects.insert(id),
+            None => done.direct += 1,
+        }
+    }
+    done.warnings
+        .extend(report.warnings.into_iter().map(|warning| Note {
+            code: warning.code,
+            text: warning.text,
+        }));
+    Ok(())
+}
+
+/// Take the annotations the flattening drew, `drawn`, out of what `plan` keeps and out of its notes:
+/// one of a rule with nothing left goes, the others count what is left.
+fn forget(plan: &mut plan::Plan, drawn: impl Fn(ifpdf_cos::ObjId) -> bool) {
+    let mut rules = std::collections::BTreeSet::new();
+    for items in [&mut plan.cannot, &mut plan.remove] {
+        items.retain(|item| {
+            let gone = item.object.is_some_and(&drawn);
+            if gone {
+                rules.insert(item.rule);
+            }
+            !gone
+        });
+    }
+    for rule in rules {
+        let head = format!("{rule}: ");
+        let items = plan.cannot.iter().chain(&plan.remove);
+        let left: Vec<&Item> = items.filter(|item| item.rule == rule).collect();
+        plan.kept.retain_mut(|note| {
+            if !note.text.starts_with(&head) {
+                return true;
+            }
+            if let Some(first) = left.first() {
+                note.text = format!("{head}{} kept; first: {}", left.len(), first.reason);
+            }
+            !left.is_empty()
+        });
+    }
 }
 
 /// Convert the document to `target.part` in memory. A refusal on the plan leaves the
@@ -326,6 +390,7 @@ pub fn convert(
             unchanged,
             fixed: Vec::new(),
             removed: Vec::new(),
+            flattened: Vec::new(),
             kept: Vec::new(),
             claimable: true,
             warnings: std::mem::take(&mut claims.notes),
@@ -336,9 +401,10 @@ pub fn convert(
     plan::refusals(doc)?;
     let checked = fields::check(target, number)?;
     let mut plan = plan::plan(doc, &before, number, target, &checked, limits)?;
-    let mut warnings = plan.kept.clone();
+    let mut warnings = Vec::new();
     let mut fixed = Vec::new();
     let mut removed = Vec::new();
+    let mut flattened = Vec::new();
     // The direct annotations the plan edits or removes become objects: the steps work by object.
     let lifted = plan.lift(doc)?;
     if lifted > 0 {
@@ -367,12 +433,22 @@ pub fn convert(
     if plan.flatten
         && let Some(flatten) = &target.flatten
     {
-        let objects = flatten_field(doc, flatten, number)?;
+        let listed = annotations::listed(doc);
+        let outcome = flatten_field(doc, flatten, number)?;
+        flattened = outcome.pages;
+        if !flattened.is_empty() {
+            let left = annotations::listed(doc);
+            forget(&mut plan, |id| {
+                listed.contains_key(&id) && !left.contains_key(&id)
+            });
+        }
+        warnings.extend(outcome.warnings);
         fixed.push(Step {
             kind: "flatten",
-            objects,
+            objects: outcome.objects.len() + outcome.direct,
         });
     }
+    warnings.splice(0..0, std::mem::take(&mut plan.kept));
     if plan.fonts
         && let Some(embed) = &target.fonts
     {
@@ -746,6 +822,7 @@ pub fn convert(
         unchanged: false,
         fixed,
         removed,
+        flattened,
         kept,
         claimable,
         pdfx: claims.reports(),

@@ -283,6 +283,18 @@ fn over_a_profile_not_processed() {
         };
         check(&alternate, kinds, full);
     }
+    // An RGB header does not make a profile open: of version 5 it does not, and the Lab `/Alternate`
+    // stands in; whole it does, and the numbers are on [0 1].
+    let mut fifth = SRGB.to_vec();
+    fifth[8] = 5;
+    for (profile, full) in [(&fifth[..], LAB), (SRGB, RGB)] {
+        let alternate = Alternate {
+            space: ICC,
+            keys: lab.into(),
+            profile,
+        };
+        check(&alternate, IMAGES, full);
+    }
     // The header alone, which says Lab: the render reads an image without `/Decode` by the Lab range,
     // though a Device space stands in.
     let cut = &lab_profile()[..100];
@@ -299,5 +311,138 @@ fn over_a_profile_not_processed() {
             profile: cut,
         };
         check(&alternate, IMAGES, full);
+    }
+}
+
+/// The output profile with a `/Range`: the space becomes DeviceCMYK, so every writer of numbers
+/// clamps them itself. X at tint t is t·(.4, .8, .2, .9). The reversed pair, which a function
+/// cannot have as its `/Range`, over a fill and a shading.
+#[test]
+fn over_the_output_profile() {
+    let sampled = String::from_utf8_lossy(&stream(
+        "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [3] /BitsPerSample 8 \
+         /Filter /ASCIIHexDecode",
+        b"00C8FF>",
+    ))
+    .into_owned();
+    let x = "[/Separation /X [/ICCBased 41 0 R] <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
+             /C1 [.4 .8 .2 .9] /N 1>>]";
+    let image = |space: &str, data: &[u8]| {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 6 /Height 1 /BitsPerComponent 8 \
+                 /ColorSpace {space}"
+            ),
+            data,
+        )
+    };
+    let axial = |function: &str| {
+        format!("<</ShadingType 2 /ColorSpace {x} /Coords [0 0 480 0] /Function {function}>>")
+            .into_bytes()
+    };
+    let steps = "0 0 160 10 re f .5 scn 160 0 160 10 re f 1 scn 320 0 160 10 re f";
+    let draw = "480 0 0 10 0 0 cm /Im Do";
+    let corners = [
+        (0, 0, 0),
+        (255, 0, 255),
+        (0, 255, 0),
+        (255, 0, 255),
+        (0, 255, 0),
+        (255, 255, 255),
+    ];
+    let mesh: Vec<u8> = corners.iter().flat_map(|&(x, y, t)| [0, x, y, t]).collect();
+    let fill = ("fill", format!("/X cs .2 scn {steps}"), vec![]);
+    let shading = (
+        "shading, a program",
+        "/Sh sh".to_owned(),
+        axial("<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>"),
+    );
+    let half = vec![
+        fill.clone(),
+        shading.clone(),
+        (
+            "Separation image",
+            draw.to_owned(),
+            image(x, &[0, 51, 102, 128, 200, 255]),
+        ),
+        (
+            "DeviceN image",
+            draw.to_owned(),
+            image(
+                "[/DeviceN [/X /Y] [/ICCBased 41 0 R] 40 0 R]",
+                &[0, 0, 51, 255, 102, 128, 128, 51, 200, 30, 255, 255],
+            ),
+        ),
+        (
+            "Indexed",
+            draw.to_owned(),
+            image(
+                &format!("[/Indexed {x} 5 <00336680C8FF>]"),
+                &[0, 1, 2, 3, 4, 5],
+            ),
+        ),
+        (
+            "inline image",
+            "480 0 0 10 0 0 cm BI /W 6 /H 1 /BPC 8 /CS /X /F /AHx ID 00336680C8FF> EI".to_owned(),
+            vec![],
+        ),
+        ("shading, samples", "/Sh sh".to_owned(), axial("45 0 R")),
+        (
+            "mesh without a function",
+            "/Sh sh".to_owned(),
+            stream(
+                &format!(
+                    "/ShadingType 4 /ColorSpace {x} /BitsPerCoordinate 8 /BitsPerComponent 8 \
+                     /BitsPerFlag 8 /Decode [0 480 0 10 0 1]"
+                ),
+                &mesh,
+            ),
+        ),
+        (
+            "inherited colour",
+            "/X cs .2 scn /Fm Do".to_owned(),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 480 10]",
+                steps.as_bytes(),
+            ),
+        ),
+    ];
+    for (range, rows) in [
+        ("[0 .5 0 .5 0 .5 0 .5]", half),
+        ("[1 0 0 1 0 1 0 1]", vec![fill, shading]),
+    ] {
+        for (row, content, object) in rows {
+            let page = Page::new(
+                content.as_bytes(),
+                &format!(
+                    "<</ColorSpace <</X {x}>> /XObject <</Im 30 0 R /Fm 30 0 R>> \
+                     /Shading <</Sh 30 0 R>>>>"
+                ),
+            )
+            .extra(" /MediaBox [0 0 480 10]");
+            let mut doc = Doc::new(vec![page])
+                .obj(
+                    40,
+                    &stream(
+                        "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+                        b"{ exch dup .4 mul exch .8 mul 3 -1 roll dup .2 mul exch .9 mul }",
+                    ),
+                )
+                .obj(
+                    41,
+                    &stream(
+                        &format!("/N 4 /Range {range}"),
+                        ifpdf_color::builtin_cmyk_profile(),
+                    ),
+                )
+                .obj(45, sampled.as_bytes());
+            if !object.is_empty() {
+                doc = doc.obj(30, &object);
+            }
+            let worst = worst(&doc.bytes());
+            let shaded = row.contains("shading") || row.contains("mesh");
+            let most = if shaded { 5 } else { 1 };
+            assert!(worst <= most, "{row}, /Range {range}: {worst}");
+        }
     }
 }

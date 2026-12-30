@@ -31,6 +31,7 @@ fn options(process: Process, transparent: bool) -> PreviewOptions {
         antialias: true,
         transparent,
         keep_faint: false,
+        target: None,
     }
 }
 

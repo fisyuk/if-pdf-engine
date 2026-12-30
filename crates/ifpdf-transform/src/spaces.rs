@@ -7,30 +7,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ifpdf_color::Reading;
 use ifpdf_color::function::{Function, Node, Reader};
-use ifpdf_color::{Intent, Reading};
 use ifpdf_content::{ColorSpace, Span, Src};
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Dict, Document, Name, ObjId, Object, Value};
 
 use crate::numbers;
 use crate::pass::{
-    Collected, Colors, FunctionUse, Kind, ResDict, ResEntry, SetKey, SpaceEntry, TableUse,
+    Collected, Colors, FunctionUse, Kind, ResDict, ResEntry, SetKey, SpaceEntry, TableUse, Way,
     contains_ref,
 };
 use crate::plan::Model;
 use crate::tint::{At, Colours};
 
 /// The Indexed table `space` (the base is converted) over the Device space of the target model at
-/// the intent `intent`: entry i — the render's plates (at gray and RGB the target group's values)
-/// of the source for index i, the byte — the one nearest by the render's reading
-/// ([`numbers::table_byte`] through path C, [`numbers::unit_byte`] at gray and RGB); the result —
-/// (hival + 1)·components bytes. `Ok(Err(kind))` — the refusal `transform.not_ready` with this
-/// kind (a short table; an ICC gray base under `override_embedded` at CMYK).
+/// the way `way`: entry i — the render's plates (at gray and RGB the target group's values) of the
+/// source for index i, the byte — the one nearest by the render's reading ([`numbers::table_byte`]
+/// through path C, [`numbers::unit_byte`] at gray and RGB); the result — (hival + 1)·components
+/// bytes. `Ok(Err(kind))` — the refusal `transform.not_ready` with this kind (a short table; an
+/// ICC gray base under `override_embedded` at CMYK).
 pub(crate) fn converted_table(
     colors: &mut Colors<'_>,
     space: &Arc<ColorSpace>,
-    intent: Intent,
+    way: Way,
 ) -> Result<Result<Vec<u8>, &'static str>, String> {
     let ColorSpace::Indexed {
         base,
@@ -60,7 +60,7 @@ pub(crate) fn converted_table(
         let base = Arc::new(base.as_ref().clone());
         for entry in source.chunks_exact(base.components().max(1)) {
             let entry: Vec<f64> = entry.iter().map(|b| f64::from(*b) / 255.0).collect();
-            let values = colors.plates(&base, &entry, intent)?;
+            let values = colors.plates(&base, &entry, way)?;
             table.extend(
                 values
                     .iter()
@@ -75,11 +75,12 @@ pub(crate) fn converted_table(
         Ok(None) => space.clone(),
         Err(kind) => return Ok(Err(kind)),
     };
+    colors.set_bpc(way);
     for index in 0..=*hival {
         let mut plates = [0u16; 4];
         colors
             .converter
-            .convert(&space, &[f32::from(index)], intent, &mut plates)
+            .convert(&space, &[f32::from(index)], way.intent, &mut plates)
             .map_err(|e| format!("{e:?}"))?;
         table.extend(plates.iter().take(components).map(|plate| match model {
             Model::Cmyk => numbers::table_byte(*plate),
@@ -148,6 +149,11 @@ impl PartialEq for Sampled {
 impl Eq for Sampled {}
 
 impl Sampled {
+    /// The work of one comparison of the samples: a unit for each 64 bytes.
+    pub(crate) fn compared(&self) -> u64 {
+        self.data.len().div_ceil(64) as u64
+    }
+
     /// The dictionary of a type 0 function stream.
     pub(crate) fn dict(&self) -> Dict {
         let int = |v: i64| Object::Int(v);
@@ -320,7 +326,7 @@ struct Direct<'a, 'd> {
     colors: &'a mut Colors<'d>,
     function: &'a Function,
     alternate: Arc<ColorSpace>,
-    intent: Intent,
+    way: Way,
     fork: Option<ifpdf_color::ImageFork>,
     lab: Option<crate::mesh::Lab>,
     /// What a colour is counted as: the work of long functions too.
@@ -392,7 +398,7 @@ impl Direct<'_, '_> {
             let components: Vec<f64> = values.iter().map(|v| f64::from(*v)).collect();
             let plates = self
                 .colors
-                .plates(&self.alternate, &components, self.intent)
+                .plates(&self.alternate, &components, self.way)
                 .map_err(Refused::NotReady)?;
             out.push(written(model, plates));
         }
@@ -435,13 +441,13 @@ impl Colours for Direct<'_, '_> {
     }
 }
 
-/// A sample of a Separation or DeviceN `space` over a convertible alternate at the intent
-/// `intent`: [`ONE_INPUT`] nodes for one input, otherwise the sizes of [`crate::tint::choose`].
+/// A sample of a Separation or DeviceN `space` over a convertible alternate at the way
+/// `way`: [`ONE_INPUT`] nodes for one input, otherwise the sizes of [`crate::tint::choose`].
 /// `work` — the work left, and the work spent, also of a refusal.
 pub(crate) fn sampled(
     colors: &mut Colors<'_>,
     space: &ColorSpace,
-    intent: Intent,
+    way: Way,
     work: &mut Meter,
 ) -> Result<Sampled, Refused> {
     let (alternate, tint, n) = match space {
@@ -456,7 +462,7 @@ pub(crate) fn sampled(
         } => (alternate, tint, names.len()),
         _ => return Err("not a Separation or DeviceN space".into()),
     };
-    sampled_parts(colors, alternate, tint, n, intent, work)
+    sampled_parts(colors, alternate, tint, n, way, work)
 }
 
 /// [`sampled`] by the parts of a definition: the alternate, the tint function and the number
@@ -467,7 +473,7 @@ pub(crate) fn sampled_parts(
     alternate: &ColorSpace,
     tint: &Src,
     n: usize,
-    intent: Intent,
+    way: Way,
     work: &mut Meter,
 ) -> Result<Sampled, Refused> {
     if n > 20 {
@@ -502,13 +508,13 @@ pub(crate) fn sampled_parts(
     let mut values = vec![0f32; outputs];
     let _ = function.eval(&vec![0f32; n], &mut values, Reading::Gs);
     let weight = 1 + function.cost() / UNITS_PER_COLOUR;
-    let fork = colors.fork(&alternate, intent, false);
+    let fork = colors.fork(&alternate, way, false);
     let written = colors.target.model.components();
     let mut direct = Direct {
         colors,
         function: &function,
         alternate,
-        intent,
+        way,
         fork,
         lab: None,
         weight,
@@ -603,6 +609,12 @@ pub(crate) struct Rewrite<'a> {
     /// New functions by number.
     pub added: Vec<(ObjId, Sampled)>,
     shared: BTreeMap<Sampled, ObjId>,
+    /// The same by the address of the samples: those of a use are found without their bytes.
+    known: BTreeMap<*const u8, ObjId>,
+    /// The work of the comparisons not yet in the count of the run ([`Rewrite::count`]), and what
+    /// is left for them.
+    compared: u64,
+    left: u64,
     /// Removed references: the old table streams, functions, bases and alternates.
     pub removed_refs: usize,
     pub indexed: usize,
@@ -619,6 +631,7 @@ impl<'a> Rewrite<'a> {
         tables: &'a [TableUse],
         functions: &'a [FunctionUse],
         next: u32,
+        left: u64,
     ) -> Rewrite<'a> {
         Rewrite {
             doc,
@@ -628,6 +641,9 @@ impl<'a> Rewrite<'a> {
             next,
             added: Vec::new(),
             shared: BTreeMap::new(),
+            known: BTreeMap::new(),
+            compared: 0,
+            left,
             removed_refs: 0,
             indexed: 0,
             patterns: 0,
@@ -726,10 +742,7 @@ impl Rewrite<'_> {
                 },
                 [_, _, alternate_slot, tint_slot, rest @ ..],
             ) => {
-                if matches!(
-                    colors.kind(alternate),
-                    Kind::Translate | Kind::Identity | Kind::GrayDevice
-                ) {
+                if converts(colors, alternate) {
                     self.alternate(colors, alternate, tint, alternate_slot, tint_slot)?;
                 }
                 if let (Some(Src::Value(value)), Some(slot)) = (attributes, rest.first_mut()) {
@@ -773,12 +786,118 @@ impl Rewrite<'_> {
         Ok(())
     }
 
-    /// The number of the new function `sampled`: one per identical sample (principle 3).
-    fn function(&mut self, sampled: Sampled) -> ObjId {
-        if let Some(id) = self.shared.get(&sampled) {
-            return *id;
+    /// Adds the comparisons to the count `work` of the run; over `limit` the run ends, and what was
+    /// written past it is not used.
+    pub(crate) fn count(&mut self, work: &mut u64, limit: u64) -> Result<(), crate::Error> {
+        *work = work.saturating_add(std::mem::take(&mut self.compared));
+        self.left = limit.saturating_sub(*work);
+        match *work > limit {
+            true => Err(over("work")),
+            false => Ok(()),
         }
+    }
+
+    /// Whether no new function has these samples; past the limit: `false`.
+    fn is_new(&mut self, sampled: &Sampled) -> bool {
+        let at = sampled.data.as_ptr();
+        if self.known.contains_key(&at) {
+            return false;
+        }
+        if !self.shared.is_empty() {
+            self.compared = self.compared.saturating_add(sampled.compared());
+            if self.compared > self.left {
+                return false;
+            }
+        }
+        let found = self.shared.get(sampled).copied();
+        self.known.extend(found.map(|id| (at, id)));
+        found.is_none()
+    }
+
+    /// The use of the function `tint`.
+    fn slot(&self, tint: &Src) -> Option<usize> {
+        self.functions.iter().position(|used| used.src.same(tint))
+    }
+
+    /// The tint functions of `space` that a version can change.
+    fn parts(&self, colors: &mut Colors<'_>, space: &ColorSpace) -> Vec<Part> {
+        let (alternate, tint, attributes) = match space {
+            ColorSpace::Separation {
+                alternate, tint, ..
+            } => (alternate, tint, None),
+            ColorSpace::DeviceN {
+                alternate,
+                tint,
+                attributes,
+                ..
+            } => (alternate, tint, attributes.as_ref()),
+            _ => return Vec::new(),
+        };
+        let mut found = Vec::new();
+        if converts(colors, alternate) {
+            found.extend(self.slot(tint).map(|slot| (None, slot)));
+        }
+        let Some(Src::Value(attributes)) = attributes else {
+            return found;
+        };
+        let read = |value: &Value, key: &[u8]| {
+            let value = value.key(key)?;
+            crate::attributes::resolved(self.doc, value)
+        };
+        let Some(colorants) = read(attributes, b"Colorants") else {
+            return found;
+        };
+        for (name, _) in colorants.dict().into_iter().flat_map(Dict::iter) {
+            let entry = read(&colorants, name.as_bytes());
+            let entry = entry.and_then(|entry| {
+                crate::attributes::separation(self.doc, &entry, name.clone()).ok()
+            });
+            if let Some(ColorSpace::Separation {
+                alternate, tint, ..
+            }) = entry.as_ref().map(|entry| entry.space.as_ref())
+                && converts(colors, alternate)
+            {
+                found.extend(self.slot(tint).map(|slot| (Some(name.clone()), slot)));
+            }
+        }
+        found
+    }
+
+    /// The object behind `object`, as this run writes it.
+    fn now(&self, object: &Object) -> Option<Object> {
+        match object {
+            Object::Ref(id) if self.objects.contains_key(id) => self.objects.get(id).cloned(),
+            _ => read(self.doc, object),
+        }
+    }
+
+    /// The attributes of the DeviceN array `items` for a version of their own; `old` is the array
+    /// of the file.
+    fn own_colorants(&self, items: &[Object], old: &[Object]) -> Option<OwnColorants> {
+        let dict = |object: Option<Object>| match object? {
+            Object::Dict(dict) => Some(dict),
+            _ => None,
+        };
+        let attributes = dict(self.now(items.get(4)?))?;
+        let colorants = dict(self.now(attributes.get(b"Colorants")?))?;
+        let source = dict(read(self.doc, old.get(4)?))?;
+        let source = dict(read(self.doc, source.get(b"Colorants")?))?;
+        Some(OwnColorants {
+            attributes,
+            colorants,
+            source,
+        })
+    }
+
+    /// The number of the new function `sampled`: one per identical sample (principle 3). Samples
+    /// not found by their address are compared, which counts ([`Rewrite::count`]); past the limit
+    /// they are not, and the number names nothing.
+    fn function(&mut self, sampled: Sampled) -> ObjId {
         let id = ObjId::new(self.next, 0);
+        if !self.is_new(&sampled) {
+            return (self.known.get(&sampled.data.as_ptr()).copied()).unwrap_or(id);
+        }
+        self.known.insert(sampled.data.as_ptr(), id);
         self.next += 1;
         self.shared.insert(sampled.clone(), id);
         self.added.push((id, sampled));
@@ -892,13 +1011,7 @@ impl Rewrite<'_> {
             };
             // The alternate of an entry that is not converted (the target's, special) — the entry as
             // is (T4), even if the pass saw its function at another space.
-            if !matches!(
-                colors.kind(alternate),
-                Kind::Translate | Kind::Identity | Kind::GrayDevice
-            ) {
-                continue;
-            }
-            if !self.functions.iter().any(|used| used.src.same(tint)) {
+            if !converts(colors, alternate) || self.slot(tint).is_none() {
                 continue;
             }
             let Some(slot) = dict.get(name.as_bytes()).cloned() else {
@@ -968,6 +1081,14 @@ impl Rewrite<'_> {
     }
 }
 
+/// Whether the `alternate` of a Separation or DeviceN is written anew, with its tint function.
+fn converts(colors: &mut Colors<'_>, alternate: &ColorSpace) -> bool {
+    matches!(
+        colors.kind(alternate),
+        Kind::Translate | Kind::Identity | Kind::GrayDevice
+    )
+}
+
 /// The kind of the refusal of one space painted with several results that no version separates.
 pub(crate) const FUNCTIONS_DIFFER: &str = "different tint functions across calls";
 
@@ -975,8 +1096,9 @@ pub(crate) const FUNCTIONS_DIFFER: &str = "different tint functions across calls
 #[derive(Default)]
 pub(crate) struct Wanted {
     /// The `cs`/`CS` settings whose space needs another tint function than the one written in
-    /// place, with the number of that function.
-    pub settings: BTreeMap<SetKey, usize>,
+    /// place, its own or one of its `/Colorants`: the number of the result by the use, for
+    /// every use that the setting painted.
+    pub settings: BTreeMap<SetKey, BTreeMap<usize, usize>>,
     /// The results by number (`None`: the source function).
     results: Vec<Option<Sampled>>,
     /// Per use of a tint function: the number written in place, the numbers of all its results.
@@ -1021,7 +1143,7 @@ fn over(what: &str) -> crate::Error {
 
 /// For each tint function with several results the one written in place ([`Uses::base`]) and the
 /// settings that need a version. Refused (`transform.context`): a setting that needs one and has
-/// two results, and two results among the uses without a setting.
+/// two results of one function, and two results among the uses without a setting.
 ///
 /// [`Uses::base`]: crate::pass::Uses::base
 pub(crate) fn wanted(
@@ -1038,7 +1160,7 @@ pub(crate) fn wanted(
         results,
         ..Wanted::default()
     };
-    let mut needed: BTreeMap<SetKey, BTreeSet<usize>> = BTreeMap::new();
+    let mut needed: BTreeSet<SetKey> = BTreeSet::new();
     let device = colors.target.model.device();
     for (used, numbers) in functions.iter_mut().zip(&numbers) {
         let of = |results: &BTreeMap<usize, BTreeSet<String>>| -> BTreeSet<usize> {
@@ -1102,37 +1224,32 @@ pub(crate) fn wanted(
         });
         for (key, results) in settings {
             if results.iter().any(|result| Some(*result) != base) {
-                needed.entry(key).or_default().extend(results);
+                needed.insert(key);
             }
         }
         used.base = base.and_then(|base| wanted.results.get(base).cloned());
         wanted.uses.push((base, all));
     }
-    // What a setting found through its other dictionaries, in the other functions too.
-    let mut uses: BTreeMap<SetKey, Vec<usize>> = BTreeMap::new();
+    // What such a setting found in every function it painted: the functions of a space with
+    // `/Colorants`, of the spaces of its other dictionaries. Per function the places of the
+    // settings with two results: its units are read once.
+    let mut refused: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     for (slot, (used, numbers)) in functions.iter().zip(&numbers).enumerate() {
         for (key, results) in &used.painters {
-            if let Some(key) = key
-                && let Some(needed) = needed.get_mut(key)
-            {
-                needed.extend(results.keys().filter_map(|index| numbers.get(*index)));
-                uses.entry(*key).or_default().push(slot);
+            let Some(key) = key.filter(|key| needed.contains(key)) else {
+                continue;
+            };
+            let found: BTreeSet<usize> = results
+                .keys()
+                .filter_map(|index| numbers.get(*index).copied())
+                .collect();
+            if found.len() > 1 {
+                let places = results.values().flatten().cloned();
+                refused.entry(slot).or_default().extend(places);
+            } else if let Some(number) = found.first() {
+                let results = wanted.settings.entry(key).or_default();
+                results.insert(slot, *number);
             }
-        }
-    }
-    // Per function the places of the settings with two results: its units are read once.
-    let mut refused: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
-    for (key, results) in needed {
-        if results.len() == 1 {
-            wanted.settings.extend(results.first().map(|n| (key, *n)));
-            continue;
-        }
-        for slot in uses.get(&key).into_iter().flatten() {
-            let places = functions
-                .get(*slot)
-                .and_then(|used| used.painters.get(&Some(key)));
-            let places = places.into_iter().flat_map(BTreeMap::values).flatten();
-            refused.entry(*slot).or_default().extend(places.cloned());
         }
     }
     for (slot, places) in refused {
@@ -1177,6 +1294,74 @@ pub(crate) fn weight(object: &Object) -> usize {
     usize::try_from(crate::pass::size(object).saturating_mul(8)).unwrap_or(usize::MAX)
 }
 
+/// The object behind `object` in the file.
+fn read(doc: &Document, object: &Object) -> Option<Object> {
+    let found = ifpdf_content::edit::resolve(doc, object).ok()??;
+    Some(found.clone())
+}
+
+/// The attributes of one version: a dictionary of its own, with its own `/Colorants`. A reader
+/// may build an ink from an entry there (ISO 32000-2, 8.6.6.5), so it has the function of the
+/// way of the version.
+struct OwnColorants {
+    attributes: Dict,
+    colorants: Dict,
+    /// `/Colorants` of the file.
+    source: Dict,
+}
+
+impl OwnColorants {
+    /// The counted size, the entries `names` as arrays of their own.
+    fn weight<'n>(&self, rewrite: &Rewrite<'_>, names: impl Iterator<Item = &'n Name>) -> usize {
+        let entries = names
+            .filter_map(|name| rewrite.now(self.colorants.get(name.as_bytes())?))
+            .map(|entry| weight(&entry));
+        [&self.attributes, &self.colorants]
+            .map(|dict| weight(&Object::Dict(dict.clone())))
+            .into_iter()
+            .chain(entries)
+            .fold(ENTRY, usize::saturating_add)
+    }
+
+    /// The entry `name` with the function `tint` (`None`: that of the file).
+    fn set(&mut self, rewrite: &Rewrite<'_>, name: &Name, tint: Option<Object>) {
+        let entry = self.colorants.get(name.as_bytes());
+        let Some(Object::Array(mut entry)) = entry.and_then(|entry| rewrite.now(entry)) else {
+            return;
+        };
+        let source = || match read(rewrite.doc, self.source.get(name.as_bytes())?)? {
+            Object::Array(items) => items.get(3).cloned(),
+            _ => None,
+        };
+        if let (Some(tint), Some(slot)) = (tint.or_else(source), entry.get_mut(3)) {
+            *slot = tint;
+        }
+        self.colorants.insert(name.clone(), Object::Array(entry));
+    }
+
+    fn attributes(mut self) -> Object {
+        let colorants = Object::Dict(self.colorants);
+        self.attributes.insert(Name::new("Colorants"), colorants);
+        Object::Dict(self.attributes)
+    }
+}
+
+/// What a setting wants, as the key of a name: one number for all functions, whichever they are, or
+/// the number of each.
+type NameKey = Vec<(Option<usize>, usize)>;
+
+fn name_key(wanted: &BTreeMap<usize, usize>) -> NameKey {
+    let numbers: BTreeSet<usize> = wanted.values().copied().collect();
+    match (numbers.first(), numbers.len()) {
+        (Some(number), 1) => vec![(None, *number)],
+        _ => wanted.iter().map(|(slot, n)| (Some(*slot), *n)).collect(),
+    }
+}
+
+/// A tint function of a space that a version can change: that of the space itself (`None`) or of
+/// the entry of `/Colorants` with this name, and its use.
+type Part = (Option<Name>, usize);
+
 impl Versions {
     /// Builds the versions after the spaces are rewritten: `spaces` — the entries of
     /// [`Collected::spaces`], `edits` — the new values of the direct ones. Names: the smallest
@@ -1185,6 +1370,7 @@ impl Versions {
     /// `limits.memory` before it is built, every entry of a setting and every search for its
     /// function against `limits.work`.
     pub(crate) fn build(
+        colors: &mut Colors<'_>,
         rewrite: &mut Rewrite<'_>,
         out: &mut Collected,
         wanted: Wanted,
@@ -1198,11 +1384,12 @@ impl Versions {
         }
         let mut taken = out.cs_names.clone();
         let mut dicts: BTreeSet<ResDict> = BTreeSet::new();
-        let mut names: BTreeMap<(Name, usize), Vec<u8>> = BTreeMap::new();
-        for (key, number) in &wanted.settings {
+        let mut names: BTreeMap<(Name, NameKey), Vec<u8>> = BTreeMap::new();
+        for (key, results) in &wanted.settings {
+            let named = name_key(results);
             for (dict, name) in out.settings.get(key).into_iter().flat_map(|s| &s.entries) {
                 out.work = out.work.saturating_add(1);
-                names.entry((name.clone(), *number)).or_default();
+                names.entry((name.clone(), named.clone())).or_default();
                 if dicts.insert(*dict) {
                     let found = crate::run::colorspace_names(rewrite.doc, *dict);
                     out.work = out.work.saturating_add(found.len() as u64);
@@ -1219,19 +1406,21 @@ impl Versions {
         for name in names.values_mut() {
             *name = free.next().unwrap_or_default();
         }
-        // A version by its space object (a direct space: its entry) and the number of its function.
-        type Of = (Result<ObjId, ResEntry>, usize);
-        let mut made: BTreeMap<Of, usize> = BTreeMap::new();
+        // A version by its space object (a direct space: its entry) and the numbers of its functions.
+        type Of = Result<ObjId, ResEntry>;
+        let mut parts: BTreeMap<Of, Vec<Part>> = BTreeMap::new();
+        let mut made: BTreeMap<(Of, Vec<Option<usize>>), usize> = BTreeMap::new();
         let mut written_as: BTreeMap<usize, ObjId> = BTreeMap::new();
         let mut functions: usize = rewrite.added.iter().map(|(_, s)| s.data.len()).sum();
-        for (key, number) in &wanted.settings {
+        for (key, results) in &wanted.settings {
+            let named = name_key(results);
             let Some(setting) = out.settings.get(key) else {
                 continue;
             };
             let mut operator = Vec::new();
             for entry in &setting.entries {
                 let (Some(name), Some((id, value))) = (
-                    names.get(&(entry.1.clone(), *number)),
+                    names.get(&(entry.1.clone(), named.clone())),
                     out.values.get(entry),
                 ) else {
                     continue;
@@ -1248,20 +1437,30 @@ impl Versions {
                 if out.work > limits.work {
                     return Err(over("work"));
                 }
-                let space = spaces.get(entry).map(|(_, _, space)| space.as_ref());
-                let version = match space {
-                    Some(
-                        ColorSpace::Separation { tint, .. } | ColorSpace::DeviceN { tint, .. },
-                    ) => rewrite
-                        .functions
-                        .iter()
-                        .position(|used| used.src.same(tint))
-                        .and_then(|slot| wanted.uses.get(slot))
-                        .is_some_and(|(written, all)| {
-                            *written != Some(*number) && all.contains(number)
-                        }),
-                    _ => false,
+                let of = id.ok_or_else(|| entry.clone());
+                let parts = match parts.entry(of.clone()) {
+                    std::collections::btree_map::Entry::Occupied(found) => found.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        let space = spaces.get(entry).map(|(_, _, space)| space.as_ref());
+                        let found = space.map_or_else(Vec::new, |s| rewrite.parts(colors, s));
+                        let read = found.len().saturating_mul(rewrite.functions.len());
+                        out.work = out.work.saturating_add(read as u64);
+                        slot.insert(found)
+                    }
                 };
+                if out.work > limits.work {
+                    return Err(over("work"));
+                }
+                // The functions that differ from those written in place.
+                let differ: Vec<Option<usize>> = parts
+                    .iter()
+                    .map(|(_, slot)| {
+                        let number = results.get(slot)?;
+                        let (written, all) = wanted.uses.get(*slot)?;
+                        (*written != Some(*number) && all.contains(number)).then_some(*number)
+                    })
+                    .collect();
+                let version = differ.iter().any(Option::is_some);
                 let written = match id {
                     Some(id) => rewrite.objects.get(id),
                     None => edits.get(entry).and_then(Option::as_ref),
@@ -1277,7 +1476,7 @@ impl Versions {
                     versions.entries.insert(new, same);
                     continue;
                 }
-                let of = (id.ok_or_else(|| entry.clone()), *number);
+                let of = (of, differ);
                 let index = match made.get(&of) {
                     Some(index) => *index,
                     None => {
@@ -1287,28 +1486,53 @@ impl Versions {
                         else {
                             continue;
                         };
-                        versions.bytes = versions.bytes.saturating_add(ENTRY + weight(array));
-                        let sampled = wanted.results.get(*number).and_then(Option::as_ref);
-                        let known = written_as.get(number).copied();
-                        if let (Some(sampled), None) = (sampled, known)
-                            && !rewrite.shared.contains_key(sampled)
-                        {
-                            functions = functions.saturating_add(sampled.data.len());
-                        }
-                        if functions.saturating_add(versions.bytes) > limits.memory {
-                            return Err(over("memory"));
-                        }
                         let mut items = items.clone();
-                        let tint = match sampled {
-                            Some(sampled) => {
-                                let id = known.unwrap_or_else(|| rewrite.function(sampled.clone()));
-                                written_as.insert(*number, id);
-                                Some(Object::Ref(id))
+                        versions.bytes = versions.bytes.saturating_add(ENTRY + weight(array));
+                        let changed: Vec<(&Option<Name>, usize)> = parts
+                            .iter()
+                            .zip(&of.1)
+                            .filter_map(|((name, _), number)| Some((name, (*number)?)))
+                            .collect();
+                        // Entries as written in place serve the version too.
+                        let mut colorants = None;
+                        if changed.iter().any(|(name, _)| name.is_some()) {
+                            colorants = rewrite.own_colorants(&items, old);
+                            let names = changed.iter().filter_map(|(name, _)| name.as_ref());
+                            let held =
+                                (colorants.as_ref()).map_or(0, |own| own.weight(rewrite, names));
+                            versions.bytes = versions.bytes.saturating_add(held);
+                        }
+                        for (name, number) in changed {
+                            let sampled = wanted.results.get(number).and_then(Option::as_ref);
+                            let known = written_as.get(&number).copied();
+                            if let (Some(sampled), None) = (sampled, known)
+                                && rewrite.is_new(sampled)
+                            {
+                                functions = functions.saturating_add(sampled.data.len());
                             }
-                            None => old.get(3).cloned(),
-                        };
-                        if let (Some(slot), Some(tint)) = (items.get_mut(3), tint) {
-                            *slot = tint;
+                            rewrite.count(&mut out.work, limits.work)?;
+                            if functions.saturating_add(versions.bytes) > limits.memory {
+                                return Err(over("memory"));
+                            }
+                            let tint = sampled.map(|sampled| {
+                                let id = known.unwrap_or_else(|| rewrite.function(sampled.clone()));
+                                written_as.insert(number, id);
+                                Object::Ref(id)
+                            });
+                            rewrite.count(&mut out.work, limits.work)?;
+                            match (name, colorants.as_mut()) {
+                                (None, _) => {
+                                    let tint = tint.or_else(|| old.get(3).cloned());
+                                    if let (Some(slot), Some(tint)) = (items.get_mut(3), tint) {
+                                        *slot = tint;
+                                    }
+                                }
+                                (Some(name), Some(own)) => own.set(rewrite, name, tint),
+                                (Some(_), None) => {}
+                            }
+                        }
+                        if let (Some(slot), Some(own)) = (items.get_mut(4), colorants) {
+                            *slot = own.attributes();
                         }
                         versions.arrays.push(Object::Array(items));
                         made.insert(of, versions.arrays.len() - 1);

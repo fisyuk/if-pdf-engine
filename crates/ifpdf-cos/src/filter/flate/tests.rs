@@ -72,6 +72,7 @@ fn inflated(data: &[u8], adler32: bool) -> Result<(Vec<u8>, Vec<&'static str>), 
         Tail::Padded,
         false,
         adler32,
+        &mut 0,
     )?;
     Ok((
         out,

@@ -1,9 +1,11 @@
 //! The mode compatible with the Ghostscript 10.08.0 command line.
 
+mod alpha;
 pub mod bbox;
 mod black;
 pub mod boxes;
 pub mod cond;
+pub(crate) mod condition;
 pub mod devices;
 pub mod exec;
 mod joined;
@@ -18,6 +20,7 @@ pub mod plan;
 pub mod proof;
 pub mod ps;
 pub mod raster;
+mod simulated;
 pub(crate) mod stop;
 pub mod switches;
 pub mod txtwrite;
@@ -383,7 +386,7 @@ pub fn help() -> String {
         s.push('\n');
     }
     s.push_str(&format!(
-        "  * output in the device colour space; also a print proof with -d{PREFIX}Proof\n"
+        "  * output in the device colour space; a print proof with -d{PREFIX}Proof, and without it on the 8-bit devices for a file with overprint or a PDF/X claim (not one whose print conditions are all RGB or gray)\n"
     ));
     s.push_str("  -dNODISPLAY is nullpage\n  not supported:");
     for d in devices::NOT_SUPPORTED {
@@ -436,12 +439,6 @@ pub fn help() -> String {
             .default
             .map(|(v, _)| format!("; gs default {v}"))
             .unwrap_or_default();
-        // Gray devices and rows of separate devices.
-        let gray = row
-            .gray
-            .filter(|&g| g != row.rgb)
-            .map(|g| format!("; on gray devices: {}", class(g)))
-            .unwrap_or_default();
         // Without a colour proof.
         let device = row
             .device
@@ -454,6 +451,7 @@ pub fn help() -> String {
                 format!("; without -d{PREFIX}Proof: {}{hint}", class(c))
             })
             .unwrap_or_default();
+        // Rows of separate devices.
         let on = if row.devices.is_empty() {
             String::new()
         } else {
@@ -465,7 +463,7 @@ pub fn help() -> String {
             .map(|hint| format!("; on RGB and gray devices: {hint}"))
             .unwrap_or_default();
         s.push_str(&format!(
-            "  {}{when}{on}: {classes}{gray}{device}{default}; {}{additive}\n",
+            "  {}{when}{on}: {classes}{device}{default}; {}{additive}\n",
             names.join(" "),
             row.hint
         ));
@@ -537,12 +535,13 @@ pub fn help() -> String {
          pdfwrite: an output name that gs refuses (** after %d is replaced by *) leaves no file (gs keeps the first page file)\n  \
          CMYK devices and the print proof: a profile switch with a profile of another colour space is an error before rendering (gs: exit 0)\n  \
          tiffsep: two spot plates whose names differ only in case get distinct names (gs: one name, one plate overwrites the other on case-insensitive volumes)\n  \
-         -dUsePDFX3Profile with a non-CMYK output intent or with -sOutputICCProfile: refused (gs proofs with the intent profile)\n  \
+         CMYK devices and the print proof: a file that claims PDF/X goes through the profile of its own output intent, with one warning (ISO 15930; gs: only with -dUsePDFX3Profile); -dUsePDFX3Profile=false: the built-in profile\n  \
+         -dUsePDFX3Profile with a non-CMYK output intent or, on CMYK devices, with -sOutputICCProfile: refused (gs proofs with the intent profile)\n  \
          black point compensation: at Relative colorimetric shadow pixels may differ from gs by 1 level; at Perceptual and Saturation it follows ISO 18619 (gs: the lcms rule) and shadows may differ more\n  \
          print proof: one anti-aliasing for text and graphics, the larger of -dTextAlphaBits and -dGraphicsAlphaBits (gs: separate)\n  \
          RGB and gray devices: PNG RGB with the built-in sRGB has sRGB and gAMA chunks (gs: sRGB alone); pnggray names the built-in profile sGrey-v4.icc and carries ours\n  \
-         RGB and gray devices without the print proof: anti-aliasing averages everything (gs: fills, strokes and text only); default profiles are ours; -dOverprint=/simulate refused; -dUsePDFX3Profile refused with an output intent (gs proofs with it)\n  \
-         gray print proof: every colour, DeviceGray too, goes through the print profile to sGrey (gs gray devices keep DeviceGray as is)\n\n",
+         RGB and gray devices without the print proof: anti-aliasing averages everything (gs: fills, strokes and text only); default profiles are ours; -dOverprint=/simulate refused on the 1-bit devices; -dUsePDFX3Profile refused with an output intent (gs proofs with it)\n  \
+         gray print proof: every colour, DeviceGray too, goes through the print profile to the device profile, sGrey or -sOutputICCProfile (gs gray devices keep DeviceGray as is)\n\n",
     );
     s.push_str(&format!("{TRADEMARK}.\ngs documentation: {GS_DOCS}\n"));
     s

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ifpdf_content::{ColorSpace, Span, Src};
 use ifpdf_inks::walk::Step;
 use ifpdf_inks::{Destination, Output, Place, Ticket};
-use ifpdf_model::{Document, ObjId, Object};
+use ifpdf_model::{Dict, Document, Name, ObjId, Object};
 
 use crate::error::{Error, code};
 use crate::pass::{Collected, Colors, ResEntry, same_profile};
@@ -347,9 +347,9 @@ fn unreached(
             continue;
         };
         let left = limits.work.saturating_sub(out.work);
-        let intent = ifpdf_color::Intent::RelativeColorimetric;
+        let way = colors.way(&Name::new(&b"RelativeColorimetric"[..]), None);
         let mut work = crate::spaces::Meter::new(left);
-        let sampled = crate::spaces::sampled_parts(colors, &space, &src, inputs, intent, &mut work);
+        let sampled = crate::spaces::sampled_parts(colors, &space, &src, inputs, way, &mut work);
         out.work = out.work.saturating_add(work.spent);
         match sampled {
             Ok(sampled) => {
@@ -404,9 +404,15 @@ fn definition_at(doc: &Document, place: &Place) -> Option<(Object, Object, usize
         let Object::Dict(dict) = &object else {
             return None;
         };
-        object = dict.get(b"ColorSpace")?.clone();
+        object = space_of(dict)?.clone();
     }
     definition_in(doc, &object)
+}
+
+/// The colour space record of an image or shading dictionary: `/ColorSpace`, or `/CS`, by which
+/// `ifpdf-inks` converts an image without it.
+fn space_of(dict: &Dict) -> Option<&Object> {
+    dict.get(b"ColorSpace").or_else(|| dict.get(b"CS"))
 }
 
 /// [`definition_at`] of the colour space record `space` (a reference or the direct value).
@@ -445,15 +451,15 @@ pub(crate) fn key_in(doc: &Document, space: &Object) -> Option<ifpdf_inks::Defin
     ifpdf_inks::definition_key(doc, &alternate, &tint)
 }
 
-/// [`key_in`] of the `/ColorSpace` of `holder`: an image or shading dictionary or stream,
+/// [`key_in`] of the colour space ([`space_of`]) of `holder`: an image or shading dictionary or stream,
 /// or a reference to one.
 pub(crate) fn key_of(
     doc: &Document,
     holder: &ifpdf_model::Value,
 ) -> Option<ifpdf_inks::DefinitionKey> {
     let space = match holder.object() {
-        Some(Object::Ref(id)) => doc.value(*id).ok()??.dict()?.get(b"ColorSpace")?.clone(),
-        _ => holder.dict()?.get(b"ColorSpace")?.clone(),
+        Some(Object::Ref(id)) => space_of(doc.value(*id).ok()??.dict()?)?.clone(),
+        _ => space_of(holder.dict()?)?.clone(),
     };
     key_in(doc, &space)
 }

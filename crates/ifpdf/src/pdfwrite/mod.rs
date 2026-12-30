@@ -22,6 +22,7 @@
 //! second and following inputs of a merge have besides pages is joined by `join`.
 //!
 
+mod destination;
 mod dests;
 mod files;
 pub mod guard;
@@ -49,8 +50,9 @@ use crate::gs::boxes;
 use crate::gs::exec::{Opened, Report, repair_code, repair_set};
 use crate::gs::output::Output;
 use crate::gs::parse::Switch;
-use crate::gs::pdfmark::{Definition, marks};
+use crate::gs::pdfmark::{Definition, condition, marks};
 use crate::gs::plan::{InputKeys, Plan};
+use destination::{Conversion, Destinations};
 use files::Files;
 use guard::{Starts, Watch};
 use keys::State;
@@ -196,9 +198,22 @@ pub fn run(
     // `-dPDFSTOPONERROR` before an input: its pages are checked before anything is written.
     //
     stop::check(plan, &inputs)?;
+    // Colour conversion: the refusals of keys and the profile space come before the assembly; at
+    // `=CMYK` the printing condition is read here, once per input.
+    let colours = Destinations::new(
+        plan,
+        inputs.iter().map(|&(index, _, o)| (index, o)),
+        &condition(&list),
+        matches!(output, Output::File(template) if template.number.is_some()),
+        report,
+    )?;
+    let run = Run {
+        plan,
+        definitions,
+        colours,
+    };
     let mut files = Files::new(report);
-    let result =
-        emit(plan, output, &pieces, definitions, report, &mut files).and_then(|()| files.commit());
+    let result = emit(run, output, &pieces, report, &mut files).and_then(|()| files.commit());
     report.received = files.received();
     result
 }
@@ -212,25 +227,32 @@ struct Definitions<'a> {
     before: usize,
 }
 
+/// What the output documents of a run share.
+struct Run<'a> {
+    plan: &'a Plan,
+    definitions: Definitions<'a>,
+    /// The colour conversion; `None` without one.
+    colours: Option<Destinations<'a>>,
+}
+
 /// Assemble and write the output: one file, a file per page or stdout. The files stand beside
 /// their targets until [`Files::commit`].
 fn emit(
-    plan: &Plan,
+    mut run: Run<'_>,
     output: &Output,
     pieces: &[Piece<'_>],
-    definitions: Definitions<'_>,
     report: &mut Report,
     files: &mut Files,
 ) -> Result<(), CliError> {
     match output {
         Output::Stdout => {
             let starts = &mut Starts::default();
-            report.document = Some(document(plan, pieces, definitions, report, starts, None)?);
+            report.document = Some(document(&mut run, pieces, report, starts, None)?);
         }
         Output::File(template) if template.number.is_none() => {
             files.write(&template.name(1), |spools| {
                 let starts = &mut Starts::default();
-                document(plan, pieces, definitions, report, starts, spools)
+                document(&mut run, pieces, report, starts, spools)
             })?;
         }
         Output::File(template) => {
@@ -246,12 +268,9 @@ fn emit(
                         ..*piece
                     };
                     let one = std::slice::from_ref(&one);
-                    let definitions = Definitions {
-                        before: n as usize - 1,
-                        ..definitions
-                    };
+                    run.definitions.before = n as usize - 1;
                     files.write(&template.name(n), |spools| {
-                        document(plan, one, definitions, report, &mut starts, spools)
+                        document(&mut run, one, report, &mut starts, spools)
                     })?;
                 }
             }
@@ -263,17 +282,21 @@ fn emit(
 /// The output document from the parts: assembly, version, `plan::apply`, font embedding, write
 /// (steps 3–5) into `spools`, or into the memory without them.
 fn document(
-    plan: &Plan,
+    run: &mut Run<'_>,
     pieces: &[Piece<'_>],
-    definitions: Definitions<'_>,
     report: &mut Report,
     starts: &mut Starts,
     spools: Option<Arc<dyn Spools>>,
 ) -> Result<Bytes, CliError> {
+    let plan = run.plan;
     let annotations = annotations(plan, pieces)?;
-    // Colour conversion: key refusals and the profile space — before assembly, on a refusal
-    // the document is not edited.
-    let colors = plan::colors(&plan.switches)?;
+    let (colors, kept) = match &mut run.colours {
+        Some(colours) => {
+            let Conversion { target, kept } = colours.of(pieces, report);
+            (Some(target), kept)
+        }
+        None => (None, None),
+    };
     // R8: transfer loses the widgets of parts from the second on, while gs stamps their
     // appearances.
     let stamping = annotations
@@ -281,25 +304,36 @@ fn document(
         .filter(|(a, _)| a.stamp != Types::None)
         .map(|(_, raw)| *raw);
     let keys = (stamping, annotations.is_some());
-    let claims = if colors.is_some() {
+    let claims = if colors.is_some() && kept.is_none() {
         Claims::Drop
     } else if plan::pdfa_keys(&plan.switches).is_some() {
         Claims::Judge
     } else {
         Claims::Guard
     };
-    let (mut doc, strip, watch, tops) = build(pieces, keys, claims, report, starts)?;
+    let keys = (keys, kept.is_some());
+    let Built {
+        mut doc,
+        mut strip,
+        watch,
+        unknown,
+        tops,
+    } = build(pieces, keys, claims, report, starts)?;
     doc.set_spools(spools);
     let label = pieces[0].label;
+    if let (Some(target), Some(profiles)) = (&colors, kept) {
+        strip |= destination::keep_only(&mut doc, &target.destination, profiles, label)?;
+    }
     let saved = save(
         plan,
         &mut doc,
         Edits {
             strip,
             watch,
+            unknown,
             annotations: annotations.as_ref().map(|(a, _)| a),
             colors,
-            definitions,
+            definitions: run.definitions,
             first: pieces[0].index,
             tops: &tops,
         },
@@ -338,7 +372,8 @@ fn once(report: &mut Report, lines: Vec<String>) {
 enum Claims {
     /// Guarded from before the edits to the write ([`guard::start`]).
     Guard,
-    /// Dropped before the edits: a colour conversion ([`guard::converted`]).
+    /// Dropped before the edits: a colour conversion that drops the output intents
+    /// ([`guard::converted`]).
     Drop,
     /// Judged by the conversion to PDF/A on its result.
     Judge,
@@ -358,6 +393,8 @@ type Written = (
 struct Edits<'a> {
     strip: bool,
     watch: Watch,
+    /// The lines of the claims of unknown parts dropped beside a kept output intent.
+    unknown: Vec<String>,
     annotations: Option<&'a Annotations>,
     colors: Option<ifpdf_transform::ColorTarget>,
     definitions: Definitions<'a>,
@@ -380,6 +417,7 @@ fn save(
     let Edits {
         strip,
         watch,
+        unknown,
         annotations,
         colors,
         definitions,
@@ -394,11 +432,15 @@ fn save(
         doc,
         &plan.switches,
         annotations,
-        colors,
+        plan::Colours {
+            target: colors,
+            condition: condition(definitions.list),
+        },
         written,
         plan.strict,
         label,
     )?;
+    let mut flattened = steps.flattened;
     let mut lines = plan::embed(doc, plan, label)?;
     // After `plan::apply`: colour conversion drops output intents (C4).
     let file = marks::File {
@@ -416,20 +458,48 @@ fn save(
     };
     doc.set_save_options(options);
     if let Some(keys) = plan::pdfx_keys(&plan.switches) {
-        let saved = pdfx(plan, doc, &keys, target.as_ref(), label, &mut lines)?;
+        let saved = pdfx(
+            plan,
+            doc,
+            &keys,
+            target.as_ref(),
+            flattened,
+            label,
+            &mut lines,
+        )?;
         return Ok((steps.warnings, saved, lines, Vec::new(), marked));
     }
     // `-dPDFX` off: a level below the document lowers it, under `-dPDFA` too.
-    change_version(doc, plan, target.as_ref(), label, &mut lines)?;
+    flattened.extend(change_version(
+        doc,
+        plan,
+        target.as_ref(),
+        label,
+        &mut lines,
+    )?);
     if let Some(keys) = plan::pdfa_keys(&plan.switches) {
-        let saved = pdfa(plan, doc, &keys, label, &mut lines)?;
+        let saved = pdfa(
+            plan,
+            doc,
+            &keys,
+            target.as_ref(),
+            flattened,
+            label,
+            &mut lines,
+        )?;
         // The claims a colour conversion dropped before the edits.
-        let dropped = match watch {
+        let mut dropped = match watch {
             Watch::Dropped(dropped) => dropped,
             Watch::Plain | Watch::Guarded(_) => Vec::new(),
         };
+        dropped.extend(unknown);
         return Ok((steps.warnings, saved, lines, dropped, marked));
     }
+    lines.extend(plan::beyond_a_raster(
+        &plan.switches,
+        &flattened,
+        plan.strict,
+    )?);
     let options = SaveOptions {
         layout: layout(&plan.switches),
         // Removed and stamped annotations, `/AcroForm` — unreachable.
@@ -438,24 +508,28 @@ fn save(
         ..SaveOptions::default()
     };
     // The claims guard sees the document after the annotations step.
-    let (saved, dropped) = guard::save(watch, doc, &options, label)?;
+    let (saved, mut dropped) = guard::save(watch, doc, &options, label)?;
+    dropped.extend(unknown);
     Ok((steps.warnings, saved, lines, dropped, marked))
 }
 
-/// Conversion to PDF/A and its write: the target by the switches, no output intent or
-/// device defaults of its own (the definition file edits the catalog, as gs), no date
-/// (principle 5). The warnings of `convert` go into `lines` as `Warning: <code>: <label>:
-/// <text>`; a `pdfa.*` error is exit 1.
+/// Conversion to PDF/A and its write: the target by the switches, no output intent or device
+/// defaults of its own (the definition file edits the catalog, as gs), no date (principle 5).
+/// The warnings of `convert` go into `lines` as `Warning: <code>: <label>: <text>`; a
+/// `pdfa.*` error is exit 1. `flattened`: the pages the steps before made images.
+///
 fn pdfa(
     plan: &Plan,
     doc: &mut Document,
     keys: &plan::PdfaKeys,
+    colors: Option<&ifpdf_transform::ColorTarget>,
+    mut flattened: Vec<usize>,
     label: &str,
     lines: &mut Vec<String>,
 ) -> Result<ifpdf_model::Saved, CliError> {
     let part1 = keys.part.name.starts_with("PDF/A-1");
     let flatten = if part1 {
-        plan::pdfa_flatten(doc, label)?
+        plan::pdfa_flatten(doc, &plan.switches, label, colors)?
     } else {
         None
     };
@@ -472,6 +546,12 @@ fn pdfa(
     let limits = ifpdf_conform::Limits::default();
     let converted = ifpdf_pdfa::convert(doc, &target, &limits).map_err(fail)?;
     lines.extend(note_lines(&converted.warnings, plan.strict, label)?);
+    flattened.extend(&converted.flattened);
+    lines.extend(plan::beyond_a_raster(
+        &plan.switches,
+        &flattened,
+        plan.strict,
+    )?);
     let written = ifpdf_pdfa::write_with(doc, &converted, &limits, keys.layout).map_err(fail)?;
     Ok(written.saved)
 }
@@ -508,12 +588,13 @@ fn version_error(label: &str, error: ifpdf_version::Error) -> CliError {
 /// Conversion to PDF/X and its write: the mode and policy by the switches, the output intent
 /// from the definition file, the date of the guard, if any (principle 5), the title `Untitled`
 /// under `X4`, no `/Trapped` of the engine's own. Warnings go into `lines`; a `pdfx.*` or
-/// `version.*` error is exit 1.
+/// `version.*` error is exit 1. `flattened` as in [`pdfa`].
 fn pdfx(
     plan: &Plan,
     doc: &mut Document,
     keys: &plan::PdfxKeys,
     colors: Option<&ifpdf_transform::ColorTarget>,
+    mut flattened: Vec<usize>,
     label: &str,
     lines: &mut Vec<String>,
 ) -> Result<ifpdf_model::Saved, CliError> {
@@ -544,6 +625,7 @@ fn pdfx(
     let limits = ifpdf_conform::Limits::default();
     let converted = ifpdf_pdfx::convert(doc, &target, &limits).map_err(fail)?;
     if let Some(lowered) = &converted.lowered {
+        flattened.extend(&lowered.flattened);
         for warning in &lowered.warnings {
             lines.push(format!(
                 "Warning: {}: {label}: {}",
@@ -552,28 +634,35 @@ fn pdfx(
         }
     }
     lines.extend(note_lines(&converted.warnings, plan.strict, label)?);
+    lines.extend(plan::beyond_a_raster(
+        &plan.switches,
+        &flattened,
+        plan.strict,
+    )?);
     let written = ifpdf_pdfx::write(doc, &converted, &limits).map_err(fail)?;
     Ok(written.saved)
 }
 
-/// `-dCompatibilityLevel` without `-dPDFX`: below the document — the lowering of
-/// `ifpdf_version` (flattening to the profile of [`plan::version_flatten`]); `2.0` — the header
-/// only (`raise_to_2`). A refusal to lower to the level of a `-dPDFSETTINGS` set keeps the
-/// version with a note; every refusal comes before an edit.
+/// `-dCompatibilityLevel` without `-dPDFX`: below the document — the lowering of `ifpdf_version`
+/// (flattening to the profile of [`plan::version_flatten`]); `2.0` — the header only
+/// (`raise_to_2`). A refusal to lower to the level of a `-dPDFSETTINGS` set keeps the version
+/// with a note; every refusal comes before an edit. The result is the pages (from 1) that became
+/// images.
 fn change_version(
     doc: &mut Document,
     plan: &Plan,
     colors: Option<&ifpdf_transform::ColorTarget>,
     label: &str,
     lines: &mut Vec<String>,
-) -> Result<(), CliError> {
+) -> Result<Vec<usize>, CliError> {
     let present = doc.version().max(doc.header());
     let wanted = match change(&plan.switches, present)? {
         Change::Raise => {
-            return ifpdf_version::raise_to_2(doc).map_err(|e| version_error(label, e));
+            ifpdf_version::raise_to_2(doc).map_err(|e| version_error(label, e))?;
+            return Ok(Vec::new());
         }
         Change::Lower(wanted) => wanted,
-        Change::Keep | Change::Require(_) => return Ok(()),
+        Change::Keep | Change::Require(_) => return Ok(Vec::new()),
     };
     let flatten = plan::version_flatten(doc, plan, label, false, colors)?;
     let ppi = flatten.as_ref().map_or(720, |f| f.ppi);
@@ -594,7 +683,7 @@ fn change_version(
                 present.major, present.minor, refusal.text
             );
             lines.push(preset::note(set, &text, false)?);
-            return Ok(());
+            return Ok(Vec::new());
         }
     };
     for warning in &lowered.warnings {
@@ -603,7 +692,7 @@ fn change_version(
             warning.code, warning.text
         ));
     }
-    Ok(())
+    Ok(lowered.flattened)
 }
 
 /// The version of the last `-dCompatibilityLevel` (the `Version` rows).
@@ -678,10 +767,11 @@ const ANNOT_KEYS: [&str; 4] = ["PreserveAnnots", "ShowAnnots", "Printed", "ShowA
 /// of their catalogs only what [`join`] carries goes to the output, never the XMP or the output
 /// intents; a claim of the first part that it breaks goes at the write. `stamping` is the `raw` of
 /// the annotation key if the operation stamps (R8), `annotating`: there is such a key; `claims`:
-/// what happens to the claims of the first part. `starts`: guard starts by input ([`Starts`]).
+/// what happens to the claims of the first part, `converts`: a conversion beside kept output
+/// intents, which drops the claims of unknown parts. `starts`: guard starts by input ([`Starts`]).
 fn build(
     pieces: &[Piece<'_>],
-    (stamping, annotating): (Option<&str>, bool),
+    ((stamping, annotating), converts): ((Option<&str>, bool), bool),
     claims: Claims,
     report: &mut Report,
     starts: &mut Starts,
@@ -710,7 +800,7 @@ fn build(
                 &mut doc,
                 piece,
                 first,
-                (stamping, claims),
+                (stamping, claims, converts),
                 report,
                 starts,
             );
@@ -756,14 +846,28 @@ fn build(
         return Err(model(pieces[0].label, e));
     }
     match (state.target, state.watch) {
-        (Some(doc), Some(watch)) => Ok((doc, state.strip, watch, state.tops)),
+        (Some(doc), Some(watch)) => Ok(Built {
+            doc,
+            strip: state.strip,
+            watch,
+            unknown: state.unknown,
+            tops: state.tops,
+        }),
         _ => Err(CliError::new("pages.none", "no pages selected")),
     }
 }
 
-/// The document of [`build`], whether its write strips, its guard and the top-level bookmarks of each
-/// later input.
-type Built = (Document, bool, Watch, Vec<(usize, usize)>);
+/// The result of [`build`].
+struct Built {
+    doc: Document,
+    /// The write cleans the unreachable.
+    strip: bool,
+    watch: Watch,
+    /// As in [`Edits::unknown`].
+    unknown: Vec<String>,
+    /// The top-level bookmarks of each later input.
+    tops: Vec<(usize, usize)>,
+}
 
 /// The output document while [`build`] puts it together.
 #[derive(Default)]
@@ -772,6 +876,8 @@ struct Assembly {
     /// An annotation key: the operation after [`build`] removes `/AcroForm`.
     annotating: bool,
     watch: Option<Watch>,
+    /// As in [`Edits::unknown`].
+    unknown: Vec<String>,
     /// The write cleans the unreachable (path (A)).
     strip: bool,
     /// The warnings of an input come once, whatever its number of pieces: the input number and
@@ -819,7 +925,7 @@ fn add(
     doc: &mut Document,
     piece: &Piece<'_>,
     first: usize,
-    (stamping, claims): (Option<&str>, Claims),
+    (stamping, claims, converts): (Option<&str>, Claims, bool),
     report: &mut Report,
     starts: &mut Starts,
 ) -> Result<(), CliError> {
@@ -832,6 +938,9 @@ fn add(
             Claims::Judge => Watch::Plain,
             Claims::Guard => guard::start(doc, &guard::SETS, piece.label, piece.index, starts)?,
         });
+        if converts {
+            state.unknown = guard::unknown(doc, piece.label)?;
+        }
     }
     // The page tree is mended before any edit (the members, the split, `base`, `remove_pages`),
     // so gs reads in the output the pages written; the warnings come once per input. The objects

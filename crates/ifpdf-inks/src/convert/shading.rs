@@ -39,6 +39,8 @@ pub(crate) struct ShadingTr {
     indexed: bool,
     space: Object,
     ranges: Vec<(f32, f32)>,
+    /// The clamp of the conversion ([`super::Out::clamp`]): the `/Range` of a composed program.
+    clamp: Option<Vec<(f32, f32)>>,
     domain: [f32; 2],
     conv: Rc<Conv>,
     /// The `/Function` record of a shading (a reference or a direct value): the composition key.
@@ -251,6 +253,21 @@ impl Converter<'_> {
         g: Option<ObjId>,
         depth: usize,
     ) -> Result<Rc<Shape>, Error> {
+        // A mapped tint function is g from the caller's document (decision 5).
+        match g.filter(|_| self.compose.alternates.is_some()) {
+            Some(g) => self.shape_in(&Object::Ref(g), true, depth),
+            None => self.shape_in(object, false, depth),
+        }
+    }
+
+    /// [`Self::shape`] of a function of the file, or, `mapped`, of the caller's document: there its
+    /// references lead too.
+    fn shape_in(
+        &mut self,
+        object: &Object,
+        mapped: bool,
+        depth: usize,
+    ) -> Result<Rc<Shape>, Error> {
         if depth > self.limits.function_depth {
             return Err(Error::new("pdf.limit", "nesting of shading functions"));
         }
@@ -263,25 +280,27 @@ impl Converter<'_> {
             _ => None,
         };
         if let Some(id) = id
-            && g.is_none()
+            && !mapped
             && let Some(found) = self.shapes.get(&id)
         {
             return Ok(Rc::clone(found));
         }
         let malformed = |why: &str| Error::new("inks.malformed", format!("function: {why}"));
         let mut program = None;
-        // A mapped tint function is g from the caller's document (decision 5).
-        let mapped = g.and_then(|g| Some((self.compose.alternates?, (), g)));
-        let (doc, id) = match &mapped {
-            Some((alternates, _, g)) => (&alternates.functions, Some(*g)),
-            None => (self.doc, id),
+        let doc = match self.compose.alternates {
+            Some(alternates) if mapped => &alternates.functions,
+            _ => self.doc,
+        };
+        let kind = |dict: &Dict| {
+            let found = dict.get(b"FunctionType").map(|o| super::deref(doc, o));
+            found.transpose()
         };
         let dict = match id {
             Some(id) => match doc.get(id)? {
                 Some(parsed) => match &parsed.body {
                     Body::Object(Object::Dict(dict)) => dict.clone(),
                     Body::Stream(stream) => {
-                        if matches!(stream.dict.get(b"FunctionType"), Some(Object::Int(4))) {
+                        if matches!(kind(&stream.dict)?, Some(Object::Int(4))) {
                             let mut data = Vec::new();
                             doc.decode(
                                 stream,
@@ -303,11 +322,14 @@ impl Converter<'_> {
                 _ => return Err(malformed("not a dictionary")),
             },
         };
-        let nums = |key: &[u8]| -> Result<Option<Vec<f32>>, Error> {
-            Ok(match dict.get(key).map(|o| self.deref(o)).transpose()? {
-                Some(Object::Array(list)) => Some(list.iter().map(super::number).collect()),
-                _ => None,
-            })
+        let steps = &mut self.steps;
+        let mut nums = |key: &[u8]| -> Result<Option<Vec<f32>>, Error> {
+            Ok(
+                match dict.get(key).map(|o| super::deref(doc, o)).transpose()? {
+                    Some(Object::Array(list)) => Some(super::numbers(doc, mapped, steps, &list)?),
+                    _ => None,
+                },
+            )
         };
         let domain = nums(b"Domain")?.unwrap_or_else(|| vec![0.0, 1.0]);
         let range = nums(b"Range")?;
@@ -330,7 +352,7 @@ impl Converter<'_> {
             )),
             _ => Ok(()),
         };
-        let shape = match dict.get(b"FunctionType") {
+        let shape = match kind(&dict)? {
             Some(Object::Int(0)) => Shape::Sampled { domain: pair },
             Some(Object::Int(2)) => {
                 let c0 = nums(b"C0")?.unwrap_or_else(|| vec![0.0]);
@@ -346,13 +368,20 @@ impl Converter<'_> {
                     range,
                     c0,
                     c1: nums(b"C1")?.unwrap_or_else(|| vec![1.0]),
-                    n: dict.get(b"N").map_or(1.0, super::number),
+                    n: match dict.get(b"N") {
+                        Some(n) => super::number(&super::deref(doc, n)?),
+                        None => 1.0,
+                    },
                 }
             }
             Some(Object::Int(3)) => {
                 let bounds = nums(b"Bounds")?.unwrap_or_default();
                 let encode = nums(b"Encode")?.unwrap_or_default();
-                let list = match dict.get(b"Functions").map(|o| self.deref(o)).transpose()? {
+                let list = match dict
+                    .get(b"Functions")
+                    .map(|o| super::deref(doc, o))
+                    .transpose()?
+                {
                     Some(Object::Array(list)) => list,
                     _ => return Err(malformed("type 3 without /Functions")),
                 };
@@ -361,7 +390,7 @@ impl Converter<'_> {
                 }
                 let mut parts = Vec::with_capacity(list.len());
                 for item in &list {
-                    parts.push(self.shape(item, depth + 1)?);
+                    parts.push(self.shape_in(item, mapped, depth + 1)?);
                 }
                 check_range(range.as_ref(), parts.first().and_then(|p| p.outputs()))?;
                 Shape::stitch(pair, range, parts, bounds, encode)
@@ -383,7 +412,7 @@ impl Converter<'_> {
         };
         let shape = Rc::new(shape);
         // Cached by the file's number; g's number is in the caller's document.
-        if let (Some(id), None) = (id, &mapped) {
+        if let (Some(id), false) = (id, mapped) {
             self.shapes.insert(id, Rc::clone(&shape));
         }
         Ok(shape)
@@ -447,6 +476,7 @@ impl Converter<'_> {
             indexed: false,
             space: object.clone(),
             ranges: Vec::new(),
+            clamp: None,
             domain: [0.0, 1.0],
             conv: Rc::clone(&conv),
             f_key: Vec::new(),
@@ -478,6 +508,7 @@ impl Converter<'_> {
         tr.ranges = base.clip_ranges();
         tr.cmyk = base.cmyk;
         tr.space = out.space.clone();
+        tr.clamp = out.clamp;
         tr.g = Some(self.g_spec(&conv)?);
         match function {
             Some(object) => {
@@ -502,15 +533,12 @@ impl Converter<'_> {
                 };
                 let own = match kind {
                     2 | 3 => match dict.get(b"Domain").map(|o| self.deref(o)).transpose()? {
-                        Some(Object::Array(list)) => {
-                            pair(&list.iter().map(super::number).collect::<Vec<f32>>())
-                                .or(Some([0.0, 1.0]))
-                        }
+                        Some(Object::Array(list)) => pair(&self.list(&list)?).or(Some([0.0, 1.0])),
                         _ => Some([0.0, 1.0]),
                     },
                     _ => match dict.get(b"Decode").map(|o| self.deref(o)).transpose()? {
                         Some(Object::Array(list)) => {
-                            pair(&list.iter().skip(4).map(super::number).collect::<Vec<f32>>())
+                            pair(self.list(&list)?.get(4..).unwrap_or_default())
                         }
                         _ => None,
                     },
@@ -559,7 +587,8 @@ impl Converter<'_> {
                 let Conv::Tint { tint, .. } = &*conv else {
                     return Err(unsupported(holder, "NChannel mesh without /Function"));
                 };
-                tr.mesh_g = Some(tint.clone());
+                // Under a clamp the tint function as it stands is not enough.
+                tr.mesh_g = tr.clamp.is_none().then(|| tint.clone());
                 tr.domain = match &tr.g {
                     Some(GSpec::Tint(g)) => g.domain(),
                     _ => [0.0, 1.0],
@@ -575,7 +604,7 @@ impl Converter<'_> {
         if let Some(Object::Array(list)) =
             dict.get(b"Background").map(|o| self.deref(o)).transpose()?
         {
-            let inputs: Vec<f32> = list.iter().map(super::number).collect();
+            let inputs = self.list(&list)?;
             tr.background = Some(self.values.get(&conv, &inputs)?);
         }
         Ok(Some(tr))
@@ -753,7 +782,13 @@ impl Converter<'_> {
         let composed = match self.composed.get(&key) {
             Some(found) => Rc::clone(found),
             None => {
-                let result = match function::compose(&tr.f, g, tr.domain) {
+                // A reversed pair of the clamp cannot be a `/Range`: the samples have it in them.
+                let mut clamp = tr.clamp.iter().flatten();
+                let composed = match clamp.any(|(lo, hi)| lo > hi) {
+                    true => Err(Fail::Sample),
+                    false => function::compose(&tr.f, g, tr.domain),
+                };
+                let result = match composed {
                     Ok(body) => Ok(body),
                     Err(Fail::Sample) => Err(self.sample(tr)?),
                     Err(Fail::Limit(why)) => return Err(limit(tr.holder, why)),
@@ -824,11 +859,16 @@ impl Converter<'_> {
             }
         }
         let process = want && mask != 0xF;
-        let ranges: Vec<(f32, f32)> = if process {
-            vec![(0.0, 1.0); mask.count_ones() as usize]
-        } else {
-            tr.ranges.clone()
-        };
+        let mut ranges = tr.ranges.clone();
+        if let (Some(clamp), Ok(_)) = (&tr.clamp, &composed.result) {
+            // Of samples the scale stays: their values are clamped already.
+            let unit = |v: f32| v.clamp(0.0, 1.0);
+            ranges = clamp.iter().map(|&(lo, hi)| (unit(lo), unit(hi))).collect();
+        }
+        if process {
+            let mut k = 0..;
+            ranges.retain(|_| k.next().is_some_and(|k| mask & (1 << k) != 0));
+        }
         let made_key = (key, process.then_some(mask));
         let function = match self.made.get(&made_key) {
             Some(found) => found.clone(),

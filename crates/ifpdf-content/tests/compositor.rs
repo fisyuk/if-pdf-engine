@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use common::{build, stream};
 use ifpdf_content::Limits;
-use ifpdf_content::compositor::{Walked, signs_and_gs};
+use ifpdf_content::compositor::{Walked, overprint, signs_and_gs};
 use ifpdf_model::{Bytes, Document};
 
 /// The page: `V` in a row stands for the value; its object, the last of a chain, is 20, 21 or 22.
@@ -221,4 +221,184 @@ fn a_sign_beside_an_entry_without_subtype_is_found() {
     };
     let entry = [(11, "<< /Type /Annot /Rect [0 0 1 1] >>")];
     assert_eq!(signs(&row, "", "0.5", &entry), (true, true));
+}
+
+/// A file of `pages` (the resources and other keys of each) and `objects` from 10; an object with
+/// `/Subtype /Form` or `/PatternType 1` is a stream.
+fn document(pages: &[&str], objects: &[(u32, &str)]) -> Document {
+    let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 3 + i)).collect();
+    let mut all = BTreeMap::from([
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (
+            2,
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                kids.join(" "),
+                pages.len()
+            )
+            .into_bytes(),
+        ),
+    ]);
+    for (number, keys) in (3u32..).zip(pages) {
+        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] {keys} >>");
+        all.insert(number, page.into_bytes());
+    }
+    for (number, body) in objects {
+        let data = body.contains("/Subtype /Form") || body.contains("/PatternType 1 ");
+        let body = match data {
+            true => stream(body.as_bytes(), b""),
+            false => body.as_bytes().to_vec(),
+        };
+        all.insert(*number, body);
+    }
+    Document::open(
+        Bytes::from(build(&all, b"")),
+        &ifpdf_model::Limits::default(),
+    )
+    .expect("open")
+}
+
+/// The sign of overprint in every place a state can be reached from, read by the standard and not
+/// as gs reads: past a missing entry, to the end of a chain, in every state of an appearance.
+/// Catches a holder forgotten, a rule of gs taken over, a walk that does not end and an error that
+/// hides the sign of another page.
+#[test]
+fn overprint_is_found_in_every_holder() {
+    const OWN: &str = "/Resources << /ExtGState << /G << /op true >> >> >>";
+    let form = format!("/Subtype /Form {OWN}");
+    let cell = format!("/PatternType 1 {OWN}");
+    let font = format!("<< /Type /Font /Subtype /Type3 {OWN} >>");
+    let mask = "<< /SMask << /S /Alpha /G 10 0 R >> >>";
+    let page = |resources: &str| format!("/Resources << {resources} >>");
+    let states = |states: &str| page(&format!("/ExtGState << {states} >>"));
+    let shading = "<< /PatternType 2 /ExtGState << /OP true >> >>";
+    let deep = "/Subtype /Form /Resources << /XObject << /A 10 0 R /B 11 0 R >> >>";
+    let on = Some((1, false));
+    type Row<'a> = (
+        &'a str,
+        Vec<String>,
+        Vec<(u32, &'a str)>,
+        Option<(usize, bool)>,
+    );
+    let rows: [Row<'_>; 13] = [
+        ("page", vec![states("/G << /OP true >>")], vec![], on),
+        (
+            "form",
+            vec![page("/XObject << /X 10 0 R >>")],
+            vec![(10, &form)],
+            on,
+        ),
+        (
+            "tiling pattern",
+            vec![page("/Pattern << /P 10 0 R >>")],
+            vec![(10, &cell)],
+            on,
+        ),
+        (
+            "shading pattern",
+            vec![page("/Pattern << /P 10 0 R >>")],
+            vec![(10, shading)],
+            on,
+        ),
+        (
+            "Type 3 font",
+            vec![page("/Font << /F 10 0 R >>")],
+            vec![(10, &font)],
+            on,
+        ),
+        (
+            "appearance",
+            vec![
+                "/Annots [<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /F 4 /AP << /N 10 0 R >> >>]"
+                    .to_owned(),
+            ],
+            vec![(10, &form)],
+            on,
+        ),
+        (
+            "states of an appearance",
+            vec![
+                "/Annots [<< /Type /Annot /Subtype /Widget /Rect [0 0 9 9] /F 4 /AS /Off /AP << /N << /On 10 0 R >> >> >>]"
+                    .to_owned(),
+            ],
+            vec![(10, &form)],
+            on,
+        ),
+        (
+            "soft mask",
+            vec![states(&format!("/G {mask}"))],
+            vec![(10, &form)],
+            on,
+        ),
+        (
+            "after a missing entry",
+            vec![states("/A 99 0 R /G << /OP true >>")],
+            vec![],
+            on,
+        ),
+        (
+            "a chain of three",
+            vec![states("/G 10 0 R")],
+            vec![(10, "11 0 R"), (11, "12 0 R"), (12, "<< /OP true >>")],
+            on,
+        ),
+        (
+            "a ring of forms",
+            vec![page("/XObject << /X 10 0 R >>")],
+            vec![(10, deep), (11, deep)],
+            None,
+        ),
+        (
+            "a broken page before",
+            vec!["/Resources 7".to_owned(), states("/G << /OP true >>")],
+            vec![],
+            Some((2, false)),
+        ),
+        ("false", vec![states("/G << /OP false /op false >>")], vec![], None),
+    ];
+    for (name, pages, objects, want) in rows {
+        let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+        let found = overprint(&document(&pages, &objects), &Limits::default());
+        assert_eq!(found.map(|o| (o.page, o.limit)), want, "{name}");
+    }
+}
+
+/// The items count anew on each page and those of shared resources once in the document; over the
+/// limit the sign is taken as present, with the page. Catches a walk that grows with the pages, and
+/// a large file knocked out in silence.
+#[test]
+fn overprint_over_a_limit_is_taken_as_present() {
+    let states = "/ExtGState << /A << /CA 1 >> /B << /CA 1 >> /C << /CA 1 >> /D << /CA 1 >> >>";
+    let resources = format!("<< {states} >>");
+    let own = format!("/Resources {resources}");
+    // An annotation of six keys in its list, no state of its appearance is a stream.
+    let list =
+        "[<< /Type /Annot /Subtype /Stamp /T (a) /F 4 /Rect [0 0 9 9] /AP << /N << /A 1 >> >> >>]";
+    let annotation = format!("/Annots {list}");
+    let names = "<< /A 1 /B 1 /C 1 /D 1 /E 1 >>";
+    let appearance = "/Annots [<< /Subtype /Stamp /AP << /N 10 0 R >> >>]";
+    let state = "/Resources << /ExtGState << /A << /CA 1 >> >> >>";
+    // What both pages share, object 10, and what page 2 has of its own. Page 1 counts 8: four
+    // entries and four states of one key; the list; an annotation of two keys and five names.
+    for (shared, object, more) in [
+        ("/Resources 10 0 R", resources.as_str(), annotation.as_str()),
+        (
+            "/Resources << /ExtGState 10 0 R >>",
+            &states["/ExtGState ".len()..],
+            &annotation,
+        ),
+        ("/Annots 10 0 R", list, &own),
+        (appearance, names, state),
+    ] {
+        let doc = document(&[shared, &format!("{shared} {more}")], &[(10, object)]);
+        let of = |items: usize| {
+            let limits = Limits {
+                items,
+                ..Limits::default()
+            };
+            overprint(&doc, &limits).map(|o| (o.page, o.limit))
+        };
+        assert_eq!(of(8), None, "{shared}");
+        assert_eq!(of(7), Some((1, true)), "{shared}");
+    }
 }

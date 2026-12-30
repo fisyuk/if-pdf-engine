@@ -1103,6 +1103,107 @@ fn noxref(n: usize, body: impl Fn(usize) -> String) -> Vec<u8> {
     out
 }
 
+/// Streams 5 to 4 + `n` of `inner` bytes each; the `/Length` of every one ends `past` bytes after the
+/// data of the last. For a file where a body ends with `\nendobj\n`.
+fn reaching(n: usize, inner: usize, past: usize) -> Vec<(u32, String)> {
+    let value = |length: usize| {
+        let data = "x".repeat(inner);
+        format!("<< /Length {length:010} >>\nstream\n{data}\nendstream")
+    };
+    let mut length = inner + past;
+    let mut out = Vec::new();
+    for num in (5..5 + n as u32).rev() {
+        out.push((num, value(length)));
+        length += format!("{num} 0 obj\n{}\nendobj\n", value(0)).len();
+    }
+    out.reverse();
+    out
+}
+
+/// What a read of the bodies `ids` gives, by number: the bytes of the stream or the kind of the
+/// error.
+fn raw_sizes(file: &File, ids: impl Iterator<Item = u32>) -> Vec<(u32, Result<usize, ErrorKind>)> {
+    let mut sizes: Vec<_> = ids
+        .map(|num| {
+            let size = data4(file, ObjId::new(num, 0)).map(|data| data.expect("a body").len());
+            (num, size)
+        })
+        .collect();
+    sizes.sort_unstable_by_key(|(num, _)| *num);
+    sizes
+}
+
+/// Of `reaching` in a file of `len` bytes each stream is whole or refused, the first and the last
+/// are whole, and all the raw bytes are at most 5 times the file.
+fn whole_or_refused(
+    streams: &[(u32, String)],
+    sizes: &[(u32, Result<usize, ErrorKind>)],
+    len: usize,
+) {
+    let declared = |value: &str| value[11..21].parse::<usize>().expect("/Length");
+    for ((num, value), (read, size)) in streams.iter().zip(sizes) {
+        assert_eq!(num, read);
+        assert!(
+            matches!(size, Err(ErrorKind::Malformed)) || *size == Ok(declared(value)),
+            "{num}: {size:?}"
+        );
+    }
+    assert!(sizes[0].1.is_ok() && sizes[sizes.len() - 1].1.is_ok());
+    let raw: usize = sizes.iter().filter_map(|(_, size)| size.ok()).sum();
+    assert!(raw <= 5 * len, "{raw} raw bytes of a file of {len}");
+}
+
+/// After a rebuild the streams that reach over the bodies of others share one room of 4 lengths of
+/// the file. Catches: a sum with no bound, a bound for each body alone, and a cut at the next
+/// header (the five streams, each as long as a file inside a file may be).
+#[test]
+fn rebuilt_streams_over_other_bodies_are_bounded() {
+    let build = |n: usize| {
+        let streams = reaching(n, 100, 0);
+        let mut out = noxref(0, |_| String::new());
+        for (num, value) in &streams {
+            out.extend_from_slice(format!("{num} 0 obj\n{value}\nendobj\n").as_bytes());
+        }
+        let last = 5 + n;
+        out.extend_from_slice(format!("{last} 0 obj\n<< /Last true >>\nendobj\n").as_bytes());
+        out.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\nstartxref\n0\n%%EOF\n");
+        (out, streams)
+    };
+    let (bytes, streams) = build(400);
+    let file = open(&bytes, Repair::gs()).expect("open");
+    let sizes = raw_sizes(&file, 5..405);
+    whole_or_refused(&streams, &sizes, bytes.len());
+    let refused = sizes.iter().find(|(_, size)| size.is_err());
+    let (num, _) = refused.expect("a body without room");
+    let error = file.get(ObjId::new(*num, 0)).expect_err("refused");
+    assert!(error.message.contains("/Length"), "{error}");
+    assert_eq!(error.object, Some(ObjId::new(*num, 0)));
+    assert!(dict_ref(&file, ObjId::new(405, 0), b"Last").is_some());
+
+    let (bytes, streams) = build(5);
+    let sizes = raw_sizes(&open(&bytes, Repair::gs()).expect("open"), 5..10);
+    whole_or_refused(&streams, &sizes, bytes.len());
+    assert!(sizes.iter().all(|(_, size)| size.is_ok()), "{sizes:?}");
+}
+
+/// The bodies with offset 0 share one room by their offsets, not by the order of the reads; only
+/// a body that is read enters the repair warnings.
+#[test]
+fn zero_offset_streams_share_one_room() {
+    let streams = reaching(400, 100, 0);
+    let bytes = zero_file(&streams, &(5..405).collect::<Vec<_>>());
+    let up = raw_sizes(&open(&bytes, Repair::gs()).expect("open"), 5..405);
+    let down = raw_sizes(&open(&bytes, Repair::gs()).expect("open"), (5..405).rev());
+    assert_eq!(up, down);
+    whole_or_refused(&streams, &up, bytes.len());
+
+    let file = open(&bytes, Repair::gs()).expect("open");
+    let id = ObjId::new(404, 0);
+    assert!(file.get(id).is_ok_and(|parsed| parsed.is_some()));
+    let named: BTreeSet<_> = file.repair_warnings().iter().map(|w| w.object).collect();
+    assert_eq!(named, BTreeSet::from([Some(id)]));
+}
+
 /// Catalog 1 and stream 2, after whose `stream` comes `body`.
 fn after_stream(body: &[u8]) -> Vec<u8> {
     let head = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n2 0 obj\n<< >>\nstream\n";
@@ -1186,6 +1287,24 @@ fn rebuild_bombs_are_linear() {
             Box::new(|n| {
                 let body = b"endobj stream endstream %".repeat(n);
                 after_stream(&[&b"endstream %"[..], &body, b"\nX\nendobj\n"].concat())
+            }),
+            &defaults,
+            Ok(()),
+        ),
+        // The `/Length` of `n` streams ends where one run of blanks starts, with no keyword after
+        // it: the look over the blanks is bounded for the whole file.
+        (
+            "length_to_blanks",
+            500,
+            Box::new(|n| {
+                let after = "\nendstream\nendobj\n".len();
+                let mut out = noxref(0, |_| String::new());
+                for (num, value) in reaching(n, 1, after) {
+                    out.extend_from_slice(format!("{num} 0 obj\n{value}\nendobj\n").as_bytes());
+                }
+                out.extend(std::iter::repeat_n(b' ', 200 * n));
+                out.extend_from_slice(b"x\n");
+                out
             }),
             &defaults,
             Ok(()),

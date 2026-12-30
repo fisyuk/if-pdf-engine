@@ -449,21 +449,21 @@ fn kpreserve_without_cmyk_no_effect() {
     }
 }
 
-/// With `-dBlackText` (or `-dBlackVector`) the key stays refused at `=CMYK` too: code 1, no
-/// file.
+/// Beside `-dBlackVector` the key acts on a shading, which the black step leaves: its data are those
+/// of the key alone (gs: measure `gs_black`). The image is in `pdfwrite_black.rs`.
 #[test]
-fn kpreserve_with_black_paint_refused() {
+fn kpreserve_beside_black_paint() {
     let d = dir("pdfwrite_kpreserve_black");
-    let doc = input("vec");
-    for black in ["-dBlackText", "-dBlackVector"] {
-        let Err((code, err)) = pdfwrite(&d, &doc, &[black, "-dKPreserve=1", CMYK, OUTPUT]) else {
-            panic!("{black}: no refusal");
-        };
-        assert_eq!(code, 1, "{err}");
-        assert!(err.contains("switch.unsupported"), "{err}");
-        assert!(
-            err.contains("-dKPreserve=1: with -dBlackText or -dBlackVector"),
-            "{err}"
-        );
+    let doc = input("sh");
+    let data = |args: &[&str]| {
+        let args = [&[CMYK, OUTPUT], args].concat();
+        let out = pdfwrite(&d, &doc, &args).unwrap_or_else(|e| panic!("{args:?}: {e:?}"));
+        written("sh", &out)
+    };
+    let black = data(&["-dBlackVector"]);
+    for value in ["-dKPreserve=1", "-dKPreserve=2"] {
+        let both = data(&["-dBlackVector", value]);
+        assert_eq!(both, data(&[value]), "{value}");
+        assert_ne!(both, black, "{value}: the key acts");
     }
 }

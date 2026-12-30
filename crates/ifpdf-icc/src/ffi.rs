@@ -17,6 +17,10 @@ const BUILTIN_NONE: c_int = 0;
 const BUILTIN_LAB_D50: c_int = 1;
 
 const TEXT: usize = 256;
+/// The bytes of one name of `pdfe_icc_profile_colorants` (`PDFE_ICC_NAME`) and the most names it
+/// gives (`cmsMAXCHANNELS`).
+const NAME: usize = 33;
+const NAMES: usize = 16;
 
 #[repr(C)]
 struct RawError {
@@ -83,6 +87,15 @@ unsafe extern "C" {
         builtin: c_int,
         budget: usize,
         has: *mut c_int,
+        err: *mut RawError,
+    ) -> c_int;
+    fn pdfe_icc_profile_colorants(
+        bytes: *const u8,
+        len: usize,
+        builtin: c_int,
+        budget: usize,
+        names: *mut c_char,
+        count: *mut c_int,
         err: *mut RawError,
     ) -> c_int;
     fn pdfe_icc_transform_new(
@@ -243,6 +256,41 @@ pub(crate) fn profile_from_lab(source: Source<'_>, budget: usize) -> Result<bool
         STATUS_OK => Ok(has != 0),
         _ => Err(failure(status, &err)),
     }
+}
+
+/// The bytes of the names in the tag `clrt`, in a temporary context with the budget `budget`; empty
+/// without the tag or with one that does not read.
+pub(crate) fn profile_colorants(
+    source: Source<'_>,
+    budget: usize,
+) -> Result<Vec<Vec<u8>>, Failure> {
+    let side = source.raw(0);
+    let mut names: [[c_char; NAME]; NAMES] = [[0; NAME]; NAMES];
+    let mut count: c_int = 0;
+    let mut err = RawError::new();
+    // SAFETY: `side.bytes` points to `side.len` live bytes (or NULL for a built-in profile); the
+    // shim only reads them and does not keep them after the return. It writes at most `NAMES` names
+    // of `NAME` bytes into `names`; `count` and `err` are own values with the C layout.
+    let status = unsafe {
+        pdfe_icc_profile_colorants(
+            side.bytes,
+            side.len,
+            side.builtin,
+            budget,
+            names.as_mut_ptr().cast(),
+            &mut count,
+            &mut err,
+        )
+    };
+    if status != STATUS_OK {
+        return Err(failure(status, &err));
+    }
+    let count = usize::try_from(count).unwrap_or(0);
+    let text = |name: &[c_char; NAME]| -> Vec<u8> {
+        let name = name.iter().take_while(|&&c| c != 0);
+        name.map(|&c| c.to_ne_bytes()[0]).collect()
+    };
+    Ok(names.iter().take(count).map(text).collect())
 }
 
 /// A shim transform with its own lcms2 context.

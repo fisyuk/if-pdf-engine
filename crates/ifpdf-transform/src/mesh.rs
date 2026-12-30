@@ -25,13 +25,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ifpdf_color::Intent;
 use ifpdf_content::ColorSpace;
 use ifpdf_model::{Dict, Name, Object};
 
 use crate::error::{Error, code};
 use crate::numbers;
-use crate::pass::Colors;
+use crate::pass::{Colors, Way};
 use crate::plan::Model;
 
 /// ΔE00 allowed at a control point (T8).
@@ -329,7 +328,7 @@ fn coons(net: &mut [[Point; 4]; 4]) {
 struct Check<'a, 'd> {
     colors: &'a mut Colors<'d>,
     space: &'a Arc<ColorSpace>,
-    intent: Intent,
+    way: Way,
     lab: Lab,
     outputs: usize,
     memo: BTreeMap<Vec<u64>, [u16; 4]>,
@@ -341,7 +340,7 @@ impl Check<'_, '_> {
         if let Some(p) = self.memo.get(&key) {
             return Ok(*p);
         }
-        let p = self.colors.plates(self.space, c, self.intent)?;
+        let p = self.colors.plates(self.space, c, self.way)?;
         self.memo.insert(key, p);
         Ok(p)
     }
@@ -641,13 +640,13 @@ pub(crate) struct Bounds {
 }
 
 /// Mesh `data` (decoded) of shading `dict` of type `kind` in `space` converted at
-/// `intent`: new dictionary (the caller sets `/ColorSpace`), raw data and the split count.
+/// `way`: new dictionary (the caller sets `/ColorSpace`), raw data and the split count.
 pub(crate) fn convert(
     colors: &mut Colors<'_>,
     dict: &Dict,
     data: &[u8],
     kind: i64,
-    (space, intent): (&Arc<ColorSpace>, Intent),
+    (space, way): (&Arc<ColorSpace>, Way),
     bounds: &Bounds,
 ) -> Result<Result<Converted, Refusal>, Error> {
     let Bounds { rounds, memory } = *bounds;
@@ -707,7 +706,7 @@ pub(crate) fn convert(
     let mut check = Check {
         colors,
         space,
-        intent,
+        way,
         lab,
         outputs,
         memo: BTreeMap::new(),

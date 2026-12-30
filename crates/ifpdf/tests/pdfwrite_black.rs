@@ -11,6 +11,7 @@ use std::path::Path;
 use common::{bin, call, dir, open};
 use ifpdf::{GsEnv, run};
 use ifpdf_content::edit::{OpTarget, operators};
+use ifpdf_model::filter::Work;
 use ifpdf_model::{Category, Object};
 
 /// The outcome of an in-process run.
@@ -486,11 +487,34 @@ fn unreadable_form_refused_with_black() {
     assert_eq!(r.code, 0, "{}", r.err);
 }
 
+/// The decoded samples of the image `/I` of the output page.
+fn image(bytes: &[u8]) -> Vec<u8> {
+    let doc = open(bytes);
+    let page = doc.page(1).expect("page").expect("page");
+    let objects = page.resources().entries(Category::XObject);
+    let (_, image) = objects.expect("XObject").value.remove(0);
+    let id = image.id().expect("a reference to the image");
+    let parsed = doc.get(id).expect("reads").expect("the image");
+    let ifpdf_model::Body::Stream(stream) = &parsed.body else {
+        panic!("an image is a stream");
+    };
+    let budget = 1 << 20;
+    let mut out = Vec::new();
+    doc.decode(stream, budget, &mut Work::new(budget), |b| {
+        out.extend_from_slice(b)
+    })
+    .expect("decodes");
+    out
+}
+
+/// The keys of colour management beside the black keys: those with a measured effect pass, the
+/// others refuse; `-dOverrideICC` and `-dKPreserve` by the last value. Catches a refusal without a
+/// cause and a key accepted without its effect.
 #[test]
 fn colour_management_refused_with_black() {
     let d = folder("cm");
     write(&d, &pdf(TEXT_PATH, "", vec![]));
-    for key in ["-dOverrideICC", "-sICCProfilesDir={d}/", "-dKPreserve=1"] {
+    for key in ["-dOverrideICC", "-sICCProfilesDir={d}/", "-dTextBlackPt=0"] {
         let err = fails(&d, &["-dBlackText", key], "switch.unsupported");
         assert!(
             err.contains("with -dBlackText or -dBlackVector: not supported"),
@@ -498,16 +522,42 @@ fn colour_management_refused_with_black() {
         );
         assert_eq!(pdfwrite(&d, &[key]).code, 0, "{key}");
     }
-    let r = pdfwrite(&d, &["-dBlackText", "-dRenderIntent=1"]);
-    assert_eq!(r.code, 0, "{}", r.err);
-    // `KPreserve` — by the effective (last) value.
-    fails(
-        &d,
-        &["-dBlackText", "-dKPreserve=0", "-dKPreserve=2"],
-        "switch.unsupported",
+    for keys in [
+        &["-dRenderIntent=1"][..],
+        &["-dKPreserve=1"],
+        &["-dVectorIntent=3"],
+        &["-dTextIntent=3"],
+        &["-dImageIntent=3"],
+        &["-dUseFastColor=true"],
+        &["-dOverrideICC=true", "-dOverrideICC=false"],
+    ] {
+        let r = pdfwrite(&d, &[&["-dBlackText"], keys].concat());
+        assert_eq!(r.code, 0, "{keys:?}: {}", r.err);
+    }
+    // Under a conversion the kept black acts on what the black step leaves.
+    let picture = stream(
+        "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 \
+         /ColorSpace [/ICCBased 6 0 R]",
+        &[0, 0, 0, 200, 120, 60, 30, 90],
     );
-    let r = pdfwrite(&d, &["-dBlackText", "-dKPreserve=1", "-dKPreserve=0"]);
-    assert_eq!(r.code, 0, "{}", r.err);
+    let other = std::fs::read(d.join("iso2.icc")).expect("iso2");
+    let content = "0.1 0.1 0.1 rg 0 0 9 9 re f q 9 0 0 9 20 20 cm /I Do Q";
+    let input = pdf(
+        content,
+        "/XObject << /I 5 0 R >>",
+        vec![picture, stream("/N 4", &other)],
+    );
+    write(&d, &input);
+    let of = |keys: &[&str]| -> Vec<u8> {
+        let r = pdfwrite(&d, &[&["-sColorConversionStrategy=CMYK"], keys].concat());
+        assert_eq!(r.code, 0, "{keys:?}: {}", r.err);
+        output(&d)
+    };
+    let both = of(&["-dKPreserve=2", "-dBlackVector"]);
+    // The black of the step: 0, 0, 0, 255 on the plates (`eng_black`), not a converted 0.1.
+    assert_eq!(marks(&both), ["f 0 g"]);
+    assert_eq!(image(&both), image(&of(&["-dKPreserve=2"])));
+    assert_ne!(image(&both), image(&of(&["-dBlackVector"])));
 }
 
 #[test]

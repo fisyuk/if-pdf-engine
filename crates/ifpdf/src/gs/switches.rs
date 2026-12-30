@@ -365,7 +365,7 @@ pub enum Kind {
     Cmyk,
     /// RGB.
     Rgb,
-    /// Gray: the class is the `gray` of the row, and without it `rgb`.
+    /// Gray; class — as [`Kind::Rgb`].
     Gray,
     /// RGB device without `-d<PREFIX>Proof`: output in the device colour space; class —
     /// `device` of the row, else as [`Kind::Rgb`].
@@ -497,8 +497,6 @@ pub struct Row {
     /// condition. Gray — as RGB.
     ///
     pub rgb_cond: bool,
-    /// The class on gray devices, if not as on RGB.
-    pub gray: Option<Class>,
     /// Class and hint on RGB and grey devices without `-d<PREFIX>Proof`, if not as with
     /// it; an empty hint — the row's.
     pub device: Option<(Class, &'static str)>,
@@ -527,7 +525,6 @@ const fn all(
         look,
         cond: None,
         rgb_cond: true,
-        gray: None,
         device: None,
         devices: &[],
         default: None,
@@ -560,14 +557,6 @@ const fn rgb_hint(row: Row, hint: &'static str) -> Row {
 
 const fn split(row: Row, cmyk: Class, rgb: Class) -> Row {
     Row { cmyk, rgb, ..row }
-}
-
-/// A class on gray devices different from that on RGB.
-const fn gray(row: Row, gray: Class) -> Row {
-    Row {
-        gray: Some(gray),
-        ..row
-    }
 }
 
 /// Class on RGB and grey devices without `-d<PREFIX>Proof`, other than with it; `hint` —
@@ -607,6 +596,21 @@ pub const DOWNSCALED: &[&str] = &[
     "pnggray",
     "jpeg",
     "jpeggray",
+];
+
+/// The 8-bit RGB and gray devices: a file made for print is drawn there as in print. The 1-bit
+/// ones stay on the device path.
+pub const SIMULATED: &[&str] = &[
+    "png16m",
+    "jpeg",
+    "tiff24nc",
+    "tiffscaled24",
+    "pngalpha",
+    "png16malpha",
+    "pnggray",
+    "jpeggray",
+    "tiffgray",
+    "tiffscaled8",
 ];
 
 /// The error diffusion devices.
@@ -1097,65 +1101,51 @@ pub const ROWS: &[Row] = &[
         "false",
         "Use.html",
     ),
-    device(
-        gray(
-            all(
-                &["DefaultGrayProfile"],
-                When::Any,
-                Supported,
-                true,
-                "ICC profile of DeviceGray; default is ours: sGrey; the gray print proof keeps its own sGrey as the target, so it cannot take another DeviceGray profile",
-            ),
-            Refused,
-        ),
-        Supported,
-        "the DeviceGray source on RGB devices too, and on gray devices it is not the device profile",
-    ),
-    all(
-        &["DefaultCMYKProfile"],
-        When::Any,
-        Supported,
-        true,
-        "ICC profile of DeviceCMYK; default is ours: ISO Coated v2",
-    ),
-    device(
-        gray(
-            split(
-                all(
-                    &["DefaultRGBProfile"],
-                    When::Any,
-                    Supported,
-                    true,
-                    "ICC profile of DeviceRGB; default is ours: sRGB; the RGB print proof keeps its own sRGB as the target, so it cannot take another DeviceRGB profile",
-                ),
-                Supported,
-                Refused,
-            ),
+    rgb_hint(
+        all(
+            &["DefaultGrayProfile"],
+            When::Any,
             Supported,
+            true,
+            "ICC profile of DeviceGray; default is ours: sGrey",
         ),
-        Supported,
-        "the DeviceRGB source on gray devices too, and on RGB devices it is not the device profile",
+        "the DeviceGray source, not the device profile; a file drawn as in print does not take it (a switch.ignored warning): DeviceGray is its black ink",
     ),
-    device(
-        split(
-            all(
-                &["OutputICCProfile"],
-                When::Any,
-                Supported,
-                true,
-                "output (print) profile; default is ours: ISO Coated v2; the print proof always ends in its own sRGB",
-            ),
+    rgb_hint(
+        all(
+            &["DefaultCMYKProfile"],
+            When::Any,
             Supported,
-            Refused,
+            true,
+            "ICC profile of DeviceCMYK; default: the CMYK output intent of a file that claims PDF/X, else ours: ISO Coated v2; on CMYK devices without -sOutputICCProfile the output of such a file stays its intent",
         ),
-        Supported,
-        "device profile of RGB and gray devices without the print proof (RGB or GRAY; default is ours: sRGB, sGrey); the file carries it",
+        "for a file drawn as in print it is the press: the DeviceCMYK source and the print profile at once",
+    ),
+    rgb_hint(
+        all(
+            &["DefaultRGBProfile"],
+            When::Any,
+            Supported,
+            true,
+            "ICC profile of DeviceRGB; default: the RGB output intent of a file that claims PDF/X, else ours: sRGB",
+        ),
+        "the DeviceRGB source, not the device profile",
+    ),
+    rgb_hint(
+        all(
+            &["OutputICCProfile"],
+            When::Any,
+            Supported,
+            true,
+            "output (print) profile; default: the CMYK output intent of a file that claims PDF/X, else ours: ISO Coated v2; on CMYK devices DeviceCMYK of such a file is converted from its intent into this profile, unless -sDefaultCMYKProfile names the same one",
+        ),
+        "the device profile, never the press (RGB or GRAY; default is ours: sRGB, sGrey); the file carries it",
     ),
     cond(
         &["UsePDFX3Profile"],
         When::Any,
         Cond::OutputIntent,
-        "output profile and DeviceCMYK source, also of the print proof: the output intent profile (=0 or no number: the first intent, =N: intent N+1); refused unless CMYK or with -sOutputICCProfile; on RGB and gray devices without the print proof refused when the file has the intent (use -difPDFProof -dUsePDFX3Profile)",
+        "output profile and DeviceCMYK source, also of the print proof: the output intent profile (=0 or no number: the first intent, =N: intent N+1); refused unless CMYK, and on CMYK devices with -sOutputICCProfile; without the switch a file that claims PDF/X goes through its one GTS_PDFX intent, and =false gives the built-in profile; on RGB and gray devices refused for a file that is not drawn as in print and has the intent (use -difPDFProof -dUsePDFX3Profile)",
     ),
     all(
         &["UseOutputIntent"],
@@ -1171,7 +1161,7 @@ pub const ROWS: &[Row] = &[
                 When::Int(1),
                 Supported,
                 true,
-                "black point compensation with the output profile, passed to the renderer explicitly; without the switch: on at the default relative colorimetric intent; the print proof always uses it",
+                "black point compensation with the output profile, passed to the renderer explicitly; without the switch: on at the default relative colorimetric intent",
             ),
             Supported,
             NoAction,
@@ -1179,20 +1169,15 @@ pub const ROWS: &[Row] = &[
         Supported,
         "",
     ),
-    device(
-        split(
-            all(
-                &["BlackPtComp"],
-                When::Int(0),
-                Supported,
-                true,
-                "no black point compensation with the output profile; the print proof always converts print to sRGB with it",
-            ),
+    rgb_hint(
+        all(
+            &["BlackPtComp"],
+            When::Int(0),
             Supported,
-            Refused,
+            true,
+            "no black point compensation with the output profile",
         ),
-        Supported,
-        "",
+        "for a file drawn as in print, on the way into the plates; the way from press to screen keeps it",
     ),
     // `=1`: on CMYK the default; on RGB supported: `pngalpha` has default 4 (Devices.html,
     // PNG), `png16m`, `png16malpha` 1. There is no single default on RGB, so the row has no
@@ -1231,6 +1216,17 @@ pub const ROWS: &[Row] = &[
         Ignored,
         Supported,
     ),
+    // What the default does there; a request on a 1-bit device is not dropped.
+    on(
+        all(
+            &["Overprint"],
+            When::Name("simulate"),
+            NoAction,
+            true,
+            "a file made for print is drawn as in print without the switch",
+        ),
+        SIMULATED,
+    ),
     device(
         all(
             &["Overprint"],
@@ -1240,7 +1236,7 @@ pub const ROWS: &[Row] = &[
             "plates overprint by themselves; the proof always simulates",
         ),
         Refused,
-        "RGB and gray devices without the print proof do not overprint (ISO 32000-2 8.6.7); use -difPDFProof",
+        "a 1-bit device without the print proof does not overprint (ISO 32000-2 8.6.7); use -difPDFProof",
     ),
     all(
         &["Overprint"],
@@ -1248,6 +1244,16 @@ pub const ROWS: &[Row] = &[
         NoAction,
         true,
         "plates overprint by themselves; the proof always simulates",
+    ),
+    on(
+        all(
+            &["Overprint"],
+            When::Name("disable"),
+            Supported,
+            true,
+            "every object knocks out: /OP, /op, /OPM of the graphics state are not applied, and overprint alone does not make a file one for print",
+        ),
+        SIMULATED,
     ),
     // `/OP`, `/op`, `/OPM` of ExtGState are not applied, on the CMYK devices and with the print
     // proof; no action on RGB and gray without it.
@@ -1261,7 +1267,7 @@ pub const ROWS: &[Row] = &[
             "every object knocks out: /OP, /op, /OPM of the graphics state are not applied",
         ),
         NoAction,
-        "RGB and gray devices without the print proof do not overprint anyway (ISO 32000-2 8.6.7)",
+        "a 1-bit device without the print proof does not overprint anyway (ISO 32000-2 8.6.7)",
     ),
     // Printer's options on every raster device; `false` — the gs default.
     //
@@ -1477,7 +1483,7 @@ pub const ROWS: &[Row] = &[
             "gray is K = 1 - gray by the standard",
         ),
         NoAction,
-        "RGB and gray devices without the print proof have no K",
+        "the device path has no K; a file drawn as in print does not take the switch (a switch.ignored warning)",
     ),
     all(
         &["TIFFDateTime"],
@@ -1834,9 +1840,21 @@ pub const OWN_ROWS: &[Row] = &[
             When::Bool(true),
             Supported,
             true,
-            "print proof on png16m, pngalpha, png16malpha, jpeg, tiff24nc, tiffscaled24: plates through the print profile (ISO Coated v2, or the CMYK output intent with -dUsePDFX3Profile; -sOutputICCProfile is refused) to sRGB; on pnggray, jpeggray, tiffgray, tiffscaled8: the composite through the print profile to sGrey, so DeviceGray goes through print too; spot colours by their equivalents, overprint simulated",
+            "print proof: every file is drawn as in print, plates through the print profile (ISO Coated v2, -sDefaultCMYKProfile, or the CMYK output intent of a file that claims PDF/X or with -dUsePDFX3Profile) to the device profile; spot colours by their equivalents, overprint simulated; without the switch the 8-bit RGB and gray devices draw so the files with overprint or a PDF/X claim (not one whose print conditions are all RGB or gray)",
         ),
         Ignored,
+        Supported,
+    ),
+    //
+    split(
+        all(
+            &["Proof"],
+            When::Bool(false),
+            NoAction,
+            true,
+            "no file is drawn as in print: the colours of the device, without overprint",
+        ),
+        NoAction,
         Supported,
     ),
     on(
@@ -1943,8 +1961,7 @@ pub fn classify(switch: &Switch, kind: Kind, device: &str) -> Decision {
         let proof = match kind {
             Kind::Cmyk | Kind::Pdfwrite => row.cmyk,
             Kind::Text | Kind::Bbox if geometry => row.cmyk,
-            Kind::Gray | Kind::GrayDevice => row.gray.unwrap_or(row.rgb),
-            Kind::Rgb | Kind::RgbDevice | Kind::Null | Kind::Text | Kind::Bbox => row.rgb,
+            _ => row.rgb,
         };
         let additive = matches!(
             kind,

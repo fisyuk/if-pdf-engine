@@ -1061,6 +1061,7 @@ fn flatten_and_annotations_with_inks() {
                 cmyk: profile(P),
                 target: ifpdf_flatten::Target::Cmyk,
                 bpc: false,
+                management: Default::default(),
             },
             annotations: ifpdf_flatten::Annotations::Render,
             unavailable: Vec::new(),
@@ -2011,4 +2012,143 @@ fn definition_in_a_form_shared_with_a_mask_refused() {
     assert_eq!(error.code, code::NOT_READY, "{error:?}");
     assert_eq!(error.message, "inks edit an object copied for the region");
     assert_eq!(saved(&d), before, "the document is changed");
+}
+
+/// An image with `/CS` alone is converted as its twin with `/ColorSpace`, with a target too. An
+/// image over Lab that is never painted: only the scan of the places written by the ink step finds
+/// its definition. A painted one over DeviceGray under `/DefaultGray`: the pass gives the
+/// composition by the definition of the image, and without it the gray of the source stays.
+#[test]
+fn image_with_an_abbreviated_color_space() {
+    let lab = sep("[/Lab << /WhitePoint [0.9642 1 0.8249] >>]", "[60 40 -30]");
+    for (alternate, draw, spaces) in [
+        (lab, "0 0 0 1 k 0 0 4 4 re f", ""),
+        (
+            sep("/DeviceGray", "[0.6]"),
+            "q 8 0 0 8 0 0 cm /Im1 Do Q",
+            "/ColorSpace << /DefaultGray [/ICCBased 6 0 R] >>",
+        ),
+    ] {
+        let converted = |key: &str| {
+            let image = stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 \
+                     {key} {alternate}"
+                ),
+                &[64, 200],
+            );
+            let gray = icc("ifpdf-color/profiles/sGrey-v4.icc", 1);
+            let d = doc(
+                &format!("/Resources << /XObject << /Im1 5 0 R >> {spaces} >>"),
+                draw.as_bytes(),
+                vec![image, gray],
+            );
+            let (result, bytes) = ran(d, &plan(Some(target(P, P))));
+            result.unwrap_or_else(|e| panic!("{key} {alternate}: {} {}", e.code, e.message));
+            let out = Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open");
+            let parsed = out.get(ObjId { num: 5, r#gen: 0 }).expect("get");
+            let ifpdf_model::Body::Stream(s) = &parsed.expect("object").body else {
+                panic!("not a stream");
+            };
+            assert!(s.dict.get(b"CS").is_none(), "{key} {alternate}");
+            resolve(&out, s.dict.get(b"ColorSpace").expect("a space"))
+                .expect("resolve")
+                .expect("a space")
+        };
+        assert_eq!(converted("/CS"), converted("/ColorSpace"), "{alternate}");
+    }
+}
+
+/// With a colour target the ink of an NChannel does not go by its own `/Colorants` entry, as the
+/// whole DeviceN is composed: the output is that of the twin without the entry. One component with
+/// an entry over DeviceRGB; Cyan beside an ink with an entry over the output profile, no
+/// `/Process`.
+#[test]
+fn nchannel_own_entry_is_not_taken_with_a_target() {
+    for (names, tint, scn, entry) in [
+        (
+            "/SpotA",
+            "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 .3 .9 0] /N 1 >>",
+            ".6",
+            sep("/DeviceRGB", "[.9 .3 .1]"),
+        ),
+        (
+            "/Cyan /SpotA",
+            "5 0 R",
+            ".3 .6",
+            sep("[/ICCBased 6 0 R]", "[.5 0 1 0]"),
+        ),
+    ] {
+        let converted = |colorants: &str| {
+            let function = stream(
+                "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+                b"{ dup .3 mul exch .9 mul 0 }",
+            );
+            let d = doc(
+                &format!(
+                    "/Resources << /ColorSpace << /S [/DeviceN [{names}] /DeviceCMYK {tint} \
+                     << /Subtype /NChannel {colorants} >>] >> >>"
+                ),
+                format!("/S cs {scn} scn 0 0 8 8 re f").as_bytes(),
+                vec![function, icc(P, 4)],
+            );
+            let (result, bytes) = ran(d, &plan(Some(target(P, P))));
+            result.unwrap_or_else(|e| panic!("{names} {colorants}: {} {}", e.code, e.message));
+            let out = Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open");
+            plates(&out, &[])
+        };
+        let with = converted(&format!("/Colorants << /SpotA {entry} >>"));
+        assert_eq!(with, converted(""), "{names}");
+    }
+}
+
+/// A pattern that no page shows and that stays as written draws the form too: the inks step keeps
+/// its place, and the form is not copied. A second one, with an image in a replaced space, is left
+/// to that step.
+#[test]
+fn definition_in_a_form_shared_with_an_unshown_pattern() {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 10 10]";
+    let tile = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9";
+    let spot = sep("/DeviceCMYK", "[0.1 0.8 0 0.05]");
+    let of_image = sep("/DeviceRGB", "[0.1 0.8 0]");
+    let mut d = doc(
+        "/Resources << /XObject << /F 5 0 R >> /Pattern << /P 6 0 R /Q 7 0 R >> >>",
+        b"/F Do",
+        vec![
+            stream(
+                &format!("{form} /Resources << /ColorSpace << /CS1 {spot} >> >>"),
+                b"0 1 0 rg 4 0 4 4 re f /CS1 cs 0.5 scn 0 0 4 4 re f",
+            ),
+            stream(
+                &format!("{tile} /Resources << /XObject << /F 5 0 R >> >>"),
+                b"/F Do /X Do",
+            ),
+            stream(
+                &format!("{tile} /Resources << /XObject << /I 8 0 R >> >>"),
+                b"/I Do",
+            ),
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace {of_image}"
+                ),
+                b"\x80",
+            ),
+        ],
+    );
+    let report = run(&mut d, &plan(Some(target(P, P))), &Limits::default()).expect("run");
+    let text = stream_text(&d, ObjId { num: 5, r#gen: 0 });
+    // Half of the definition's tint.
+    assert!(
+        !text.contains("rg") && text.contains("0.05 0.4 0 0.025 scn"),
+        "{text}"
+    );
+    let kept: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|w| w.message.starts_with("not converted in full"))
+        .flat_map(|w| w.places.clone())
+        .collect();
+    assert_eq!(kept, ["obj 6 0"], "{report}");
+    // The conversion writes no space of its own for the image.
+    assert_eq!(report.separation_spaces, 0, "{report}");
 }

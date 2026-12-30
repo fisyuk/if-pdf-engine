@@ -21,7 +21,7 @@ mod common;
 #[path = "proof_k8/shared.rs"]
 mod shared;
 
-use common::{dir, raw_pdf, stream};
+use common::{dir, pixels, raw_pdf, stream};
 use gsref::Recipe;
 use gsref::recipe::{Annots, PageBox};
 use ifpdf_model::BoxKind;
@@ -139,7 +139,7 @@ fn full_grid() -> Vec<(u32, u32, PageBox, Annots, u8)> {
 
 /// K8 on the synthetic grid: the engine PNG by the side's command equals `preview_file` on the
 /// rows of `grid`, and on page 3 with print annotations the API with the CLI's parameters
-/// ([`api_bpc`]); `pngalpha`, `png16malpha` — pages 2, 4, 5 at `aa` 1 and 4 (all rows: 2 × 3 ×
+/// ([`api_bpc`]); `pngalpha`, `png16malpha`, over white, — pages 2, 4, 5 at `aa` 1 and 4 (all rows: 2 × 3 ×
 /// 2).
 fn k8_on(grid: &[(u32, u32, PageBox, Annots, u8)]) {
     let d = dir("p5a_k8");
@@ -188,10 +188,19 @@ fn k8_on(grid: &[(u32, u32, PageBox, Annots, u8)]) {
                 let r = recipe(72, PageBox::Crop, Annots::Print, aa);
                 let got = call(&input, page, &r, &d.join("call"), Some(device));
                 let png = got.png.unwrap_or_else(|e| panic!("{e}: {}", got.stderr));
-                assert!(
-                    without_srgb(&png) == Some(default(page, &r, true)),
-                    "{device}: page {page}, aa {aa}"
-                );
+                // Over white, the picture without alpha.
+                let white = pixels(&default(page, &r, false)).2;
+                let over =
+                    |c: u8, a: u8| (u32::from(c) * u32::from(a) + 127) / 255 + 255 - u32::from(a);
+                let (_, _, rgba) = pixels(&png);
+                assert_eq!(rgba.len() / 4, white.len() / 3);
+                for (px, white) in rgba.chunks(4).zip(white.chunks(3)) {
+                    let near = |(&c, &w): (&u8, &u8)| over(c, px[3]).abs_diff(u32::from(w)) <= 1;
+                    assert!(
+                        px.iter().zip(white).all(near),
+                        "{device}: page {page}, aa {aa}: {px:?} over white is not {white:?}"
+                    );
+                }
             }
         }
     }

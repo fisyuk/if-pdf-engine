@@ -66,6 +66,9 @@ pub struct Check {
 pub struct Plan {
     pub device: &'static Device,
     pub kind: Kind,
+    /// On an RGB or gray device, the last `-d<PREFIX>Proof` before the first input; `None`: the
+    /// file decides.
+    pub proof: Option<bool>,
     /// The output of the devices that need it (all except `nullpage`).
     pub output: Option<Output>,
     pub inputs: Vec<Source>,
@@ -145,8 +148,8 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
     let (device, proof) = device(items, gs_device)?;
     let kind = match device.family {
         Family::Cmyk => Kind::Cmyk,
-        Family::Rgb if proof => Kind::Rgb,
-        Family::Gray if proof => Kind::Gray,
+        Family::Rgb if proof == Some(true) => Kind::Rgb,
+        Family::Gray if proof == Some(true) => Kind::Gray,
         Family::Rgb => Kind::RgbDevice,
         Family::Gray => Kind::GrayDevice,
         Family::Null => Kind::Null,
@@ -163,6 +166,7 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
     let mut plan = Plan {
         device,
         kind,
+        proof,
         output: None,
         inputs: Vec::new(),
         before: Vec::new(),
@@ -651,12 +655,16 @@ fn output_of(raw: &str, device: &Device, kind: Kind, safer: bool) -> Result<Outp
 /// The device (R2, R3): `-dNODISPLAY` is stronger than `-sDEVICE` (`Use.html`; measurement P1,
 /// Table E); of several `-sDEVICE` before the first input the last (§1, §2 E); else `GS_DEVICE`.
 /// The proof — with `-d<PREFIX>Proof` before the first input; after an input the key does not turn
-/// it on, like `-sDEVICE`. Also whether the proof is on.
-fn device(items: &[Item], gs_device: Option<&str>) -> Result<(&'static Device, bool), CliError> {
+/// it on, like `-sDEVICE`; the last one wins. `None`: no such key, or a device without a proof.
+///
+fn device(
+    items: &[Item],
+    gs_device: Option<&str>,
+) -> Result<(&'static Device, Option<bool>), CliError> {
     let mut name = None;
     let mut null = false;
     let mut late = false;
-    let mut proof = false;
+    let mut proof = None;
     let mut before = true;
     for item in items {
         match item {
@@ -671,12 +679,10 @@ fn device(items: &[Item], gs_device: Option<&str>) -> Result<(&'static Device, b
             Item::Switch(s) if s.name == "NODISPLAY" && s.value == Value::Bool(true) && before => {
                 null = true;
             }
-            Item::Switch(s)
-                if before
-                    && s.name.strip_prefix(PREFIX) == Some("Proof")
-                    && s.value == Value::Bool(true) =>
-            {
-                proof = true;
+            Item::Switch(s) if before && s.name.strip_prefix(PREFIX) == Some("Proof") => {
+                if let Value::Bool(on) = s.value {
+                    proof = Some(on);
+                }
             }
             _ => {}
         }
@@ -697,7 +703,7 @@ fn device(items: &[Item], gs_device: Option<&str>) -> Result<(&'static Device, b
         ));
     };
     devices::ready(device)?;
-    Ok((device, proof && device.proof))
+    Ok((device, proof.filter(|_| device.proof)))
 }
 
 /// Record an input key. `FirstPage` below 1 — from the first page, `LastPage` below 1 — no

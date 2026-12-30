@@ -50,6 +50,7 @@ fn flatten_at(ppi: u32) -> Flatten {
             cmyk: p(),
             target: Target::Cmyk,
             bpc: false,
+            management: Default::default(),
         },
         annotations: Annotations::Render,
         unavailable: Vec::new(),

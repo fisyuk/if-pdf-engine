@@ -33,7 +33,9 @@
 
 use std::collections::BTreeSet;
 
-use ifpdf_model::{Category, Chain, Dict, Document, Name, ObjId, Object, Page, Resources, Value};
+use ifpdf_model::{
+    Category, Chain, Dict, Document, Name, ObjId, Object, Page, Resources, Step, Value,
+};
 
 use crate::{AnnotationChoice, Feature, Limits};
 
@@ -528,5 +530,233 @@ impl Walk<'_, '_> {
             }
         }
         Ok(false)
+    }
+}
+
+/// Where [`overprint`] found its sign.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Overprint {
+    /// The first page with it, from 1.
+    pub page: usize,
+    /// No state was met: the resources of the page went over a limit, and the sign is taken as
+    /// present.
+    pub limit: bool,
+}
+
+/// The overprint sign of a document: a graphics state dictionary with `/OP true` or `/op true` that
+/// can be reached from the resources of a page, through forms, patterns, Type 3 fonts, the groups
+/// of soft masks and the appearances of its annotations, used by the content or not.
+///
+///
+/// A walk of its own beside [`Walk`], which follows gs: here an entry past a missing one is read,
+/// every reference chain to its end and every state of `/AP /N` (ISO 32000-2, 7.3.7, 7.3.10). Each
+/// object is visited once in the document for each use it is met in ([`States::first`]), so that
+/// pages sharing it add nothing: `Limits::items` counts anew on each page and `Limits::held` over
+/// the document. What cannot be read gives no sign and no
+/// error: the render reports it.
+#[doc(hidden)]
+pub fn overprint(doc: &Document, limits: &Limits) -> Option<Overprint> {
+    let mut walk = States {
+        doc,
+        limits,
+        seen: BTreeSet::new(),
+        items: 0,
+        holders: Vec::new(),
+    };
+    (1..=doc.page_count()).find_map(|page| {
+        let met = walk.page(page);
+        met.unwrap_or(true).then_some(Overprint {
+            page,
+            limit: met.is_none(),
+        })
+    })
+}
+
+/// The walk of [`overprint`]. `None` of its steps: over a limit.
+struct States<'d, 'l> {
+    doc: &'d Document,
+    limits: &'l Limits,
+    seen: BTreeSet<(ObjId, &'static [u8])>,
+    items: usize,
+    /// Forms, cells, fonts and appearances whose `/Resources` are still to be read. A list, not a
+    /// recursion: a file can nest them without end.
+    holders: Vec<Value>,
+}
+
+impl States<'_, '_> {
+    fn page(&mut self, number: usize) -> Option<bool> {
+        self.items = 0;
+        self.holders.clear();
+        let Some(Ok(page)) = self.doc.page(number) else {
+            return Some(false);
+        };
+        if let Some(resources) = self.of_page(page.resources())
+            && self.first(&resources, b"Resources")?
+            && self.resources(&resources)?
+        {
+            return Some(true);
+        }
+        // Not `Page::annotations_chosen`: it gives none at all for one broken item.
+        let page = self.doc.page_value(number).and_then(Result::ok);
+        if let Some(annotations) = page.and_then(|page| self.key(&page, b"Annots"))
+            && self.first(&annotations, b"Annots")?
+        {
+            for item in (0..).map_while(|index| annotations.item(index)) {
+                self.count(1)?;
+                if let Some(annotation) = self.end(item) {
+                    self.count(annotation.dict().map_or(1, Dict::len))?;
+                    self.appearance(&annotation)?;
+                }
+            }
+        }
+        while let Some(holder) = self.holders.pop() {
+            if let Some(resources) = self.key(&holder, b"Resources")
+                && self.first(&resources, b"Resources")?
+                && self.resources(&resources)?
+            {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// The resource dictionary of a page: its object, or the way to it inside that of the holder.
+    fn of_page(&self, resources: &Resources<'_>) -> Option<Value> {
+        let mut value = self.doc.value(resources.holder()?).ok().flatten()?;
+        for step in resources.path() {
+            value = match step {
+                Step::Key(key) => value.key(key.name().as_bytes())?,
+                Step::Index(index) => value.item(*index)?,
+            };
+        }
+        Some(value)
+    }
+
+    fn count(&mut self, n: usize) -> Option<()> {
+        self.items = self.items.saturating_add(n.max(1));
+        (self.items <= self.limits.items).then_some(())
+    }
+
+    /// The object is met for the first time in the document in the use of `key`; a direct one
+    /// always. By use, since one dictionary can stand under two keys and is read in two ways.
+    fn first(&mut self, value: &Value, key: &'static [u8]) -> Option<bool> {
+        let Some(id) = value.id() else {
+            return Some(true);
+        };
+        if !self.seen.insert((id, key)) {
+            return Some(false);
+        }
+        let held = self.seen.len().saturating_mul(SEEN_BYTES);
+        (held <= self.limits.held).then_some(true)
+    }
+
+    /// The value of a key past every reference.
+    fn key(&self, holder: &Value, key: &[u8]) -> Option<Value> {
+        self.end(holder.key(key)?)
+    }
+
+    fn end(&self, value: Value) -> Option<Value> {
+        match value.object() {
+            Some(Object::Ref(id)) => chain_end(self.doc, *id),
+            _ => Some(value),
+        }
+    }
+
+    fn is(&self, holder: &Value, key: &[u8], name: &[u8]) -> bool {
+        self.key(holder, key)
+            .is_some_and(|value| value.object().and_then(Object::as_name) == Some(name))
+    }
+
+    /// Every entry of a dictionary, past references.
+    fn entries(&mut self, dict: &Value) -> Option<Vec<Value>> {
+        let names: Vec<Name> = match dict.dict() {
+            Some(dict) => dict.iter().map(|(name, _)| name.clone()).collect(),
+            None => Vec::new(),
+        };
+        self.count(names.len())?;
+        let value = |name: &Name| self.key(dict, name.as_bytes());
+        Some(names.iter().filter_map(value).collect())
+    }
+
+    fn resources(&mut self, resources: &Value) -> Option<bool> {
+        for category in [&b"ExtGState"[..], b"XObject", b"Pattern", b"Font"] {
+            let Some(sub) = self.key(resources, category) else {
+                continue;
+            };
+            if !self.first(&sub, category)? {
+                continue;
+            }
+            for value in self.entries(&sub)? {
+                // A state the content sets by `gs`, or that of a shading pattern.
+                let state = match category {
+                    b"ExtGState" => Some(value),
+                    b"Pattern" if value.stream().is_none() => self.key(&value, b"ExtGState"),
+                    b"XObject" if !self.is(&value, b"Subtype", b"Form") => None,
+                    b"Font" if !self.is(&value, b"Subtype", b"Type3") => None,
+                    _ => {
+                        self.hold(value)?;
+                        None
+                    }
+                };
+                if let Some(state) = state
+                    && self.state(&state)?
+                {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
+    }
+
+    /// A holder of resources, once.
+    fn hold(&mut self, holder: Value) -> Option<()> {
+        if self.first(&holder, b"Holder")? {
+            self.count(holder.dict().map_or(1, Dict::len))?;
+            self.holders.push(holder);
+        }
+        Some(())
+    }
+
+    fn state(&mut self, state: &Value) -> Option<bool> {
+        if !self.first(state, b"State")? {
+            return Some(false);
+        }
+        self.count(state.dict().map_or(1, Dict::len))?;
+        let group = self
+            .key(state, b"SMask")
+            .and_then(|mask| self.key(&mask, b"G"));
+        if let Some(group) = group {
+            self.hold(group)?;
+        }
+        Some([&b"OP"[..], b"op"].into_iter().any(|key| {
+            let value = self.key(state, key);
+            matches!(
+                value.as_ref().and_then(Value::object),
+                Some(Object::Bool(true))
+            )
+        }))
+    }
+
+    /// `/AP /N` of an annotation: a stream, or a dictionary of the streams of its states.
+    fn appearance(&mut self, annotation: &Value) -> Option<()> {
+        let normal = self
+            .key(annotation, b"AP")
+            .and_then(|appearances| self.key(&appearances, b"N"));
+        let Some(normal) = normal else {
+            return Some(());
+        };
+        if normal.stream().is_some() {
+            return self.hold(normal);
+        }
+        if !self.first(&normal, b"AP")? {
+            return Some(());
+        }
+        for state in self.entries(&normal)? {
+            if state.stream().is_some() {
+                self.hold(state)?;
+            }
+        }
+        Some(())
     }
 }

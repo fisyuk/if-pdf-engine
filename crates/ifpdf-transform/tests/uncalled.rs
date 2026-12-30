@@ -192,6 +192,11 @@ fn simple(apart: bool, content: &str, catalog: &str) -> Pdf {
 
 const ONE: &str = "q 99 0 0 99 0 0 cm /I1 Do Q";
 
+/// `value` in a dictionary that is no resource dictionary.
+fn held_by(value: &str) -> String {
+    format!("/PieceInfo<</App<</LastModified(D:20261227120000Z)/Private {value}>>>>")
+}
+
 fn images(apart: bool, content: &str, count: u32, catalog: &str) -> Pdf {
     let mut d = Pdf::new(apart);
     let names: Vec<String> = (1..=count)
@@ -475,7 +480,8 @@ fn converted(name: &str, pdf: &Pdf, want: &[(u32, &str)]) -> Report {
     }
     let gone: usize = want.iter().filter(|(_, state)| *state == "-").count();
     let left = report.uncalled.left_forms + report.uncalled.left_images;
-    let named = report.warnings.iter().find(|w| w.code == code::UNCALLED);
+    let out = |w: &&ifpdf_transform::Warning| w.message.starts_with("left out");
+    let named = report.warnings.iter().find(out);
     assert_eq!(
         named.map_or(0, |w| w.places.len()),
         left,
@@ -560,12 +566,7 @@ fn uncalled_left_out() {
             &mask,
             &[(5, "DeviceRGB"), (6, "DeviceGray")],
         );
-        let mut held = images(
-            apart,
-            ONE,
-            2,
-            "/PieceInfo<</App<</LastModified(D:20261227120000Z)/Private 6 0 R>>>>",
-        );
+        let mut held = images(apart, ONE, 2, &held_by("6 0 R"));
         held.cmyk(6, 22, "");
         converted(&name("held"), &held, &[(5, "DeviceRGB"), (6, "DeviceRGB")]);
         converted(
@@ -618,29 +619,34 @@ fn uncalled_left_out() {
                 ("overlay", RESOURCES, "-"),
                 ("named", RESOURCES, "-"),
                 // The contents of a template page are not read: it may name any entry.
-                ("template", RESOURCES, "DeviceRGB"),
+                // The page has copies of its own then.
+                ("template", RESOURCES, "DeviceCMYK"),
             ] {
+                let painted = match what {
+                    "template" => "DeviceCMYK",
+                    _ => "DeviceRGB",
+                };
                 converted(
                     &format!("sharing, {what} {own}"),
                     &sharing(what, own),
-                    &[(5, "DeviceRGB"), (6, unnamed)],
+                    &[(5, painted), (6, unnamed)],
                 );
             }
         }
-        // The image that the pass did not get is read without the `/Default*` of its page.
+        // An image that the pass did not get and another object refers to is read without the
+        // `/Default*` of its page.
         let mut default = Pdf::new(apart);
         default.page(
-            LAYER,
-            ONE,
+            "",
+            "",
             "/I1 5 0 R",
             "/ColorSpace<</DefaultCMYK[/DeviceN[/A/B/C/D]/DeviceCMYK 6 0 R]>>",
-            "",
+            &held_by("5 0 R"),
         );
-        default.cmyk(5, 21, "/OC 40 0 R");
+        default.cmyk(5, 21, "");
         let ends = "0 1 ".repeat(4);
         let tint = format!("/FunctionType 4/Domain[{ends}]/Range[{ends}]");
         default.add(6, stream(&tint, "{}"));
-        default.add(40, "<</Type/OCG/Name(layer)>>");
         let error = run(&mut default.open(), &plan(Model::Rgb), &Limits::default())
             .expect_err("an image under /DefaultCMYK");
         assert!(
@@ -720,19 +726,19 @@ fn uncalled_work_is_charged() {
     let report = with(&shared, u64::from(20 * (pages + forms))).expect("shared");
     assert_eq!(report.uncalled.left_forms, 1_000, "{report}");
 
-    // 200 images of a layer that is off share a colour space with a table: each reading counts.
+    // 200 images that the pass did not get and another object refers to share a colour space with
+    // a table: each reading counts.
     let count = 200;
     let mut spaces = Pdf::new(false);
     let names: String = (0..count)
         .map(|i| format!("/I{i} {} 0 R", 50 + i))
         .collect();
-    let calls: String = (0..count).map(|i| format!("/I{i} Do ")).collect();
-    spaces.page(LAYER, &calls, &names, "", "");
+    let held: String = (0..count).map(|i| format!("{} 0 R ", 50 + i)).collect();
+    spaces.page("", "", &names, "", &held_by(&format!("[{held}]")));
     let table = "00".repeat(4 * 256);
     spaces.add(6, format!("[/Indexed/DeviceCMYK 255 <{table}>]"));
-    spaces.add(40, "<</Type/OCG/Name(layer)>>");
     for num in 50..50 + count {
-        spaces.image(num, 1, "DeviceGray", "00", "/OC 40 0 R");
+        spaces.image(num, 1, "DeviceGray", "00", "");
         let body = spaces.objects[&num].replace("/ColorSpace/DeviceGray", "/ColorSpace 6 0 R");
         spaces.add(num, body);
     }

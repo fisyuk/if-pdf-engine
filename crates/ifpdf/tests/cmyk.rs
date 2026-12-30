@@ -763,6 +763,155 @@ fn p3_output_intent() {
     );
 }
 
+/// Two pages of [`intents_pdf`]'s content: the intent of the catalog holds [`PSO`], that of page 2
+/// [`ISO`], the bytes of the built-in profile. `claim` is the claim of PDF/X-6 in XMP.
+fn page_intents_pdf(claim: bool) -> Vec<u8> {
+    let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let icc = |path: &str| {
+        let bytes = std::fs::read(profiles.join(path)).expect("profile");
+        common::stream_bytes("/N 4", &bytes)
+    };
+    let intent = |name: &str, profile: u32| {
+        format!(
+            "[<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier ({name}) \
+             /DestOutputProfile {profile} 0 R >>]"
+        )
+    };
+    let page = |keys: &str| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Contents 5 0 R /Resources << >> {keys} >>")
+            .into_bytes()
+    };
+    let version = match claim {
+        true => "pdfxid:GTS_PDFXVersion=\"PDF/X-6\"",
+        false => "",
+    };
+    let xmp = format!(
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF \
+         xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description \
+         rdf:about=\"\" xmlns:pdfxid=\"http://www.npes.org/pdfx/ns/id/\" {version}/>\
+         </rdf:RDF></x:xmpmeta>"
+    );
+    common::raw(&[
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 8 0 R /OutputIntents {} >>",
+            intent("PSOU", 6)
+        )
+        .into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        page(""),
+        page(&format!("/OutputIntents {}", intent("ISOC", 7))),
+        common::stream_bytes(
+            "",
+            b"0.08 0.06 0.05 rg 0 0 36 36 re f 0.2 0.3 0.4 0.1 k 36 0 36 36 re f",
+        ),
+        icc(PSO),
+        icc(ISO),
+        common::stream_bytes("/Type /Metadata /Subtype /XML", xmp.as_bytes()),
+    ])
+}
+
+/// A PDF/X file goes through the profile of its own output intent, page by page. Every reference is
+/// the same file without the claim, `twin`, with the profiles given by keys: the claim alone makes
+/// the difference, and a profile key or `-dUsePDFX3Profile` comes before it. The print proof
+/// follows the page too; an RGB device with `-difPDFProof=false` does not.
+#[test]
+fn a_pdfx_file_goes_through_its_own_output_intent() {
+    let d = dir("pdfx_own_intent");
+    std::fs::write(d.join("claimed.pdf"), page_intents_pdf(true)).expect("input");
+    std::fs::write(d.join("twin.pdf"), page_intents_pdf(false)).expect("input");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let key = |name: &str, path: &str| format!("-s{name}={}", root.join(path).display());
+    let source = |path: &str| key("DefaultCMYKProfile", path);
+    let output = |path: &str| key("OutputICCProfile", path);
+    // The two pages and stderr.
+    let pages = |input: &str, keys: &[&str]| -> ([Vec<u8>; 2], String) {
+        let mut args = vec!["-q", "-r72", "-o", "page%d"];
+        args.extend(keys);
+        if !keys.iter().any(|k| k.starts_with("-sDEVICE")) {
+            args.push("-sDEVICE=pamcmyk32");
+        }
+        args.push(input);
+        let o = run(&d, &args);
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(o.status.success(), "{input} {keys:?}: {err}");
+        let page = |n: u32| std::fs::read(d.join(format!("page{n}"))).expect("page");
+        ([page(1), page(2)], err)
+    };
+
+    let (none, err) = pages("twin.pdf", &[]);
+    assert_eq!(err, "", "no claim, no line");
+    let [both, _] = pages("twin.pdf", &[&source(PSO), &output(PSO)]).0;
+    let [to_iso, _] = pages("twin.pdf", &[&source(PSO), &output(ISO)]).0;
+    let [to_pso, _] = pages("twin.pdf", &[&source(ISO), &output(PSO)]).0;
+    let four = [&none[0], &both, &to_iso, &to_pso];
+    for (i, one) in four.iter().enumerate() {
+        assert!(!four[..i].contains(one), "the references differ: {i}");
+    }
+
+    let (claimed, err) = pages("claimed.pdf", &[]);
+    assert!(claimed[0] == both, "page 1: the intent of the catalog");
+    assert!(claimed[1] == none[1], "page 2: its own intent");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(
+        err.contains("pdf.by_standard") && err.contains("PSOU"),
+        "{err}"
+    );
+    let [first, _] = pages("claimed.pdf", &[&output(ISO)]).0;
+    assert!(
+        first == to_iso,
+        "-sOutputICCProfile is the output, the intent the source"
+    );
+    let [first, _] = pages("claimed.pdf", &[&source(ISO)]).0;
+    assert!(
+        first == to_pso,
+        "-sDefaultCMYKProfile is the source, the intent the output"
+    );
+    for (input, switch) in [
+        ("claimed.pdf", "-dUsePDFX3Profile=1"),
+        ("claimed.pdf", "-dUsePDFX3Profile=false"),
+        ("twin.pdf", "-dUsePDFX3Profile=false"),
+    ] {
+        let (found, err) = pages(input, &[switch]);
+        assert!(found == none, "{input} {switch}: the key decides alone");
+        assert_eq!(err, "", "{input} {switch}");
+    }
+
+    let (_, err) = pages("claimed.pdf", &["-dBlackText"]);
+    assert!(
+        (err.lines()).any(|l| l.contains("pdf.output_intent") && l.contains("page 2")),
+        "the black step takes the profiles of page 1 for page 2 and says so: {err}"
+    );
+
+    let png = |input: &str, keys: &[&str]| {
+        let mut all = vec!["-sDEVICE=png16m"];
+        all.extend(keys);
+        pages(input, &all)
+    };
+    let proof = format!("-d{}Proof", ifpdf::PREFIX);
+    let [own, builtin] = [&["-dUsePDFX3Profile"][..], &[]].map(|keys| {
+        let mut all = vec![proof.as_str()];
+        all.extend(keys);
+        png("twin.pdf", &all).0
+    });
+    assert!(own[0] != builtin[0], "the proofs differ");
+    let (claimed, _) = png("claimed.pdf", &[&proof]);
+    assert!(claimed[0] == own[0], "the proof of page 1");
+    assert!(claimed[1] == builtin[1], "the proof of page 2");
+    // The claim makes it a file for print: the proof without its key.
+    let (plain, err) = png("claimed.pdf", &[]);
+    assert!(plain == claimed, "the proof by default");
+    assert!(err.contains("drawn as in print: PDF/X;"), "{err}");
+    assert!(err.contains("PSOU") && err.lines().count() == 2, "{err}");
+    let (plain, _) = png("claimed.pdf", &["-dUsePDFX3Profile=false"]);
+    assert!(
+        plain == builtin,
+        "the built-in profile, the claim still a sign"
+    );
+    let (plain, err) = png("claimed.pdf", &[&format!("{proof}=false")]);
+    assert_eq!(err, "", "an RGB device without the proof asks no condition");
+    assert!(plain == png("twin.pdf", &[]).0);
+}
+
 /// `-dMaxSpots` (`cond::spots`, R5; per page — §3 C): N less than the number of spot inks of the
 /// selected page — code 1, nothing written; a page without spot inks or N not less — code 0.
 #[test]

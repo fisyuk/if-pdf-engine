@@ -18,7 +18,9 @@ use ifpdf_model::{Category, Document, ObjId, Object, Resources};
 
 use crate::Limits;
 use crate::error::{Error, code};
-use crate::pass::{Edit, Pass, Place, ResDict, ResEntry, decoded, place_of, same_profile};
+use crate::pass::{
+    Edit, Pass, Place, PosKey, ResDict, ResEntry, SetKey, decoded, place_of, same_profile,
+};
 use crate::plan::Model;
 
 /// Black text and vector (`-dBlackText`, `-dBlackVector`; T7–T9). Without `Default`:
@@ -250,11 +252,11 @@ fn class_space(space: &ColorSpace) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Restore {
     /// The span of operators (`cs`/`CS` and the value operator) in order.
-    Copy(Vec<Span>),
+    Copy(Vec<SetKey>),
     /// The caller's colour in a Device space: the operands of the operator `from` (or the numbers
     /// of the initial colour) and the channel's operator `g`/`rg`/`k`.
     Synth {
-        from: Option<Span>,
+        from: Option<SetKey>,
         numbers: String,
         op: &'static str,
     },
@@ -366,7 +368,7 @@ impl Lex {
     }
 }
 
-/// A form under `Do` that the interpreter did not enter (a disabled `/OC`, a cycle, a limit):
+/// A form under `Do` that the interpreter did not enter (a `/BBox` of no width or height, a cycle, a limit):
 /// it is traversed lexically with the caller's state.
 #[derive(Clone)]
 struct Called {
@@ -422,8 +424,8 @@ const SET: [u8; 2] = [2, 3];
 pub(crate) struct Collected {
     /// (place, slot) → insertions per call; `None` — a call where the painting is outside the
     /// class.
-    sets: BTreeMap<(Pos, u8), BTreeSet<Option<Vec<u8>>>>,
-    restores: BTreeMap<(Pos, u8), BTreeSet<Restore>>,
+    sets: BTreeMap<(PosKey, u8), BTreeSet<Option<Vec<u8>>>>,
+    restores: BTreeMap<(PosKey, u8), BTreeSet<Restore>>,
     /// Refusals `transform.context`: kind → places.
     pub refusals: BTreeMap<String, BTreeSet<String>>,
     pub report: BlackReport,
@@ -727,7 +729,11 @@ impl<'d> Black<'d> {
         let Some(slot) = SET.get(ch) else {
             return;
         };
-        self.out.sets.entry((at, *slot)).or_default().insert(bytes);
+        self.out
+            .sets
+            .entry((PosKey(at), *slot))
+            .or_default()
+            .insert(bytes);
     }
 
     /// A channel's series ends before an operator that needs the previous colour: the return is at
@@ -746,7 +752,7 @@ impl<'d> Black<'d> {
                 if let Some(slot) = RESTORE.get(ch) {
                     self.out
                         .restores
-                        .entry((at, *slot))
+                        .entry((PosKey(at), *slot))
                         .or_default()
                         .insert(restore);
                 }
@@ -799,17 +805,17 @@ impl<'d> Black<'d> {
         if here {
             return match name.as_slice() {
                 b"g" | b"rg" | b"k" | b"G" | b"RG" | b"K" | b"cs" | b"CS" => {
-                    Ok(Restore::Copy(vec![source]))
+                    Ok(Restore::Copy(vec![SetKey(source)]))
                 }
                 _ => {
                     if let Some(cs) = series.cs {
-                        return Ok(Restore::Copy(vec![cs, source]));
+                        return Ok(Restore::Copy(vec![SetKey(cs), SetKey(source)]));
                     }
                     // The space is set by the caller: Device — a synthesis with the numbers of
                     // `sc`.
                     let op = device_op(&series.space).ok_or("color space set in another stream")?;
                     Ok(Restore::Synth {
-                        from: Some(source),
+                        from: Some(SetKey(source)),
                         numbers: String::new(),
                         op,
                     })
@@ -820,7 +826,7 @@ impl<'d> Black<'d> {
         // refusal.
         let op = device_op(&series.space).ok_or("inherited color in a named space")?;
         Ok(Restore::Synth {
-            from: Some(source),
+            from: Some(SetKey(source)),
             numbers: if matches!(name.as_slice(), b"cs" | b"CS") {
                 numbers_text(&series.components)
             } else {
@@ -1235,10 +1241,10 @@ impl Sink for Both<'_, '_, '_> {
 pub(crate) fn inserts(
     doc: &Document,
     out: &mut Collected,
-    places: Option<&BTreeMap<Span, Place>>,
-) -> BTreeMap<Pos, Vec<u8>> {
+    places: Option<&BTreeMap<SetKey, Place>>,
+) -> BTreeMap<PosKey, Vec<u8>> {
     let mut cache: BTreeMap<ObjId, Option<Vec<u8>>> = BTreeMap::new();
-    let mut by: BTreeMap<(Pos, u8), Vec<u8>> = BTreeMap::new();
+    let mut by: BTreeMap<(PosKey, u8), Vec<u8>> = BTreeMap::new();
     let mut conflicts: Vec<String> = Vec::new();
     for ((at, slot), sets) in &out.sets {
         let mut values = sets.iter();
@@ -1246,7 +1252,7 @@ pub(crate) fn inserts(
             (Some(Some(bytes)), None) => {
                 by.insert((*at, *slot), bytes.clone());
             }
-            (Some(_), Some(_)) => conflicts.push(format!("{at:?}")),
+            (Some(_), Some(_)) => conflicts.push(format!("{:?}", at.0)),
             _ => {}
         }
     }
@@ -1260,32 +1266,55 @@ pub(crate) fn inserts(
             (Some(Some(bytes)), None) => {
                 by.insert((*at, *slot), bytes);
             }
-            (Some(None), None) => conflicts.push(format!("{at:?} (restore)")),
-            _ => conflicts.push(format!("{at:?}")),
+            (Some(None), None) => conflicts.push(format!("{:?} (restore)", at.0)),
+            _ => conflicts.push(format!("{:?}", at.0)),
         }
     }
     for place in conflicts {
         out.refuse("different black edits across calls", place);
     }
-    let mut merged: BTreeMap<Pos, Vec<u8>> = BTreeMap::new();
+    let mut merged: BTreeMap<PosKey, Vec<u8>> = BTreeMap::new();
     for ((at, _), bytes) in by {
         merged.entry(at).or_default().extend_from_slice(&bytes);
     }
-    let streams: BTreeSet<ObjId> = merged.keys().map(|p| p.stream.id()).collect();
+    let streams: BTreeSet<ObjId> = merged.keys().map(|p| p.0.stream.id()).collect();
     out.report.streams = streams.len();
     out.report.inserted_bytes = merged.values().map(Vec::len).sum();
     merged
+}
+
+/// The colour of the operator `bytes` (`cs`, `CS`) with the insertion `extra` after it, for another
+/// stream. The name of a resource of the caller need not be known there: its space becomes the
+/// Device space of the target, so the numbers go under the operator of that space.
+fn converted_initial(bytes: &[u8], extra: &[u8]) -> Option<Vec<u8>> {
+    let operator = String::from_utf8_lossy(bytes);
+    let operand = operator.split_ascii_whitespace().next()?;
+    if matches!(operand, "/DeviceGray" | "/DeviceRGB" | "/DeviceCMYK") {
+        return Some([b" ".as_slice(), bytes, extra, b" "].concat());
+    }
+    let extra = String::from_utf8_lossy(extra);
+    let (numbers, set) = extra.trim().rsplit_once(' ')?;
+    let op = match (numbers.split_ascii_whitespace().count(), set == "sc") {
+        (1, true) => "g",
+        (1, false) => "G",
+        (3, true) => "rg",
+        (3, false) => "RG",
+        (4, true) => "k",
+        (4, false) => "K",
+        _ => return None,
+    };
+    Some(format!(" {numbers} {op} ").into_bytes())
 }
 
 /// The return bytes; `None` — not read.
 fn materialize(
     doc: &Document,
     restore: &Restore,
-    places: Option<&BTreeMap<Span, Place>>,
+    places: Option<&BTreeMap<SetKey, Place>>,
     cache: &mut BTreeMap<ObjId, Option<Vec<u8>>>,
 ) -> Option<Vec<u8>> {
-    let translated = |span: &Span, bytes: Vec<u8>| -> Option<Vec<u8>> {
-        let Some(place) = places.and_then(|p| p.get(span)) else {
+    let translated = |key: &SetKey, bytes: Vec<u8>| -> Option<Vec<u8>> {
+        let Some(place) = places.and_then(|p| p.get(key)) else {
             return Some(bytes);
         };
         let mut results = place.results().iter();
@@ -1300,7 +1329,7 @@ fn materialize(
         Restore::Copy(spans) => {
             let mut out = Vec::new();
             for span in spans {
-                let bytes = span_bytes(doc, span, cache)?;
+                let bytes = span_bytes(doc, &span.0, cache)?;
                 out.push(b' ');
                 out.extend(translated(span, bytes)?);
             }
@@ -1308,9 +1337,24 @@ fn materialize(
             Some(out)
         }
         Restore::Synth { from, numbers, op } => {
+            // The initial colour of a bare `cs` of the caller: the colour that the conversion gives
+            // it.
+            let edit = from
+                .as_ref()
+                .filter(|_| !numbers.is_empty())
+                .and_then(|key| places?.get(key))
+                .and_then(|place| place.results().iter().next().cloned().flatten());
+            match edit {
+                Some(Edit::Replace(new)) => return Some([b" ".as_slice(), &new, b" "].concat()),
+                Some(Edit::Insert(extra)) => {
+                    let bytes = span_bytes(doc, &from.as_ref()?.0, cache)?;
+                    return converted_initial(&bytes, &extra);
+                }
+                None => {}
+            }
             let numbers = match from {
                 Some(span) if numbers.is_empty() => {
-                    let bytes = span_bytes(doc, span, cache)?;
+                    let bytes = span_bytes(doc, &span.0, cache)?;
                     let name = last_token(&bytes);
                     let device = matches!(name, b"g" | b"rg" | b"k" | b"G" | b"RG" | b"K");
                     if places.is_some_and(|p| p.contains_key(span)) {
@@ -1354,11 +1398,13 @@ impl<'d> Black<'d> {
     /// `/D`, `/R`, unselected `/N`, unused forms of the resources — with the initial state; hidden
     /// forms — with the caller's state. The roots are as for the conversion. `extra`: with a
     /// conversion, the forms it walks besides them, by pages ([`crate::calls`]); the others that no
-    /// content calls are left out of the output.
+    /// content calls are left out of the output. `kept`: the hidden forms that stay as written.
+    ///
     pub(crate) fn uncalled(
         &mut self,
         limits: &Limits,
         extra: Option<&[(usize, ObjId)]>,
+        kept: &BTreeSet<ObjId>,
     ) -> Result<(), Error> {
         self.settle();
         self.named = extra.is_none();
@@ -1425,6 +1471,9 @@ impl<'d> Black<'d> {
                 }
             }
             for called in hidden.iter().filter(|c| c.page == index) {
+                if kept.contains(&called.form) {
+                    continue;
+                }
                 self.walk(called.form, called.lex.clone(), Some(&resources), 0, limits)?;
             }
         }
@@ -1770,14 +1819,16 @@ pub(crate) fn pass_alone(
     limits: &Limits,
 ) -> Result<Collected, Error> {
     let p: Arc<[u8]> = transform_api::output(&options.sources).to_vec().into();
-    let interpreter = ifpdf_content::Interpreter::new(
+    // An `/OCProperties` that cannot be read refuses; the pass itself runs with every layer on.
+    doc.layers()?;
+    let interpreter = ifpdf_content::Interpreter::with_layers(
         doc,
+        doc.layers_ignored(),
         ifpdf_content::Options {
             annotations: ifpdf_model::AnnotationChoice::Print,
             ..ifpdf_content::Options::default()
         },
-    )?
-    .value;
+    );
     let mut black = Black::new(doc, options, model_of(&p), p, limits.work);
     for number in 1..=doc.page_count() {
         let Some(page) = doc.page(number) else {
@@ -1790,7 +1841,7 @@ pub(crate) fn pass_alone(
             return Err(Error::new(code::LIMIT, "work limit exceeded"));
         }
     }
-    black.uncalled(limits, None)?;
+    black.uncalled(limits, None, &BTreeSet::new())?;
     Ok(black.out)
 }
 

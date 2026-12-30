@@ -39,6 +39,7 @@ use ifpdf_preview::{
     Preview, PreviewOptions, Samples, Screen, ScreenInk, TiffCompression,
 };
 
+use super::alpha as transparency;
 use super::boxes;
 use super::cond;
 use super::exec::{Opened, Report, repair_code};
@@ -46,10 +47,11 @@ use super::joined::{self, Joined};
 use super::output::Output;
 use super::plan::Plan;
 use super::raster::{
-    Stepped, created, downscale_factor, emit, last, leave_out_tiny, leftover, min_feature,
-    onebit_compression, profiles, put, resources, screen_beside_black, spots,
+    Sets, Stepped, created, downscale_factor, emit, last, leave_out_tiny, leftover, min_feature,
+    onebit_compression, put, resources, screen_beside_black, spots,
 };
-use super::switches::{DOWNSCALED, Kind};
+use super::simulated;
+use super::switches::DOWNSCALED;
 use crate::CliError;
 
 /// The PNG file of a page by rows: the writer's own error, which the render returns as an options
@@ -321,20 +323,15 @@ fn output_bitmap(
         .div_ceil(8)
 }
 
-/// Output in the device colour space: an RGB or grey device without `-d<PREFIX>Proof`.
-fn on_device(plan: &Plan) -> bool {
-    matches!(plan.kind, Kind::RgbDevice | Kind::GrayDevice)
-}
-
 /// The resolution of the plan per axis: `-r` with a fraction or a pair, else `ppi`.
 fn axes(plan: &Plan) -> [f64; 2] {
     plan.resolution.unwrap_or([f64::from(plan.ppi); 2])
 }
 
 /// The render options of the plan at the anti-aliasing factor `k`, but for those of an input and of
-/// the colour path. The limits follow ⌈max(rx, ry)⌉, as those of the CMYK devices: beside a pair
+/// the colour path, the device's own with `device_path`. The limits follow ⌈max(rx, ry)⌉, as those of the CMYK devices: beside a pair
 /// `plan.ppi` holds the default of the device.
-fn render_options(plan: &Plan, k: u8) -> ifpdf_render::Options {
+fn render_options(plan: &Plan, k: u8, device_path: bool) -> ifpdf_render::Options {
     let [rx, ry] = axes(plan);
     let mut render = ifpdf_render::Options::new(rx.max(ry).ceil() as u32);
     render.resolution = plan.resolution;
@@ -343,8 +340,8 @@ fn render_options(plan: &Plan, k: u8) -> ifpdf_render::Options {
     render.translate = plan.translate;
     render.draft = plan.draft;
     render.keys.force = super::keys::keys(&plan.switches).force;
-    // Without the proof `-dOverprint=/disable` has no action: nothing overprints there (D8).
-    render.keys.force.overprint_off &= !on_device(plan);
+    // `-dOverprint=/disable` has no action on the device path: nothing overprints there (D8).
+    render.keys.force.overprint_off &= !device_path;
     // `-dNOCACHE` (any value) on the device path and the print proof alike, only without
     // anti-aliasing: gs text with it does not change there.
     render.keys.no_glyph_cache = k == 1 && last(&plan.switches, "NOCACHE").is_some();
@@ -357,35 +354,66 @@ fn render_options(plan: &Plan, k: u8) -> ifpdf_render::Options {
 /// `-sOutputICCProfile`, else ours `sRGB.icc` or `sGrey-v4.icc` (`gray`). Output intents
 /// are not read: with one `-dUsePDFX3Profile` is refused earlier.
 pub fn device_profiles(plan: &Plan, gray: bool) -> Result<ifpdf_render::Profiles, CliError> {
-    let read = |name: &str| -> Result<Option<Arc<[u8]>>, CliError> {
-        let Some(switch) = last(&plan.switches, name) else {
-            return Ok(None);
-        };
-        let Some(path) = switch.value.text() else {
-            return Ok(None);
-        };
-        std::fs::read(path)
-            .map(|b| Some(Arc::from(b)))
-            .map_err(|e| CliError::new("profile.read", format!("{}: {e}", switch.raw)))
-    };
     let builtin = ifpdf_render::Profiles::default();
     let b = builtin.bytes();
-    let own = if gray { b.gray } else { b.rgb };
+    let of = |name: &str, own: &[u8]| {
+        profile_of(plan, name).map(|bytes| bytes.unwrap_or_else(|| Arc::from(own)))
+    };
     Ok(ifpdf_render::Profiles::new(
-        read("DefaultGrayProfile")?.unwrap_or_else(|| Arc::from(b.gray)),
-        read("DefaultRGBProfile")?.unwrap_or_else(|| Arc::from(b.rgb)),
-        read("DefaultCMYKProfile")?.unwrap_or_else(|| Arc::from(b.cmyk)),
-        read("OutputICCProfile")?.unwrap_or_else(|| Arc::from(own)),
+        of("DefaultGrayProfile", b.gray)?,
+        of("DefaultRGBProfile", b.rgb)?,
+        of("DefaultCMYKProfile", b.cmyk)?,
+        device_profile(plan, gray)?,
     ))
 }
 
-/// Black point compensation of the device path by `-dBlackPtComp`: `=0` — off; `=1` and no
-/// switch — on.
+/// The profile of the device, that of the pixels and of the file on both paths:
+/// `-sOutputICCProfile`, else ours `sRGB.icc` or `sGrey-v4.icc` (`gray`).
+fn device_profile(plan: &Plan, gray: bool) -> Result<Arc<[u8]>, CliError> {
+    let builtin = ifpdf_render::Profiles::default();
+    let b = builtin.bytes();
+    let own = if gray { b.gray } else { b.rgb };
+    Ok(profile_of(plan, "OutputICCProfile")?.unwrap_or_else(|| Arc::from(own)))
+}
+
+/// The bytes of the file the profile switch `name` gives.
+fn profile_of(plan: &Plan, name: &str) -> Result<Option<Arc<[u8]>>, CliError> {
+    let Some(switch) = last(&plan.switches, name) else {
+        return Ok(None);
+    };
+    let Some(path) = switch.value.text() else {
+        return Ok(None);
+    };
+    std::fs::read(path)
+        .map(|b| Some(Arc::from(b)))
+        .map_err(|e| CliError::new("profile.read", format!("{}: {e}", switch.raw)))
+}
+
+/// The render options of the device path beside those of [`render_options`].
+fn on_device(
+    plan: &Plan,
+    samples: Samples,
+    profiles: &ifpdf_render::Profiles,
+    render: &mut ifpdf_render::Options,
+) {
+    // Standard mode: `gs_mode` and `color_gs` stay off.
+    render.process = match samples {
+        Samples::Gray => ifpdf_render::Process::Gray,
+        Samples::Rgb | Samples::Rgba => ifpdf_render::Process::Rgb,
+    };
+    // The composite contone samples (rules A, B) on every device of this path but the default
+    // screen, whose `screen_page` renders the 16-bit screen input.
+    render.contone_samples = screened(plan.device.name) != Some(true);
+    render.profiles = profiles.clone();
+}
+
+/// Black point compensation by `-dBlackPtComp`, drawn as in print that of the way into the
+/// plates: `=0` — off; `=1` and no switch — on.
 fn bpc(plan: &Plan) -> bool {
     last(&plan.switches, "BlackPtComp").and_then(|s| s.value.int()) != Some(0)
 }
 
-/// Value of `-sOutputICCProfile` on the device path: the name of the file profile.
+/// Value of `-sOutputICCProfile`: the name of the file profile.
 fn output_name(plan: &Plan) -> Option<String> {
     last(&plan.switches, "OutputICCProfile")
         .and_then(|s| s.value.text())
@@ -480,8 +508,7 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
     let one_file = joined::path(plan.device.name, output, total)?;
     // PNG `iCCP` keyword of the device profile name — before rendering (gs: `invalid
     // keyword`, no page, M26).
-    if on_device(plan)
-        && format == Format::Png
+    if format == Format::Png
         && let Some(name) = output_name(plan)
         && ifpdf_preview::png_keyword(name.as_bytes()).is_none()
     {
@@ -578,13 +605,14 @@ fn pages(
         _ => None,
     };
     let compression1 = onebit_compression(plan, OneBitCompression::None);
-    let device_path = on_device(plan);
-    let mut file = FileParams {
+    let gray = samples == Samples::Gray;
+    let target = device_profile(plan, gray)?;
+    let file = FileParams {
         resolution: [rx, ry].map(|r| r / f64::from(factor)),
         quality: quality(plan),
         compression: compression(plan),
-        icc: Vec::new(),
-        icc_name: None,
+        icc: target.to_vec(),
+        icc_name: output_name(plan),
         cap: ifpdf_separate::Limits::default().output_bytes,
     };
     let mut n = 0u32;
@@ -604,34 +632,17 @@ fn pages(
                 .warnings
                 .push(format!("Warning: {}: {}: {}", w.code, o.label, w.text));
         }
-        let mut render = render_options(plan, k);
+        let device_path = simulated::on_device(plan, o);
+        let mut render = render_options(plan, k, device_path);
         render.annotations = cond::annotations(&source.keys);
         render.layers = cond::layers(&source.keys);
+        render.bpc = bpc(plan);
         if device_path {
-            // Standard mode: `gs_mode` and `color_gs` stay off.
-            render.process = match samples {
-                Samples::Gray => ifpdf_render::Process::Gray,
-                Samples::Rgb | Samples::Rgba => ifpdf_render::Process::Rgb,
-            };
-            render.bpc = bpc(plan);
-            // The composite contone samples (rules A, B) on every device of this path but the
-            // default screen, whose `screen_page` renders the 16-bit screen input.
-            render.contone_samples = screened(plan.device.name) != Some(true);
-            render.profiles = device_profiles(plan, samples == Samples::Gray)?;
-            file.icc = render.profiles.bytes().output.to_vec();
-            file.icc_name = output_name(plan);
+            on_device(plan, samples, &device_profiles(plan, gray)?, &mut render);
         } else {
-            render.bpc = true;
-            render.profiles = profiles(plan, doc)?;
-            let set = render.profiles.bytes();
-            let (icc, switch) = match samples {
-                Samples::Gray => (set.gray, "DefaultGrayProfile"),
-                Samples::Rgb | Samples::Rgba => (set.rgb, "DefaultRGBProfile"),
-            };
-            file.icc = icc.to_vec();
-            file.icc_name = last(&plan.switches, switch)
-                .and_then(|s| s.value.text())
-                .map(str::to_owned);
+            // A glyph keeps the rule of its own (ISO 32000-2, 10.7.4) on a page with transparency
+            // too: the proof shows the composite, not a plate file.
+            render.glyph_bitmap_in_compositor = true;
         }
         render.limits.memory = resources.memory;
         render.threads = resources.threads;
@@ -639,12 +650,22 @@ fn pages(
         let mut options = PreviewOptions {
             render,
             antialias: k > 1,
-            transparent: samples == Samples::Rgba,
+            transparent: device_path && samples == Samples::Rgba,
             keep_faint: false,
+            target: (!device_path).then(|| Arc::clone(&target)),
         };
+        // The device path of an input drawn as in print, for its alpha.
+        let alpha = match !device_path && samples == Samples::Rgba {
+            true => Some(device_profiles(plan, gray)?),
+            false => None,
+        };
+        let mut sets = Sets::new(plan, doc, o);
         for &number in &o.pages {
             n += 1;
             report.progress.push(format!("Page {number}"));
+            if !device_path {
+                options.render.profiles = sets.of(number)?;
+            }
             let stepped = Stepped::of(drawing, &o.label, number)?;
             if stepped.left && !plan.draft {
                 let force = options.render.keys.force;
@@ -704,6 +725,15 @@ fn pages(
                 emit(output, n, &bytes, &mut stream, created)?;
                 continue;
             }
+            let device = alpha.as_ref().map(|profiles| {
+                let mut device = options.clone();
+                device.transparent = true;
+                device.target = None;
+                device.render.keys.force.overprint_off = false;
+                device.render.glyph_bitmap_in_compositor = false;
+                on_device(plan, samples, profiles, &mut device.render);
+                device
+            });
             // `png16m`, `pngalpha`, `png16malpha`, `pnggray`: the rows into the PNG
             // writer, the same bytes as `page_file`.
             if format == Format::Png && halftone.is_none() && factor < 2 {
@@ -713,6 +743,8 @@ fn pages(
                 };
                 let rows = if device_path {
                     ifpdf_preview::device_rows_max_k(doc, &page, &options, k, &mut png)
+                } else if let Some(device) = &device {
+                    transparency::rows(doc, &page, (device, &options), k, &mut png)
                 } else {
                     ifpdf_preview::proof_rows_max_k(doc, &page, &options, k, samples, &mut png)
                 };
@@ -731,6 +763,11 @@ fn pages(
                 let page = ifpdf_preview::device_max_k(doc, &page, &options, k)
                     .map_err(|e| api(&e, &o.label, number))?;
                 (page.image, page.warnings, page.omitted)
+            } else if let Some(device) = &device {
+                let mut whole = transparency::Whole::new();
+                let page = transparency::rows(doc, &page, (device, &options), k, &mut whole)
+                    .map_err(|e| api(&e, &o.label, number))?;
+                (whole.0, page.warnings, page.omitted)
             } else {
                 // The image without a whole composite: the same pixels as `preview_max_k` and
                 // `pixels`.
@@ -857,7 +894,10 @@ mod tests {
     #[test]
     fn limits_follow_the_larger_axis() {
         let plan = plan_of(&["-sDEVICE=png16m", "-r2400x1200", "-o", "out_%d.png"]);
-        let (ours, want) = (render_options(&plan, 1), ifpdf_render::Options::new(2400));
+        let (ours, want) = (
+            render_options(&plan, 1, true),
+            ifpdf_render::Options::new(2400),
+        );
         assert_eq!((ours.limits, ours.color), (want.limits, want.color));
         assert_eq!(ours.axes(), [2400.0, 1200.0]);
     }

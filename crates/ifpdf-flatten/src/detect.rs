@@ -25,6 +25,7 @@
 //! The state of the page is that of the interpreter; what is read here from a dictionary is read at
 //! the end of its references ([`crate::read`]).
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ifpdf_blend::Mode;
 use ifpdf_content::{
@@ -142,6 +143,47 @@ pub struct AnnotDetection {
 /// Detection on page `page` (from 0) by Annex Q.
 pub fn detect(doc: &Document, page: u32, limits: &Limits) -> Result<Detection, Error> {
     Detector::new(doc, limits, false)?.page(page)
+}
+
+/// Whether any page of the document is one [`crate::prepare`] flattens at
+/// [`crate::Annotations::Render`]: its content, a printed annotation or the view the engine draws
+/// for one without `/AP` is transparent.
+///
+/// The pages are shared out among `threads` threads, up to the first transparent one. Each page has
+/// the limits of a document of its own, as in [`detect`], so the answer does not depend on
+/// `threads`. A page whose detection fails counts as opaque: the step that writes the document
+/// gives the error.
+pub fn transparent(doc: &Document, limits: &Limits, threads: usize) -> bool {
+    let count = u32::try_from(doc.page_count()).unwrap_or(u32::MAX);
+    let next = AtomicU32::new(0);
+    let found = AtomicBool::new(false);
+    let work = || {
+        while !found.load(Ordering::Relaxed) {
+            let page = next.fetch_add(1, Ordering::Relaxed);
+            if page >= count {
+                break;
+            }
+            let detection =
+                Detector::new(doc, limits, true).and_then(|mut detector| detector.page(page));
+            if detection.is_ok_and(|detection| detection.transparent()) {
+                found.store(true, Ordering::Relaxed);
+            }
+        }
+    };
+    // The calling thread works too, so threads that did not start leave no page out.
+    let helpers = threads.min(count as usize).saturating_sub(1);
+    std::thread::scope(|scope| {
+        for _ in 0..helpers {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, work)
+                .is_err()
+            {
+                break;
+            }
+        }
+        work();
+    });
+    found.into_inner()
 }
 
 /// Detection over the pages of one document: the interpreter and the layers — once.

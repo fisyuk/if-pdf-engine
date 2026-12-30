@@ -8,6 +8,7 @@ mod common;
 mod support;
 
 use common::{Doc, Page, stream};
+use ifpdf_inks::{Convert, Ticket};
 use support::*;
 
 /// Background: Magenta 100 % without overprint.
@@ -231,6 +232,113 @@ fn held_colorant_name_reads_as_value() {
         plates_device(&twin_doc, &["X", "Y"])[0],
         "(a) without X and Y: each held value by its key"
     );
+}
+
+/// The ink's own `/Colorants` entry in the conversion (ISO 32000-2, 8.6.6.5): the only component of
+/// an NChannel goes by it into the alternate of the entry, as the render paints it off the device;
+/// an entry over the output profile joins the mix. What the entry cannot give goes by the whole
+/// alternate, with the warning: a function without the components of its alternate, and, beside
+/// another component, a colour not in CMYK or clamped by a `/Range`.
+#[test]
+fn nchannel_converted_by_the_own_entry() {
+    let entry = |alternate: &str, c1: &str| {
+        let c0 = "0 ".repeat(c1.split(' ').count());
+        format!(
+            "[/Separation /X {alternate} <</FunctionType 2 /Domain [0 1] /C0 [{c0}] /C1 [{c1}] /N 1>>]"
+        )
+    };
+    let rgb = entry("/DeviceRGB", "0.9 0.3 0.1");
+    let output = entry("[/ICCBased 104 0 R]", "0.5 0 1 0");
+    let shading = axial_page(
+        &format!(
+            "[/DeviceN [/X] /DeviceCMYK <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
+             /C1 [0 0.3 0.9 0] /N 1>> <</Subtype /NChannel /Colorants <</X {rgb}>>>>]"
+        ),
+        "<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>",
+    );
+    let range = "/Range [0 .5 0 .5 0 .5 0 .5]";
+    // The page, the keys of the profile 104, how far off the reference (a shading in RGB within 5, by
+    // the bands it is painted in, as in `icc_range.rs`), whether warned.
+    for (row, page, keys, most, whole) in [
+        ("DeviceRGB", b5(&rgb), "", Some(1), false),
+        (
+            "ICCBased RGB",
+            b5(&entry("[/ICCBased 105 0 R]", "0.9 0.3 0.1")),
+            "",
+            Some(1),
+            false,
+        ),
+        (
+            "Lab",
+            b5(&entry(
+                "[/Lab <</WhitePoint [0.9642 1 0.8249]>>]",
+                "60 40 -30",
+            )),
+            "",
+            Some(1),
+            false,
+        ),
+        ("a shading", shading, "", Some(5), false),
+        (
+            "one output for DeviceRGB",
+            b5(&entry("/DeviceRGB", "0.9")),
+            "",
+            Some(1),
+            true,
+        ),
+        ("a mix", own_mix(&output), "", Some(1), false),
+        ("a mix, a /Range", own_mix(&output), range, None, true),
+        ("a mix, DeviceRGB", own_mix(&rgb), "", None, true),
+    ] {
+        let input = Doc::new(vec![page])
+            .obj(
+                101,
+                &stream(
+                    "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+                    b"{ exch pop 0 0 0 }",
+                ),
+            )
+            .obj(
+                104,
+                &stream(&format!("/N 4 {keys}"), ifpdf_color::builtin_cmyk_profile()),
+            )
+            .obj(
+                105,
+                &stream(
+                    "/N 3",
+                    include_bytes!("../../ifpdf-icc/tests/fixtures/icc/sRGB.icc"),
+                ),
+            )
+            .bytes();
+        let ticket = Ticket {
+            convert: Some(Convert {
+                inks: vec!["X".into()],
+                ..Default::default()
+            }),
+        };
+        let edited = edit(&input, &ticket).expect(row);
+        let warned = codes(&edited.applied).contains(&"inks.convert_nchannel");
+        assert_eq!(warned, whole, "{row}");
+        let (got, want) = (plates(&edited.bytes), plates_device(&input, &["X"]));
+        assert_eq!(names(&got), names(&want), "{row}");
+        let planes = got[0].iter().zip(&want[0]);
+        let worst = planes
+            .flat_map(|((_, got), (_, want))| got.iter().zip(want))
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(most.is_none() || worst <= most, "{row}: {worst:?}");
+    }
+}
+
+/// NChannel `[/X /Cyan]` with the `/Colorants` entry `x` of X.
+fn own_mix(x: &str) -> Page {
+    page(
+        "/N cs 0.5 0.3 scn 5 5 25 25 re f",
+        &format!(
+            "<</ColorSpace <</N [/DeviceN [/X /Cyan] /DeviceCMYK 101 0 R \
+             <</Subtype /NChannel /Colorants <</X {x}>>>>]>>>>"
+        ),
+    )
 }
 
 /// The plate threshold for shadings — our renderer against ours; the threshold 13 of the 'smooth

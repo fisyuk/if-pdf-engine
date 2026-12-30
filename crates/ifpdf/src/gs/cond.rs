@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ifpdf_model::filter::Work;
 use ifpdf_model::{
-    AnnotationChoice, Document, LayerChoice, LayerChoiceError, Object, Read, Warning,
+    AnnotationChoice, Document, LayerChoice, LayerChoiceError, ObjId, Object, Read, Warning,
 };
 
 use super::parse::{Switch, Value};
@@ -258,29 +258,72 @@ pub fn output_profile(doc: &Document, switches: &[Switch]) -> Result<Chosen, Cli
     else {
         return none(notes);
     };
-    let Some(value) = doc.value(id).map_err(model)? else {
-        return none(notes);
+    let bytes = match embedded(doc, id, &mut Budget::new()).map_err(model)? {
+        Embedded::Bytes(bytes) => bytes,
+        Embedded::Missing => return none(notes),
+        Embedded::NotStream => {
+            return Err(CliError::new(
+                "pdf.malformed",
+                format!(
+                    "output intent {}: /DestOutputProfile is not a stream",
+                    index + 1
+                ),
+            ));
+        }
     };
-    let Some(stream) = value.stream() else {
-        return Err(CliError::new(
-            "pdf.malformed",
-            format!(
-                "output intent {}: /DestOutputProfile is not a stream",
-                index + 1
-            ),
-        ));
-    };
-    let mut bytes = Vec::new();
-    let mut work = Work::new(PROFILE_BUDGET);
-    doc.decode(stream, PROFILE_BUDGET, &mut work, |block| {
-        bytes.extend_from_slice(block)
-    })
-    .map_err(model)?;
     let cmyk = icc_space(&bytes) == Some(b"CMYK".as_slice());
     Ok(Chosen {
         profile: Some((cmyk, Arc::from(bytes))),
         notes,
     })
+}
+
+/// The object an intent names as its profile.
+pub(crate) enum Embedded {
+    /// Null, or an object the file does not define.
+    Missing,
+    NotStream,
+    Bytes(Vec<u8>),
+}
+
+/// What the profiles read with it may take together: [`PROFILE_BUDGET`]. `Work` is charged by the
+/// filters only, so the bytes handed out have a counter of their own, as in the transfer budget of
+/// `ifpdf-model`; a read that fails is charged too.
+#[derive(Clone)]
+pub(crate) struct Budget {
+    work: Work,
+    left: usize,
+}
+
+impl Budget {
+    pub(crate) fn new() -> Self {
+        Budget {
+            work: Work::new(PROFILE_BUDGET),
+            left: PROFILE_BUDGET,
+        }
+    }
+}
+
+/// The decoded profile stream `id`, within what is left of `budget`.
+pub(crate) fn embedded(
+    doc: &Document,
+    id: ObjId,
+    budget: &mut Budget,
+) -> Result<Embedded, ifpdf_model::Error> {
+    let Some(value) = doc.value(id)? else {
+        return Ok(Embedded::Missing);
+    };
+    let Some(stream) = value.stream() else {
+        return Ok(Embedded::NotStream);
+    };
+    let mut bytes = Vec::new();
+    let cap = budget.left.min(budget.work.left());
+    let read = doc.decode(stream, cap, &mut budget.work, |block| {
+        bytes.extend_from_slice(block)
+    });
+    budget.left = budget.left.saturating_sub(bytes.len());
+    read?;
+    Ok(Embedded::Bytes(bytes))
 }
 
 /// The answer of [`output_profile`].
@@ -302,17 +345,20 @@ pub fn icc_space(head: &[u8]) -> Option<&[u8]> {
 pub type IntentProfile = (bool, Arc<[u8]>);
 
 /// Inflate limit of the output intent profile — as in `ifpdf-info` (64 MiB).
-const PROFILE_BUDGET: usize = 64 << 20;
+pub(crate) const PROFILE_BUDGET: usize = 64 << 20;
 
 /// `-dUsePDFX3Profile`: the reason for refusal (R5; measurement P3, P3-A). The chosen profile is
 /// not CMYK
 /// or `-sOutputICCProfile` is also given — gs takes the intent as the proof profile and the output
 /// is
-/// different; there is no mechanism. Without an intent — the default profile, as in gs.
-/// `notes` gets the warnings of the `/OutputIntents` read.
+/// different; there is no mechanism; on an RGB or gray device (`additive`) that key names the
+/// profile of the device and not the press, and stands beside the intent. Without an intent — the
+/// default profile, as in gs. `notes` gets the warnings of the `/OutputIntents` read.
+///
 pub fn intent(
     doc: &Document,
     switches: &[Switch],
+    additive: bool,
     notes: &mut Vec<Warning>,
 ) -> Result<Option<String>, CliError> {
     let chosen = output_profile(doc, switches)?;
@@ -323,7 +369,7 @@ pub fn intent(
     if !cmyk {
         return Ok(Some("the output intent profile is not CMYK".to_owned()));
     }
-    if switches.iter().any(|s| s.name == "OutputICCProfile") {
+    if !additive && switches.iter().any(|s| s.name == "OutputICCProfile") {
         return Ok(Some(
             "with -sOutputICCProfile the output intent profile acts as a proof profile".to_owned(),
         ));

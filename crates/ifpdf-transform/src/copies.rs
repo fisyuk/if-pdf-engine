@@ -45,6 +45,7 @@ pub(crate) struct Copies {
 }
 
 /// Where the edits of a shared object come from.
+#[derive(Clone)]
 pub(crate) struct Seeds {
     /// Edited objects (streams, colour space objects, images, shadings, group holders).
     pub objects: BTreeSet<ObjId>,
@@ -153,6 +154,55 @@ impl Copies {
         }
         Ok(())
     }
+}
+
+/// [`plan`] with the objects of the streams that no page shows and that stay as written
+/// ([`Collected::originals`]) on the side of the masks. Where that plan refuses, passes a limit or
+/// copies an object that the inks step writes, the plan without them: the shared object is edited in
+/// place.
+pub(crate) fn plan_named(
+    doc: &Document,
+    out: &mut Collected,
+    seeds: Seeds,
+    next: u32,
+    work_limit: u64,
+) -> Result<Copies, Error> {
+    let named = std::mem::take(&mut out.originals);
+    if named.streams.is_empty() && named.images.is_empty() && named.shadings.is_empty() {
+        return plan(doc, out, seeds, next, work_limit);
+    }
+    let before = (out.refusals.clone(), out.units.clone(), out.work);
+    let masks = (
+        out.mask_streams.clone(),
+        out.mask_objs.clone(),
+        out.mask_dicts.clone(),
+        out.mask_spaces.clone(),
+        out.mask_images.clone(),
+        out.mask_shadings.clone(),
+    );
+    out.mask_streams.extend(named.streams);
+    out.mask_objs.extend(named.objs);
+    out.mask_dicts.extend(named.dicts);
+    out.mask_spaces.extend(named.spaces);
+    out.mask_images.extend(named.images);
+    out.mask_shadings.extend(named.shadings);
+    let copies = plan(doc, out, seeds.clone(), next, work_limit);
+    (
+        out.mask_streams,
+        out.mask_objs,
+        out.mask_dicts,
+        out.mask_spaces,
+        out.mask_images,
+        out.mask_shadings,
+    ) = masks;
+    if let Ok(copies) = copies
+        && out.refusals == before.0
+        && !copies.route.keys().any(|id| out.ink_objects.contains(id))
+    {
+        return Ok(copies);
+    }
+    (out.refusals, out.units, out.work) = before;
+    plan(doc, out, seeds, next, work_limit)
 }
 
 /// Plan the copies of `seeds` (numbers from `next`); a shared region root or an object
@@ -438,7 +488,7 @@ pub(crate) fn redirect(object: &mut Object, route: &BTreeMap<ObjId, ObjId>) {
     }
 }
 
-fn redirect_dict(dict: &mut Dict, route: &BTreeMap<ObjId, ObjId>) {
+pub(crate) fn redirect_dict(dict: &mut Dict, route: &BTreeMap<ObjId, ObjId>) {
     let changed: Vec<(Name, Object)> = region_entries(dict)
         .filter_map(|(key, value)| {
             let mut refs = BTreeSet::new();

@@ -817,7 +817,12 @@ fn matte_behind_a_chain() {
 #[test]
 fn smask_in_data_by_a_reference_and_outside_jpx() {
     let jpx = "/Width 96 /Height 64 /ColorSpace /DeviceRGB /Filter /JPXDecode /SMaskInData";
-    for (label, value) in [("direct", "1"), ("one", "6 0 R"), ("two", "7 0 R")] {
+    for (label, value) in [
+        ("direct", "1"),
+        ("one", "6 0 R"),
+        ("two", "7 0 R"),
+        ("real", "1.0"),
+    ] {
         let rest = vec![b"1".to_vec(), b"6 0 R".to_vec()];
         refused(
             label,
@@ -1002,8 +1007,7 @@ const JPX16: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/rgb8_97_ict.
 /// JPX without `/ColorSpace` (decision 1): the source is the codestream's own colour as the
 /// renderer reads it. `colr` 12 at the RGB target is converted as the same codestream with
 /// `/ColorSpace /DeviceCMYK` (same data, `/DeviceRGB`, Flate, 8 bits); at the CMYK target
-/// DeviceCMYK stays and the file is unchanged. `colr` 16 (sRGB, read by the renderer's
-/// recipe): refused.
+/// DeviceCMYK stays and the file is unchanged.
 #[test]
 fn jpx_own_color() {
     let make = || one("/Width 40 /Height 30 /Filter /JPXDecode", JPX12, vec![]);
@@ -1039,13 +1043,190 @@ fn jpx_own_color() {
     let mut same = make();
     run(&mut same, &plan(), &Limits::default()).expect("JPX colr 12 at CMYK");
     assert_eq!(saved(&same), saved(&make()), "JPX colr 12 at CMYK");
-    refused(
-        "JPX colr 16",
-        one("/Width 96 /Height 64 /Filter /JPXDecode", JPX16, vec![]),
-        &plan(),
-        "transform.not_ready",
-        "JPX own color other than CMYK or RGB",
-    );
+}
+
+/// The entries of a dictionary without their order.
+fn entries(dict: &Dict) -> std::collections::BTreeMap<Vec<u8>, Object> {
+    let entry =
+        |(key, value): (&ifpdf_model::Name, &Object)| (key.as_bytes().to_vec(), value.clone());
+    dict.iter().map(entry).collect()
+}
+
+/// An image with abbreviated keys gives the dictionary of the same image with the full names:
+/// converted, and with its space alone written anew.
+#[test]
+fn abbreviations_go_with_the_full_names() {
+    let data = b"102030405060708090a0b0c0>";
+    let base = "/Width 2 /Height 2 /Filter /ASCIIHexDecode";
+    let icc = stream("/N 3", &profile(SRGB));
+    for (name, space) in [("converted", "/DeviceCMYK"), ("space", "[/ICCBased 6 0 R]")] {
+        let bits = if space == "/DeviceCMYK" { 4 } else { 8 };
+        let parms = "[null]";
+        let run_on = |keys: String| {
+            let mut doc = one(&format!("{base} {keys}"), data, vec![icc.clone()]);
+            run(&mut doc, &plan_for(Model::Rgb), &Limits::default())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            image(&reopened(&doc), 5).0
+        };
+        let decode = if bits == 4 {
+            "[1 0 1 0 1 0 1 0]"
+        } else {
+            "[1 0 1 0 1 0]"
+        };
+        let full = run_on(format!(
+            "/ColorSpace {space} /BitsPerComponent {bits} /DecodeParms {parms} /Decode {decode}"
+        ));
+        assert_eq!(
+            full.get(b"ColorSpace").and_then(Object::as_name),
+            Some(&b"DeviceRGB"[..]),
+            "{name}"
+        );
+        let short = if bits == 4 {
+            run_on(format!("/CS {space} /BPC {bits} /DP {parms} /D {decode}"))
+        } else {
+            // Only the space is written: the other keys are as in the file.
+            run_on(format!(
+                "/CS {space} /BitsPerComponent {bits} /DecodeParms {parms} /Decode {decode}"
+            ))
+        };
+        assert_eq!(entries(&short), entries(&full), "{name}");
+    }
+}
+
+/// A JPX without `/ColorSpace` gives the samples of the same data with the space of its `colr` box
+/// written out: sRGB (16) and the gray of the sRGB curve (17) as ICCBased. sYCC (18) is no space
+/// of a file: at the RGB target its samples are those of the data read under `/DeviceRGB`, taken
+/// from Y, Cb, Cr to RGB (IEC 61966-2-1, Amendment 1, Annex F).
+#[test]
+fn jpx_space_by_its_data() {
+    let icc = |n: u8, profile: &[u8]| stream(&format!("/N {n}"), profile);
+    let gray: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/gray8_53.jp2");
+    let srgb = icc(3, ifpdf_color::builtin_rgb_profile());
+    let curve = icc(1, ifpdf_color::builtin_gray_profile());
+    for (name, size, data, profile) in [
+        ("sRGB", "/Width 96 /Height 64", JPX16, srgb),
+        ("gray", "/Width 37 /Height 23", gray, curve),
+    ] {
+        let run_on = |space: &str| {
+            let dict = format!("{size} {space} /Filter /JPXDecode");
+            let mut doc = one(&dict, data, vec![profile.clone()]);
+            run(&mut doc, &plan(), &Limits::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+            image(&reopened(&doc), 5)
+        };
+        let own = run_on("");
+        let written = run_on("/ColorSpace [/ICCBased 6 0 R]");
+        assert_eq!(entries(&own.0), entries(&written.0), "{name}");
+        assert!(own.1 == written.1, "{name}: samples");
+        assert_eq!(
+            own.0.get(b"ColorSpace").and_then(Object::as_name),
+            Some(&b"DeviceCMYK"[..]),
+            "{name}"
+        );
+    }
+
+    let ycc: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/sub420.jp2");
+    let make = |space: &str| {
+        one(
+            &format!("/Width 16 /Height 8 {space} /Filter /JPXDecode"),
+            ycc,
+            vec![],
+        )
+    };
+    let mut own = make("");
+    run(&mut own, &plan_for(Model::Rgb), &Limits::default()).expect("sYCC");
+    let (_, rgb) = image(&reopened(&own), 5);
+    // The coded components: what a reader takes from the same data under `/DeviceRGB`.
+    let declared = make("/ColorSpace /DeviceRGB");
+    let page = declared.page(1).expect("page").expect("page");
+    let value = declared.value(ObjId::new(5, 0)).expect("value");
+    let interpreter = ifpdf_content::Interpreter::new(&declared, Default::default());
+    let read = interpreter.expect("interpreter").value;
+    let read = read.image(&page, &value.expect("object")).expect("image");
+    let limits = ifpdf_image::Limits {
+        image_bytes: 1 << 20,
+        codec_memory: 1 << 24,
+    };
+    let mut work = Work::new(1 << 24);
+    let mut coded = Vec::new();
+    ifpdf_image::open(&declared, &read, None, &limits, &mut work)
+        .expect("open")
+        .rows(&mut work, |_, row| {
+            coded.extend_from_slice(row);
+            ifpdf_content::Flow::Continue
+        })
+        .expect("rows");
+    assert_eq!(rgb.len(), coded.len());
+    let pixels = (rgb.as_chunks::<3>().0.iter())
+        .zip(coded.as_chunks::<3>().0)
+        .enumerate();
+    for (at, (rgb, ycc)) in pixels {
+        let [y, cb, cr] = ycc.map(f64::from);
+        let (cb, cr) = (cb - 128.0, cr - 128.0);
+        let want = [
+            y + 1.402 * cr,
+            y - 0.344136 * cb - 0.714136 * cr,
+            y + 1.772 * cb,
+        ];
+        for (got, want) in rgb.iter().zip(want) {
+            let want = want.clamp(0.0, 255.0);
+            assert!(
+                (f64::from(*got) - want).abs() <= 2.0,
+                "pixel {at}: {got} for {want}"
+            );
+        }
+    }
+}
+
+/// JPX images with profiles of their own (`colr` of method 2; ISO 15444-1, I.5.3.3): the profiles
+/// the pass keeps count against the memory, each once.
+#[test]
+fn jpx_profiles_count_against_memory() {
+    const SIZE: usize = 256 << 10;
+    let gray: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/gray8_53.jp2");
+    let find = |name: &[u8]| {
+        let found = gray.windows(4).position(|w| w == name);
+        found.expect("box") - 4
+    };
+    let (header, color, code) = (find(b"jp2h"), find(b"colr"), find(b"jp2c"));
+    // The gray profile, made longer after its last tag; `last` tells the profiles apart.
+    let jpx = |last: u8| {
+        let mut profile = ifpdf_color::builtin_gray_profile().to_vec();
+        profile.resize(SIZE, 0);
+        profile[..4].copy_from_slice(&(SIZE as u32).to_be_bytes());
+        profile[SIZE - 1] = last;
+        let be = |length: usize| (length as u32).to_be_bytes();
+        let colr = [&be(11 + SIZE)[..], b"colr\x02\0\0", &profile].concat();
+        let length = color - header + colr.len();
+        [
+            &gray[..header],
+            &be(length),
+            &gray[header + 4..color],
+            &colr,
+            &gray[code..],
+        ]
+        .concat()
+    };
+    const COUNT: usize = 8;
+    let run_on = |distinct: bool, memory: usize| {
+        let dict = "/Type /XObject /Subtype /Image /Width 37 /Height 23 /Filter /JPXDecode";
+        let last = |i: usize| if distinct { i as u8 } else { 0 };
+        let images = (0..COUNT).map(|i| stream(dict, &jpx(last(i)))).collect();
+        let names: String = (0..COUNT)
+            .map(|i| format!("/I{i} {} 0 R ", 5 + i))
+            .collect();
+        let content: String = (0..COUNT).map(|i| format!("/I{i} Do ")).collect();
+        let resources = format!("/XObject << {names}>>");
+        let mut doc = doc(&resources, content.as_bytes(), images);
+        let mut limits = Limits::default();
+        limits.memory = memory;
+        let report = run(&mut doc, &plan(), &limits);
+        report.map(|report| report.images).map_err(|e| e.code)
+    };
+    // Room for the reading of one image and for five of the eight profiles.
+    let memory = 5 * SIZE + SIZE / 2;
+    assert_eq!(run_on(true, Limits::default().memory), Ok(COUNT));
+    assert_eq!(run_on(false, memory), Ok(COUNT));
+    assert_eq!(run_on(true, memory), Err(code::LIMIT.to_string()));
 }
 
 /// T12 `/Matte` beyond 8-bit Flate masks: a soft mask written with `DCTDecode` (its decoded

@@ -79,6 +79,7 @@ pub fn params() -> Flatten {
             cmyk: Arc::from(COATED),
             target: Target::Cmyk,
             bpc: false,
+            management: Default::default(),
         },
         annotations: Annotations::Keep,
         unavailable: Vec::new(),

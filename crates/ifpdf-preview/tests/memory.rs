@@ -146,6 +146,7 @@ fn check(samples: Samples) {
         antialias: false,
         transparent,
         keep_faint: false,
+        target: None,
     };
     let (w, h) = {
         let doc = open();
@@ -246,6 +247,7 @@ fn rows_options(process: Process) -> PreviewOptions {
         antialias: false,
         transparent: false,
         keep_faint: false,
+        target: None,
     }
 }
 

@@ -20,8 +20,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ifpdf_color::Reading;
 use ifpdf_color::function::{Function, Node, Reader};
-use ifpdf_color::{Intent, Reading};
 use ifpdf_content::ColorSpace;
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Bytes, Dict, Document, Name, ObjId, Object, Value};
@@ -30,7 +30,7 @@ use crate::error::{Error, code};
 use crate::images::ImageEdit;
 use crate::mesh;
 use crate::numbers;
-use crate::pass::{Collected, Colors, EntryDict, Kind, ShadingAt, ShadingEntry, contains_ref};
+use crate::pass::{Collected, Colors, EntryDict, Kind, ShadingAt, ShadingEntry, Way, contains_ref};
 use crate::plan::Model;
 use crate::spaces::{Rewrite, Sampled};
 
@@ -143,7 +143,7 @@ pub(crate) fn decide(
             refuse(out, code::CONTEXT, "shading in different contexts");
             continue;
         }
-        let Some((intent, kind, space)) = shading_use.contexts.first() else {
+        let Some((way, kind, space)) = shading_use.contexts.first() else {
             continue;
         };
         let translate = shading_use
@@ -258,8 +258,7 @@ pub(crate) fn decide(
                         memory: left,
                     };
                     let converted =
-                        match mesh::convert(colors, &dict, &data, kind, (space, *intent), &bounds)?
-                        {
+                        match mesh::convert(colors, &dict, &data, kind, (space, *way), &bounds)? {
                             Ok(converted) => converted,
                             Err((code, why)) => {
                                 refuse(out, code, &why);
@@ -268,7 +267,7 @@ pub(crate) fn decide(
                         };
                     let mut dict = converted.dict;
                     if let Some(background) = dict.get(b"Background").cloned() {
-                        match convert_background(colors, &background, space, *intent) {
+                        match convert_background(colors, &background, space, *way) {
                             Ok(new) => {
                                 dict.insert(key(b"Background"), new);
                             }
@@ -298,34 +297,26 @@ pub(crate) fn decide(
                 let inputs = if shading_use.shading_type == 1 { 2 } else { 1 };
                 // `/Background` first: a refusal of it costs no sampling.
                 let background = match dict.get(b"Background") {
-                    Some(background) => {
-                        match convert_background(colors, background, space, *intent) {
-                            Ok(new) => Some(new),
-                            Err(why) => {
-                                refuse(out, code::NOT_READY, &why);
-                                continue;
-                            }
+                    Some(background) => match convert_background(colors, background, space, *way) {
+                        Ok(new) => Some(new),
+                        Err(why) => {
+                            refuse(out, code::NOT_READY, &why);
+                            continue;
                         }
-                    }
+                    },
                     None => None,
                 };
                 // The sampling is charged to the page work before it runs, also when the
                 // shading is refused later.
                 let mut budget = (left, &mut out.work, work, &mut sampled);
-                let function = match convert_function(
-                    colors,
-                    &shading,
-                    space,
-                    *intent,
-                    inputs,
-                    &mut budget,
-                )? {
-                    Ok(function) => function,
-                    Err((code, why)) => {
-                        refuse(out, code, &why);
-                        continue;
-                    }
-                };
+                let function =
+                    match convert_function(colors, &shading, space, *way, inputs, &mut budget)? {
+                        Ok(function) => function,
+                        Err((code, why)) => {
+                            refuse(out, code, &why);
+                            continue;
+                        }
+                    };
                 if let Some(new) = background {
                     dict.insert(key(b"Background"), new);
                 }
@@ -483,7 +474,7 @@ fn object_number(object: &Object) -> Option<f64> {
     }
 }
 
-/// The shading's `/Function` in space `space` at `intent` as a [`NewFunction`]: f by
+/// The shading's `/Function` in space `space` at `way` as a [`NewFunction`]: f by
 /// `ifpdf_color::function` (as the renderer), each node converted by `Colors::plates`
 /// and written as the model's 16-bit sample. `inputs` 1: a piece per interval; a piece's
 /// last node of an inner interval is taken just inside it (§7.10.4: an interval holds its
@@ -494,7 +485,7 @@ fn convert_function(
     colors: &mut Colors<'_>,
     shading: &Value,
     space: &Arc<ColorSpace>,
-    intent: Intent,
+    way: Way,
     inputs: usize,
     (memory, work, work_limit, sampled): &mut (usize, &mut u64, u64, &mut u64),
 ) -> Result<Result<NewFunction, Refusal>, Error> {
@@ -587,7 +578,7 @@ fn convert_function(
                 *c = f64::from(*v);
             }
         }
-        let Ok(plates) = colors.plates(space, &components, intent) else {
+        let Ok(plates) = colors.plates(space, &components, way) else {
             return false;
         };
         for p in plates.iter().take(outputs) {
@@ -712,12 +703,12 @@ fn convert_background(
     colors: &mut Colors<'_>,
     background: &Object,
     space: &Arc<ColorSpace>,
-    intent: Intent,
+    way: Way,
 ) -> Result<Object, String> {
     let components = numbers_of(Some(background))
         .filter(|c| c.len() == space.components())
         .ok_or_else(|| "shading /Background".to_string())?;
-    let plates = colors.plates(space, &components, intent)?;
+    let plates = colors.plates(space, &components, way)?;
     let text = numbers::values(colors.target.model, &plates);
     Ok(Object::Array(
         text.split_ascii_whitespace()

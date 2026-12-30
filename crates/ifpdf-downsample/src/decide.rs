@@ -540,7 +540,7 @@ fn reencodes(plan: &ImagePlan, t: &Traits) -> bool {
 fn action(
     plan: &ImagePlan,
     f: &Facts,
-    dict: &Dict,
+    in_data: i64,
     matrices: &[[f64; 4]],
 ) -> Result<Action, Reason> {
     let l = &f.layout;
@@ -551,11 +551,7 @@ fn action(
         None => return Ok(Action::Below),
     };
     if l.codec == Codec::Jpx {
-        let in_data = dict
-            .get(b"SMaskInData")
-            .and_then(Object::as_int)
-            .is_some_and(|v| v != 0);
-        if in_data {
+        if in_data != 0 {
             return Err(Reason::SMaskInData);
         }
         if !matches!(
@@ -934,10 +930,19 @@ fn compress(
 /// The new dictionary: dimensions, output bit depth, filter; `/DL` removed; JPX — T9. The
 /// abbreviations of the keys written go too: a stream must not have them (ISO 32000-2 8.9.7), and
 /// beside the full name gs takes the abbreviation, the old value. `/F` of a stream is a file
-/// specification (Table 5) and stays.
+/// specification: beside it a reader ignores the new data (Table 5), so it goes with its filter and
+/// parameters.
 fn new_dict(dict: &Dict, f: &Facts, shape: &Shape, enc: &Encoded, report: &mut Report) -> Dict {
     let mut d = dict.clone();
-    for short in [&b"W"[..], b"H", b"BPC", b"DP"] {
+    for short in [
+        &b"W"[..],
+        b"H",
+        b"BPC",
+        b"DP",
+        b"F",
+        b"FFilter",
+        b"FDecodeParms",
+    ] {
         d.remove(short);
     }
     d.insert(Name::new("Width"), Object::Int(i64::from(shape.width)));
@@ -1010,10 +1015,14 @@ fn one(
     let act = match forced {
         Some(Some(size)) => Action::Resample(size),
         Some(None) => return Ok(Ok(None)),
-        None => match action(plan, &f, &dict, matrices) {
-            Ok(a) => a,
-            Err(reason) => return Ok(Err(reason)),
-        },
+        None => {
+            // As the renderer reads it; an unreadable value may be an opacity.
+            let in_data = ifpdf_image::smask::in_data(doc, image).unwrap_or(1);
+            match action(plan, &f, in_data, matrices) {
+                Ok(a) => a,
+                Err(reason) => return Ok(Err(reason)),
+            }
+        }
     };
     let rule = match f.class {
         Class::Color => Some(&plan.color),

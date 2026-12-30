@@ -6,10 +6,11 @@
 //! equivalent, overprint always, `DeviceGray` 0 — dark grey (R5 item 8).
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use ifpdf_model::{Document, Page, Warning};
 use ifpdf_render::{
-    Bits, ColorLimits, Error, Limits, Missing, Options, Plates, Process, Rendered,
+    Bits, ColorLimits, Error, Limits, Missing, Options, Plates, Process, Profiles, Rendered,
     Samples as Plane, geometry, render, render_rows,
 };
 
@@ -48,6 +49,11 @@ pub struct PreviewOptions {
     /// own bits, and it is not read. With a process of RGB or gray 16 bits are refused
     /// (`render.options`). It costs the raster of 16 bits: twice the memory of the plates.
     pub keep_faint: bool,
+    /// The ICC profile the picture of [`proof_image_max_k`] and [`proof_rows_max_k`] ends in, RGB or
+    /// gray by its samples, in place of the `rgb` or `gray` of the set, which then is only the
+    /// source of DeviceRGB or DeviceGray. Nothing else reads it.
+    #[doc(hidden)]
+    pub target: Option<Arc<[u8]>>,
 }
 
 impl Default for PreviewOptions {
@@ -57,6 +63,7 @@ impl Default for PreviewOptions {
             antialias: true,
             transparent: false,
             keep_faint: false,
+            target: None,
         }
     }
 }
@@ -290,6 +297,15 @@ pub fn proof_rows_max_k(
     let mut base = o.render.clone();
     base.bits = Bits::Eight;
     base.smooth_mask = false;
+    // Only the link of the picture reads this set; the plates are made with that of `base`.
+    let shown = match &o.target {
+        None => o.render.profiles.clone(),
+        Some(target) => {
+            let set = o.render.profiles.bytes();
+            let (gray, rgb) = (Arc::clone(target), Arc::clone(target));
+            Profiles::new(gray, rgb, Arc::from(set.cmyk), Arc::from(set.output))
+        }
+    };
     let (rendered, composed, k, stops) = by_k(
         doc,
         page,
@@ -304,7 +320,7 @@ pub fn proof_rows_max_k(
                 options,
                 (k, kh, w, h),
                 samples,
-                &o.render.profiles,
+                &shown,
                 &mut *rows,
             )
         },

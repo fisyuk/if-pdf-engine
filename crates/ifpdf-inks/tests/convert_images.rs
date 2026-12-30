@@ -112,7 +112,7 @@ fn like_unavailable(input: &[u8], unavailable: &[&str]) -> Vec<u8> {
 }
 
 /// V5: Separation 8 and 1 bit, `/Decode [1 0]`, `/SMask`, `/SMask` with `/Matte` (Indexed,
-/// `/Matte′` — an index), Indexed over X, alternate Lab — ±1; the stream data — byte for byte.
+/// `/Matte′` — an index; through one reference and through two), Indexed over X, alternate Lab — ±1; the stream data — byte for byte.
 #[test]
 fn b5_separation_images() {
     let smask = stream(
@@ -154,11 +154,19 @@ fn b5_separation_images() {
     //
     let (extra, objects) = &cases[4];
     assert!(extra.contains("Decode [0.2 1]"));
-    let input = page_doc(false, &image(X, extra, &[0, 85, 170, 255]), objects);
-    assert_eq!(
-        refused(&input, &convert(&["X"])),
-        "inks.convert_unsupported"
-    );
+    let mut twice = objects.clone();
+    twice.push((32, b"31 0 R".to_vec()));
+    for (extra, objects) in [
+        (extra, objects),
+        (&extra.replace("31 0 R", "32 0 R"), &twice),
+    ] {
+        let input = page_doc(false, &image(X, extra, &[0, 85, 170, 255]), objects);
+        assert_eq!(
+            refused(&input, &convert(&["X"])),
+            "inks.convert_unsupported",
+            "{extra}"
+        );
+    }
     let indexed = format!("[/Indexed {X} 2 <00 80 FF>]");
     like_unavailable(
         &page_doc(
@@ -959,4 +967,133 @@ fn shared_space_one_object() {
     let (before, after) = (raws(&input), raws(out));
     assert_eq!((&before[&900], &before[&901]), (&after[&900], &after[&901]));
     assert_eq!(plates(out), plates_device(&input, &["X"]));
+}
+
+/// A number by reference is the number. The file with the reference and the file with the value
+/// convert to equal plates: `/Decode` of an image, `/N` of the profile of the alternate under an
+/// image and under a fill. The fill is over the output profile, which is CMYK by its reference
+/// too.
+#[test]
+fn numbers_by_reference() {
+    const SRGB: &[u8] = include_bytes!("../../ifpdf-icc/tests/fixtures/icc/sRGB.icc");
+    let icc = "[/Separation /X [/ICCBased 41 0 R] <</FunctionType 2 /Domain [0 1] /C0 [0 0 0] \
+               /C1 [.4 .8 .2] /N 1>>]";
+    let plain = "/Width 4 /BitsPerComponent 8";
+    let decode = format!("{plain} /Decode [~1~ ~0~]");
+    for (cs, extra, keys) in [(X, decode.as_str(), "/N 3"), (icc, plain, "/N ~3~")] {
+        let (direct, referring, numbers) = by_reference(&format!("{extra}|{keys}"));
+        let output = |body: &str| {
+            let (extra, keys) = body.split_once('|').expect("two parts");
+            let mut objects = numbers.clone();
+            objects.push((41, stream(keys, SRGB)));
+            let image = image(cs, extra, &[0, 51, 128, 255]);
+            let input = page_doc(false, &image, &objects);
+            let edited = edit(&input, &convert(&["X"])).expect("conversion");
+            plates(&edited.bytes)
+        };
+        assert_eq!(output(&referring), output(&direct), "{extra} {keys}");
+    }
+    let output = |keys: &str| {
+        let space = icc.replace("[0 0 0]", "[0 0 0 0]").replace(".2]", ".2 .1]");
+        let page = Page::new(
+            b"/CS0 cs .6 scn 0 0 100 50 re f",
+            &format!("<</ColorSpace <</CS0 {space}>>>>"),
+        );
+        let input = Doc::new(vec![page])
+            .obj(41, &stream(keys, ifpdf_color::builtin_cmyk_profile()))
+            .obj(60, b"4")
+            .bytes();
+        let edited = edit(&input, &convert(&["X"])).expect("conversion");
+        assert_eq!(codes(&edited.applied), [""; 0], "{keys}");
+        plates(&edited.bytes)
+    };
+    assert_eq!(output("/N 60 0 R"), output("/N 4"));
+}
+
+/// Bomb: 600 numbers of a `/Decode`, each through an object of its own, lead in turn to six arrays
+/// that together exceed the document's cache. Each array is parsed once for them, so the plan
+/// costs about that of the same numbers where the six are referred to once each. The image is not
+/// painted.
+#[test]
+fn bomb_decode_references_out_of_the_cache() {
+    let long = format!("[{}]", "0 ".repeat(20_000)).into_bytes();
+    let document = |references: u32| {
+        let decode: String = (0..600)
+            .map(|k| match k < references {
+                true => format!("{} 0 R ", 100 + k),
+                false => "0 ".into(),
+            })
+            .collect();
+        let mut objects: Objects = (0..6).map(|k| (60 + k, long.clone())).collect();
+        objects.extend((0..600).map(|k| (100 + k, format!("{} 0 R", 60 + k % 6).into_bytes())));
+        let extra = format!("/Width 4 /BitsPerComponent 8 /Decode [0 1 {decode}]");
+        let input = doc_with(false, "", &image(X, &extra, &[0, 51, 128, 255]), &objects);
+        let limits = ifpdf_model::Limits {
+            cache_items: 50_000,
+            ..ifpdf_model::Limits::default()
+        };
+        ifpdf_model::Document::open(ifpdf_model::Bytes::from(input), &limits).unwrap()
+    };
+    let documents = [document(6), document(600)];
+    cpu_time::assert_ratio_below([6, 600], 5.0, |k| {
+        cpu_time::spent(|| ifpdf_inks::plan(&documents[k], &convert(&["X"])).expect("a plan")).0
+    });
+}
+
+/// An image with the abbreviated keys converts to the object of its twin with the full names, the
+/// abbreviations gone. A full name stands over the abbreviation beside it, as in the render; `/DP`
+/// goes with `/DecodeParms`, where the data is written anew.
+#[test]
+fn abbreviated_keys() {
+    let devicen = "[/DeviceN [/X /Y] /DeviceCMYK 40 0 R]";
+    let tint = stream(
+        "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+        b"{ 0.8 mul exch 0.2 mul 0.1 0 }",
+    );
+    let size = "/Width 4 /Height 1";
+    let table = "00112233445566778899AABBCCDDEEFF";
+    for (short, full) in [
+        (
+            format!("/ColorSpace {devicen} {size} /BPC 4 /D [1 0 0 .5] /DP <</Predictor 1>>"),
+            format!(
+                "/ColorSpace {devicen} {size} /BitsPerComponent 4 /Decode [1 0 0 .5] \
+                 /DecodeParms <</Predictor 1>>"
+            ),
+        ),
+        (
+            format!("/ColorSpace {devicen} {size} /BitsPerComponent 4 /BPC 8"),
+            format!("/ColorSpace {devicen} {size} /BitsPerComponent 4"),
+        ),
+        (
+            format!("/CS {X} /W 4 /H 1 /BPC 4 /D [1 0]"),
+            format!("/ColorSpace {X} {size} /BitsPerComponent 4 /Decode [1 0]"),
+        ),
+        (
+            format!("/CS [/Indexed {X} 15 <{table}>] {size} /BPC 4 /D [15 0]"),
+            format!(
+                "/ColorSpace [/Indexed {X} 15 <{table}>] {size} /BitsPerComponent 4 /Decode [15 0]"
+            ),
+        ),
+    ] {
+        let converted = |keys: &str| {
+            let image = stream(
+                &format!("/Type /XObject /Subtype /Image {keys}"),
+                &[0x05, 0xAF, 0x3C, 0x81],
+            );
+            let input = page_doc(false, &image, &[(40, tint.clone())]);
+            let edited = edit(&input, &convert(&["X", "Y"])).expect("conversion");
+            let image = open(&edited.bytes).get(ifpdf_model::ObjId::new(30, 0));
+            let image = image.expect("object").expect("the image");
+            let ifpdf_model::Body::Stream(image) = &image.body else {
+                panic!("not a stream");
+            };
+            let keys: std::collections::BTreeMap<_, _> = image
+                .dict
+                .iter()
+                .map(|(key, value)| (key.as_bytes().to_vec(), value.clone()))
+                .collect();
+            (keys, image.data.to_vec())
+        };
+        assert_eq!(converted(&short), converted(&full), "{short}");
+    }
 }

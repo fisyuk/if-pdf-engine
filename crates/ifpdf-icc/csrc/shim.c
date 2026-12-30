@@ -327,6 +327,11 @@ static cmsUInt32Number model_format(int model) {
   case 1: return TYPE_RGB_16;
   case 2: return TYPE_CMYK_16;
   case 3: return TYPE_Lab_16;
+  /* Five to seven inks in the order of the profile's channels: the code is their
+     number. */
+  case 5: return TYPE_CMYK5_16;
+  case 6: return TYPE_CMYK6_16;
+  case 7: return TYPE_CMYK7_16;
   default: return 0;
   }
 }
@@ -816,6 +821,47 @@ int pdfe_icc_profile_from_lab(const uint8_t *bytes, size_t len, int builtin,
   }
   if (lab != NULL) cmsCloseProfile(lab);
   if (profile != NULL) cmsCloseProfile(profile);
+  cmsDeleteContext(ctx);
+  if (atomic_load_flag(&st.limit) || !opened) return failure(&st, err);
+  memset(err, 0, sizeof *err);
+  return PDFE_ICC_OK;
+}
+
+/* The names of the tag `clrt` in its order: *count of them, each in PDFE_ICC_NAME bytes
+   of `names` with a zero at the end (ICC.1:2022 10.5: 32 bytes with one), at most
+   cmsMAXCHANNELS, the most lcms2 reads. No tag, or one that does not read, gives 0; the
+   refusal of lcms2 is then not an error of the call. */
+#define PDFE_ICC_NAME 33
+int pdfe_icc_profile_colorants(const uint8_t *bytes, size_t len, int builtin,
+                               size_t budget, char *names, int *count,
+                               pdfe_icc_error *err) {
+  pdfe_icc_state st;
+  cmsContext ctx;
+  cmsHPROFILE profile;
+  const cmsNAMEDCOLORLIST *list;
+  char name[cmsMAX_PATH];
+  cmsUInt32Number i, n;
+  int opened = 0;
+
+  *count = 0;
+  state_init(&st, budget);
+  ctx = context_new(&st);
+  if (ctx == NULL) return failure(&st, err);
+  profile = open_profile(ctx, bytes, len, builtin);
+  if (profile != NULL) {
+    opened = 1;
+    /* The list belongs to the profile. */
+    list = (const cmsNAMEDCOLORLIST *)cmsReadTag(profile, cmsSigColorantTableTag);
+    n = list == NULL ? 0 : cmsNamedColorCount(list);
+    for (i = 0; i < n && i < cmsMAXCHANNELS; i++) {
+      memset(name, 0, sizeof name);
+      if (!cmsNamedColorInfo(list, i, name, NULL, NULL, NULL, NULL)) break;
+      memcpy(names + i * PDFE_ICC_NAME, name, PDFE_ICC_NAME - 1);
+      names[i * PDFE_ICC_NAME + PDFE_ICC_NAME - 1] = 0;
+      *count = (int)i + 1;
+    }
+    cmsCloseProfile(profile);
+  }
   cmsDeleteContext(ctx);
   if (atomic_load_flag(&st.limit) || !opened) return failure(&st, err);
   memset(err, 0, sizeof *err);

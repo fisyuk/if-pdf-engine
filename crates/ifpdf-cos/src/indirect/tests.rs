@@ -268,3 +268,62 @@ fn values_are_parsed_on_read() {
         (Some(ObjId::new(3, 0)), Some(11))
     );
 }
+
+/// What one body takes from the room, for each of its two looks over blanks. Catches: a look that
+/// is not paid, an error by one, a `/Length` that is only wrong and pays all the same.
+#[test]
+fn scanned_body_pays_for_what_is_past_the_next_header() {
+    let next = "4 0 obj\nxx\n";
+    let body = |length: usize, tail: &str| {
+        let head = format!("3 0 obj\n<< /Length {length:03} >>\nstream\n");
+        (head.len(), format!("{head}{tail}").into_bytes())
+    };
+    // The frame of the body, whose next header is that of `next`, and what is left of `room`.
+    let framed = |source: &[u8], room: usize| {
+        let limit = crate::testing::position(source, next.as_bytes()).unwrap();
+        let mut left = room;
+        let fix = Fix::of(Repair::gs());
+        let (head, _) = scan_with(source, 0, limit, None, false, fix).unwrap();
+        let HeadKind::Stream {
+            keyword,
+            length: Length::Direct(length),
+            ..
+        } = head.kind
+        else {
+            panic!("no stream")
+        };
+        let mut find = |word: Word, at: usize| {
+            let word: &[u8] = match word {
+                Word::Endstream => b"endstream",
+                Word::Endobj => b"endobj",
+            };
+            Ok(crate::testing::position(&source[at..], word).map(|found| at + found))
+        };
+        let reach = Reach::Scan(&mut left);
+        let length = Ok(length);
+        let frame = frame_fixed(source, &head, keyword, length, limit, reach, fix, &mut find);
+        (frame.map(|frame| frame.data), left)
+    };
+    // The data end by `/Length` past `next`; then blanks and `endobj`, with no `endstream` or after
+    // it. The room is what lies past `next`, without the keywords. With one byte less the body is
+    // refused and pays only for the look: all 6 bytes before the data, or the 5 the data leave.
+    let own = "ab\n";
+    let paid = next.len() + 6;
+    for (tail, look) in [(" %c\n  endobj\n", 6), ("\nendstream %c\n  endobj\n", 5)] {
+        let data = own.len() + next.len();
+        let (start, source) = body(data, &format!("{own}{next}{tail}"));
+        let (frame, left) = framed(&source, paid);
+        assert_eq!((frame.unwrap(), left), (start..start + data, 0), "{tail:?}");
+        let (frame, left) = framed(&source, paid - 1);
+        assert_eq!(
+            (frame.unwrap_err().kind, left),
+            (ErrorKind::Malformed, paid - 1 - look),
+            "{tail:?}"
+        );
+    }
+    // The end by `/Length` is inside `next`, at no keyword and no blank: the own `endstream`, free.
+    let own = "ab\nendstream endobj\n";
+    let (start, source) = body(own.len() + 2, &format!("{own}{next}"));
+    let (frame, left) = framed(&source, 100);
+    assert_eq!((frame.unwrap(), left), (start..start + 2, 100));
+}

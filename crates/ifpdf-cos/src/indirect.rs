@@ -507,6 +507,24 @@ pub(crate) fn missing_length(head: &Head) -> Error {
     malformed("missing or invalid /Length of the stream").at(Some(head.id), at)
 }
 
+/// How far the frame of a body may reach ([`frame_fixed`]).
+pub(crate) enum Reach<'a> {
+    /// The body was read by an entry of a readable table, and `limit` is the next table offset or
+    /// the start of a section: not past `limit`.
+    Table,
+    /// The body was found by a scan, and `limit` is the next header, which may lie inside the data:
+    /// past it as far as the room the bodies of the file share ([`room`]) pays.
+    Scan(&'a mut usize),
+}
+
+/// The bytes the scanned bodies of a file of `len` bytes may take past the next header of the scan,
+/// all together: 4 lengths, so an uncompressed file inside a file, each level of which takes at
+/// most one, is read whole four levels deep, and a file whose streams all reach over the others
+/// gives no more than 5 lengths of raw bytes.
+pub(crate) fn room(len: usize) -> usize {
+    len.saturating_mul(4)
+}
+
 /// The stream frame with the repairs of the set (R4). First by the standard ([`frame`]); if that
 /// fails — by the kinds:
 /// - `stream_keyword`: one CR after `stream` — the data starts at the byte after it;
@@ -517,14 +535,18 @@ pub(crate) fn missing_length(head: &Head) -> Error {
 /// - `truncated`: no `endstream` up to the end of the file — the data is empty, the body runs to
 ///   the end of the file.
 ///
-/// `table` — the body was read by an entry of a readable table, and `limit` is the next table
-/// offset or the start of a section: the body does not go past `limit`, an `endstream` beyond it
-/// is foreign. Then with the kind `truncated` for a stream without `endstream`:
-///
+/// With [`Reach::Table`] an `endstream` beyond `limit` is foreign. Then with the kind `truncated` for
+/// a stream without `endstream`:
 /// - there is `endobj` before `limit` — the data up to it, without one EOL (so does gs);
 /// - no `endobj` — the data up to `limit`, without one EOL; but a whole `/Length` and neither
 ///   `endstream` nor `endobj` to the end of the file — the data is empty (so gs reads:
 ///   `tt_last_noendobj_*`).
+///
+/// With [`Reach::Scan`] the body pays for what it takes past `limit` from the room: its data, by
+/// whatever rule their end was found, and the white space and comments looked at after the end by
+/// `/Length` and after the closing keyword, also when that reading is then not taken. The look stops
+/// with the room. A body without room is refused, not read by another rule, and pays only for that
+/// look.
 ///
 /// `find(word, at)` is the first word not earlier than `at` (the positions are collected by one
 /// search, R8); its error (a limit) is a frame error.
@@ -535,7 +557,7 @@ pub(crate) fn frame_fixed(
     keyword: usize,
     length: Result<usize, Error>,
     limit: usize,
-    table: bool,
+    mut reach: Reach<'_>,
     fix: Fix,
     find: &mut dyn FnMut(Word, usize) -> Result<Option<usize>, Error>,
 ) -> Result<Frame, Error> {
@@ -556,10 +578,18 @@ pub(crate) fn frame_fixed(
     }
     let id = Some(head.id);
     let mut warnings = Vec::new();
+    let table = matches!(reach, Reach::Table);
     let bytes = if table {
         bytes.get(..limit).unwrap_or(bytes)
     } else {
         bytes
+    };
+    let no_room = || {
+        malformed(
+            "the stream reaches over the bodies of other objects, by /Length or to its endstream, \
+             further than the 4 lengths of the file that all streams may take together",
+        )
+        .at(id, head.start)
     };
     let spaces = bytes
         .get(keyword..)
@@ -622,13 +652,19 @@ pub(crate) fn frame_fixed(
         };
         keyword_at(bytes, end + eol, b"endstream").then_some(end + eol + b"endstream".len())
     };
-    let by_endobj = by_length.filter(|end| keyword_at(bytes, skip_gap(bytes, *end), b"endobj"));
-    let (data_end, closed, fixed) = match by_length
-        .and_then(|end| Some((end, endstream_after(end)?)))
-    {
+    let by_endstream = by_length.and_then(|end| Some((end, endstream_after(end)?)));
+    // The end by `/Length` with `endobj` after white space and comments, and the place of `endobj`.
+    let by_endobj = match by_length {
+        Some(end) if by_endstream.is_none() => {
+            let gap = look(bytes, end, limit, &mut reach).ok_or_else(no_room)?;
+            keyword_at(bytes, gap, b"endobj").then_some((end, gap))
+        }
+        _ => None,
+    };
+    let (data_end, closed, fixed) = match by_endstream {
         Some((end, closed)) => (end, closed, false),
         None if fix.length
-            && let Some(end) = by_endobj =>
+            && let Some((end, _)) = by_endobj =>
         {
             (end, end, true)
         }
@@ -690,7 +726,23 @@ pub(crate) fn frame_fixed(
             start,
         ));
     }
-    let gap = skip_gap(bytes, closed);
+    let past = data_end.saturating_sub(limit.max(start));
+    if let Reach::Scan(left) = &mut reach {
+        **left = left.checked_sub(past).ok_or_else(no_room)?;
+    }
+    let gap = match by_endobj {
+        // The same white space is not paid twice.
+        Some((end, gap)) if end == closed => gap,
+        _ => match look(bytes, closed, limit, &mut reach) {
+            Some(gap) => gap,
+            None => {
+                if let Reach::Scan(left) = &mut reach {
+                    **left += past;
+                }
+                return Err(no_room());
+            }
+        },
+    };
     let end = if keyword_at(bytes, gap, b"endobj") {
         gap + b"endobj".len()
     } else if fix.endobj {
@@ -711,22 +763,43 @@ pub(crate) fn frame_fixed(
     })
 }
 
-/// White space and comments (§7.2.4) from `at`.
-fn skip_gap(source: &[u8], at: usize) -> usize {
+/// The end of the white space and comments (§7.2.4) from `at`. What lies past `limit` is paid from
+/// the room of `reach`; `None`: the room ended before them.
+fn look(source: &[u8], at: usize, limit: usize, reach: &mut Reach<'_>) -> Option<usize> {
+    let Reach::Scan(left) = reach else {
+        return skip_gap(source, at, source.len());
+    };
+    let free = at.max(limit);
+    let gap = skip_gap(source, at, free.saturating_add(**left));
+    match gap {
+        Some(gap) => **left -= gap.saturating_sub(free),
+        None => **left = 0,
+    }
+    gap
+}
+
+/// The end of the white space and comments (§7.2.4) from `at`; bytes from `bound` on are not
+/// skipped, and `None` says that some stand there.
+fn skip_gap(source: &[u8], at: usize, bound: usize) -> Option<usize> {
+    let within = source.get(..bound).unwrap_or(source);
     let mut at = at;
     loop {
-        let rest = source.get(at..).unwrap_or_default();
-        let spaces = rest.iter().take_while(|byte| whitespace(**byte)).count();
-        at += spaces;
-        if rest.get(spaces) != Some(&b'%') {
-            return at;
+        let rest = within.get(at..).unwrap_or_default();
+        at += rest.iter().take_while(|byte| whitespace(**byte)).count();
+        match source.get(at) {
+            Some(byte) if at >= bound && (whitespace(*byte) || *byte == b'%') => return None,
+            Some(b'%') => {}
+            _ => return Some(at),
         }
+        let rest = within.get(at..).unwrap_or_default();
         at += rest
-            .get(spaces..)
-            .unwrap_or_default()
             .iter()
             .take_while(|byte| **byte != b'\r' && **byte != b'\n')
             .count();
+        // A comment goes on at the bound.
+        if at >= bound && at < source.len() {
+            return None;
+        }
     }
 }
 

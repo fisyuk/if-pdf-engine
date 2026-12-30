@@ -94,9 +94,11 @@ Every raster device of the command line draws pages with this renderer
   drawn as Ghostscript draws them.
 - Anti-aliasing and an sRGB or gray preview made from the plates, written as PNG or
   JPEG, all with the engine's own renderer (`ifpdf-preview`). On the command line this is
-  the print proof: `png16m`, `jpeg`, `pnggray` and the other devices marked `*` in the
-  help, with `-difPDFProof`; without it the same devices draw in the device colour
-  space by the standard, the device profile in the file.
+  the print proof: `png16m`, `jpeg`, `pnggray` and the other 8-bit devices marked `*` in the
+  help draw a file made for print (overprint, or a claim to PDF/X for a press that is not RGB
+  or gray) that way, without a switch, and any other file in the device colour space by the
+  standard, the device profile in the file.
+  `-difPDFProof` asks for the proof of every file, `-difPDFProof=false` of none.
 - Fill and stroke (`B`) with a shading pattern, and overprint inside a shading
   transparency group, match the Ghostscript output.
 - Patterns: a tiling cell and a shading pattern are drawn from the graphics state of the
@@ -136,11 +138,14 @@ Every raster device of the command line draws pages with this renderer
 - Inks hidden and recoloured on screen without a new render: the composite of chosen plates
   in 16 bits of a wide RGB, the spot inks in the colours the file gives them (`spot_colours`
   and `ScreenLink` of `ifpdf-preview`;
-  [using the engine as a library](embedding.md#inks-hidden-and-recoloured)).
+  [using the engine as a library](embedding.md#inks-hidden-and-recoloured)). Through a print
+  profile of five to seven inks, the further inks go through the profile together with the
+  process ones (`ScreenLink::with_profile`;
+  [a print profile](embedding.md#a-print-profile-of-five-to-seven-inks)).
 - Render keys on the raster devices: `-dFILTERIMAGE`, `-dFILTERTEXT` and
   `-dFILTERVECTOR` leave out the objects of a kind; `-dOverprint=/disable` paints
-  every object without overprint (on the RGB and gray devices in the print proof; they do
-  not overprint without it); `-dNOTRANSPARENCY`, with any value, paints without opacity, blend
+  every object without overprint (on the RGB and gray devices in the print proof, and overprint
+  alone does not choose the proof then); `-dNOTRANSPARENCY`, with any value, paints without opacity, blend
   modes and soft masks.
 - Colour keys on the CMYK raster devices: `-dRenderIntent` replaces the rendering
   intent of every object; `-sVectorICCProfile`, `-sImageICCProfile` and
@@ -228,11 +233,12 @@ Every raster device of the command line draws pages with this renderer
 - The command line: Ghostscript-style switches and their classes, `-c`, `@` files, exit
   codes; devices `nullpage`, `pdfwrite` (joining inputs, page selection, page boxes,
   `-dNoUserUnit`), `tiffsep`, `tiff32nc`, `tiffscaled32`, `tiff64nc`, `pamcmyk32`,
-  `psdcmyk`, `psdcmyk16`, `jpegcmyk`, `inkcov` and `ink_cov` (`-dUsePDFX3Profile`); the
+  `psdcmyk`, `psdcmyk16`, `jpegcmyk`, `inkcov` and `ink_cov`, where a PDF/X
+  file goes through its own output intent (`-dUsePDFX3Profile` for any other file); the
   1-bit devices `tiffsep1`, `tiffscaled4`, `pbmraw`, `pngmono`, `pngmonod` and
   `tiffscaled` (the default screen or the error diffusion of the 8-bit image); the
-  print proof on RGB and gray devices (among them `tiffscaled24` and `tiffscaled8`) with
-  `-difPDFProof`, and output in the device colour space without it; its own version and help; the [diagnostic codes](codes.md).
+  print proof on RGB and gray devices (among them `tiffscaled24` and `tiffscaled8`) for files
+  made for print and with `-difPDFProof`, and output in the device colour space for the others; its own version and help; the [diagnostic codes](codes.md).
 - Whole-document changes of the kind Ghostscript's `pdfwrite` makes:
   - downsampling and recompressing images (`ifpdf-downsample`); on the command line the
     `pdfwrite` switches `-dDownsample*Images`, `-d*ImageResolution` and the image
@@ -247,7 +253,9 @@ Every raster device of the command line draws pages with this renderer
     inks; parts that are not available yet stop with `flatten.not_ready`. On the command
     line it runs when `pdfwrite` writes a version below PDF 1.4 and under
     [`-dHaveTransparency=false`](output.md#-dhavetransparencyfalse), into DeviceCMYK,
-    DeviceRGB or DeviceGray;
+    DeviceRGB or DeviceGray, with the profiles, the rendering intents, the black point
+    compensation, the black preservation and the `-r` of the command line, and with the
+    printed annotations drawn in;
   - removing overprint, transfer, black generation, undercolour removal and halftone
     settings from the graphics states of `pdfwrite`
     ([the keys](output.md#removing-device-settings));
@@ -285,12 +293,15 @@ Every raster device of the command line draws pages with this renderer
     vectors black (`ifpdf-transform`); on the command line
     `-sColorConversionStrategy=CMYK`, `=Gray` and `=RGB` convert colour, images,
     shadings, resources, transparency groups and the page through ICC profiles
-    (`-sOutputICCProfile`, without it the built-in print profile, sGrey or sRGB), drop
-    output intents and the PDF/X and PDF/A claims, those of an unknown part too, with a
+    (`-sOutputICCProfile`, without it the built-in print profile, sGrey or sRGB; for `=CMYK`
+    first the profile of the output intent of a PDF/X file or of a definition file, see
+    [Ghostscript compatibility](compatibility.md)). `=CMYK` keeps the output intent whose
+    profile the colours went to and the claims that still hold; else output intents and the
+    PDF/X and PDF/A claims, those of an unknown part too, are dropped with a
     `conform.dropped` warning; `-dBlackText` and `-dBlackVector` work with each of the three;
     `-dPreserveSeparation=false` and `-dPreserveDeviceN=false` convert the spot colours
     whose alternate is the target space, and `-dKPreserve` preserves black in a CMYK
-    conversion. An object colour conversion cannot convert (for example an inline image
+    conversion, beside `-dBlackText` and `-dBlackVector` too. An object colour conversion cannot convert (for example an inline image
     with a colour key mask, or a soft mask with `/Matte` of another size than its
     image) stops the run, naming the object; with `-difPDFKeepUnconverted=true` the
     object is left as written and named in a warning, together with what keeps its

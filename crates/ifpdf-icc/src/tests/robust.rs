@@ -7,6 +7,7 @@
 //! reading and transform creation; profile bytes (prefixes, replacements) — the reader; buffer
 //! lengths — the usage checks of `apply`.
 
+use super::made::Inks;
 use super::{FLAG_SETS, FOGRA39, PAIRS, SRGB, XorShift, fixture, input, profile, run};
 use crate::{ErrorKind, Intent, Limits, Model, Options, Precalc, Profile, Transform};
 
@@ -33,6 +34,31 @@ fn exercise(bytes: &[u8], model: Model, dst: &Profile, dst_model: Model) -> bool
     true
 }
 
+/// The options of the direct link of `ifpdf-preview`: only compensation reads B2A0.
+const DIRECT: Options = Options {
+    intent: Intent::RelativeColorimetric,
+    black_point_compensation: true,
+    precalc: Precalc::Off,
+};
+
+/// [`exercise`] of a profile of inks, by [`Transform::from_inks`].
+fn exercise_inks(bytes: &[u8], dst: &Profile) -> bool {
+    let limits = Limits::default();
+    let Ok(p) = Profile::from_bytes(bytes, &limits) else {
+        return false;
+    };
+    let Ok(t) = Transform::from_inks(&p, dst, Model::Rgb, &DIRECT, &limits) else {
+        return false;
+    };
+    let channels = p.channels().map_or(0, usize::from);
+    let data: Vec<u16> = (0..256 * channels)
+        .map(|i| (i * 257 % 65536) as u16)
+        .collect();
+    let mut out = vec![0u16; 256 * 3];
+    t.apply(&data, &mut out).unwrap();
+    true
+}
+
 #[test]
 fn every_prefix_is_ok_or_err() {
     let lab = Profile::lab_d50();
@@ -55,19 +81,24 @@ fn byte_replacements_do_not_crash() {
         (fixture("sGrey-v4.icc"), Model::Gray),
         (fixture("sRGB.icc"), Model::Rgb),
     ];
-    let fogra = profile(FOGRA39);
+    let inks = Inks::new(7).bytes();
+    let (fogra, srgb) = (profile(FOGRA39), profile(SRGB));
     let built = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
         for worker in 0..8u64 {
-            let (files, fogra, built) = (&files, &fogra, &built);
+            let (files, inks, built) = (&files, &inks, &built);
+            let (fogra, srgb) = (&fogra, &srgb);
             s.spawn(move || {
                 let mut rng = XorShift(0x1CC0_BADD_A7A0_0000 + worker);
-                for i in 0..250 {
-                    let (bytes, model) = &files[i % 2];
-                    let mut bytes = bytes.clone();
+                for i in 0..375 {
+                    let file = files.get(i % 3);
+                    let mut bytes = file.map_or(inks, |(bytes, _)| bytes).clone();
                     let at = (rng.next() % bytes.len() as u64) as usize;
                     bytes[at] = (rng.next() >> 56) as u8;
-                    if exercise(&bytes, *model, fogra, Model::Cmyk) {
+                    if match file {
+                        Some((_, model)) => exercise(&bytes, *model, fogra, Model::Cmyk),
+                        None => exercise_inks(&bytes, srgb),
+                    } {
                         built.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
@@ -75,7 +106,7 @@ fn byte_replacements_do_not_crash() {
         }
     });
     eprintln!(
-        "byte_replacements_do_not_crash: 2000 replacements, transforms {}",
+        "byte_replacements_do_not_crash: 3000 replacements, transforms {}",
         built.into_inner()
     );
 }
@@ -352,6 +383,28 @@ fn bad_calls_are_usage() {
         ErrorKind::Usage
     );
     t.apply(&[0; 6], &mut out).unwrap();
+}
+
+/// Five to seven inks alone, and whole pixels of them.
+#[test]
+fn bad_calls_of_inks_are_usage() {
+    let limits = Limits::default();
+    let srgb = profile(SRGB);
+    let link = |p: &Profile| Transform::from_inks(p, &srgb, Model::Rgb, &DIRECT, &limits);
+    let mut eight = Inks::new(7);
+    eight.space = *b"8CLR";
+    let eight = Profile::from_bytes(&eight.bytes(), &limits).unwrap();
+    for p in [&profile(FOGRA39), &eight] {
+        assert_eq!(link(p).unwrap_err().kind, ErrorKind::Usage, "{p:?}");
+    }
+    let seven = Profile::from_bytes(&Inks::new(7).bytes(), &limits).unwrap();
+    let t = link(&seven).unwrap();
+    let mut out = [0; 6];
+    for wrong in [13, 15, 21] {
+        let err = t.apply(&vec![0; wrong], &mut out).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Usage, "{wrong} words");
+    }
+    t.apply(&[0; 14], &mut out).unwrap();
 }
 
 /// At a small budget lcms2 2.19.1 gets `NULL` in allocations without a check (`cmserr.c:592`,

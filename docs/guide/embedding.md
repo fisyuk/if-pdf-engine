@@ -58,7 +58,7 @@ and a report of its own; the rustdoc of the crate gives them.
 | Plates | `ifpdf-render` | `Options::new`, `geometry` (page geometry by render options), `device_link` |
 | Preview | `ifpdf-preview` | `preview_max_k`, `device_max_k`, `screen_page`, `gray_from_composite` |
 | Preview plates | `ifpdf-preview` | `preview_plates_max_k` and `SrgbLink`: the plates `preview_max_k` averages onto its output grid, before the composite, and one sRGB link built once for many composites; at the same k, `compose` of all the plates at k = 1 is `Preview::cmyk`, and `SrgbLink::convert` of it is `Preview::rgb` without a transparent background. `preview_plates_beside` also lends the k × k samples of every block to functions of yours and gives back what they make of them |
-| Composite of chosen inks, 16 bits | `ifpdf-preview` | `spot_colours`, `ScreenLink::new`, `ScreenLink::compose` and `wide_profile`: [inks hidden and recoloured](#inks-hidden-and-recoloured) |
+| Composite of chosen inks, 16 bits | `ifpdf-preview` | `spot_colours`, `ScreenLink::new`, `ScreenLink::with_profile`, `ScreenLink::spot_colours`, `ScreenLink::compose` and `wide_profile`: [inks hidden and recoloured](#inks-hidden-and-recoloured) |
 | Print-proof image | `ifpdf-preview` | `proof_image_max_k`: the RGB, RGBA or gray image of `preview_max_k` (`Preview::rgb`, `Preview::image`, `gray_from_composite`), filled row by row without a whole composite; the command line's proof devices of other formats than PNG and `preview_file`'s JPEG use it |
 | Page image by rows | `ifpdf-preview` | `proof_rows_max_k` and `device_rows_max_k`: the image of `proof_image_max_k` and `device_max_k`, the same k, warnings and skips, its rows handed to an `ImageRows` consumer as each finishes, so the image is never held whole; each attempt at a k starts with `ImageRows::begin`, and the rows of an earlier attempt are void |
 | PNG by rows | `ifpdf-preview` | `PngRows`: an `ImageRows` consumer that writes a PNG file row by row, `PngRows::finish` gives the file; every 8-bit PNG of the crate (`Preview::png`, `Image::png`, `preview_file`) and of the command line's PNG devices comes from it. `PngRows::at` and `Image::png_at` take a resolution per axis, as `Image::jpeg_at` does for JPEG |
@@ -359,8 +359,10 @@ What marks a process ink:
 - A 4-component ICCBased current colour whose profile equals, byte for byte, the
   `/DestOutputProfile` of the first output intent takes the same rule, so `0 0 0 1 scn` marks
   `Black` only, as the plates leave the other inks of such a colour untouched when the output
-  intent is the output profile (`-dUsePDFX3Profile`). Inside a transparency group whose `/CS` is
-  an ICCBased CMYK space with another profile, such a colour marks all four.
+  intent is the output profile: on the command line under `-dUsePDFX3Profile`, or in a file that
+  claims PDF/X, whose one `GTS_PDFX` intent serves, wherever it stands. Where that intent is not
+  the first of the list, these inks and the plates can differ. Inside a transparency group whose
+  `/CS` is an ICCBased CMYK space with another profile, such a colour marks all four.
 
 The same rules give `Data::screening` (the inks of each page under a halftone) and
 `Data::layer_inks`: a DeviceCMYK paint under overprint and `/OPM 1` no longer lists the inks
@@ -672,8 +674,11 @@ they gave. The calls, in this order:
 3. `ScreenLink::compose(&plates, &show, &mut out)` on every change of an ink, with no new render.
    `show` has one `Show` a plane, in the order of `plates.planes`: `Process` for `Cyan`,
    `Magenta`, `Yellow` and `Black` (for any other plane it is an error), `Colour` for a spot ink
-   or a recoloured process ink (a process plane shown so counts as 0 in the output profile), or
-   `Hidden`. `out` has four words a pixel, row by row: the wide RGB and 65535. The plates may be
+   or a recoloured process ink (a process plane shown so counts as 0 in the output profile),
+   `Channel(n)` for a plane that goes through the profile of the link as its channel n, from 0
+   ([a print profile](#a-print-profile-of-five-to-seven-inks); in a link of `new` Cyan is 0,
+   Magenta 1, Yellow 2 and Black 3), or `Hidden`. Two planes shown in one channel are an error.
+   `out` has four words a pixel, row by row: the wide RGB and 65535. The plates may be
    of 8 or 16 bits, planes shown as colours join in the order given, and `Plates::shared` stays
    out.
 4. For the display, one link of `ifpdf-icc` from `wide_profile` to the display's profile, one a
@@ -699,9 +704,57 @@ mark the picture as assumed too, whatever serves after it. Among several intents
 standard leaves the choice open; one rule is the first `GTS_PDFX` intent with a CMYK profile,
 else the first with one.
 
+The command line has no user to ask, and goes by the file only where a standard says so: on the
+CMYK devices and in the print proof a file that claims PDF/X goes through its one `GTS_PDFX`
+intent, and takes a page's own intent only under a claim of PDF/X-6; any other file goes through
+the built-in profile ([Ghostscript compatibility](compatibility.md), "Differs by the standard").
+On the RGB and gray devices the command line also chooses between the print proof and the colour
+space of the device by the file ([output formats](output.md#rgb-and-gray-devices)). A caller may
+choose otherwise: the library keeps the built-in set and the function you call, whatever the file
+claims.
+
 What the picture is good for: on average it is nearer to print than the sum of CMYK recipes of
 `compose`. That is not claimed for solids, spot inks over black, coloured substrates, or pale,
-covering and metallic inks. A known limit: orange with cyan comes out green where print is brown.
+covering and metallic inks. A known limit of the inks shown as `Colour`: orange with cyan comes
+out green where print is brown.
+
+### A print profile of five to seven inks
+
+A print profile with the further inks of the press, such as orange, green and violet, takes
+their overprint from its own tables. `ScreenLink::with_profile(profile, process, threads)` is
+the link of such a profile, given as bytes; it takes the place of `ScreenLink::new` in step 2.
+
+- `process` has the channels of Cyan, Magenta, Yellow and Black in the profile, in this order,
+  from 0. `ifpdf_icc::Profile::colorants` gives the names of the channels in their order, from
+  the tag `clrt`, and `None` where there is no usable tag: then the order is yours to tell.
+- In `show` the process planes stay `Process`, and a spot plate that is one of the further inks
+  of the profile is `Channel(n)`. Which ink name is which channel is yours to match. A channel
+  no plane is shown as is 0. The other spot inks are `Colour` and multiply the picture as before.
+- The profile enters the picture alone. The plates are still those of `preview_plates_max_k`
+  under the CMYK output profile of `o.render.profiles`: no further ink is made up for other
+  colours of the file.
+- Take the colours of the spot inks from `link.spot_colours(doc, page, &o)` in step 1: it puts
+  the CMYK definitions of spot inks through this profile; a definition of another kind, such
+  as Lab, stays the same. `ScreenLink::recipe` goes through the profile too. For a link of
+  `new` the method is `spot_colours` itself.
+- Another choice for the further inks is another `show`, with the same link. Another profile
+  takes a new link, `spot_colours` again and a new composite, with no new render.
+
+The link is built on the calling thread, in 0.1 to 0.2 s, so keep it off the thread of the
+window. A pixel without a further ink goes through a table, as in a link of `new`; one with
+such an ink goes through the profile itself, and at the soft edge of an ink over a dark ground
+a step of a few levels of 255 can show. The rendering intent is relative colorimetric, with
+black point compensation. The black of the profile is found by its table from Lab to the inks
+(`B2A0`); a profile without that table is shown without compensation, and its darks stay as
+light as print is.
+
+The profile must be of the output class, with five to seven channels; a CMYK profile is for
+`ScreenLink::new`. Refused with `pdf.unsupported`, "screen profile: …": a profile that does
+not read or link, of another class or number of channels, cut off, or with an empty or
+inverted table. Refused with `render.options`: a number in `process` that is no channel or
+is there twice; in `compose`, a channel the profile has not or two shown planes of one
+channel, and `out` is then left as it was. The memory limit of colour management is
+`icc_memory`, as elsewhere.
 
 ## Errors
 
@@ -822,8 +875,9 @@ them, on which `ifpdf_transform::run` converts the tables of tint functions and 
 images of 32,768 pixels or more. Tint functions over Lab, and images in Lab or with a `/Matte`,
 are converted on the calling thread. The bytes, warnings and errors do not depend on the number.
 
-`ScreenLink::compose` runs on up to the `threads` given to `ScreenLink::new`, the calling one
-among them, with the same bytes at any number; every thread may share one `ScreenLink`.
+`ScreenLink::compose` runs on up to the `threads` given to `ScreenLink::new` or
+`ScreenLink::with_profile`, the calling one among them, with the same bytes at any number;
+every thread may share one `ScreenLink`.
 
 The engine keeps no thread pool: a call spawns its worker threads and joins them before it
 returns. A new thread starts at the system's default class, whatever its creator's class; on

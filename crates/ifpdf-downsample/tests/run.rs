@@ -1885,16 +1885,20 @@ fn jpx_kept_space_kept_and_bomb() {
     p.color.downsample = None;
     p.reencode_jpx = true;
     let base = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode";
-    let mut doc = image_page(&format!("{base} /SMaskInData 1"), jp2, &[]);
-    let plain = saved(&doc);
-    let report = run(&mut doc, &keeping(p.clone()), &Limits::default()).unwrap();
-    assert_eq!(saved(&doc), plain);
-    assert!(
-        report
-            .kept
-            .contains(&(Target::Object(ObjId::new(5, 0)), Reason::SMaskInData)),
-        "{report:?}"
-    );
+    // By a reference and as `1.0` too, as the renderer reads it.
+    for value in ["1", "6 0 R", "1.0"] {
+        let one = (6, b"1".to_vec());
+        let mut doc = image_page(&format!("{base} /SMaskInData {value}"), jp2, &[one]);
+        let plain = saved(&doc);
+        let report = run(&mut doc, &keeping(p.clone()), &Limits::default()).unwrap();
+        assert_eq!(saved(&doc), plain, "{value}");
+        assert!(
+            report
+                .kept
+                .contains(&(Target::Object(ObjId::new(5, 0)), Reason::SMaskInData)),
+            "{value}: {report:?}"
+        );
+    }
     let mut doc = image_page(
         &format!("{base} /ColorSpace /DeviceCMYK /Decode [1 0 1 0 1 0 1 0]"),
         jp2,

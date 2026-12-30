@@ -466,6 +466,93 @@ pub fn stream_bytes(dict: &str, data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// PNG chunks: type and data.
+pub fn chunks(png: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    let (mut at, mut out) = (8, Vec::new());
+    while at + 8 <= png.len() {
+        let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+        out.push((
+            png[at + 4..at + 8].try_into().unwrap(),
+            png[at + 8..at + 8 + len].to_vec(),
+        ));
+        at += 12 + len;
+    }
+    out
+}
+
+pub fn chunk(png: &[u8], kind: &[u8; 4]) -> Option<Vec<u8>> {
+    chunks(png)
+        .into_iter()
+        .find(|(k, _)| k == kind)
+        .map(|(_, d)| d)
+}
+
+pub fn inflate(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    ifpdf_cos::filter::inflate(data, 1 << 30, |b| out.extend_from_slice(b)).unwrap();
+    out
+}
+
+/// PNG 8 bit, colour type 0, 2 or 6: width, channels and unfiltered samples (PNG 3rd ed. §9).
+pub fn pixels(png: &[u8]) -> (usize, usize, Vec<u8>) {
+    let ihdr = chunk(png, b"IHDR").unwrap();
+    let w = u32::from_be_bytes(ihdr[..4].try_into().unwrap()) as usize;
+    let h = u32::from_be_bytes(ihdr[4..8].try_into().unwrap()) as usize;
+    assert_eq!(ihdr[8], 8);
+    let n = match ihdr[9] {
+        0 => 1,
+        2 => 3,
+        6 => 4,
+        t => panic!("colour type {t}"),
+    };
+    let idat: Vec<u8> = chunks(png)
+        .into_iter()
+        .filter(|(k, _)| k == b"IDAT")
+        .flat_map(|(_, d)| d)
+        .collect();
+    let raw = inflate(&idat);
+    let stride = w * n;
+    let mut out = vec![0u8; stride * h];
+    for y in 0..h {
+        let line = &raw[y * (stride + 1)..(y + 1) * (stride + 1)];
+        for x in 0..stride {
+            let a = if x >= n { out[y * stride + x - n] } else { 0 };
+            let b = if y > 0 { out[(y - 1) * stride + x] } else { 0 };
+            let c = if x >= n && y > 0 {
+                out[(y - 1) * stride + x - n]
+            } else {
+                0
+            };
+            let paeth = {
+                let p = i16::from(a) + i16::from(b) - i16::from(c);
+                let (pa, pb, pc) = (
+                    (p - i16::from(a)).abs(),
+                    (p - i16::from(b)).abs(),
+                    (p - i16::from(c)).abs(),
+                );
+                if pa <= pb && pa <= pc {
+                    a
+                } else if pb <= pc {
+                    b
+                } else {
+                    c
+                }
+            };
+            let pred = match line[0] {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                4 => paeth,
+                f => panic!("filter {f}"),
+            };
+            out[y * stride + x] = line[1 + x].wrapping_add(pred);
+        }
+    }
+    (w, n, out)
+}
+
 /// The `pamcmyk32` output on stdout: ours and gs, both with code 0.
 pub fn pam_both(d: &Path, input: &str, args: &[&str]) -> (Vec<u8>, Vec<u8>) {
     let mut line = vec!["-q", "-sDEVICE=pamcmyk32", "-o", "-"];

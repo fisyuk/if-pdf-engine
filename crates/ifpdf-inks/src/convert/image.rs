@@ -21,6 +21,17 @@ use crate::equivalent;
 /// The header of an ICC profile up to its signature `acsp` (ICC.1:2022 7.2, bytes 36 to 39).
 const HEADER: usize = 40;
 
+/// The abbreviated keys of an image dictionary the conversion reads and the full names of them (ISO
+/// 32000-2, 8.9.7, Table 91): "shall not be used in image XObjects", but the render and gs read
+/// them, gs before a full name beside them.
+const ABBREVIATED: [(&str, &str); 5] = [
+    ("CS", "ColorSpace"),
+    ("BPC", "BitsPerComponent"),
+    ("W", "Width"),
+    ("H", "Height"),
+    ("D", "Decode"),
+];
+
 /// The budget of a decode for the header of a profile: a filter gives blocks of 8 KiB out, the last
 /// only where it fits.
 const HEAD: usize = 1 << 14;
@@ -37,7 +48,7 @@ pub(crate) struct Base {
     clip: Vec<(f32, f32)>,
     pub(crate) cmyk: bool,
     /// An ICCBased space whose numbers can be read otherwise than as [0 1]
-    /// ([`Converter::icc_unusual`]): whether the render clamps an image sample by `clip` too
+    /// ([`Converter::icc_reading`]): whether the render clamps an image sample by `clip` too
     /// ([`ifpdf_color::IccRanges::sample`]).
     icc: Option<bool>,
     /// `/Decode` of the samples of [`Base::samples`]; `None`: the default pairs are `ranges`.
@@ -47,7 +58,7 @@ pub(crate) struct Base {
 /// The clamp of the render, in its order: under the first number the first, else over the second
 /// the second, so with a reversed pair one of the ends (ISO 32000-2 8.6.5.5 gives no order to such
 /// a file; `f32::clamp` panics on it). Not a finite number: the first.
-fn clip(value: f32, (lo, hi): (f32, f32)) -> f32 {
+pub(super) fn clip(value: f32, (lo, hi): (f32, f32)) -> f32 {
     if !value.is_finite() || value < lo {
         lo
     } else if value > hi {
@@ -246,6 +257,16 @@ const STREAM_FILTERS: [&[u8]; 5] = [
     b"RunLengthDecode",
 ];
 
+/// How the numbers of an ICCBased space are read ([`Converter::icc_reading`]).
+pub(super) enum IccReading {
+    /// The colour conversion of the render answers.
+    Ask,
+    /// Clamped to this `/Range`; the entries of a table are on [0 1], samples are not clamped.
+    Known(Vec<(f32, f32)>),
+    /// As [0 1].
+    Unit,
+}
+
 impl Converter<'_> {
     /// The base of a table or samples by the alternate (R13): Device* and ICCBased — the alternate
     /// itself, Lab — a new Lab array with `/Range [-128 127 -128 127]`.
@@ -309,9 +330,8 @@ impl Converter<'_> {
                             Some(Object::Ref(id)) => *id,
                             _ => return Err(unsupported("ICCBased without /N")),
                         };
-                        let value = self.doc.value(id)?;
-                        let n = match value.and_then(|v| v.dict()?.get(b"N").cloned()) {
-                            Some(Object::Int(n)) if (1..=4).contains(&n) => n as usize,
+                        let n = match self.profile_n(id)? {
+                            Some(n) if (1..=4).contains(&n) => n as usize,
                             _ => return Err(unsupported("ICCBased without /N")),
                         };
                         let Some(read) = self.icc_ranges(id, n) else {
@@ -347,38 +367,42 @@ impl Converter<'_> {
     }
 
     /// How the numbers of the ICCBased space of `n` components with the profile stream `id` are
-    /// read, once per profile. The render's own colour conversion answers, which decodes the
-    /// profile and builds its link, so it is asked only where the answer can be another than [0 1]
-    /// ([`Converter::icc_unusual`]), within a budget of its own: the reading takes nothing from the
-    /// document's, and refuses nothing. Without an answer the numbers are read by the `/Range` as
-    /// it is written, or, where it gives none and the header says Lab, by the Lab range of the
-    /// profile. `None` — as [0 1].
+    /// read, once per profile. The render's own colour conversion answers, which decodes the profile
+    /// and builds its link, so it is asked only where [`Converter::icc_reading`] cannot tell, within
+    /// a budget of its own: the reading takes nothing from the document's, and refuses nothing.
+    /// Without an answer the profile is read as one that opens: Lab data by the Lab range of the
+    /// profile, else by the `/Range`. `None` — as [0 1].
     fn icc_ranges(&mut self, id: ObjId, n: usize) -> Option<ifpdf_color::IccRanges> {
         if let Some(found) = self.icc.get(&id) {
             return found.clone();
         }
-        let found = self.icc_unusual(id, 0).then(|| {
-            self.icc_asked(id).unwrap_or_else(|| {
-                let ranges = self.icc_range(id, n).unwrap_or_else(|| {
-                    let profile = self.doc.value(id).ok().flatten();
-                    match profile.and_then(|profile| self.icc_data(&profile)) {
-                        Some(data) if n == 3 && &data == b"Lab " => LAB_RANGE.to_vec(),
-                        _ => vec![(0.0, 1.0); n],
-                    }
-                });
-                ifpdf_color::IccRanges {
-                    clamp: ranges.clone(),
-                    entry: ranges,
-                    sample: true,
+        // A sample over a profile that opens is not clamped.
+        let known = |clamp| ifpdf_color::IccRanges {
+            clamp,
+            entry: vec![(0.0, 1.0); n],
+            sample: false,
+        };
+        let found = match self.icc_reading(id, 0) {
+            IccReading::Unit => None,
+            IccReading::Known(range) => Some(known(range)),
+            IccReading::Ask => self.icc_asked(id).or_else(|| {
+                let profile = self.doc.value(id).ok().flatten();
+                match profile.and_then(|profile| self.icc_data(&profile)) {
+                    Some(data) if n == 3 && &data == b"Lab " => Some(ifpdf_color::IccRanges {
+                        clamp: LAB_RANGE.to_vec(),
+                        entry: LAB_RANGE.to_vec(),
+                        sample: true,
+                    }),
+                    _ => self.icc_range(id, n).map(known),
                 }
-            })
-        });
+            }),
+        };
         self.icc.insert(id, found.clone());
         found
     }
 
     /// The `/Range` of the profile stream `id`, its first `n` pairs; `None` — absent or unreadable.
-    fn icc_range(&self, id: ObjId, n: usize) -> Option<Vec<(f32, f32)>> {
+    pub(super) fn icc_range(&self, id: ObjId, n: usize) -> Option<Vec<(f32, f32)>> {
         let value = self.doc.value(id).ok()??;
         let range = self.deref(value.dict()?.get(b"Range")?).ok()?;
         let numbers = self.numbers(Some(&range))?;
@@ -386,40 +410,51 @@ impl Converter<'_> {
         Some(pairs.iter().map(|&[lo, hi]| (lo, hi)).collect())
     }
 
-    /// Whether the numbers of the ICCBased space with the profile stream `id` can be read otherwise
-    /// than as [0 1]: by a `/Range` that is not that, or, of three components, by Lab data of the
-    /// profile or a Lab `/Alternate`. A profile of RGB data is taken as one that opens.
-    pub(super) fn icc_unusual(&self, id: ObjId, depth: usize) -> bool {
+    /// What the ICCBased space with the profile stream `id` says of its numbers without the colour
+    /// conversion of the render. That one is asked about Lab data of three components, about a
+    /// reversed pair, and about an `/Alternate` that is no Device space, which stands in where the
+    /// profile does not open, whatever its header says: a `/Range` acts by it, and one of Lab, or of
+    /// ICCBased spaces down to such a one, has numbers of its own.
+    pub(super) fn icc_reading(&self, id: ObjId, depth: usize) -> IccReading {
         let Ok(Some(profile)) = self.doc.value(id) else {
-            return false;
+            return IccReading::Unit;
         };
         let key = |key: &[u8]| self.deref(profile.dict()?.get(key)?).ok();
         let Some(Object::Int(n @ 1..=4)) = key(b"N") else {
-            return false;
+            return IccReading::Unit;
         };
-        if let Some(ranges) = self.icc_range(id, n as usize)
-            && ranges.iter().any(|&pair| pair != (0.0, 1.0))
-        {
-            return true;
+        let range = self
+            .icc_range(id, n as usize)
+            .filter(|range| range.iter().any(|&pair| pair != (0.0, 1.0)));
+        let reversed = range.iter().flatten().any(|(lo, hi)| lo > hi);
+        if reversed || n == 3 && self.icc_data(&profile).as_ref() == Some(b"Lab ") {
+            return IccReading::Ask;
         }
-        if n != 3 {
-            return false;
-        }
-        match self.icc_data(&profile).as_ref() {
-            Some(b"Lab ") => return true,
-            Some(b"RGB ") => return false,
-            _ => {}
-        }
-        let Some(Object::Array(items)) = key(b"Alternate") else {
-            return false;
+        let alternate = key(b"Alternate");
+        let items = match &alternate {
+            Some(Object::Array(items)) => Some(items),
+            _ => None,
         };
-        let family = items.first().and_then(|family| self.deref(family).ok());
-        match (family.as_ref().and_then(Object::as_name), items.get(1)) {
-            (Some(b"Lab"), _) => true,
-            (Some(b"ICCBased"), Some(Object::Ref(id))) => {
-                depth < super::DEPTH && self.icc_unusual(*id, depth + 1)
+        let family = items.and_then(|items| self.deref(items.first()?).ok());
+        let ask = match family.as_ref().and_then(Object::as_name) {
+            Some(b"Lab") => n == 3,
+            Some(b"CalRGB") => n == 3 && range.is_some(),
+            Some(b"CalGray") => n == 1 && range.is_some(),
+            Some(b"ICCBased") => {
+                let next = items.and_then(|items| items.get(1)?.as_ref_id());
+                range.is_some()
+                    || n == 3
+                        && depth < super::DEPTH
+                        && next.is_some_and(|id| {
+                            !matches!(self.icc_reading(id, depth + 1), IccReading::Unit)
+                        })
             }
             _ => false,
+        };
+        match range {
+            _ if ask => IccReading::Ask,
+            Some(range) => IccReading::Known(range),
+            None => IccReading::Unit,
         }
     }
 
@@ -464,7 +499,10 @@ impl Converter<'_> {
     /// stream `id`; `None` — the space has none, or the budget of these answers has run out.
     fn icc_asked(&mut self, id: ObjId) -> Option<ifpdf_color::IccRanges> {
         let space = self.icc_space(id, 0).ok()??;
-        equivalent::charge(&mut self.icc_work, equivalent::LINK)?;
+        if equivalent::charge(&mut self.icc_work, equivalent::LINK).is_none() {
+            self.icc_unasked += 1;
+            return None;
+        }
         let mut options = ifpdf_color::Options::default();
         options.limits.decoded = options.limits.decoded.min(self.icc_work.left());
         let planes = ifpdf_color::Planes::default();
@@ -472,6 +510,9 @@ impl Converter<'_> {
         let found = converter.icc_ranges(&space);
         let spent = usize::try_from(converter.spent().decoded).unwrap_or(usize::MAX);
         self.icc_work = Work::new(self.icc_work.left().saturating_sub(spent));
+        if found.is_err() {
+            self.icc_unasked += 1;
+        }
         found.ok()?
     }
 
@@ -482,8 +523,8 @@ impl Converter<'_> {
             return Ok(None);
         };
         let key = |key: &[u8]| profile.dict().and_then(|dict| dict.get(key)).cloned();
-        let n = match key(b"N") {
-            Some(Object::Int(n)) if matches!(n, 1 | 3 | 4) => n as u8,
+        let n = match self.profile_n(id)? {
+            Some(n) if matches!(n, 1 | 3 | 4) => n as u8,
             _ => return Ok(None),
         };
         let alternate = match key(b"Alternate").map(|o| self.deref(&o)).transpose()? {
@@ -536,7 +577,13 @@ impl Converter<'_> {
             return Ok(None);
         };
         let dict = &stream.dict;
-        let Some(cs) = dict.get(b"ColorSpace") else {
+        // The full name first, as the render reads.
+        let key = |full: &str| {
+            let short = ABBREVIATED.iter().find(|(_, name)| *name == full);
+            dict.get(full.as_bytes())
+                .or_else(|| dict.get(short?.0.as_bytes()))
+        };
+        let Some(cs) = key("ColorSpace") else {
             return Ok(None);
         };
         self.holder = Some(id);
@@ -559,15 +606,26 @@ impl Converter<'_> {
             _ => self.traces.get(&conv.key()).map(|t| t.1),
         };
         let refuse = |why: &str| unsupported(&format!("image {}: {why}", id.num)).at(id);
-        let int = |key: &[u8]| -> Result<Option<i64>, Error> {
-            Ok(match dict.get(key).map(|o| self.deref(o)).transpose()? {
+        // The new dictionary has the full names only: a value under an abbreviation goes under its
+        // full name, over which the keys of the kinds below stand.
+        let mut keys = Vec::new();
+        for (short, full) in ABBREVIATED {
+            if let Some(value) = dict.get(short.as_bytes()) {
+                if dict.get(full.as_bytes()).is_none() && full != "ColorSpace" {
+                    keys.push((Name::new(full), Some(value.clone())));
+                }
+                keys.push((Name::new(short), None));
+            }
+        }
+        let int = |name: &str| -> Result<Option<i64>, Error> {
+            Ok(match key(name).map(|o| self.deref(o)).transpose()? {
                 Some(Object::Int(v)) => Some(v),
                 _ => None,
             })
         };
-        let bpc = int(b"BitsPerComponent")?.unwrap_or(8);
-        let width = int(b"Width")?.unwrap_or(0);
-        let height = int(b"Height")?.unwrap_or(0);
+        let bpc = int("BitsPerComponent")?.unwrap_or(8);
+        let width = int("Width")?.unwrap_or(0);
+        let height = int("Height")?.unwrap_or(0);
         let filters: Vec<Vec<u8>> = match dict.get(b"Filter").map(|o| self.deref(o)).transpose()? {
             Some(Object::Name(n)) => vec![n.as_bytes().to_vec()],
             Some(Object::Array(list)) => list
@@ -589,18 +647,18 @@ impl Converter<'_> {
             dict.get(b"Mask").map(|o| self.deref(o)).transpose()?,
             Some(Object::Array(_))
         );
-        let decode: Vec<f32> = match dict.get(b"Decode").map(|o| self.deref(o)).transpose()? {
-            Some(Object::Array(list)) => list.iter().map(super::number).collect(),
+        let decode: Vec<f32> = match key("Decode").map(|o| self.deref(o)).transpose()? {
+            Some(Object::Array(list)) => self.list(&list)?,
             _ => Vec::new(),
         };
         let matte = match dict.get(b"SMask") {
-            Some(Object::Ref(mask)) => match self.doc.value(*mask)?.and_then(|v| v.dict().cloned())
-            {
-                Some(mask_dict) => mask_dict
-                    .get(b"Matte")
-                    .map(|o| self.deref(o))
-                    .transpose()?
-                    .map(|m| (*mask, m)),
+            // The mask is the object at the end of the references.
+            Some(Object::Ref(mask)) => match self.links.end(*mask) {
+                Some(mask) => {
+                    let mask = self.doc.value(mask)?;
+                    let matte = mask.as_ref().and_then(|v| v.dict()?.get(b"Matte"));
+                    matte.map(|o| self.deref(o)).transpose()?
+                }
                 None => None,
             },
             _ => None,
@@ -630,7 +688,7 @@ impl Converter<'_> {
                     base,
                     hival: Some(hival),
                     values: table,
-                    keys: Vec::new(),
+                    keys,
                     dct: None,
                     trace,
                     process: *process,
@@ -666,11 +724,12 @@ impl Converter<'_> {
                     // alternate), a wrong output is not allowed.
                     return Err(refuse("/Matte of a Separation image"));
                 }
+                keys.push((Name::new("Decode"), None));
                 Ok(Some(Translated {
                     base,
                     hival: Some(hival),
                     values: table,
-                    keys: vec![(Name::new("Decode"), None)],
+                    keys,
                     dct: None,
                     trace,
                     process: None,
@@ -722,12 +781,13 @@ impl Converter<'_> {
                     )
                     .at(id));
                 }
-                let keys = vec![
+                keys.extend([
                     (Name::new("Filter"), None),
                     (Name::new("DecodeParms"), None),
+                    (Name::new("DP"), None),
                     (Name::new("Decode"), base.decode.clone()),
                     (Name::new("BitsPerComponent"), Some(Object::Int(8))),
-                ];
+                ]);
                 if dct {
                     return Ok(Some(Translated {
                         base,
@@ -941,6 +1001,7 @@ impl Converter<'_> {
             _ => Out {
                 space: Object::Name(Name::new("DeviceCMYK")),
                 device: true,
+                clamp: None,
             },
         }
     }

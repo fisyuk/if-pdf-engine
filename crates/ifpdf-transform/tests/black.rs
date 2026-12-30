@@ -668,6 +668,45 @@ fn black_text_with_conversion_restores_converted() {
     assert!(ops.contains(&"0 g".to_string()), "{ops:?}");
 }
 
+/// The initial colour of a bare `cs` of the caller comes back as the conversion writes it there.
+/// The name of the caller's space is not known in the form: its numbers alone.
+#[test]
+fn restore_of_an_initial_colour_is_converted() {
+    let form = stream(
+        &format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << {FONT} >>"),
+        b"BT /F1 12 Tf (a) Tj ET 0 0 5 5 re f",
+    );
+    for (set, named) in [("/DeviceRGB cs", false), ("/S0 cs", true)] {
+        let converted = |black: bool| {
+            let mut p = plan(black, false);
+            if !black {
+                p.black = None;
+            }
+            p.colors = Some(ColorTarget::new(
+                coated(),
+                Sources::new(gray(), srgb(), coated()),
+            ));
+            let mut doc = doc(
+                "/XObject << /X 5 0 R >> /ColorSpace << /S0 /DeviceRGB >>",
+                &[format!("{set} /X Do").as_bytes()],
+                vec![form.clone()],
+            );
+            run(&mut doc, &p, &Limits::default()).expect(set);
+            doc
+        };
+        let page = lines(&converted(false), None);
+        let back = lines(&converted(true), Some(5));
+        let end = back.len() - 2;
+        assert_eq!(back[..5], split("BT | /F1 12 Tf | 0 g | (a) Tj | ET"));
+        if named {
+            let numbers = page[1].strip_suffix(" sc").expect("the insertion");
+            assert_eq!(back[5..end], [format!("{numbers} k")], "{set}");
+        } else {
+            assert_eq!(back[5..end], page[..2], "{set}");
+        }
+    }
+}
+
 #[test]
 fn deterministic_and_untouched_streams() {
     // A stream with no objects of the class — byte for byte; two runs — the same bytes.
@@ -1065,17 +1104,17 @@ fn uncalled_initial_state_and_nested_form() {
 
 #[test]
 fn hidden_form_takes_caller_color() {
-    // A form under `Do` with `/OC` off was not executed: a walk with the caller's colour,
-    // the return — synthesis of its `rg`.
+    // A form under `Do` whose `/BBox` has no height was not executed: a walk with the caller's
+    // colour, the return — synthesis of its `rg`.
     let mut form = colored_form("");
-    let at = form.windows(6).position(|w| w == b"/BBox ").expect("bbox");
-    form.splice(at..at, b"/OC 6 0 R ".iter().copied());
+    let at = form.windows(6).position(|w| w == b"10 10]").expect("bbox");
+    form.splice(at..at + 5, b"10 0 ".iter().copied());
     let mut doc = doc_with(
-        "/OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >>",
+        "",
         "",
         "/XObject << /X 5 0 R >>",
         &[b"0 0 1 rg /X Do"],
-        vec![form, b"<< /Type /OCG /Name (off) >>".to_vec()],
+        vec![form],
     );
     run(&mut doc, &plan(true, false), &Limits::default()).expect("run");
     assert_eq!(

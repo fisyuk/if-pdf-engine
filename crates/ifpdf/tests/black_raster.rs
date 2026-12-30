@@ -352,9 +352,12 @@ fn black_text_on_rgb_and_gray() {
         "-sOutputICCProfile={}",
         repo("crates/ifpdf-color/profiles/sRGB.icc")
     );
-    assert_eq!(probe(&made("png16m", BT)), [255; 3]);
-    assert_eq!(probe(&made("png16m", &["-dBlackText", &rgb])), [255; 3]);
-    assert_eq!(probe(&made("pnggray", BT)), [255]);
+    // The state is one of print: the device path is asked for.
+    let device =
+        |name: &str, keys: &[&str]| probe(&made(name, &[&["-difPDFProof=false"], keys].concat()));
+    assert_eq!(device("png16m", BT), [255; 3]);
+    assert_eq!(device("png16m", &["-dBlackText", &rgb]), [255; 3]);
+    assert_eq!(device("pnggray", BT), [255]);
     let proof = made("png16m", &["-difPDFProof"]);
     assert!(made("png16m", &["-difPDFProof", "-dBlackText"]) != proof);
 }

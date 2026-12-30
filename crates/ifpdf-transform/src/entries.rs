@@ -324,7 +324,7 @@ fn walk<'g>(
     (walk, form)
 }
 
-fn number(object: &Object) -> Option<f64> {
+pub(crate) fn number(object: &Object) -> Option<f64> {
     match object {
         Object::Int(i) => Some(*i as f64),
         Object::Real(r) => Some(r.value()),

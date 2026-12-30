@@ -19,12 +19,12 @@ use crate::black::{Black, Both};
 use crate::error::{Error, code};
 use crate::lexical;
 use crate::pass::{
-    Collected, Colors, DnPath, Edit, EntryDict, GroupAt, Pass, Place, ResDict, ResEntry,
-    Unconverted, Unit, contains_ref, place_of,
+    Collected, Colors, DnPath, Edit, EntryDict, GroupAt, Pass, Place, PosKey, ResDict, ResEntry,
+    SetKey, Unconverted, Unit, contains_ref, place_of,
 };
 use crate::plan::{ColorTarget, Model, OutputIntentRule, Plan};
 use crate::report::{Report, Warning};
-use ifpdf_content::{Pos, Span};
+use ifpdf_content::Span;
 
 /// Whether the render composes the page: only then it builds group spaces, the page group included,
 /// so only then a group kept by `Blend::Keep` takes the keep-black correction away
@@ -78,11 +78,16 @@ pub struct Limits {
     /// Work: operators and events of the walk over all streams; a stream read outside the run of
     /// the pages also counts one for each 64 encoded and one for each 64 decoded bytes.
     /// Telling apart the results of tint functions that several rendering intents need counts one
-    /// for each byte of their samples.
+    /// for each byte of their samples; comparing the samples of converted tint functions to find
+    /// equal ones counts one for each 64 bytes. What no page shows is converted within half of the
+    /// work that is left when it begins; a pass that such an object ends in a refusal is made again
+    /// without it and does not count. Where a pass names them all, that half holds for the passes
+    /// together.
     pub work: u64,
     /// New bytes (streams and objects) that `commit` writes. The streams edited in place do not count against it.
     /// Before that the walk counts against it what it keeps for them: the converted tables and
-    /// functions, each `cs`/`CS` through a resource name with its values and paintings.
+    /// functions, each `cs`/`CS` through a resource name with its values and paintings, and the colour
+    /// profiles of JPX images without `/ColorSpace`, each once.
     pub memory: usize,
     /// Nesting depth of forms (forms in forms): for the lexical walk and for the called forms
     /// of the walk (`pdf.limit` 'form nesting'). `ifpdf-content` itself allows deeper: this limit
@@ -160,8 +165,6 @@ struct Prepared {
     /// Versions of colour spaces: arrays numbered after the new functions and before
     /// DeviceN; their entries are in `resources`.
     versions: crate::spaces::Versions,
-    /// The entries of `resources` that the versions add.
-    version_entries: BTreeSet<ResEntry>,
     /// DeviceN under `OPM 1`.
     devicen: Option<DeviceN>,
     /// Spot colourants to process: objects and entries — after the colour entries.
@@ -179,9 +182,9 @@ struct DeviceN {
     array: ObjId,
     name: Name,
     dicts: BTreeSet<ResDict>,
-    settings: BTreeMap<Span, Vec<u8>>,
+    settings: BTreeMap<SetKey, Vec<u8>>,
     /// Insertions in place: returns, then settings.
-    inserts: BTreeMap<Pos, (Vec<u8>, Vec<u8>)>,
+    inserts: BTreeMap<PosKey, (Vec<u8>, Vec<u8>)>,
 }
 
 impl DeviceN {
@@ -244,7 +247,6 @@ impl Prepared {
             group_cs,
             gray_groups,
             versions,
-            version_entries: _,
             devicen,
             inks,
             copies,
@@ -719,14 +721,15 @@ fn prepare(
     colors.inks = inks
         .as_deref()
         .map(|step| crate::pass::InksIndex::new(&step.plan));
-    let interpreter = Interpreter::new(
-        doc,
-        Options {
-            annotations: AnnotationChoice::Print,
-            ..Options::default()
-        },
-    )?
-    .value;
+    // Every layer on: the state of a layer is the reader's choice. The file's own layers count
+    // only where the render's answer is asked ([`composed`]); an `/OCProperties` that cannot be
+    // read refuses there.
+    let content = || Options {
+        annotations: AnnotationChoice::Print,
+        ..Options::default()
+    };
+    let shown = Interpreter::new(doc, content())?.value;
+    let interpreter = Interpreter::with_layers(doc, doc.layers_ignored(), content());
     // The fixed point: with the key the pass repeats with the kept units until it ends without
     // a refusal the key lifts; the steps after it run once. Without the key: one pass.
     let mut unconverted = crate::pass::Unconverted {
@@ -747,7 +750,19 @@ fn prepare(
             None => 0,
         });
     }
-    let (mut out, mut prepared, mut report, mut black) = loop {
+    // What the inks step writes stays where it is ([`crate::copies::plan_named`]).
+    let ink_objects: BTreeSet<ObjId> = inks
+        .as_deref()
+        .map(|step| crate::inks::writes(&step.plan))
+        .unwrap_or_default()
+        .iter()
+        .map(|write| match write {
+            crate::inks::Write::Stream(span) => span.from.stream.id(),
+            crate::inks::Write::Path(holder, _) => *holder,
+        })
+        .collect();
+    let ink_objects = std::rc::Rc::new(ink_objects);
+    let mut round = |unconverted: &Unconverted, spent: u64, black_spent: u64, naming| {
         let mut report = Report::default();
         // The `BlackPaint` step goes first: the conversion does not see the paintings of its class.
         //
@@ -762,6 +777,7 @@ fn prepare(
             pass.depth_limit = limits.depth;
             pass.out.unconverted = unconverted.clone();
             pass.out.work = spent;
+            pass.out.ink_objects = ink_objects.clone();
             for number in 1..=doc.page_count() {
                 let Some(page) = doc.page(number) else {
                     continue;
@@ -774,7 +790,7 @@ fn prepare(
                 pass.start(number, unconverted.page(number, &contents));
                 pass.page_resources(page.resources());
                 pass.signature = pages.get(number - 1).copied().unwrap_or(0);
-                pass.composed = composed(doc, &page, &interpreter, target, &options)?;
+                pass.composed = composed(doc, &page, &shown, target, &options)?;
                 match black.as_mut() {
                     Some(black) => {
                         black.start();
@@ -818,10 +834,11 @@ fn prepare(
             limits,
             &signatures,
             &pages,
+            naming,
         )?;
         if let Some(black) = black.as_mut() {
             // Before the rule of the entries: its writes are uses of them too.
-            black.uncalled(limits, Some(&out.extra))?;
+            black.uncalled(limits, Some(&out.extra), &out.named)?;
             for (entry, value) in std::mem::take(&mut black.out.defaults) {
                 out.default_used(&mut colors, entry, &value);
             }
@@ -887,6 +904,28 @@ fn prepare(
             &mut prepared,
             &mut report,
         )?;
+        Ok::<_, Error>((out, prepared, report, black, holders))
+    };
+    // A stream that no page shows does not refuse the file: a round that tried one and ended in a
+    // refusal is made again, once, from the same counts of work, with all of them named.
+    let mut all = false;
+    let (tried, used) = (std::cell::Cell::new(false), std::cell::Cell::new(0));
+    let (mut out, mut prepared, mut report, mut black) = loop {
+        tried.set(false);
+        let naming = crate::calls::Naming {
+            all,
+            tried: &tried,
+            used: &used,
+        };
+        let made = round(&unconverted, spent, black_spent, naming);
+        let refused = made
+            .as_ref()
+            .map_or(true, |(out, ..)| refusal(out).is_err());
+        if refused && tried.get() && !all {
+            all = true;
+            continue;
+        }
+        let (out, prepared, report, black, holders) = made?;
         if !plan.keep_unconverted {
             refusal(&out)?;
             break (out, prepared, report, black);
@@ -925,6 +964,21 @@ fn prepare(
         });
         report.removed_refs += out.left.values().map(Vec::len).sum::<usize>();
         prepared.left = std::mem::take(&mut out.left);
+    }
+    report.uncalled_kept = out.named.len();
+    if !out.named.is_empty() {
+        report.warnings.push(Warning {
+            code: code::UNCALLED.to_string(),
+            message: format!(
+                "not converted in full: {} objects that no page shows",
+                out.named.len()
+            ),
+            places: out
+                .named
+                .iter()
+                .map(|id| format!("obj {} {}", id.num, id.r#gen))
+                .collect(),
+        });
     }
     // Each lifted refusal is a warning with its own code.
     for ((code, kind), (units, places)) in lifted {
@@ -986,20 +1040,22 @@ fn prepare(
     // included: `ifpdf-inks` does not write these keys, and both sides write the objects by the
     // current state of the transaction.
     let mut writes: Vec<crate::inks::Write> = Vec::new();
-    for (span, place) in &out.places {
-        let Some(Some(edit)) = place.results().iter().next() else {
-            continue;
-        };
+    for (key, place) in &out.places {
+        let span = &key.0;
+        // Before the edit: a colour that keeps its numbers has none, and may have a DeviceN.
         if let Some(bytes) = prepared
             .devicen
             .as_ref()
-            .and_then(|dn| dn.settings.get(span))
+            .and_then(|dn| dn.settings.get(key))
         {
             report.operators += 1;
             writes.push(crate::inks::Write::Stream(*span));
             push_edit(&mut rewrite, &mut copies, *span, bytes.clone());
             continue;
         }
+        let Some(Some(edit)) = place.results().iter().next() else {
+            continue;
+        };
         let initial = matches!(place.name.as_slice(), b"cs" | b"CS");
         if initial {
             report.initial_colors += 1;
@@ -1027,7 +1083,7 @@ fn prepare(
         writes.push(crate::inks::Write::Stream(*span));
         push_edit(&mut rewrite, &mut copies, *span, bytes.clone());
     }
-    for span in &out.cuts {
+    for SetKey(span) in &out.cuts {
         writes.push(crate::inks::Write::Stream(*span));
         push_edit(&mut rewrite, &mut copies, *span, Vec::new());
     }
@@ -1035,17 +1091,17 @@ fn prepare(
         for (at, (back, set)) in &dn.inserts {
             let mut bytes = back.clone();
             bytes.extend_from_slice(set);
-            let at = Span { from: *at, to: *at };
+            let at = at.span();
             writes.push(crate::inks::Write::Stream(at));
             push_edit(&mut rewrite, &mut copies, at, bytes);
         }
     }
     let black_writes: Vec<crate::inks::Write> = black_inserts
         .keys()
-        .map(|at| crate::inks::Write::Stream(Span { from: *at, to: *at }))
+        .map(|at| crate::inks::Write::Stream(at.span()))
         .collect();
     for (at, bytes) in black_inserts {
-        push_edit(&mut rewrite, &mut copies, Span { from: at, to: at }, bytes);
+        push_edit(&mut rewrite, &mut copies, at.span(), bytes);
     }
     // Spot colourants (item 4): the comparison of entries before the transaction, then the
     // `ifpdf-inks` stream edits — into the same `Rewrite` after the colour edits.
@@ -1112,23 +1168,22 @@ fn push_edit(
     }
 }
 
-/// Writes of copied objects go to the copies.
+/// Writes of copied objects go to the copies, and what the values written name of the region is
+/// its copy: a mask keeps its originals, since nothing is written to them.
 fn route_writes(prepared: &mut Prepared, copies: &crate::copies::Copies) {
     if copies.route.is_empty() {
         return;
     }
+    let routed = |mut value: Object| {
+        crate::copies::redirect(&mut value, &copies.route);
+        value
+    };
     let entries = |map: &mut BTreeMap<ResEntry, Option<Object>>| {
         *map = std::mem::take(map)
             .into_iter()
-            .map(|((dict, name), value)| ((copies.dict(dict), name), value))
+            .map(|((dict, name), value)| ((copies.dict(dict), name), value.map(routed)))
             .collect();
     };
-    // A version and its entry name objects of the region.
-    for entry in &prepared.version_entries {
-        if let Some(Some(value)) = prepared.resources.get_mut(entry) {
-            crate::copies::redirect(value, &copies.route);
-        }
-    }
     for array in &mut prepared.versions.arrays {
         crate::copies::redirect(array, &copies.route);
     }
@@ -1137,14 +1192,15 @@ fn route_writes(prepared: &mut Prepared, copies: &crate::copies::Copies) {
     entries(&mut prepared.shading_entries);
     prepared.sub_entries = std::mem::take(&mut prepared.sub_entries)
         .into_iter()
-        .map(|((id, name), value)| ((copies.id(id), name), value))
+        .map(|((id, name), value)| ((copies.id(id), name), value.map(routed)))
         .collect();
     prepared.objects = std::mem::take(&mut prepared.objects)
         .into_iter()
-        .map(|(id, object)| (copies.id(id), object))
+        .map(|(id, object)| (copies.id(id), routed(object)))
         .collect();
     for image in &mut prepared.images {
         image.id = copies.id(image.id);
+        crate::copies::redirect_dict(&mut image.dict, &copies.route);
     }
     prepared.groups = std::mem::take(&mut prepared.groups)
         .into_iter()
@@ -1175,7 +1231,7 @@ fn black_alone(
     if let Some(step) = inks {
         let black: Vec<crate::inks::Write> = inserts
             .keys()
-            .map(|at| crate::inks::Write::Stream(Span { from: *at, to: *at }))
+            .map(|at| crate::inks::Write::Stream(at.span()))
             .collect();
         crate::inks::check_three(
             &[],
@@ -1189,7 +1245,7 @@ fn black_alone(
         }
     }
     for (at, bytes) in inserts {
-        rewrite.insert(edit::Scope::Object, at, bytes);
+        rewrite.insert(edit::Scope::Object, at.0, bytes);
     }
     let mut report = Report::default();
     report.black = out.report;
@@ -1198,6 +1254,17 @@ fn black_alone(
         report,
         ..Prepared::default()
     })
+}
+
+/// [`decide`] over the uses of a try, whose edits nobody writes.
+pub(crate) fn decide_try(
+    doc: &Document,
+    colors: &mut Colors<'_>,
+    out: &mut Collected,
+    limits: &Limits,
+) -> Result<(), Error> {
+    let (mut prepared, mut report) = (Prepared::default(), Report::default());
+    decide(doc, colors, out, &mut prepared, &mut report, limits)
 }
 
 /// Resource entries, `/Default*` (T2), masks (T6), context (T9), BPC (T7).
@@ -1212,28 +1279,32 @@ fn decide(
     let memory = limits.memory;
     let mut edited_streams: BTreeSet<ObjId> = BTreeSet::new();
     let mut conflicts: Vec<(String, Unit)> = Vec::new();
-    for (span, place) in &out.places {
+    for (key, place) in &out.places {
         let results = place.results();
         if results.len() > 1 {
-            conflicts.push((place_of(span), Unit::Stream(span.from.stream.id())));
+            conflicts.extend(
+                std::iter::once(&key.0)
+                    .chain(&place.also)
+                    .map(|span| (place_of(span), Unit::Stream(key.stream()))),
+            );
         } else if results.iter().next().is_some_and(Option::is_some) {
-            edited_streams.insert(span.from.stream.id());
+            edited_streams.insert(key.stream());
         }
     }
     for (place, unit) in conflicts {
         out.refuse(code::CONTEXT, "different results across calls", place, unit);
     }
     // An operator cut for an alpha mask is right only where the colour is ignored.
-    let conflicts: Vec<Span> = out
+    let conflicts: Vec<SetKey> = out
         .cuts
         .iter()
-        .filter(|span| {
-            let id = span.from.stream.id();
+        .filter(|key| {
+            let id = key.stream();
             out.region_streams.contains(&id) || out.foreign_streams.contains(&id)
         })
         .copied()
         .collect();
-    for span in conflicts {
+    for SetKey(span) in conflicts {
         out.refuse(
             code::NOT_READY,
             crate::pass::MASK_INHERITS,
@@ -1323,8 +1394,9 @@ fn decide(
     let spaces = std::mem::take(&mut out.spaces);
     let tables = std::mem::take(&mut out.tables);
     let functions = std::mem::take(&mut out.functions);
-    let mut rewrite =
-        crate::spaces::Rewrite::new(doc, &tables, &functions, doc.store().next_id().num);
+    let left = limits.work.saturating_sub(out.work);
+    let next = doc.store().next_id().num;
+    let mut rewrite = crate::spaces::Rewrite::new(doc, &tables, &functions, next, left);
     // New functions — by the number of the nearest indirect object of the source, then by the key
     // path.
     let mut order: Vec<_> = spaces.iter().collect();
@@ -1350,8 +1422,9 @@ fn decide(
             ),
         }
     }
+    rewrite.count(&mut out.work, limits.work)?;
     let mut versions =
-        crate::spaces::Versions::build(&mut rewrite, out, wanted, &spaces, &edits, limits)?;
+        crate::spaces::Versions::build(colors, &mut rewrite, out, wanted, &spaces, &edits, limits)?;
     // Images: space objects of Indexed, Separation, DeviceN images go through the same
     // rewrite, so the shared-object checks below cover them. Shadings: space objects
     // through the rewrite before the image masks are numbered; new pieces numbered
@@ -1364,10 +1437,9 @@ fn decide(
         (memory, limits.mesh_rounds, limits.work),
     )?;
     let mut images = crate::images::decide(doc, colors, out, &mut rewrite, memory)?;
+    rewrite.count(&mut out.work, limits.work)?;
     shadings.number(&mut rewrite.next)?;
-    let new = versions.number(&mut rewrite.next);
-    prepared.version_entries = new.keys().cloned().collect();
-    edits.extend(new);
+    edits.extend(versions.number(&mut rewrite.next));
     report.space_versions = versions.arrays.len();
     seeds
         .objects
@@ -1433,12 +1505,10 @@ fn decide(
         seeds
             .dicts
             .extend(dn.dicts.iter().map(|dict| (*dict, &b"ColorSpace"[..])));
+        seeds.objects.extend(dn.settings.keys().map(SetKey::stream));
         seeds
             .objects
-            .extend(dn.settings.keys().map(|span| span.from.stream.id()));
-        seeds
-            .objects
-            .extend(dn.inserts.keys().map(|at| at.stream.id()));
+            .extend(dn.inserts.keys().map(|at| at.0.stream.id()));
     }
     let devicen_bytes: usize = prepared.devicen.as_ref().map_or(0, |dn| {
         let inserts: usize = dn.inserts.values().map(|(a, b)| a.len() + b.len()).sum();
@@ -1570,26 +1640,13 @@ fn decide(
     for (place, unit) in under {
         out.refuse(code::NOT_READY, "group /CS under /Default*", place, unit);
     }
-    if (!edited_streams.is_empty()
-        || !edits.is_empty()
-        || !objects.is_empty()
-        || !prepared.patterns.is_empty()
-        || !prepared.shading_entries.is_empty()
-        || !prepared.sub_entries.is_empty())
-        && !out.ubpc.is_empty()
-    {
-        let places: Vec<(String, Unit)> = out.ubpc.iter().cloned().collect();
-        for (place, unit) in places {
-            out.refuse(code::NOT_READY, "/UseBlackPtComp", place, unit);
-        }
-    }
     // Streams with content edits, inline images included.
-    for (span, place) in &out.places {
+    for (key, place) in &out.places {
         if place.results().iter().next().is_some_and(Option::is_some) {
-            seeds.objects.insert(span.from.stream.id());
+            seeds.objects.insert(key.stream());
         }
     }
-    prepared.copies = crate::copies::plan(doc, out, seeds, copies_next, limits.work)?;
+    prepared.copies = crate::copies::plan_named(doc, out, seeds, copies_next, limits.work)?;
     report.copies = prepared.copies.route.len();
     report.copy_kinds = prepared.copies.kinds.clone();
     prepared.resources = edits;
@@ -1602,20 +1659,20 @@ fn decide(
 ///
 fn inline_places(out: &mut Collected, inline: Vec<(Span, Option<Vec<u8>>, String)>) {
     type Calls = (BTreeSet<Option<Vec<u8>>>, BTreeSet<String>);
-    let mut spans: BTreeMap<Span, Calls> = BTreeMap::new();
+    let mut spans: BTreeMap<SetKey, Calls> = BTreeMap::new();
     for (span, text, place) in inline {
-        let calls = spans.entry(span).or_default();
+        let calls = spans.entry(SetKey(span)).or_default();
         calls.0.insert(text);
         calls.1.insert(place);
     }
-    for (span, (texts, places)) in spans {
+    for (key, (texts, places)) in spans {
         if texts.len() > 1 {
             for place in places {
                 out.refuse(
                     code::CONTEXT,
                     "inline image in different contexts",
                     place,
-                    Unit::Stream(span.from.stream.id()),
+                    Unit::Stream(key.stream()),
                 );
             }
             continue;
@@ -1624,12 +1681,13 @@ fn inline_places(out: &mut Collected, inline: Vec<(Span, Option<Vec<u8>>, String
             continue;
         };
         out.places.insert(
-            span,
+            key,
             Place {
                 name: b"BI".to_vec(),
                 operands: Vec::new(),
                 painted: BTreeSet::from([Some(Edit::Replace(text))]),
                 unpainted: BTreeSet::new(),
+                also: BTreeSet::new(),
             },
         );
     }
@@ -1756,54 +1814,55 @@ fn uncalled<'d>(
     limits: &Limits,
     signatures: &crate::calls::Signatures,
     pages: &[usize],
+    naming: crate::calls::Naming<'_>,
 ) -> Result<(), Error> {
     let relative = Name::new(&b"RelativeColorimetric"[..]);
     let mut done: BTreeSet<ObjId> = BTreeSet::new();
     // One set of walks for all roots: a form shared by many roots is walked once.
     let mut seen = lexical::Seen::new();
-    let mut hidden_done: BTreeSet<(ObjId, Vec<u8>, lexical::Caller)> = BTreeSet::new();
     // Streams without calls by pages with a signature of the page's `/Default*`: a stream reachable
     // from two pages with different `/Default*` — `transform.context` (T9).
     let mut by_page: Vec<PageStreams> = Vec::new();
     let mut unentered: BTreeSet<ObjId> = BTreeSet::new();
+    let mut shown_on: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
     for (number, signature) in (1..=doc.page_count()).zip(pages) {
         let Some(page) = doc.page(number) else {
             continue;
         };
         let page = page?;
+        let mut own: BTreeSet<ObjId> = BTreeSet::new();
         let a = &mut report.annotation_entries;
         let views = crate::calls::views(doc, &page, &mut |dict| {
             a.da += usize::from(dict.get(b"DA").is_some());
             a.mk += usize::from(dict.get(b"MK").is_some());
             a.c += usize::from(dict.get(b"C").is_some());
             a.ic += usize::from(dict.get(b"IC").is_some());
-            crate::calls::icons(doc, dict, &mut unentered);
+            crate::calls::icons(doc, dict, &mut own);
         })?;
         let current = views.iter().filter(|view| view.current);
-        unentered.extend(
+        own.extend(
             current
                 .map(|view| view.id)
                 .filter(|id| !out.entered.contains(id)),
         );
+        for id in &own {
+            shown_on.entry(*id).or_default().insert(*signature);
+        }
+        unentered.append(&mut own);
         let streams = views
             .iter()
             .filter(|view| !view.current)
             .map(|view| (view.kind, view.id))
             .collect();
-        by_page.push((
-            number,
-            *signature,
-            !page_defaults(&page).is_empty(),
-            streams,
-        ));
+        by_page.push((*signature, !page_defaults(&page).is_empty(), streams));
     }
     let mut keys: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
-    for (_, signature, _, streams) in &by_page {
+    for (signature, _, streams) in &by_page {
         for (_, id) in streams {
             keys.entry(*id).or_default().insert(*signature);
         }
     }
-    for (number, signature, defaults, streams) in by_page {
+    for (signature, defaults, streams) in by_page {
         out.signature = signature;
         for (kind, id) in streams {
             if out.entered.contains(&id) || !done.insert(id) {
@@ -1840,31 +1899,6 @@ fn uncalled<'d>(
                 &mut seen,
             );
         }
-        let hidden: Vec<_> = out
-            .hidden
-            .iter()
-            .filter(|(_, _, p, _)| *p == number)
-            .cloned()
-            .collect();
-        for (form, intent, _, caller) in hidden {
-            if !hidden_done.insert((form, intent.clone(), caller)) {
-                continue;
-            }
-            report.uncalled.hidden += 1;
-            lexical::walk(
-                doc,
-                colors,
-                out,
-                form,
-                Name::new(intent),
-                caller,
-                None,
-                defaults,
-                0,
-                limits,
-                &mut seen,
-            );
-        }
     }
     crate::calls::Calls {
         doc,
@@ -1876,13 +1910,19 @@ fn uncalled<'d>(
         seen: &mut seen,
         signatures,
         unentered,
+        shown_on,
+        dicts: BTreeSet::new(),
+        templates: BTreeSet::new(),
+        naming,
+        share: (u64::MAX, false),
+        fonts: BTreeMap::new(),
     }
     .finish(pages)
 }
 
-/// The page number, the signature of its `/Default*`, whether it has any, and streams without
-/// calls with their kind.
-type PageStreams = (usize, usize, bool, Vec<(&'static str, ObjId)>);
+/// The signature of a page's `/Default*`, whether it has any, and its streams without calls with
+/// their kind.
+type PageStreams = (usize, bool, Vec<(&'static str, ObjId)>);
 
 /// The signature of the page resources' `/Default*` (name and value); empty — there are none.
 fn page_defaults(page: &Page<'_>) -> Vec<String> {
@@ -2399,6 +2439,15 @@ fn edit_numbers(edit: &Edit) -> Option<String> {
     (numbers.len() == 4).then(|| numbers.join(" "))
 }
 
+/// The four operands of a setting that is written as it stands.
+fn own_numbers(operands: &[Object]) -> Option<String> {
+    let numbers: Option<Vec<String>> = operands
+        .iter()
+        .map(|o| crate::entries::number(o).map(crate::numbers::operand))
+        .collect();
+    numbers.filter(|n| n.len() == 4).map(|n| n.join(" "))
+}
+
 /// DeviceN under `OPM 1` at `Visible`: the name is the smallest `/DN<n>` that is not looked up by
 /// the interpreter and is free in all the dictionaries of the paintings; a setting is edited in
 /// place if all its paintings are under the rule and after it, until the next setting of the
@@ -2411,7 +2460,7 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
     }
     let mut dicts: BTreeSet<ResDict> = BTreeSet::new();
     let mut streams: BTreeSet<ObjId> = BTreeSet::new();
-    for (span, use_) in &uses {
+    for (SetKey(span), use_) in &uses {
         for (before, after, dict) in &use_.wraps {
             match dict {
                 Some(dict) => {
@@ -2424,8 +2473,8 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
                     Unit::Stream(span.from.stream.id()),
                 ),
             }
-            streams.insert(before.stream.id());
-            streams.insert(after.stream.id());
+            streams.insert(before.0.stream.id());
+            streams.insert(after.0.stream.id());
         }
     }
     for dict in &dicts {
@@ -2457,14 +2506,20 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
         settings: BTreeMap::new(),
         inserts: BTreeMap::new(),
     };
-    for (span, use_) in uses {
-        let Some(place) = out.places.get(&span) else {
+    for (key, use_) in uses {
+        let span = key.0;
+        let Some(place) = out.places.get(&key) else {
             continue;
         };
-        let Some(Some(edit)) = place.results().iter().next() else {
+        let Some(edit) = place.results().iter().next() else {
             continue;
         };
-        let Some(numbers) = edit_numbers(edit) else {
+        let numbers = match edit {
+            Some(edit) => edit_numbers(edit),
+            // The operator keeps its numbers: an ICCBased that is P only by `override_embedded`.
+            None => own_numbers(&place.operands),
+        };
+        let Some(numbers) = numbers else {
             out.refuse(
                 code::NOT_READY,
                 "overprint mode 1 with zero tone (DeviceN)",
@@ -2490,8 +2545,8 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
             .collect::<BTreeSet<_>>()
             .len()
             == 1;
-        if one_dict && !out.dn_plain.contains(&span) && !out.dn_blocked.contains(&span) {
-            dn.settings.insert(span, set.into_bytes());
+        if one_dict && !out.dn_plain.contains(&key) && !out.dn_blocked.contains(&key) {
+            dn.settings.insert(key, set.into_bytes());
             report.devicen_settings += 1;
             continue;
         }
@@ -2504,10 +2559,10 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
                     code::NOT_READY,
                     "overprint mode 1 with zero tone (DeviceN)",
                     place_of(&Span {
-                        from: *before,
-                        to: *after,
+                        from: before.0,
+                        to: after.0,
                     }),
-                    Unit::Stream(before.stream.id()),
+                    Unit::Stream(before.0.stream.id()),
                 );
                 continue;
             }

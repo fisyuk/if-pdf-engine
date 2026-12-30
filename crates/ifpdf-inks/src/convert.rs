@@ -240,6 +240,37 @@ struct Out {
     space: Object,
     /// Device: values are clamped to [0, 1].
     device: bool,
+    /// The `/Range` of an alternate that is the output profile, where it is not [0 1]: the values are
+    /// clamped by it before `device`, as the render clamps a tint ([`image::clip`]).
+    clamp: Option<Vec<(f32, f32)>>,
+}
+
+impl Out {
+    /// The value `value` of component `k` as the new space takes it.
+    fn value(&self, k: usize, value: f32) -> f32 {
+        let value = match self.clamp.as_ref().and_then(|clamp| clamp.get(k)) {
+            Some(&pair) => image::clip(value, pair),
+            None if value.is_finite() => value,
+            None => 0.0,
+        };
+        match self.device {
+            true => value.clamp(0.0, 1.0),
+            false => value,
+        }
+    }
+
+    /// The channels the clamp paints whatever the function gives (bits C, M, Y, K).
+    fn painted(&self) -> u8 {
+        (0..4)
+            .filter(|&k| self.clamp.is_some() && self.value(k, 0.0) != 0.0)
+            .fold(0, |mask, k| mask | (1 << k))
+    }
+
+    /// The clamp in the key of a memo.
+    fn clamp_bits(&self) -> Option<Vec<[u32; 2]>> {
+        let pairs = self.clamp.as_ref()?.iter();
+        Some(pairs.map(|(lo, hi)| [lo.to_bits(), hi.to_bits()]).collect())
+    }
 }
 
 /// How the values of a space are converted.
@@ -299,13 +330,8 @@ impl Conv {
         match self {
             Conv::Tint { function, out, .. } => {
                 let mut values = eval(function, inputs)?;
-                for value in &mut values {
-                    if !value.is_finite() {
-                        *value = 0.0;
-                    }
-                    if out.device {
-                        *value = value.clamp(0.0, 1.0);
-                    }
+                for (k, value) in values.iter_mut().enumerate() {
+                    *value = out.value(k, *value);
                 }
                 Ok(values)
             }
@@ -538,6 +564,74 @@ fn number(object: &Object) -> f32 {
     }
 }
 
+/// The value at the end of the reference `object` into `doc`, at most [`DEPTH`] steps away.
+fn deref(doc: &Document, object: &Object) -> Result<Object, Error> {
+    let mut object = object.clone();
+    for _ in 0..DEPTH {
+        let Object::Ref(id) = object else {
+            return Ok(object);
+        };
+        object = match doc.value(id)? {
+            Some(value) => value.object().cloned().unwrap_or(Object::Ref(id)),
+            None => Object::Null,
+        };
+        if object == Object::Ref(id) {
+            return Ok(object);
+        }
+    }
+    Ok(object)
+}
+
+/// What an object read for a number is: the number, 0 for what is none, or a reference to follow.
+#[derive(Clone, Copy)]
+enum Found {
+    Number(f32),
+    Next(ObjId),
+}
+
+/// The objects read for a number, those of the caller's map of alternates under `true`.
+type Steps = BTreeMap<(bool, ObjId), Found>;
+
+/// The numbers of an array of `doc`, each by its own reference too (ISO 32000-2, 7.3.10); what is
+/// no number at the end of one is 0. Each object is read once per conversion and kept in `steps`,
+/// `mapped` for the caller's document: references in turn to a few objects that together exceed the
+/// document's cache would parse a long one anew in every place of an array.
+fn numbers(
+    doc: &Document,
+    mapped: bool,
+    steps: &mut Steps,
+    list: &[Object],
+) -> Result<Vec<f32>, Error> {
+    let mut end = |item: &Object| {
+        let Object::Ref(mut id) = *item else {
+            return Ok(number(item));
+        };
+        for _ in 0..DEPTH {
+            let step = match steps.get(&(mapped, id)) {
+                Some(step) => *step,
+                None => {
+                    let Some(value) = doc.value(id)? else {
+                        break;
+                    };
+                    let step = match value.object() {
+                        Some(Object::Ref(next)) => Found::Next(*next),
+                        Some(value) => Found::Number(number(value)),
+                        None => Found::Number(0.0),
+                    };
+                    steps.insert((mapped, id), step);
+                    step
+                }
+            };
+            match step {
+                Found::Next(next) => id = next,
+                Found::Number(value) => return Ok(value),
+            }
+        }
+        Ok(0.0)
+    };
+    list.iter().map(&mut end).collect()
+}
+
 /// The shortest form of an f32 (the output render will read the same f32; R14 — for values of [0,
 /// 1] there are never more than 16 characters).
 fn write_number(out: &mut Vec<u8>, value: f32) {
@@ -548,6 +642,10 @@ fn write_number(out: &mut Vec<u8>, value: f32) {
     }
 }
 
+/// Key of the conversion of a parsed space: the record of the tint transform, the device, the clamp
+/// ([`Out::clamp_bits`]) and g's number.
+type ParsedKey = (Vec<u8>, bool, Option<Vec<[u32; 2]>>, Option<ObjId>);
+
 /// Conversion: inks, document, parsed spaces.
 pub(crate) struct Converter<'d> {
     doc: &'d Document,
@@ -557,10 +655,16 @@ pub(crate) struct Converter<'d> {
     memo: BTreeMap<ObjId, Option<(Rc<Conv>, Object)>>,
     /// Direct definitions — by the record of the value: one per value (R16).
     direct: BTreeMap<Vec<u8>, Option<(Rc<Conv>, Object)>>,
-    /// Conversions of parsed spaces: by the record of the tint transform and the device.
-    parsed_memo: BTreeMap<(Vec<u8>, bool, Option<ObjId>), Rc<Conv>>,
+    /// Conversions of parsed spaces ([`ParsedKey`]).
+    parsed_memo: BTreeMap<ParsedKey, Rc<Conv>>,
     /// Parsed functions by reference (B-S2).
     functions: BTreeMap<ObjId, Rc<Function>>,
+    /// See [`numbers`].
+    steps: Steps,
+    /// The profiles read without the answer of the render, whose budget has run out.
+    icc_unasked: usize,
+    /// The answers of [`Converter::output_profile`] by profile stream.
+    output: BTreeMap<ObjId, bool>,
     /// How the render reads the numbers of an ICCBased alternate, by profile stream; `None`:
     /// as [0 1].
     icc: BTreeMap<ObjId, Option<ifpdf_color::IccRanges>>,
@@ -744,6 +848,9 @@ impl<'d> Converter<'d> {
             direct: BTreeMap::new(),
             parsed_memo: BTreeMap::new(),
             functions: BTreeMap::new(),
+            steps: Steps::new(),
+            icc_unasked: 0,
+            output: BTreeMap::new(),
             icc: BTreeMap::new(),
             icc_work: Work::new(limits.decoded),
             composed: BTreeMap::new(),
@@ -897,9 +1004,13 @@ impl<'d> Converter<'d> {
             _ => named,
         };
         let g = self.g_spec(conv)?;
+        let painted = match &**conv {
+            Conv::Tint { out, .. } => out.painted(),
+            _ => 0,
+        };
         let parse = (0..4)
             .filter(|&k| g.zero(k) != crate::function::Zero::Yes)
-            .fold(0u8, |m, k| m | (1 << k));
+            .fold(painted, |m, k| m | (1 << k));
         let n = conv.inputs();
         let mut probes = probe_grid(n);
         if let Some(found) = self.opm1.get(key) {
@@ -1115,20 +1226,22 @@ impl<'d> Converter<'d> {
     }
 
     fn deref(&self, object: &Object) -> Result<Object, Error> {
-        let mut object = object.clone();
-        for _ in 0..DEPTH {
-            let Object::Ref(id) = object else {
-                return Ok(object);
-            };
-            object = match self.doc.value(id)? {
-                Some(value) => value.object().cloned().unwrap_or(Object::Ref(id)),
-                None => Object::Null,
-            };
-            if object == Object::Ref(id) {
-                return Ok(object);
-            }
-        }
-        Ok(object)
+        deref(self.doc, object)
+    }
+
+    /// [`numbers`] of the array `list` of the file.
+    fn list(&mut self, list: &[Object]) -> Result<Vec<f32>, Error> {
+        numbers(self.doc, false, &mut self.steps, list)
+    }
+
+    /// `/N` of the profile stream `id` of an ICCBased space.
+    fn profile_n(&self, id: ObjId) -> Result<Option<i64>, Error> {
+        let profile = self.doc.value(id)?;
+        let n = profile.as_ref().and_then(|v| v.dict()?.get(b"N"));
+        Ok(match n.map(|n| self.deref(n)).transpose()? {
+            Some(Object::Int(n)) => Some(n),
+            _ => None,
+        })
     }
 
     /// The caller's alternate map entry of the definition with the file's records
@@ -1269,13 +1382,17 @@ impl<'d> Converter<'d> {
     }
 
     /// The ICCBased N = 4 profile equals the output profile: by default — the output profile of the
-    /// render, otherwise — by the caller's rule ([`crate::plan::Destination`]).
+    /// render, otherwise — by the caller's rule ([`crate::plan::Destination`]). One answer per profile
+    /// stream: each decodes it from the budget of the document.
     fn output_profile(&mut self, id: ObjId) -> Result<bool, Error> {
         let same: &dyn Fn(&[u8]) -> bool = match self.destination {
             crate::plan::Destination::Render => &ifpdf_color::is_output_profile,
             crate::plan::Destination::Bytes(same) => same,
             crate::plan::Destination::Known(answer) => return Ok(answer),
         };
+        if let Some(known) = self.output.get(&id) {
+            return Ok(*known);
+        }
         let Some(value) = self.doc.value(id)? else {
             return Ok(false);
         };
@@ -1288,7 +1405,19 @@ impl<'d> Converter<'d> {
                 data.extend_from_slice(block)
             })
             .map_err(malformed)?;
-        Ok(same(&data))
+        let answer = same(&data);
+        self.output.insert(id, answer);
+        Ok(answer)
+    }
+
+    /// The clamp of an alternate over the output profile with the profile stream `id`
+    /// ([`Out::clamp`]); `None` — no `/Range`, an unreadable one or [0 1].
+    fn output_clamp(&self, id: ObjId) -> Option<Vec<(f32, f32)>> {
+        let range = self.icc_range(id, 4)?;
+        range
+            .iter()
+            .any(|&pair| pair != (0.0, 1.0))
+            .then_some(range)
     }
 
     /// The process space of an NChannel (`/Process /ColorSpace`) on the output profile: DeviceCMYK
@@ -1314,6 +1443,7 @@ impl<'d> Converter<'d> {
         let device = |name: &str, _cmyk: bool| Out {
             space: Object::Name(Name::new(name)),
             device: true,
+            clamp: None,
         };
         let other = |cmyk: bool, this: &mut Self| {
             if !cmyk {
@@ -1327,6 +1457,7 @@ impl<'d> Converter<'d> {
             Out {
                 space: alternate.clone(),
                 device: false,
+                clamp: None,
             }
         };
         match &resolved {
@@ -1351,19 +1482,16 @@ impl<'d> Converter<'d> {
                         Some(Object::Ref(id)) => Some(*id),
                         _ => None,
                     };
-                    let n = match id {
-                        Some(id) => self
-                            .doc
-                            .value(id)?
-                            .and_then(|v| v.dict().and_then(|d| d.get(b"N").cloned())),
-                        None => None,
-                    };
-                    let four = matches!(n, Some(Object::Int(4)));
+                    let n = id.map(|id| self.profile_n(id)).transpose()?;
+                    let four = n == Some(Some(4));
                     if four
                         && let Some(id) = id
                         && self.output_profile(id)?
                     {
-                        return Ok(device("DeviceCMYK", true));
+                        return Ok(Out {
+                            clamp: self.output_clamp(id),
+                            ..device("DeviceCMYK", true)
+                        });
                     }
                     Ok(other(four, self))
                 }
@@ -1618,32 +1746,45 @@ impl<'d> Converter<'d> {
                         Some(object) => self.deref(object)?,
                         None => Object::Null,
                     };
-                    let separation = match &entry {
+                    let list = match &entry {
                         Object::Array(list)
                             if list
                                 .first()
                                 .and_then(|n| self.links.name(n))
                                 .is_some_and(|n| n.as_bytes() == b"Separation") =>
                         {
-                            let (alternate, tint) = (list.get(2).cloned(), list.get(3).cloned());
-                            match alternate.map(|o| self.deref(&o)).transpose()? {
-                                Some(Object::Name(n)) if n.as_bytes() == b"DeviceCMYK" => tint,
-                                _ => None,
-                            }
+                            list.as_slice()
                         }
-                        _ => None,
+                        _ => &[],
                     };
-                    match separation {
-                        Some(tint) => {
+                    if self.alternate_name(list.get(2))?.as_deref() == Some(b"DeviceCMYK") {
+                        if let Some(tint) = list.get(3).cloned() {
                             let g = self.mapped_colorant(&tint)?;
                             let function = Box::new(self.function(&tint, g)?);
                             parts.push(Part::Spot(function, tint));
+                            continue;
                         }
-                        None => {
-                            whole = true;
-                            break;
+                    } else if let Some((alternate, tint, function)) = self.own_entry(list) {
+                        if names.len() == 1 {
+                            let out = self.out(&alternate, id)?;
+                            let space = out.space.clone();
+                            let conv = Conv::Tint {
+                                id: self.values.id(),
+                                function,
+                                out,
+                                tint,
+                                g: None,
+                            };
+                            return Ok(Some((Rc::new(conv), space)));
+                        }
+                        // The mix adds CMYK: a colour of another space, or a clamp, has no place in it.
+                        if self.output_alternate(&alternate)? {
+                            parts.push(Part::Spot(function, tint));
+                            continue;
                         }
                     }
+                    whole = true;
+                    break;
                 }
                 // Process components are interpreted in `/Process /ColorSpace` (ISO 32000-2, Table 71):
                 // not on the caller's output profile — mixing in DeviceCMYK changes the colour; the
@@ -1686,6 +1827,62 @@ impl<'d> Converter<'d> {
             }),
             space,
         )))
+    }
+
+    /// The alternate, the tint function's record and the function of the `/Colorants` entry `entry`, a
+    /// Separation: the render paints the ink of an NChannel by it (ISO 32000-2, 8.6.6.5). `None` — the
+    /// whole alternate stands: with a colour target or a map of the caller, who composes the DeviceN
+    /// by its own function; an alternate that the caller's scope or [`Self::out`] does not take; a
+    /// function not of one input and of the alternate's components.
+    fn own_entry(&mut self, entry: &[Object]) -> Option<(Object, Object, Box<Function>)> {
+        let (alternate, tint) = (entry.get(2)?, entry.get(3)?);
+        if !matches!(self.destination, crate::plan::Destination::Render)
+            || self.compose.alternates.is_some()
+        {
+            return None;
+        }
+        let name = self.alternate_name(Some(alternate)).ok()?;
+        let scope = self.compose.scope.alternate.as_ref();
+        if scope.is_some_and(|scope| name.as_deref() != Some(scope.as_bytes())) {
+            return None;
+        }
+        let n = match self.deref(alternate).ok()? {
+            Object::Name(name) => match name.as_bytes() {
+                b"DeviceGray" => 1,
+                b"DeviceRGB" => 3,
+                _ => return None,
+            },
+            Object::Array(items) => match items.first()?.as_name()? {
+                b"CalGray" => 1,
+                b"CalRGB" | b"Lab" => 3,
+                b"ICCBased" => match self.profile_n(items.get(1)?.as_ref_id()?).ok()? {
+                    Some(n @ (1 | 3 | 4)) => n as usize,
+                    _ => return None,
+                },
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let function = self.function(tint, None).ok()?;
+        (function.inputs() == 1 && function.outputs() == n)
+            .then(|| (alternate.clone(), tint.clone(), Box::new(function)))
+    }
+
+    /// The alternate is an ICCBased equal to the output profile, without a clamp of its `/Range`.
+    fn output_alternate(&mut self, alternate: &Object) -> Result<bool, Error> {
+        let Object::Array(items) = self.deref(alternate)? else {
+            return Ok(false);
+        };
+        let profile = items.get(1).and_then(Object::as_ref_id);
+        let Some(id) = profile.filter(|_| {
+            let family = items.first().and_then(Object::as_name);
+            family == Some(b"ICCBased")
+        }) else {
+            return Ok(false);
+        };
+        Ok(self.profile_n(id)? == Some(4)
+            && self.output_profile(id)?
+            && self.output_clamp(id).is_none())
     }
 
     /// Indexed over a converted base (R12, R13): the table is converted, the base is new.
@@ -1832,8 +2029,18 @@ impl<'d> Converter<'d> {
                 object: None,
                 code: "inks.convert_nchannel",
                 text: format!(
-                    "NChannel without a /Colorants entry of Separation DeviceCMYK for the ink to convert was converted as a whole: {}",
+                    "NChannel converted as a whole, not by the /Colorants entry of the ink to convert: {}",
                     self.nchannel
+                ),
+            });
+        }
+        if self.icc_unasked > 0 {
+            out.push(Warning {
+                object: None,
+                code: "info.limit",
+                text: format!(
+                    "ICC profiles of alternate colour spaces read as ones that open, past the budget of the colour conversion: {}",
+                    self.icc_unasked
                 ),
             });
         }
@@ -3093,6 +3300,8 @@ impl Converter<'_> {
         survey.kept = std::mem::take(&mut self.kept);
         survey.icc = std::mem::take(&mut self.icc);
         survey.icc_work = self.icc_work;
+        survey.icc_unasked = self.icc_unasked;
+        survey.output = std::mem::take(&mut self.output);
         survey.destination = self.destination;
         survey.risky = true;
         survey.survey = Some(Vec::new());
@@ -3113,6 +3322,8 @@ impl Converter<'_> {
         self.kept = std::mem::take(&mut survey.kept);
         self.icc = std::mem::take(&mut survey.icc);
         self.icc_work = survey.icc_work;
+        self.icc_unasked = survey.icc_unasked;
+        self.output = std::mem::take(&mut survey.output);
         Ok(survey.survey.take().unwrap_or_default())
     }
 
@@ -3216,15 +3427,6 @@ impl Converter<'_> {
                 _ => None,
             }
         };
-        // The mapped alternate (decision 5) replaces the file's.
-        let out_of = |mapped: &Option<(Name, ObjId)>, alternate: &ColorSpace| {
-            let mapped = mapped.as_ref().map(|(name, _)| name);
-            match mapped.map(|n| n.as_bytes()).or(device(alternate)) {
-                Some(b"DeviceCMYK") => Some(true),
-                Some(_) => Some(false),
-                None => None,
-            }
-        };
         match space {
             ColorSpace::Separation {
                 name,
@@ -3240,11 +3442,11 @@ impl Converter<'_> {
                 }
                 let record = tint_object(tint);
                 let mapped = self.mapped_parsed(alternate, &record)?;
-                let out = out_of(&mapped, alternate);
+                let (out, cmyk) = self.parsed_out(mapped.as_ref(), alternate, device(alternate))?;
                 let g = mapped.map(|(_, g)| g);
-                let conv = self.parsed_tint(record.clone(), out.is_some(), g)?;
+                let conv = self.parsed_tint(record.clone(), out, g)?;
                 let names = self.inks_of(std::iter::once((name, cut)));
-                self.decide(Some(&record), &conv, out == Some(true), 0, &names)?;
+                self.decide(Some(&record), &conv, cmyk, 0, &names)?;
                 Ok(Some(conv))
             }
             ColorSpace::DeviceN {
@@ -3271,13 +3473,13 @@ impl Converter<'_> {
                 }
                 let record = tint_object(tint);
                 let mapped = self.mapped_parsed(alternate, &record)?;
-                let out = out_of(&mapped, alternate);
+                let (out, cmyk) = self.parsed_out(mapped.as_ref(), alternate, device(alternate))?;
                 let g = mapped.map(|(_, g)| g);
-                let conv = self.parsed_tint(record.clone(), out.is_some(), g)?;
+                let conv = self.parsed_tint(record.clone(), out, g)?;
                 let named = self.named_process(names.iter().map(|n| n.as_bytes()));
                 let keys = names.iter().enumerate();
                 let inks = self.inks_of(keys.map(|(index, n)| (n, space.cut_name(index))));
-                self.decide(Some(&record), &conv, out == Some(true), named, &inks)?;
+                self.decide(Some(&record), &conv, cmyk, named, &inks)?;
                 Ok(Some(conv))
             }
             ColorSpace::Pattern { base: Some(base) } => Ok(self
@@ -3291,33 +3493,59 @@ impl Converter<'_> {
         }
     }
 
-    /// Conversion by the tint transform of a parsed space — one per (function, device): places with
+    /// Where a parsed space with the alternate `alternate` goes (its Device name `device`), and
+    /// whether that is DeviceCMYK: the mapped alternate (decision 5) replaces the file's, and an
+    /// ICCBased one of four components equal to the output profile is DeviceCMYK with the clamp of
+    /// its `/Range`, as in [`Self::out`].
+    fn parsed_out(
+        &mut self,
+        mapped: Option<&(Name, ObjId)>,
+        alternate: &ColorSpace,
+        device: Option<&[u8]>,
+    ) -> Result<(Out, bool), Error> {
+        let mut out = Out {
+            space: Object::Null,
+            device: true,
+            clamp: None,
+        };
+        if let Some(name) = mapped.map(|(name, _)| name.as_bytes()).or(device) {
+            return Ok((out, name == b"DeviceCMYK"));
+        }
+        if let ColorSpace::IccBased {
+            n: 4,
+            profile: Src::Value(profile),
+            ..
+        } = alternate
+            && let Some(id) = profile.id()
+            && self.output_profile(id)?
+        {
+            out.clamp = self.output_clamp(id);
+            return Ok((out, true));
+        }
+        out.device = false;
+        Ok((out, false))
+    }
+
+    /// Conversion by the tint transform of a parsed space — one per [`ParsedKey`]: places with
     /// one space share the conversion and the value cache, the function is parsed once.
     ///
-    fn parsed_tint(
-        &mut self,
-        tint: Object,
-        device: bool,
-        g: Option<ObjId>,
-    ) -> Result<Rc<Conv>, Error> {
+    fn parsed_tint(&mut self, tint: Object, out: Out, g: Option<ObjId>) -> Result<Rc<Conv>, Error> {
         let mut key = Vec::new();
         ifpdf_cos::write::object(&mut key, &tint)
             .map_err(|e| Error::new("inks.malformed", e.message))?;
-        if let Some(found) = self.parsed_memo.get(&(key.clone(), device, g)) {
+        let key = (key, out.device, out.clamp_bits(), g);
+        if let Some(found) = self.parsed_memo.get(&key) {
             return Ok(found.clone());
         }
         let function = Box::new(self.function(&tint, g)?);
         let conv = Rc::new(Conv::Tint {
             id: self.values.id(),
             function,
-            out: Out {
-                space: Object::Null,
-                device,
-            },
+            out,
             tint,
             g,
         });
-        self.parsed_memo.insert((key, device, g), conv.clone());
+        self.parsed_memo.insert(key, conv.clone());
         Ok(conv)
     }
 }
@@ -4230,6 +4458,7 @@ mod tests {
     use ifpdf_model::filter::Work;
     use ifpdf_model::{Limits, ObjId, Object};
 
+    use super::image::IccReading;
     use super::{ColorLimits, Converter, Out, PROBE_LIMIT, probe_grid};
 
     /// The survey holds the records of all spaces at once, so the inks in them and in the groups
@@ -4282,9 +4511,10 @@ mod tests {
         spaces.chain(std::iter::repeat_n(stream, copies)).collect()
     }
 
-    /// Over profiles whose numbers are [0 1] the bases of any number of inks, a copy of the profile
-    /// each, take nothing of a budget smaller than one copy, neither the document's nor that of the
-    /// questions to the render, from which each converter made takes the price of a link.
+    /// Over profiles whose numbers are [0 1], or clamped by a `/Range` that needs no answer of the
+    /// render, the bases of any number of inks, a copy of the profile each, take nothing of a budget
+    /// smaller than one copy, neither the document's nor that of the questions to the render, from
+    /// which each converter made takes the price of a link.
     ///
     #[test]
     fn plain_profiles_are_not_asked_about() {
@@ -4293,8 +4523,14 @@ mod tests {
             (3, b"RGB ", String::new()),
             (3, b"RGB ", ones(3)),
             (3, b"RGB ", "/Range [0 .5]".into()),
+            (3, b"RGB ", "/Range [0 .5 0 .5 0 .5]".into()),
             (4, b"CMYK", String::new()),
             (4, b"CMYK", ones(4)),
+            (
+                4,
+                b"CMYK",
+                "/Range [0 .5 0 .5 0 .5 0 .5] /Alternate /DeviceCMYK".into(),
+            ),
             (1, b"GRAY", String::new()),
         ] {
             let bodies = over_copies(40, &format!("/N {n} {range}"), data, 30_000);
@@ -4307,6 +4543,7 @@ mod tests {
                 let base = converter.base(&Out {
                     space: Object::Ref(ObjId::new(number, 0)),
                     device: false,
+                    clamp: None,
                 });
                 assert_eq!(base.expect("a base").n(), n);
             }
@@ -4356,16 +4593,16 @@ mod tests {
         let walked = crate::walk::walk(&doc, &mut Default::default()).expect("walk");
         let converter = Converter::new(&doc, &walked.links, BTreeSet::new());
         for (number, body) in (4..).zip(&bodies) {
-            let asked = converter.icc_unusual(ObjId::new(number, 0), 0);
-            assert!(asked, "{}", &body[..60]);
+            let reading = converter.icc_reading(ObjId::new(number, 0), 0);
+            assert!(matches!(reading, IccReading::Ask), "{}", &body[..60]);
         }
     }
 
     /// An unusual `/Range` is asked about once per profile, the survey included; with no budget left
-    /// for it the base is still given, by the pairs as written, and the document's budget is whole.
-    /// The byte of a component is its place from the first number of a pair, 0, to the second, 255, a
-    /// reversed one too: 1 is clamped to 0 there. Of Lab data without a `/Range` the pairs are the
-    /// Lab range (ISO 32000-2 8.6.5.5).
+    /// for it the base is still given, as of a profile that opens, and the document's budget is whole.
+    /// The byte of a component is its place on [0 1] after the clamp, by which 1 becomes 0 in the
+    /// reversed pair. Of Lab data the pairs are the Lab range (ISO 32000-2 8.6.5.5), whatever the
+    /// `/Range`. The warning counts both spaces without an answer.
     #[test]
     fn questions_to_the_render_have_a_budget() {
         let mut bodies = over_copies(3, "/N 3 /Range [1 0 0 .5 0 1]", b"RGB ", 200);
@@ -4375,7 +4612,7 @@ mod tests {
                 .into(),
         );
         bodies.push("[/ICCBased 12 0 R]".into());
-        bodies.extend(over_copies(1, "/N 3", b"Lab ", 200).pop());
+        bodies.extend(over_copies(1, "/N 3 /Range [0 1 0 1 0 1]", b"Lab ", 200).pop());
         let doc = crate::walk::tests::document(&bodies, &Limits::default());
         let walked = crate::walk::walk(&doc, &mut Default::default()).expect("walk");
         let mut converter = Converter::new(&doc, &walked.links, BTreeSet::from([b"X".to_vec()]));
@@ -4397,6 +4634,7 @@ mod tests {
             let base = converter.base(&Out {
                 space: Object::Ref(ObjId::new(number, 0)),
                 device: false,
+                clamp: None,
             });
             bytes.clear();
             base.expect("a base").quantize(&values, &mut bytes);
@@ -4404,7 +4642,12 @@ mod tests {
             left.push(converter.icc_work.left() / link);
         }
         assert_eq!(left, [1, 1, 0, 0, 0]);
-        assert_eq!(read[2..], [[255, 128, 255], [128, 255, 0]]);
+        assert_eq!(read[2..], [[0, 64, 255], [128, 255, 0]]);
+        let warnings = converter.warnings();
+        let [warning] = warnings.as_slice() else {
+            panic!("{warnings:?}");
+        };
+        assert!(warning.code == "info.limit" && warning.text.ends_with(": 2"));
         // The third found less than a link.
         assert_eq!(converter.icc_work.left(), 0);
         assert_eq!(converter.work.left(), ColorLimits::default().decoded);

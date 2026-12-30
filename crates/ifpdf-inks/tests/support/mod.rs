@@ -240,3 +240,22 @@ pub fn within<T: Send + 'static>(seconds: u64, f: impl FnOnce() -> T + Send + 's
         }
     }
 }
+
+/// The twins of a body whose numbers `~1~` are marked: with the numbers in place, and with a
+/// reference for each to an object of its own, those from 60 on.
+pub fn by_reference(body: &str) -> (String, String, Vec<(u32, Vec<u8>)>) {
+    let (mut direct, mut referring) = (String::new(), String::new());
+    let mut numbers = Vec::new();
+    for (index, part) in body.split('~').enumerate() {
+        direct.push_str(part);
+        if index % 2 == 0 {
+            referring.push_str(part);
+        } else {
+            let number = 60 + numbers.len() as u32;
+            referring.push_str(&format!("{number} 0 R"));
+            numbers.push((number, part.as_bytes().to_vec()));
+        }
+    }
+    assert!(!numbers.is_empty(), "no marked number: {body}");
+    (direct, referring, numbers)
+}

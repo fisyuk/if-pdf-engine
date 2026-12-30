@@ -10,6 +10,9 @@ use crate::composite::no_equivalent;
 use crate::plates::base_options;
 use crate::srgb::profile;
 
+mod inks;
+use inks::{Inks, Split};
+
 /// Paper in the wide RGB.
 const PAPER: [u16; 3] = [u16::MAX; 3];
 
@@ -18,6 +21,9 @@ const ROWS: usize = 16;
 
 /// The pixels a plane is looked at together for paper.
 const RUN: usize = 16;
+
+/// The most channels a profile of the composite has.
+const CHANNELS: usize = 7;
 
 /// The encoded value, 0 to 1, above which the solid of an ink is too pale to have a curve
 /// ([`SpotColour::with_solid`]): the samples of its ramp would make steps of the new one.
@@ -206,15 +212,26 @@ pub fn spot_colours(
     page: &Page<'_>,
     o: &PreviewOptions,
 ) -> Result<SpotColours, Error> {
+    colours_through(None, doc, page, o)
+}
+
+/// [`spot_colours`], the CMYK definitions through `inks` when it is given.
+fn colours_through(
+    inks: Option<&Inks>,
+    doc: &Document,
+    page: &Page<'_>,
+    o: &PreviewOptions,
+) -> Result<SpotColours, Error> {
     // The options of the renders of `preview_plates_max_k`: under others the store shares nothing.
     let mut base = base_options(o);
     base.stream_bands = true;
     base.window = None;
     base.rough_window = false;
-    Error::cancel_wins(&o.render.cancel, colours_of(doc, page, &base))
+    Error::cancel_wins(&o.render.cancel, colours_of(inks, doc, page, &base))
 }
 
 fn colours_of(
+    press: Option<&Inks>,
     doc: &Document,
     page: &Page<'_>,
     options: &ifpdf_render::Options,
@@ -227,14 +244,18 @@ fn colours_of(
         let colour = match nodes {
             Some(SpotNodes::Wide(tints)) => Some(SpotColour::defined(tints)),
             Some(SpotNodes::Inks(inks)) => {
-                // Not precalculated: a few hundred colours do not pay for a table.
-                let link = match &link {
-                    Some(link) => link,
-                    None => link.insert(output_link(&options.profiles, Precalc::Off)?),
-                };
                 let mut tints = Box::new([PAPER; 256]);
-                link.apply(inks.as_flattened(), tints.as_flattened_mut())
-                    .map_err(profile)?;
+                if let Some(press) = press {
+                    press.solids(&inks[..], tints.as_flattened_mut())?;
+                } else {
+                    // Not precalculated: a few hundred colours do not pay for a table.
+                    let link = match &link {
+                        Some(link) => link,
+                        None => link.insert(output_link(&options.profiles, Precalc::Off)?),
+                    };
+                    link.apply(inks.as_flattened(), tints.as_flattened_mut())
+                        .map_err(profile)?;
+                }
                 Some(SpotColour::defined(tints))
             }
             None => {
@@ -252,11 +273,14 @@ fn colours_of(
 pub enum Show<'a> {
     /// Not at all.
     Hidden,
-    /// Through the output profile with the other process planes. For the planes named `Cyan`,
+    /// Through the profile of the link with the other process planes. For the planes named `Cyan`,
     /// `Magenta`, `Yellow` and `Black` only.
     Process,
+    /// Through the profile of the link, as its channel of this number, from 0. In a link of
+    /// [`ScreenLink::new`] Cyan is 0, Magenta 1, Yellow 2 and Black 3.
+    Channel(usize),
     /// As a factor: an ink of this colour over what is there. A process plane shown so counts as 0
-    /// in the output profile.
+    /// in the profile of the link.
     Colour(&'a SpotColour),
 }
 
@@ -270,6 +294,10 @@ pub enum Show<'a> {
 /// Against the sum of CMYK recipes of [`crate::compose`], the picture is nearer to print on average,
 /// not on solids and not over black. A known limit: a product of three numbers cannot hold what two
 /// spectra do, and orange with cyan comes out green where print is brown.
+///
+/// A print profile with all the inks of the press knows their overprint: a link of
+/// [`ScreenLink::with_profile`] takes the spot planes shown as [`Show::Channel`] through it together
+/// with the process ones. The plates stay those of the file. The rest is the same.
 ///
 /// # Examples
 ///
@@ -308,7 +336,10 @@ pub enum Show<'a> {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct ScreenLink {
+    /// From Cyan, Magenta, Yellow and Black.
     link: Transform,
+    /// The other links of a profile of five to seven inks.
+    inks: Option<Inks>,
     threads: usize,
 }
 
@@ -327,8 +358,57 @@ impl ScreenLink {
     pub fn new(profiles: &Profiles, threads: usize) -> Result<ScreenLink, Error> {
         Ok(ScreenLink {
             link: output_link(profiles, Precalc::High)?,
+            inks: None,
             threads: threads.max(1),
         })
+    }
+
+    /// The link of a print profile of five to seven inks. `process`: the channels of Cyan,
+    /// Magenta, Yellow and Black in it, in this order; [`ifpdf_icc::Profile::colorants`] has the
+    /// names of the channels where the profile gives them. A channel no plane is shown as is 0.
+    ///
+    /// The link is built on the calling thread, in 0.1 to 0.2 s, and serves every choice of the
+    /// further inks. A pixel without a further ink goes through a table, as in a link of
+    /// [`ScreenLink::new`]; one with such an ink goes through the profile itself, and at the soft
+    /// edge of an ink over a dark ground a step of a few levels of 255 can show.
+    ///
+    /// Black point compensation is that of a CMYK profile. The profile gives its black by the table
+    /// from Lab to the inks (`B2A0`), and that one colour is all this table serves for. A profile
+    /// without it is shown without compensation: its darks stay as light as print is.
+    ///
+    /// # Errors
+    ///
+    /// - `pdf.unsupported`, "screen profile: …": a profile that does not read or link; of another
+    ///   class than output, or another number of channels (a CMYK one is for [`ScreenLink::new`]);
+    ///   cut off; with an empty or inverted table;
+    /// - [`Error::Options`], "the screen profile: …": a number in `process` that is no channel, or
+    ///   is there twice;
+    /// - [`Error::Limit`]: the memory of lcms2.
+    pub fn with_profile(
+        profile: &[u8],
+        process: [usize; 4],
+        threads: usize,
+    ) -> Result<ScreenLink, Error> {
+        let (inks, link) = Inks::new(profile, process)?;
+        Ok(ScreenLink {
+            link,
+            inks: Some(inks),
+            threads: threads.max(1),
+        })
+    }
+
+    /// [`spot_colours`] with the CMYK definitions through the profile of this link. A definition of
+    /// another kind, such as Lab, is the file's own colour and stays the same. For a link of
+    /// [`ScreenLink::new`] it is [`spot_colours`] itself, with the output profile of `o`.
+    ///
+    /// A plane shown as [`Show::Channel`] needs no colour; the answer has it all the same.
+    pub fn spot_colours(
+        &self,
+        doc: &Document,
+        page: &Page<'_>,
+        o: &PreviewOptions,
+    ) -> Result<SpotColours, Error> {
+        colours_through(self.inks.as_ref(), doc, page, o)
     }
 
     /// An ink known by its CMYK recipe, in the units of [`ifpdf_render::Plane::equivalent`]
@@ -360,8 +440,9 @@ impl ScreenLink {
     /// # Errors
     ///
     /// [`Error::Options`], with `out` untouched: `show` or `out` of another length than the plates
-    /// ask; [`Show::Process`] for a plane other than the four process ones, or for two of one name; a
-    /// shown plane without one sample a pixel.
+    /// ask; [`Show::Process`] for a plane other than the four process ones; [`Show::Channel`] of a
+    /// number the profile has no channel for; two planes shown in one channel, by either; a shown
+    /// plane without one sample a pixel.
     pub fn compose(
         &self,
         plates: &Plates,
@@ -385,7 +466,11 @@ impl ScreenLink {
                 plates.height
             ));
         }
-        let mut process = [None; 4];
+        let (channels, places) = match &self.inks {
+            Some(inks) => (inks.channels, inks.process),
+            None => (4, [0, 1, 2, 3]),
+        };
+        let mut taken = [None; CHANNELS];
         let mut spots = Vec::new();
         for (plane, show) in plates.planes.iter().zip(show) {
             let name = || String::from_utf8_lossy(plane.name.as_bytes());
@@ -395,26 +480,47 @@ impl ScreenLink {
             if Some(length(&plane.samples)) != pixels {
                 return wrong(format!("plane {}: not one sample a pixel", name()));
             }
-            match show {
-                Show::Hidden => {}
+            let channel = match show {
+                Show::Hidden => continue,
                 Show::Process => {
-                    let slot = PROCESS.iter().position(|own| *own == plane.name.as_bytes());
-                    match slot.and_then(|slot| process.get_mut(slot)) {
-                        Some(slot @ None) => *slot = Some(&plane.samples),
-                        Some(_) => return wrong(format!("two process planes {}", name())),
+                    let mut own = PROCESS.iter().zip(places);
+                    match own.find(|(own, _)| **own == plane.name.as_bytes()) {
+                        Some((_, channel)) => channel,
                         None => return wrong(format!("plane {} is not a process one", name())),
                     }
                 }
-                Show::Colour(colour) => spots.push((&plane.samples, colour.factors())),
+                Show::Channel(channel) => *channel,
+                Show::Colour(colour) => {
+                    spots.push((&plane.samples, colour.factors()));
+                    continue;
+                }
+            };
+            match taken.iter_mut().take(channels).nth(channel) {
+                Some(slot @ None) => *slot = Some(&plane.samples),
+                Some(_) => {
+                    let name = name();
+                    return wrong(format!("plane {name}: channel {channel} is taken"));
+                }
+                None => {
+                    return wrong(format!(
+                        "plane {}: channel {channel}, the profile has {channels}",
+                        name()
+                    ));
+                }
             }
         }
+        let further = (taken.iter().enumerate())
+            .filter(|(channel, _)| !places.contains(channel))
+            .filter_map(|(channel, samples)| Some((channel, (*samples)?)));
         if out.is_empty() {
             return Ok(());
         }
         let composer = Rows {
             link: &self.link,
+            inks: self.inks.as_ref(),
             width,
-            process,
+            process: places.map(|channel| taken.get(channel).copied().flatten()),
+            further: further.collect(),
             spots,
         };
         let parts = Mutex::new(out.chunks_mut(4 * width * ROWS).enumerate());
@@ -469,8 +575,12 @@ fn length(samples: &Samples) -> usize {
 /// The composite row by row: what every thread reads.
 struct Rows<'a> {
     link: &'a Transform,
+    inks: Option<&'a Inks>,
     width: usize,
+    /// Cyan, Magenta, Yellow and Black.
     process: [Option<&'a Samples>; 4],
+    /// The planes of the other channels of `inks`, with their numbers.
+    further: Vec<(usize, &'a Samples)>,
     /// The planes shown as colours, with the factors at the 256 tones, in the order of the planes.
     spots: Vec<(&'a Samples, Vec<[f32; 4]>)>,
 }
@@ -480,6 +590,7 @@ struct Buffers {
     inks: Vec<u16>,
     words: Vec<u16>,
     product: Vec<[f32; 4]>,
+    split: Split,
 }
 
 impl Buffers {
@@ -488,6 +599,7 @@ impl Buffers {
             inks: vec![0; 4 * width],
             words: vec![0; 3 * width],
             product: vec![[0.0; 4]; width],
+            split: Split::default(),
         }
     }
 }
@@ -500,6 +612,7 @@ impl Rows<'_> {
             inks,
             words,
             product,
+            split,
         } = buffers;
         for (channel, samples) in self.process.iter().enumerate() {
             let slots = inks.iter_mut().skip(channel).step_by(4);
@@ -517,7 +630,20 @@ impl Rows<'_> {
                 }
             }
         }
-        self.link.apply(inks, words).map_err(profile)?;
+        let inked = |&(_, samples): &(usize, &Samples)| match samples {
+            Samples::U8(v) => v
+                .get(span.clone())
+                .is_some_and(|v| v.iter().any(|&v| v != 0)),
+            Samples::U16(v) => v
+                .get(span.clone())
+                .is_some_and(|v| v.iter().any(|&v| v != 0)),
+        };
+        match self.inks {
+            Some(all) if self.further.iter().any(inked) => {
+                all.row(self.link, inks, &self.further, span.clone(), split, words)?;
+            }
+            _ => self.link.apply(inks, words).map_err(profile)?,
+        }
         // The product goes in f32, which holds every word, and is rounded once, at the end.
         let (words, _) = words.as_chunks::<3>();
         let (out, _) = out.as_chunks_mut::<4>();
@@ -597,7 +723,12 @@ fn between(factors: &[[f32; 4]], v: u16) -> [f32; 4] {
 }
 
 #[cfg(test)]
+#[path = "../../ifpdf-icc/tests/common/inks.rs"]
+mod made;
+
+#[cfg(test)]
 mod tests {
+    use super::made::{self, Inks as Made};
     use super::*;
     use ifpdf_render::{Bits, Plane};
 
@@ -830,5 +961,260 @@ mod tests {
             [0; 3],
             "outside 0 to 1"
         );
+    }
+
+    /// The direct link of the made profile `bytes`, built here.
+    fn direct(bytes: &[u8]) -> Transform {
+        let limits = Limits::default();
+        let press = Profile::from_bytes(bytes, &limits).expect("the made profile");
+        let wide = Profile::from_bytes(wide_profile(), &limits).expect("the wide RGB");
+        let options = Options {
+            intent: Intent::RelativeColorimetric,
+            black_point_compensation: true,
+            precalc: Precalc::Off,
+        };
+        Transform::from_inks(&press, &wide, Model::Rgb, &options, &limits).expect("the link")
+    }
+
+    /// Each pixel by its link. Cyan, Black, Orange as its channel and a varnish as a colour, on a
+    /// row without Orange and on one with it in every second pixel. Defects: a process ink at a
+    /// wrong channel, in the table or in the split; a pixel put back in the wrong place.
+    #[test]
+    fn each_pixel_goes_through_its_link() {
+        let bytes = Made::new(7).bytes();
+        let link = ScreenLink::with_profile(&bytes, made::process(7), 1).expect("the link");
+        let direct = direct(&bytes);
+        let at = ["Orange", "Cyan", "Black"].map(|name| made::channel(7, name));
+        // Two rows of 16: the four inks in every combination, the first row without Orange.
+        let ink = |bit: usize| -> Vec<u8> {
+            (0..32)
+                .map(|i| {
+                    if i >> bit & 1 == 1 && (bit > 0 || i >= 16) {
+                        255
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        };
+        let inks = [ink(0), ink(1), ink(2), ink(3)];
+        let [orange, cyan, black, varnish] = &inks;
+        let mut plates = plates(
+            16,
+            &[
+                ("Cyan", cyan),
+                ("Black", black),
+                ("PANTONE Orange 021 C", orange),
+                ("Varnish", varnish),
+            ],
+        );
+        let gloss = SpotColour::from_tints(std::array::from_fn(|node| {
+            [65535, 65535 - 30 * node as u16, 65535 - 100 * node as u16]
+        }));
+        let show = [
+            Show::Process,
+            Show::Process,
+            Show::Channel(at[0]),
+            Show::Colour(&gloss),
+        ];
+        let eight = compose(&link, &plates, &show);
+        for (pixel, out) in eight.iter().enumerate() {
+            let mut colour = [0; 7];
+            for (&at, ink) in at.iter().zip(&inks) {
+                colour[at] = u16::from(ink[pixel]) * 257;
+            }
+            let mut words = [0; 3];
+            direct.apply(&colour, &mut words).expect("converts");
+            // A corner is a node of the table.
+            let table = if orange[pixel] == 0 { 64 } else { 0 };
+            let (words, rounded) = match varnish[pixel] {
+                0 => (words, 0),
+                _ => (over(words, gloss.tints()[255]), 1),
+            };
+            assert!(
+                near(out, &words, table + rounded),
+                "{pixel}: {out:?} {words:?}"
+            );
+        }
+        for plane in &mut plates.planes {
+            if let Samples::U8(v) = &plane.samples {
+                plane.samples = Samples::U16(v.iter().map(|&v| u16::from(v) * 257).collect());
+            }
+        }
+        assert_eq!(compose(&link, &plates, &show), eight, "16 bits");
+    }
+
+    /// The colours kept from row to row do not show. 220 rows of different colours empty the table
+    /// once; then the 40 rows before come again, some still in a place it had. Every second pixel
+    /// differs from the one before in one channel alone, each in turn. Defects: a key without a
+    /// channel, a number kept over the emptying, a state that leaks between rows.
+    #[test]
+    fn the_recent_colours_do_not_show() {
+        const WIDTH: usize = 300;
+        let bytes = Made::new(7).bytes();
+        let mut state = 1u32;
+        let mut colours: Vec<[u8; 7]> = Vec::new();
+        for pixel in 0..WIDTH * 220 {
+            let colour = if pixel % 2 == 0 {
+                let mut colour = [0; 7].map(|_: u8| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                });
+                // Orange, a further ink: never 0, in the changed colour either.
+                colour[0] |= 1;
+                colour
+            } else {
+                let mut colour = colours[pixel - 1];
+                colour[pixel / 2 % 7] ^= 0x80;
+                colour
+            };
+            colours.push(colour);
+        }
+        let different: std::collections::HashSet<_> = colours.iter().collect();
+        assert_eq!(different.len(), WIDTH * 220);
+        colours.extend_from_within(WIDTH * 180..);
+
+        let process = made::process(7);
+        let mut names = ["S0", "S1", "S2", "S3", "S4", "S5", "S6"];
+        for (at, name) in process
+            .into_iter()
+            .zip(["Cyan", "Magenta", "Yellow", "Black"])
+        {
+            names[at] = name;
+        }
+        let part = |colours: &[[u8; 7]]| {
+            let samples: [Vec<u8>; 7] =
+                std::array::from_fn(|at| colours.iter().map(|colour| colour[at]).collect());
+            let planes: Vec<(&str, &[u8])> = names
+                .into_iter()
+                .zip(samples.iter().map(Vec::as_slice))
+                .collect();
+            plates(WIDTH as u32, &planes)
+        };
+        let show: [Show<'_>; 7] = std::array::from_fn(|at| {
+            if process.contains(&at) {
+                Show::Process
+            } else {
+                Show::Channel(at)
+            }
+        });
+        let [one, three] = [1, 3]
+            .map(|threads| ScreenLink::with_profile(&bytes, process, threads).expect("the link"));
+        let whole = part(&colours);
+        let out = compose(&one, &whole, &show);
+        let inks: Vec<u16> = colours
+            .iter()
+            .flatten()
+            .map(|&v| u16::from(v) * 257)
+            .collect();
+        let mut words = vec![0; 3 * colours.len()];
+        direct(&bytes).apply(&inks, &mut words).expect("converts");
+        let wrong = out
+            .iter()
+            .zip(words.chunks(3))
+            .filter(|(out, words)| out[..3] != **words);
+        assert_eq!(wrong.count(), 0, "pixels other than the link's");
+        assert!(compose(&three, &whole, &show) == out, "three threads");
+        let rows: Vec<_> = (colours.chunks(WIDTH))
+            .flat_map(|row| compose(&one, &part(row), &show))
+            .collect();
+        assert!(rows == out, "one call a row");
+    }
+
+    /// What is refused, the code and a word of the message. lcms2 links the cut profiles, the
+    /// device link and the two faulty tables without a message.
+    #[test]
+    fn a_wrong_profile_or_channel_is_refused() {
+        let whole = Made::new(7).bytes();
+        let made = |change: fn(&mut Made)| {
+            let mut made = Made::new(7);
+            change(&mut made);
+            made.bytes()
+        };
+        let mut outside = whole.clone();
+        let offset = made::entry(&whole, b"A2B1") + 4;
+        outside[offset..offset + 4].copy_from_slice(&(whole.len() as u32).to_be_bytes());
+        let process = made::process(7);
+        let [cyan, magenta, yellow, _] = process;
+        let cmyk = Profiles::default().bytes().output.to_vec();
+        let inverted = made(|made| {
+            let nodes: Vec<_> = made.clut.chunks(3).rev().flatten().copied().collect();
+            made.clut = nodes;
+        });
+        let half = made(|made| {
+            let middle = made.clut.len() / 2;
+            made.clut[middle..].fill(0);
+        });
+        let cut = whole[..whole.len() - 4].to_vec();
+        let (file, options) = ("pdf.unsupported", "render.options");
+        for (bytes, process, code, word) in [
+            (&cut, process, file, "its header says"),
+            (&outside, process, file, "ends outside"),
+            (
+                &made(|made| made.class = *b"link"),
+                process,
+                file,
+                "class Link",
+            ),
+            (&cmyk, process, file, "channels: 4"),
+            (
+                &made(|made| made.space = *b"8CLR"),
+                process,
+                file,
+                "channels: 8",
+            ),
+            (
+                &made(|made| made.clut.clear()),
+                process,
+                file,
+                "screen profile: ",
+            ),
+            (&inverted, process, file, "paper of L* 0"),
+            (&half, process, file, "all inks"),
+            (
+                &whole,
+                [cyan, magenta, yellow, 7],
+                options,
+                "the screen profile: ",
+            ),
+            (
+                &whole,
+                [cyan, magenta, yellow, cyan],
+                options,
+                "the screen profile: ",
+            ),
+        ] {
+            let error = ScreenLink::with_profile(bytes, process, 1).expect_err(word);
+            let text = error.to_string();
+            assert!(
+                error.code() == code && text.contains(word),
+                "{word}: {text}"
+            );
+        }
+
+        let link = ScreenLink::with_profile(&whole, process, 1).expect("the link");
+        let plates = plates(1, &[("Cyan", &[9]), ("S1", &[9]), ("S2", &[9])]);
+        let orange = made::channel(7, "Orange");
+        for (show, word) in [
+            ([Show::Process, Show::Hidden, Show::Channel(7)], "has 7"),
+            (
+                [Show::Hidden, Show::Channel(orange), Show::Channel(orange)],
+                "is taken",
+            ),
+            (
+                [Show::Process, Show::Channel(cyan), Show::Hidden],
+                "is taken",
+            ),
+        ] {
+            let mut out = [1; 4];
+            let error = link.compose(&plates, &show, &mut out).expect_err(word);
+            let text = error.to_string();
+            assert!(
+                error.code() == options && text.contains(word),
+                "{word}: {text}"
+            );
+            assert!(text.contains("the screen composite: "), "{text}");
+            assert_eq!(out, [1; 4], "{word}: out");
+        }
     }
 }

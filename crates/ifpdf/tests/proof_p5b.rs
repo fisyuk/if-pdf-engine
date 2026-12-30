@@ -127,6 +127,7 @@ fn chain(
         antialias: k > 1,
         transparent: false,
         keep_faint: false,
+        target: None,
     };
     let proof = preview_max_k(&doc, &page, &o, k).unwrap();
     let image = if gray(device) {
@@ -383,8 +384,7 @@ fn k5_codes_and_streams() {
     }
 }
 
-/// Item 6 classes on `pnggray` and `tiff24nc` (code and `switch.unsupported`), the earlier class on
-/// `png16m` and `tiffsep`; `-dJPEGQ` by device; `-dMaxSpots` on gray; the profile space.
+/// Item 6 classes on `pnggray`, `tiff24nc`, `png16m` and `tiffsep` by the code; `-dJPEGQ` by device; `-dMaxSpots` on gray; the profile space.
 #[test]
 fn classes_by_device() {
     let d = dir("p5b_classes");
@@ -406,11 +406,12 @@ fn classes_by_device() {
     );
     // (key, input, codes on pnggray, tiff24nc, png16m, tiffsep)
     let rows: [(&str, &str, [i32; 4]); 7] = [
-        (&gray_p, "one.pdf", [1, 0, 0, 0]),
-        (&rgb_p, "one.pdf", [0, 1, 1, 0]),
+        (&gray_p, "one.pdf", [0, 0, 0, 0]),
+        (&rgb_p, "one.pdf", [0, 0, 0, 0]),
         (&cmyk_p, "one.pdf", [0, 0, 0, 0]),
+        // A CMYK profile is not one of the device.
         (&out_p, "one.pdf", [1, 1, 1, 0]),
-        ("-dBlackPtComp=0", "one.pdf", [1, 1, 1, 0]),
+        ("-dBlackPtComp=0", "one.pdf", [0, 0, 0, 0]),
         ("-dUsePDFX3Profile", "one.pdf", [0, 0, 0, 0]),
         ("-dMaxSpots=1", "spots.pdf", [0, 0, 0, 1]),
     ];
@@ -428,7 +429,7 @@ fn classes_by_device() {
             assert_eq!(code(&o), want, "{switch} on {device}: {}", stderr(&o));
             if want == 1 && *device != "tiffsep" {
                 assert!(
-                    stderr(&o).contains(&format!("Error: switch.unsupported: {switch}")),
+                    stderr(&o).contains(&format!("Error: profile.space: {switch}")),
                     "{switch} on {device}: {}",
                     stderr(&o)
                 );
@@ -498,7 +499,7 @@ fn classes_by_device() {
 /// The action of keys: (a) `-dUsePDFX3Profile` with a CMYK intent — the proof with the print
 /// profile of the intent, an RGB intent — a refusal, without an intent — as without the key; (b)
 /// `-sDefaultRGBProfile` on gray reaches the DeviceRGB source; (v) `-sDefaultGrayProfile` on gray —
-/// a refusal.
+/// no action and a line, for DeviceGray is the black ink.
 #[test]
 fn switches_act() {
     let d = dir("p5b_act");
@@ -548,7 +549,9 @@ fn switches_act() {
         &d,
         &["-q", "-sDEVICE=pnggray", PROOF, &s, "-o", "g.png", "p.pdf"],
     );
-    assert_eq!(code(&o), 1);
+    assert_eq!(code(&o), 0);
+    assert!(stderr(&o).starts_with(&format!("Warning: switch.ignored: {s}: ")));
+    assert!(std::fs::read(d.join("g.png")).unwrap() == file(&d, "pnggray", &[], "p.pdf"));
 }
 
 /// The proof JPEG at ppi above 65,535: JFIF without density — in APP0 units 0, density 1 × 1

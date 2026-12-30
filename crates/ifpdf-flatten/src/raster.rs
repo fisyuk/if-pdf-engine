@@ -11,7 +11,7 @@ use std::io::Write as _;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use ifpdf_content::{Feature, Interpreter};
+use ifpdf_content::{ColorSpace, Feature, Interpreter};
 use ifpdf_model::{AnnotationChoice, Bytes, Dict, Document, Name, Object, Page, Put, StreamData};
 use ifpdf_render::{Bits, Plates, Samples};
 
@@ -23,6 +23,10 @@ use crate::{Flatten, Limits, Target};
 /// peak 6.10 GB), so the pass raster is at most a quarter of the limit.
 ///
 const PASS_SHARE: u64 = 4;
+
+/// The tint curves of a spot colourant for C, M, Y, K: breakpoints (level of the tint 0…255, value
+/// 0…1), the first at 0; empty — a straight line from 0 to the equivalent.
+type Curves = [Vec<(u8, f64)>; 4];
 
 /// Names and CMYK equivalents of the raster channels.
 type Head = (Vec<Name>, Vec<[u16; 4]>);
@@ -66,6 +70,9 @@ pub(crate) struct Raster {
     /// CMYK equivalents of the channels in frac 0…32760 (in the same order); empty at a gray or RGB
     /// target.
     pub(crate) equivalents: Vec<[u16; 4]>,
+    /// The tints of the channels in the target's CMYK (in the same order), where a straight line to
+    /// the equivalent does not give them; empty at a gray or RGB target.
+    pub(crate) curves: Vec<Curves>,
     /// A Flate stream with the PNG Up predictor.
     pub(crate) data: Vec<u8>,
     /// The `cm` matrix of form `A` (T18): `W·72/(ppi·U) 0 0 H·72/(ppi·U) x0 y0`.
@@ -99,7 +106,8 @@ impl Raster {
     }
 
     /// A type 4 function of the DeviceN alternate (T5), if there are spot colourants: for k ∈ {C,
-    /// M, Y, K} output_k = min(1, p_k + Σⱼ sⱼ·eⱼ,k), eⱼ,k = equivalent / 32760 with 5 digits.
+    /// M, Y, K} output_k = min(1, p_k + Σⱼ sⱼ·eⱼ,k), eⱼ,k = equivalent / 32760 with 5 digits; the
+    /// curve of [`curves`](Self::curves) in place of sⱼ·eⱼ,k where the spot has one.
     pub(crate) fn function(&self) -> Option<Put> {
         let n = self.names.len();
         if n <= PROCESS.len() {
@@ -110,11 +118,18 @@ impl Raster {
             // Above the inputs lie k ready outputs: the process component k — at depth n − 1.
             program.push_str(&format!(" {} index", n - 1));
             for (j, equivalent) in self.equivalents.iter().enumerate().skip(PROCESS.len()) {
+                // Input j — at depth (n − 1 − j) + k + 1 (the sum on top).
+                let curve = self.curves.get(j).and_then(|curves| curves.get(k));
+                if let Some(curve) = curve.filter(|curve| !curve.is_empty()) {
+                    program.push_str(&format!(" {} index", n - j + k));
+                    segments(&mut program, curve);
+                    program.push_str(" add");
+                    continue;
+                }
                 let e = fraction(equivalent.get(k).copied().unwrap_or(0));
                 if e == "0" {
                     continue;
                 }
-                // Input j — at depth (n − 1 − j) + k + 1 (the sum on top).
                 program.push_str(&format!(" {} index {e} mul add", n - j + k));
             }
             program.push_str(" dup 1 gt { pop 1 } if");
@@ -239,7 +254,9 @@ fn render_in_passes(
     // 32000-2, 8.6.6.4), so nothing about their number or their planes is asked of the page.
     let plates = target == Target::Cmyk;
     options.bpc = flatten.color.bpc;
+    options.keys.color = flatten.color.management.overrides();
     if plates {
+        options.keep_black.cmyk = flatten.color.management.keep_black;
         // P2, R5: the plan's spot colourants — through the alternate.
         options.unavailable = crate::unavailable(flatten);
     }
@@ -367,6 +384,11 @@ fn render_in_passes(
             rendered.plates.width, rendered.plates.height
         )));
     }
+    let curves = if equivalents.is_empty() {
+        Vec::new()
+    } else {
+        curves(doc, &census.inks, &options, (&names, &equivalents))
+    };
     let unit = page.user_unit();
     let media = page.media_box();
     let scale = 72.0 / (f64::from(flatten.ppi) * unit);
@@ -377,6 +399,7 @@ fn render_in_passes(
         target,
         names,
         equivalents,
+        curves,
         data,
         matrix: [
             f64::from(width) * scale,
@@ -388,6 +411,148 @@ fn render_in_passes(
         ],
         unavailable,
     })
+}
+
+/// The tint curves of the channels `names`: every spot colourant at the 256 levels of the raster
+/// through the tint transform of the space that registered it first (ISO 32000-2, 8.6.6.4,
+/// 8.6.6.5), the other components at 0, with the intent and the black point compensation of that
+/// registration, as its equivalent has; `options` are those of the render. A colourant that does
+/// not convert at some level keeps the line.
+fn curves(
+    doc: &Document,
+    inks: &ifpdf_content::Inks,
+    options: &ifpdf_render::Options,
+    (names, equivalents): (&[Name], &[[u16; 4]]),
+) -> Vec<Curves> {
+    let mut found = vec![Curves::default(); names.len()];
+    let profiles = options.profiles.bytes();
+    let color = ifpdf_color::Options {
+        profiles: std::sync::Arc::new(ifpdf_color::Profiles::new(
+            profiles.gray.into(),
+            profiles.rgb.into(),
+            profiles.cmyk.into(),
+            profiles.output.into(),
+        )),
+        bpc: options.bpc,
+        keep_black: options.keep_black,
+        overrides: options.keys.color.clone(),
+        ..Default::default()
+    };
+    // No spot colourant is on the device: each goes through its alternate.
+    let away: Vec<Vec<u8>> = inks.spots.iter().map(|s| s.as_bytes().to_vec()).collect();
+    let Ok(planes) = ifpdf_color::planes_device(inks, &color.limits, &away) else {
+        return found;
+    };
+    let Ok(mut converter) = ifpdf_color::Converter::new(doc, &planes, &color) else {
+        return found;
+    };
+    for (channel, name) in names.iter().enumerate().skip(PROCESS.len()) {
+        let place = inks.spots.iter().position(|spot| spot == name);
+        let first = place.and_then(|at| inks.first.get(at)?.as_ref());
+        let (Some(first), Some(equivalent), Some(slot)) =
+            (first, equivalents.get(channel), found.get_mut(channel))
+        else {
+            continue;
+        };
+        if let Some(tints) = tints(&mut converter, first) {
+            for ((curve, tints), solid) in slot.iter_mut().zip(&tints).zip(equivalent) {
+                *curve = breakpoints(tints, f64::from(*solid) / 32760.0);
+            }
+        }
+    }
+    found
+}
+
+/// The values of C, M, Y, K (0…1) at the levels 0…255 of the colourant `first` registers. Level 0
+/// is no paint and adds nothing, whatever the function gives there.
+fn tints(
+    converter: &mut ifpdf_color::Converter<'_>,
+    first: &ifpdf_content::First,
+) -> Option<[Vec<f64>; 4]> {
+    let inputs = match &*first.space {
+        ColorSpace::Separation { .. } => 1,
+        ColorSpace::DeviceN { names, .. } => names.len(),
+        _ => return None,
+    };
+    let mut components = vec![0f32; inputs];
+    let mut values: [Vec<f64>; 4] = std::array::from_fn(|_| vec![0.0]);
+    converter.set_black_point(first.black_point);
+    let intent = ifpdf_color::intent_of(&first.intent);
+    for level in 1..=u8::MAX {
+        *components.get_mut(first.component)? = f32::from(level) / 255.0;
+        let mut out = [0u16; 4];
+        match converter.convert(&first.space, &components, intent, &mut out) {
+            Ok(ifpdf_color::Painted::Ink) => {}
+            _ => return None,
+        }
+        for (values, out) in values.iter_mut().zip(out) {
+            values.push(f64::from(out) / 65535.0);
+        }
+    }
+    Some(values)
+}
+
+/// The fewest points, found greedily, whose straight lines keep the 256 `values` within half a
+/// level of 8 bits; none where the line from 0 to `solid` does.
+fn breakpoints(values: &[f64], solid: f64) -> Vec<(u8, f64)> {
+    let near = |(x0, y0): (usize, f64), (x1, y1): (usize, f64)| {
+        let step = (y1 - y0) / (x1 - x0) as f64;
+        let between = values.iter().enumerate().take(x1 + 1).skip(x0);
+        between.into_iter().all(|(x, value)| {
+            let line = y0 + step * (x - x0) as f64;
+            (line - value).abs() <= 0.5 / 255.0
+        })
+    };
+    let last = values.len().saturating_sub(1);
+    if last == 0 || near((0, 0.0), (last, solid)) {
+        return Vec::new();
+    }
+    let mut points = vec![(0, 0.0)];
+    let mut at = (0, 0.0);
+    while at.0 < last {
+        // The next level always fits: both ends of the line are values.
+        let ends = values.iter().copied().enumerate().skip(at.0 + 1).rev();
+        let Some(next) = ends.into_iter().find(|&end| near(at, end)) else {
+            break;
+        };
+        at = next;
+        points.push((u8::try_from(at.0).unwrap_or(u8::MAX), at.1));
+    }
+    points
+}
+
+/// The value of the curve through `points` in place of the tint on the stack; halves of the points
+/// nest, so the depth stays a logarithm of their number.
+fn segments(program: &mut String, points: &[(u8, f64)]) {
+    match points {
+        [] | [_] => {}
+        [(x0, y0), (x1, y1)] => {
+            let step = (y1 - y0) * 255.0 / f64::from(x1.saturating_sub(*x0).max(1));
+            let start = y0 - step * f64::from(*x0) / 255.0;
+            program.push_str(&format!(" {} mul {} add", number(step), number(start)));
+        }
+        _ => {
+            let half = points.len() / 2;
+            let (low, _) = points.split_at(half + 1);
+            let (_, high) = points.split_at(half);
+            let middle = points.get(half).map_or(0.0, |p| f64::from(p.0) / 255.0);
+            program.push_str(&format!(" dup {} le {{", number(middle)));
+            segments(program, low);
+            program.push_str(" } {");
+            segments(program, high);
+            program.push_str(" } ifelse");
+        }
+    }
+}
+
+/// A real of a type 4 function: 5 digits, without trailing zeros.
+fn number(value: f64) -> String {
+    let text = format!("{value:.5}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    match text {
+        "" | "-0" => "0".to_owned(),
+        _ => text.to_owned(),
+    }
 }
 
 /// One render pass: names and equivalents — at the first (step 3), rows — into the stream (step 4).
@@ -553,6 +718,7 @@ mod tests {
                 ),
                 target: Target::Cmyk,
                 bpc: false,
+                management: Default::default(),
             },
             annotations: Annotations::Keep,
             unavailable: Vec::new(),

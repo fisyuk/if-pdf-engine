@@ -203,7 +203,7 @@ const GRAY_RGB: &str = "converts colour to DeviceGray or DeviceRGB through ICC p
 /// Owner of the `=CMYK` row and of the Preserve pair.
 const S152: &str = "cmyk";
 /// Hint of `-sColorConversionStrategy=CMYK`.
-const CMYK: &str = "converts colour to DeviceCMYK through ICC profiles: the target is -sOutputICCProfile, without it the built-in output profile; DeviceCMYK and DeviceGray stay as they are; output intents are dropped, PDF/X and PDF/A claims, those of an unknown part too, are dropped with conform.dropped warnings; with it -dKPreserve=1 and =2 preserve black where ICC CMYK colour other than the output profile is converted (black-preserving K only and K plane)";
+const CMYK: &str = "converts colour to DeviceCMYK through ICC profiles: the target is -sOutputICCProfile, without it the CMYK profile of the output intent of a definition file or of -c, or of a first input that claims PDF/X (-dUsePDFX3Profile: of any file), else the built-in output profile; DeviceCMYK and DeviceGray stay as they are; the output intent with the target profile is kept, with the PDF/X and PDF/A claims that still hold; other output intents are dropped, and claims that no longer hold or are of an unknown part with conform.dropped warnings; a colour under overprint mode 1 keeps covering what lies beneath (DeviceN of the process inks); with it -dKPreserve=1 and =2 preserve black where ICC CMYK colour other than the output profile is converted (black-preserving K only and K plane)";
 /// Hint of `-dPreserveSeparation=false`, `-dPreserveDeviceN=false` (ruling 5b).
 ///
 const PAIR: &str = "with -sColorConversionStrategy=CMYK, Gray or RGB: spot colours of this kind whose alternate is the Device space of the strategy are converted to it, other spots are kept; without a strategy: refused";
@@ -226,7 +226,8 @@ const PDFX: &str = "PDF/X: =1 PDF/X-1a mode, =3 (also no value, true, false, 2) 
      both PDF 1.3, transparency flattened; =4 PDF/X-4, PDF 1.6; =1 and =3 write no claim of \
      their own (a /DOCINFO pdfmark in a definition file or in -c gives GTS_PDFXVersion), =4 \
      writes it when the file conforms; -dPDFACompatibilityPolicy is the policy; the output \
-     intent comes from the definition file or from -c";
+     intent comes from the definition file or from -c, else it is that of the input, which \
+     -sColorConversionStrategy=CMYK keeps when it converts to its profile";
 const PDFX_VALUES: &str = "-dPDFX takes 0 to 4, true, false or no value";
 const PDFA: &str = "PDF/A-1b, -2b or -3b: level b only; -dPDFACompatibilityPolicy chooses what happens when the file cannot conform; a PDF 2.0 file is written as 1.7 unless -dCompatibilityLevel is given; a PDF/X claim stays when the converted file still conforms to it, else it is dropped with a warning; the output intent comes from pdfmarks before or after the PDF, in a definition file given as an input or in -c (/DOCINFO, /OBJ, /PUT); without one the PDF/A rules judge device colour";
 const PDFA_VALUES: &str = "-dPDFA takes 1, 2, 3, true, false or no value (PDF/A-1b, -2b, -3b) and 0 (no PDF/A); another value is refused";
@@ -323,10 +324,10 @@ pub const KEYS: &[Key] = &[
         ANY,
         NoAction,
         S147,
-        "resolution of the pages flattened by -dHaveTransparency=false or by a -dCompatibilityLevel \
-         below 1.4, 720 without it; two different values are refused with -dHaveTransparency=false, \
-         a lowering takes the first; -dPDFX and -dPDFA flatten at 720; nothing else is \
-         rasterized",
+        "resolution of the pages flattened by -dHaveTransparency=false, by a -dCompatibilityLevel \
+         below 1.4, by -dPDFX=1 and =3 or by -dPDFA=1, 720 without it; two different values are \
+         refused with -dHaveTransparency=false, elsewhere a flattened page takes the larger on both \
+         axes, with a switch.ignored warning; nothing else is rasterized",
     ),
     same(ALPHA, When::Int(1), "1", "measured", "no anti-aliasing"),
     key(
@@ -508,8 +509,8 @@ pub const KEYS: &[Key] = &[
          Device colour (a profile of another colour space is profile.space, exit 1) and \
          -sOutputICCProfile is the target profile; sources for the -dBlackText/-dBlackVector \
          thresholds, the output profile sets the page CMYK they write in; the profiles also give \
-         the colour of flattened pages, -sOutputICCProfile without a strategy only when it is an \
-         RGB profile; otherwise no effect",
+         the colour of flattened pages: -sOutputICCProfile without a strategy only when it is an \
+         RGB profile, -sDefaultCMYKProfile not beside a CMYK output intent; otherwise no effect",
     ),
     key(
         &["OverrideICC"],
@@ -518,7 +519,8 @@ pub const KEYS: &[Key] = &[
         S147,
         "with -sColorConversionStrategy=CMYK, Gray or RGB: ICCBased colour is converted from the \
          -sDefault*Profile with the same number of components instead of its embedded profile; \
-         no effect without colour conversion; refused with -dBlackText or -dBlackVector",
+         no effect without colour conversion, with a switch.ignored warning where a page is \
+         flattened; true is refused with -dBlackText or -dBlackVector",
     ),
     key(
         &["UseFastColor"],
@@ -526,8 +528,16 @@ pub const KEYS: &[Key] = &[
         NoAction,
         S147,
         "with -sColorConversionStrategy=CMYK, Gray or RGB: true is refused (conversion only through \
-         ICC profiles), false has no effect; no effect without colour conversion; refused with \
-         -dBlackText or -dBlackVector",
+         ICC profiles), false has no effect; no effect without colour conversion, with a \
+         switch.ignored warning where a page is flattened",
+    ),
+    key(
+        &["VectorIntent", "TextIntent", "ImageIntent"],
+        ANY,
+        NoAction,
+        S147,
+        "rendering intent of the marks of one kind in flattened pages, before -dRenderIntent; \
+         refused with -sColorConversionStrategy=CMYK, Gray or RGB; no effect elsewhere",
     ),
     key(
         COLOUR_UNSUPPORTED,
@@ -552,7 +562,8 @@ pub const KEYS: &[Key] = &[
         S147,
         "with -sColorConversionStrategy=CMYK, Gray or RGB: one rendering intent for all objects (0 \
          perceptual, 1 relative colorimetric, 2 saturation, 3 absolute colorimetric), without \
-         it the intent of each object; no effect without colour conversion",
+         it the intent of each object; the same for the marks of flattened pages, with and \
+         without a strategy; no effect elsewhere",
     ),
     key(
         &["BlackPtComp"],
@@ -560,9 +571,8 @@ pub const KEYS: &[Key] = &[
         NoAction,
         S147,
         "with -sColorConversionStrategy=CMYK, Gray or RGB: 0 turns off black point compensation where \
-         the document does not set it, without it on; the same in pages flattened by -dHaveTransparency=false \
-         or by a -dCompatibilityLevel below 1.4, in CMYK, gray and RGB, except a CMYK image under \
-         -dPDFX and -dPDFA; no effect elsewhere",
+         the document does not set it, without it on; the same in flattened pages, whatever key \
+         flattens them; no effect elsewhere",
     ),
     // The last value at `=CMYK` sets the lcms mode (`plan::colors`); no effect
     // elsewhere, as before.
@@ -571,10 +581,32 @@ pub const KEYS: &[Key] = &[
         When::Ints(&[0, 1, 2]),
         NoAction,
         S154,
-        "black preservation: with -sColorConversionStrategy=CMYK the last value 1 (black-preserving K only) or 2 (black-preserving K plane) acts where ICC CMYK colour other than the output profile is converted (fills, strokes, text, images, shadings, Indexed tables, spot alternates), not on RGB, grey or Lab colour, at the rendering intents other than absolute colorimetric, so not with -dRenderIntent=3; 0, -sColorConversionStrategy=Gray or RGB and no strategy: no effect; 1 and 2 refused with -dBlackText or -dBlackVector",
+        "black preservation: with -sColorConversionStrategy=CMYK the last value 1 (black-preserving K only) or 2 (black-preserving K plane) acts where ICC CMYK colour other than the output profile is converted (fills, strokes, text, images, shadings, Indexed tables, spot alternates), not on RGB, grey or Lab colour, at the rendering intents other than absolute colorimetric, so not with -dRenderIntent=3; 1 and 2 act the same way on a flattened page that becomes a CMYK image; 0, a gray or RGB image, -sColorConversionStrategy=Gray or RGB and no strategy: no effect",
+    ),
+    // `destination`.
+    key(
+        &["UsePDFX3Profile"],
+        When::Bool(false),
+        NoAction,
+        S152,
+        "with -sColorConversionStrategy=CMYK the target is the built-in output profile where \
+         -sOutputICCProfile gives none: neither the output intent of a PDF/X file nor that of a \
+         definition is asked; no effect elsewhere",
     ),
     key(
-        &["UsePDFX3Profile", "UseOutputIntent"],
+        &["UsePDFX3Profile"],
+        ANY,
+        State::With("ColorConversionStrategy", "CMYK"),
+        S152,
+        "with -sColorConversionStrategy=CMYK the target is the CMYK profile of the output intent \
+         number N, from 0, of the first input (no value or true: the first; an intent without a \
+         profile: the built-in one); \
+         refused with -sOutputICCProfile, with a definition that sets /OutputIntents and for a \
+         profile that is not CMYK; refused without that strategy, where DeviceCMYK and the output \
+         intent both stay and there is nothing to convert",
+    ),
+    key(
+        &["UseOutputIntent"],
         ANY,
         Refused,
         "open",
@@ -1159,8 +1191,8 @@ pub const KEYS: &[Key] = &[
         "a transparent page becomes one image at -r, 720 without it, with its printed annotations \
          and their links drawn in; opaque pages stay as they are; the colour is that of \
          -sColorConversionStrategy, else the CMYK profile of the output intent, else DeviceRGB; \
-         the image keys act on the image; with -dPDFX=1, =3 and -dPDFA=1 no effect, they flatten \
-         themselves",
+         the image keys act on the image; a -dCompatibilityLevel below 1.4 does the same; with \
+         -dPDFX=1, =3 and -dPDFA=1 no effect, they flatten themselves",
     ),
     key(
         &["HaveTrueTypes", "PatternImagemask", "MaxClipPathSize"],

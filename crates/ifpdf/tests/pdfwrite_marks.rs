@@ -338,21 +338,40 @@ fn marks_among_the_steps() {
         .join("../ifpdf-icc/tests/fixtures/icc/PSO_Uncoated_ISO12647_bas.ICC");
     let profile = profile.to_str().expect("UTF-8 path").replace('\\', "/");
     let permit = format!("--permit-file-read={profile}");
-    let intent = format!(
-        "[/_objdef {{p}} /type /stream /OBJ pdfmark [{{p}} << /N 4 >> /PUT pdfmark \
-         [{{p}} ({profile}) (r) file /PUT pdfmark \
-         [{{Catalog}} << /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX \
-         /OutputConditionIdentifier (PSO) /DestOutputProfile {{p}} >>] >> /PUT pdfmark"
-    );
-    for (key, space) in [
-        ("-dCompatibilityLevel=1.3", "DeviceCMYK"),
-        ("-dHaveTransparency=false", "DeviceRGB"),
+    let intent = |profile: &str, n: u8| {
+        format!(
+            "[/_objdef {{p}} /type /stream /OBJ pdfmark [{{p}} << /N {n} >> /PUT pdfmark \
+             [{{p}} ({profile}) (r) file /PUT pdfmark \
+             [{{Catalog}} << /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX \
+             /OutputConditionIdentifier (PSO) /DestOutputProfile {{p}} >>] >> /PUT pdfmark"
+        )
+    };
+    let cmyk = intent(&profile, 4);
+    // The condition of the file is what stands after the marks: `cmyk.pdf` declares a CMYK one, and
+    // the definition replaces it by an RGB one.
+    let (_, err) = written(&d, "cmyk.pdf", &[&permit, "-c", &cmyk, "-f", "a.pdf"]);
+    assert_eq!(err, "");
+    let rgb = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ifpdf-color/profiles/sRGB.icc");
+    let rgb = rgb.to_str().expect("UTF-8 path").replace('\\', "/");
+    let read_rgb = format!("--permit-file-read={rgb}");
+    let rgb = intent(&rgb, 3);
+    let flat = "-dHaveTransparency=false";
+    for (permit, key, intent, input, space) in [
+        (
+            &permit,
+            "-dCompatibilityLevel=1.3",
+            &cmyk,
+            "a.pdf",
+            "DeviceCMYK",
+        ),
+        (&permit, flat, &cmyk, "a.pdf", "DeviceCMYK"),
+        (&read_rgb, flat, &rgb, "cmyk.pdf", "DeviceRGB"),
     ] {
-        let args = [&permit, "-r72", key, "-c", &intent, "-f", "a.pdf"];
+        let args = [permit, "-r72", key, "-c", intent, "-f", input];
         let (_, err) = written(&d, "flat.pdf", &args);
-        assert_eq!(err, "", "{key}");
+        assert_eq!(err, "", "{key} {input}");
         let spaces = image_spaces(&std::fs::read(d.join("flat.pdf")).expect("output"));
         let want = Object::Name(ifpdf_model::Name::new(space));
-        assert_eq!(spaces, [Some(want)], "{key}");
+        assert_eq!(spaces, [Some(want)], "{key} {input}");
     }
 }

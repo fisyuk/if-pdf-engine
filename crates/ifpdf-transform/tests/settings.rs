@@ -168,6 +168,7 @@ fn removal_with_conversion_and_flattening() {
                 cmyk: output.clone(),
                 target: Target::Cmyk,
                 bpc: false,
+                management: Default::default(),
             },
             annotations: Annotations::Render,
             unavailable: Vec::new(),

@@ -193,20 +193,160 @@ fn own_subpaths(segs: &[Seg]) -> Vec<(Cubics, bool)> {
     subs
 }
 
-/// The ring is the own subpath's points, cyclically, in either direction, within `eps`.
-fn same_ring(ring: &[[f64; 2]], own: &[[f64; 2]], eps: f64) -> bool {
+/// The own subpaths of a part by the number and the box of their points: a ring left whole is
+/// compared only with those whose box is its own, not with all of them.
+struct Unchanged<'o> {
+    own: &'o [Own],
+    boxes: Vec<[f64; 4]>,
+    /// The places in `own` in the order of their keys, those of one key in the order of `own`.
+    places: Vec<(Shape, usize)>,
+    eps: f64,
+}
+
+/// The key of a ring in [`Unchanged`]: the number of its points and the cell of each side of its
+/// box.
+type Shape = (usize, [i64; 4]);
+
+/// The cells of [`Shape`] are this many `eps` wide: few sides lie near a border.
+const CELL: f64 = 1024.0;
+
+/// The box of a ring's points.
+fn ring_box(ring: &[[f64; 2]]) -> [f64; 4] {
+    ring.iter().fold(
+        [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |b, p| {
+            [
+                b[0].min(p[0]),
+                b[1].min(p[1]),
+                b[2].max(p[0]),
+                b[3].max(p[1]),
+            ]
+        },
+    )
+}
+
+impl<'o> Unchanged<'o> {
+    fn new(own: &'o [Own], eps: f64) -> Unchanged<'o> {
+        let boxes: Vec<_> = own.iter().map(|o| ring_box(&o.points)).collect();
+        let mut index = Unchanged {
+            own,
+            boxes,
+            places: Vec::new(),
+            eps,
+        };
+        let shapes = own.iter().zip(&index.boxes);
+        let shapes = shapes.map(|(o, b)| (o.points.len(), b.map(|v| index.cell(v))));
+        let mut places: Vec<_> = shapes.zip(0..).collect();
+        places.sort_unstable();
+        index.places = places;
+        index
+    }
+
+    fn cell(&self, v: f64) -> i64 {
+        (v / (CELL * self.eps)).floor() as i64
+    }
+
+    /// The first own subpath, in their order, that is the ring ([`same_ring`]). Every box and point
+    /// compared is charged, so many subpaths of one box stay within the budget and hear a cancel.
+    fn find(&self, ring: &[[f64; 2]], work: &mut Work) -> Result<Option<&'o Own>, Error> {
+        // The points of the two are within `eps`, so the sides of their boxes are too; twice that
+        // covers the rounding of the differences.
+        let off = 2.0 * self.eps;
+        let b = ring_box(ring);
+        // A side's range is far narrower than a cell: it meets one cell or two.
+        let (low, high) = (b.map(|v| self.cell(v - off)), b.map(|v| self.cell(v + off)));
+        let mut keys = vec![low];
+        for (side, (l, h)) in low.iter().zip(high).enumerate() {
+            if *l != h {
+                let beside = keys.clone().into_iter().map(|mut key| {
+                    if let Some(cell) = key.get_mut(side) {
+                        *cell = h;
+                    }
+                    key
+                });
+                keys.extend(beside);
+            }
+        }
+        // The places of a key are one run of `places`; the runs are merged by place.
+        let mut runs: Vec<&[(Shape, usize)]> = keys
+            .into_iter()
+            .map(|cells| {
+                let shape = (ring.len(), cells);
+                let from = self.places.partition_point(|p| p.0 < shape);
+                let to = self.places.partition_point(|p| p.0 <= shape);
+                self.places.get(from..to).unwrap_or_default()
+            })
+            .filter(|run| !run.is_empty())
+            .collect();
+        while let Some(run) = runs
+            .iter_mut()
+            .min_by_key(|run| run.first().map_or(usize::MAX, |p| p.1))
+            && let Some((&(_, place), rest)) = run.split_first()
+        {
+            *run = rest;
+            let (Some(o), Some(own)) = (self.own.get(place), self.boxes.get(place)) else {
+                break;
+            };
+            // A box is two points.
+            if !own.iter().zip(&b).all(|(a, z)| (a - z).abs() <= off) {
+                work.charge(cost::compared(2))?;
+            } else if same_ring(ring, &o.points, self.eps, work)? {
+                return Ok(Some(o));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// The ring is the own subpath's points, cyclically, in either direction, within `eps`. The points
+/// compared are charged, their boxes' two among them.
+fn same_ring(
+    ring: &[[f64; 2]],
+    own: &[[f64; 2]],
+    eps: f64,
+    work: &mut Work,
+) -> Result<bool, Error> {
+    /// Charged each time this many are compared: a subpath may pass one point many times.
+    const MOST: u64 = 4096;
     let n = own.len();
     if n != ring.len() || n < 3 {
-        return false;
+        return Ok(false);
     }
     let near = |a: Option<&[f64; 2]>, b: Option<&[f64; 2]>| match (a, b) {
         (Some(a), Some(b)) => (a[0] - b[0]).abs() <= eps && (a[1] - b[1]).abs() <= eps,
         _ => false,
     };
-    (0..n).filter(|&j| near(own.get(j), ring.first())).any(|j| {
-        let forward = (0..n).all(|i| near(ring.get(i), own.get((j + i) % n)));
-        forward || (0..n).all(|i| near(ring.get(i), own.get((j + n - i) % n)))
-    })
+    // How many points of the ring follow the subpath from `j`, ahead or back.
+    let met = |j: usize, back: bool| {
+        let at = |i: usize| if back { j + n - i } else { j + i } % n;
+        (0..n)
+            .take_while(|&i| near(ring.get(i), own.get(at(i))))
+            .count()
+    };
+    let mut compared = 2;
+    for j in 0..n {
+        compared += 1;
+        if near(own.get(j), ring.first()) {
+            let ahead = met(j, false);
+            let back = if ahead < n { met(j, true) } else { 0 };
+            compared += (ahead + back) as u64;
+            if ahead == n || back == n {
+                work.charge(cost::compared(compared))?;
+                return Ok(true);
+            }
+        }
+        if compared >= MOST {
+            work.charge(cost::compared(compared))?;
+            compared = 0;
+        }
+    }
+    work.charge(cost::compared(compared))?;
+    Ok(false)
 }
 
 /// A ring without the vertices within `eps` of the line through their neighbours, repeats and
@@ -603,12 +743,13 @@ impl Run<'_> {
 
     /// The edges of an area's rings within the region; a ring left whole that is an own subpath
     /// unchanged is given as its curves.
-    fn rings(&self, area: &Area, own: &[Own], out: &mut Vec<Edge>) {
+    fn rings(&mut self, area: &Area, own: &[Own], out: &mut Vec<Edge>) -> Result<(), Error> {
         let eps = self.geo.eps;
+        let own = Unchanged::new(own, eps);
         for ring in area.iter().flatten() {
             let (pieces, whole) = self.cutter.cut(ring, true, eps);
             if whole {
-                if let Some(o) = own.iter().find(|o| same_ring(ring, &o.points, eps)) {
+                if let Some(o) = own.find(ring, &mut self.geo.work)? {
                     out.push(Edge::Curves {
                         start: o.start,
                         segments: o.cubics.clone(),
@@ -635,6 +776,7 @@ impl Run<'_> {
                     }),
             );
         }
+        Ok(())
     }
 
     /// Contours under `rule` within the clip region of `clip` (and `Q′`).
@@ -699,7 +841,7 @@ impl Run<'_> {
             self.own(segs, &mut own)?;
         }
         let mut edges = Vec::new();
-        self.rings(&area, &own, &mut edges);
+        self.rings(&area, &own, &mut edges)?;
         Ok(edges)
     }
 
@@ -740,7 +882,7 @@ impl Run<'_> {
             }
         }
         let mut edges = Vec::new();
-        self.rings(&area, &own, &mut edges);
+        self.rings(&area, &own, &mut edges)?;
         Ok(edges)
     }
 
@@ -823,7 +965,7 @@ impl Run<'_> {
         let union = match areas.len() {
             0 => Area::new(),
             1 => areas.pop().unwrap_or_default(),
-            _ => cost::union(&mut self.geo.work, &areas)?,
+            _ => cost::union_pieces(&mut self.geo.work, areas)?,
         };
         if !union.is_empty() {
             let area = self.clipped(&region::flat_rings(&union), FillRule::NonZero, clip)?;
@@ -837,7 +979,7 @@ impl Run<'_> {
                 })
                 .filter(|shape| !shape.is_empty())
                 .collect();
-            self.rings(&area, &[], edges);
+            self.rings(&area, &[], edges)?;
         }
         let eps = self.geo.eps;
         for hair in made.hairs {
@@ -875,7 +1017,7 @@ impl Run<'_> {
             _ => Area::new(),
         };
         let mut edges = Vec::new();
-        self.rings(&area, &[], &mut edges);
+        self.rings(&area, &[], &mut edges)?;
         Ok(edges)
     }
 
@@ -1117,6 +1259,153 @@ impl PageGeometry {
             Err(Halt::GaveUp) => Ok(Answer::GaveUp { work, warnings }),
             Err(Halt::Stopped) => Ok(Answer::Stopped { work, warnings }),
             Err(Halt::Fail(error)) => Err(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ifpdf_host::Cancel;
+
+    use super::*;
+
+    const EPS: f64 = 1.0e-5;
+
+    fn own(points: Vec<[f64; 2]>) -> Own {
+        Own {
+            start: [0.0, 0.0],
+            cubics: Vec::new(),
+            points,
+        }
+    }
+
+    /// A regular polygon of 12 points.
+    fn round([x, y]: [f64; 2], r: f64) -> Vec<[f64; 2]> {
+        let at = |i: i32| f64::from(i) * std::f64::consts::TAU / 12.0;
+        (0..12)
+            .map(|i| [x + r * at(i).cos(), y + r * at(i).sin()])
+            .collect()
+    }
+
+    /// `n` letters of two contours, 40 a row.
+    fn letters(n: u32) -> Vec<Own> {
+        let at = |i: u32| [f64::from(i % 40) * 12.0, f64::from(i / 40) * 12.0];
+        let both = |i| [own(round(at(i), 5.0)), own(round(at(i), 3.0))];
+        (0..n).flat_map(both).collect()
+    }
+
+    /// The work of finding every one of `subs` as a ring.
+    fn work_of(subs: &[Own]) -> u64 {
+        let index = Unchanged::new(subs, EPS);
+        let mut work = Work::new(None, Cancel::new());
+        for o in subs {
+            assert!(index.find(&o.points, &mut work).expect("find").is_some());
+        }
+        work.count
+    }
+
+    /// The index gives the first own subpath that a walk over all of them gives.
+    #[test]
+    fn unchanged_as_by_a_walk() {
+        let side = CELL * EPS;
+        let mut subs = letters(200);
+        // The same contour again, also from another point and turned back.
+        for i in [0, 7, 7, 150] {
+            let mut points = subs[i].points.clone();
+            subs.push(own(points.clone()));
+            points.rotate_left(5);
+            points.reverse();
+            subs.push(own(points));
+        }
+        // Boxes with sides on the borders of cells, one box for two contours, and a place later in
+        // the cells of a lower key.
+        for k in 0..4 {
+            let (x, y) = (f64::from(k) * side, -f64::from(k) * side);
+            let (r, t) = (x + 50.0 * side, y + 70.0 * side);
+            let (u, v) = (x + 9.0 * side, y + 9.0 * side);
+            subs.push(own(vec![[r, y], [r, t], [x, t], [u, v]]));
+            subs.push(own(vec![[x, y], [r, y], [r, t], [x, t]]));
+            subs.push(own(vec![[x, y], [r, y], [r, t], [x, t]]));
+            let d = EPS * 0.8;
+            subs.push(own(vec![[x - d, y], [r, y], [r, t + d], [x, t]]));
+        }
+        let index = Unchanged::new(&subs, EPS);
+        let place = |o: Option<&Own>| o.and_then(|o| subs.iter().position(|s| std::ptr::eq(s, o)));
+        let mut work = Work::new(None, Cancel::new());
+        let (mut found, mut other) = (0, 0);
+        for (i, sub) in subs.iter().enumerate() {
+            for off in [0.0, 0.5 * EPS, -0.5 * EPS, 0.9 * EPS, -0.9 * EPS, 3.0 * EPS] {
+                let mut ring = sub.points.clone();
+                for (k, p) in ring.iter_mut().enumerate() {
+                    p[k % 2] += off;
+                }
+                ring.rotate_left(i % 4);
+                if i % 3 == 0 {
+                    ring.reverse();
+                }
+                let walk = subs
+                    .iter()
+                    .position(|o| same_ring(&ring, &o.points, EPS, &mut work).expect("compare"));
+                let by_index = place(index.find(&ring, &mut work).expect("find"));
+                assert_eq!(by_index, walk, "subpath {i} moved by {off}");
+                found += usize::from(walk.is_some());
+                other += usize::from(walk.is_some_and(|w| w != i));
+            }
+        }
+        assert!(
+            found > 5 * 400 && other > 40,
+            "{found} found, {other} other"
+        );
+    }
+
+    /// The points compared grow with the rings: a walk over all makes 16 times as many of 4 times
+    /// the letters.
+    #[test]
+    fn comparisons_grow_with_the_rings() {
+        let (few, many) = (work_of(&letters(500)), work_of(&letters(2000)));
+        assert!(few >= 1000 && many <= 5 * few, "{few}, {many}");
+    }
+
+    /// Many contours of one box that are not the ring, and one that passes one point many times:
+    /// the budget and the cancel flag end the search inside.
+    #[test]
+    fn a_crowd_of_one_box_is_bounded() {
+        let ring = vec![[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0]];
+        let crowd: Vec<_> = (1..=40_000)
+            .map(|k| {
+                let x = f64::from(k) * 1.0e-4;
+                own(vec![[0.0, x], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0]])
+            })
+            .chain([own(vec![[0.0, 0.0], [9.0, 9.0], [9.0, 0.0], [0.0, 9.0]])])
+            .collect();
+        let turns = |last: [f64; 2]| {
+            let mut points = [[0.0, 0.0], [9.0, 0.0], [9.0, 9.0]].repeat(700);
+            points.push(last);
+            points
+        };
+        let star = [own(turns([0.0, 9.0]))];
+        for (name, subs, ring) in [
+            ("crowd", &crowd[..], ring),
+            ("star", &star, turns([1.0, 9.0])),
+        ] {
+            let index = Unchanged::new(subs, EPS);
+            let mut work = Work::new(None, Cancel::new());
+            assert!(index.find(&ring, &mut work).expect("find").is_none());
+            let whole = work.count;
+            assert!(whole > 30_000, "{name}: {whole}");
+
+            let mut work = Work::new(Some(whole - 1), Cancel::new());
+            let error = index.find(&ring, &mut work).err();
+            assert!(matches!(error, Some(Error::Limit { .. })), "{name}");
+            assert!(work.gave_up && work.count < whole, "{name}");
+
+            let cancel = Cancel::new();
+            let mut work = Work::new(None, cancel.clone());
+            work.charge(1).expect("the first poll");
+            cancel.cancel();
+            let error = index.find(&ring, &mut work).err();
+            assert!(matches!(error, Some(Error::Cancelled)), "{name}");
+            assert!(work.count <= 8192, "{name}: {}", work.count);
         }
     }
 }

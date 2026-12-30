@@ -110,6 +110,7 @@ fn flatten() -> ifpdf_flatten::Flatten {
             cmyk: Arc::from(COATED),
             target: ifpdf_flatten::Target::Cmyk,
             bpc: false,
+            management: Default::default(),
         },
         annotations: ifpdf_flatten::Annotations::Keep,
         unavailable: Vec::new(),

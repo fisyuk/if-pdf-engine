@@ -1,12 +1,15 @@
 //! The work of an edges query in units that track time: one unit is about 10 ns of query work on
 //! the reference machine. Every charge is an integer from counts, one weight per kind of work; no
 //! charge reads a clock (principle 5).
+mod cells;
+
 use ifpdf_content::FillRule;
 use ifpdf_host::Cancel;
 
 use crate::Error;
 use crate::boolean;
 use crate::cut::Area;
+use cells::Cells;
 
 /// A candidate of the page's index, before its object.
 pub(crate) const CANDIDATE: u64 = 2;
@@ -43,6 +46,9 @@ pub(crate) const THIN_SEGMENT: u64 = 2;
 pub(crate) const MARK: u64 = 1;
 /// The edge test of a line against a clip area: `(segments · clip-area vertices) >> EDGE_TEST`.
 pub(crate) const EDGE_TEST: u32 = 3;
+/// The points of a ring left whole compared with those of the object's own subpaths, two for a box:
+/// `points >> COMPARED`, rounded up, after.
+pub(crate) const COMPARED: u32 = 3;
 /// A bounds hit (an image, a form, a shading), before.
 pub(crate) const BOUNDS: u64 = 4;
 /// One comparison of the visibility test: a cover a glyph's scan visits, or a group frame a
@@ -160,6 +166,11 @@ pub(crate) fn edge_test(segments: u64, area: u64) -> u64 {
     segments.saturating_mul(area) >> EDGE_TEST
 }
 
+/// The charge of `points` compared for a ring left whole.
+pub(crate) fn compared(points: u64) -> u64 {
+    points.div_ceil(1 << COMPARED)
+}
+
 /// The charge of the stroker's piece edges.
 pub(crate) fn piece_edges(edges: u64) -> u64 {
     edges.saturating_mul(PIECE_EDGE) >> PIECE_SHIFT
@@ -217,6 +228,14 @@ fn bounds([a, b]: Edge) -> [f64; 4] {
         a[1].max(b[1]),
     ]
 }
+
+/// Every coordinate of an edge is finite.
+fn finite(e: &Edge) -> bool {
+    e.iter().flatten().all(|v| v.is_finite())
+}
+
+/// An edge with its box; the box of an edge that is not finite is not a number.
+type Item = ([f64; 4], Edge);
 
 /// An edge's place in an order: its key, then its index.
 type Key = (f64, usize);
@@ -302,6 +321,8 @@ impl Live {
     }
 }
 
+/// The pieces of a stroke are united this many at a time ([`union_pieces`]).
+const GROUP: usize = 8;
 /// At most this many edges are paired directly, every pair tested for meeting boxes.
 const FEW: usize = 128;
 /// The buffers of a count over more edges than this are not kept.
@@ -311,8 +332,15 @@ const KEEP: usize = 4096;
 /// up to [`KEEP`] edges: an operation that fits them allocates nothing.
 #[derive(Default)]
 pub(crate) struct Sweeper {
-    /// The box and the edge of each edge, `edges` then `others`.
-    items: Vec<([f64; 4], Edge)>,
+    /// The edges paired at once: `edges` then `others`.
+    items: Vec<Item>,
+    tree: Tree,
+    cells: Cells,
+}
+
+/// The buffers of the sweep in `y` over one set of edges.
+#[derive(Default)]
+struct Tree {
     /// The live edges of `edges` and of `others`.
     sets: [Live; 2],
     /// Each edge's place in its set's order of `x0`.
@@ -327,14 +355,13 @@ pub(crate) struct Sweeper {
 /// within `edges` and those between `edges` and `others`, never two of `others` (a normalised
 /// area's edges, which do not cross). Edges with a coordinate that is not finite take no part.
 ///
-/// Up to 128 edges every pair is tested for meeting boxes. Over that, a sweep in `y`: the edges in
-/// the order of their box's `y0` ([`by_key`]), each meeting the live edges of the sets it pairs
-/// with, then made live; the live edges of a set are a tree over the order of `x0` ([`Live`])
-/// that finds those whose box meets the edge's in `x`, and one whose box ends below the edge's
-/// `y0` leaves its set where found. Either way every pair whose boxes meet is found once and
-/// tested by orientation ([`crosses`]), and the sweep's work is about `(n + pairs) · log n`.
-/// An edge's entry counts as a pair test. `go_on` sees the running counts after the entries and
-/// every 1 024 pair tests; `false` stops the sweep there.
+/// Up to 128 edges every pair is tested for meeting boxes. Over that, without `others`, the pairs
+/// are found in the cells of a grid ([`Cells::pairs`]); with `others`, or where no grid fits, by a
+/// sweep in `y` ([`Tree::pairs`]). Every way each pair whose boxes meet is found once and tested by
+/// orientation ([`crosses`]), and the work is about `(n + pairs) · log n`. An edge's entry counts
+/// as a pair test, once. `go_on` sees the running counts after the entries and every 1 024 pair
+/// tests; `false` stops the count there. The order of the pairs depends on the way, so a stopped
+/// count does too; a complete one does not.
 pub(crate) fn sweep(
     edges: &[Edge],
     others: &[Edge],
@@ -342,7 +369,7 @@ pub(crate) fn sweep(
     go_on: impl FnMut(Sweep) -> bool,
 ) -> Sweep {
     let counts = buffers.count(edges, others, go_on);
-    if buffers.items.capacity() > KEEP {
+    if edges.len().max(buffers.items.capacity()) > KEEP {
         *buffers = Sweeper::default();
     }
     counts
@@ -356,53 +383,84 @@ impl Sweeper {
         others: &[Edge],
         mut go_on: impl FnMut(Sweep) -> bool,
     ) -> Sweep {
-        let Sweeper {
-            items,
-            sets,
-            place,
-            by_y,
-            found,
-        } = self;
-        let n = edges.len();
-        items.clear();
-        items.extend(edges.iter().chain(others).map(|&e| {
-            let finite = e.iter().flatten().all(|v| v.is_finite());
-            (if finite { bounds(e) } else { [f64::NAN; 4] }, e)
-        }));
-        let items: &Vec<([f64; 4], Edge)> = items;
-        let live = |b: &[f64; 4]| !b[0].is_nan();
+        let Sweeper { items, tree, cells } = self;
+        let all = || edges.iter().chain(others);
         let mut counts = Sweep {
-            pairs: items.iter().filter(|(b, _)| live(b)).count() as u64,
+            pairs: all().filter(|e| finite(e)).count() as u64,
             crossings: 0,
         };
         if !go_on(counts) {
             return counts;
         }
-        let mut test = |e: &Edge, f: &Edge, counts: &mut Sweep| {
+        let mut test = |e: &Edge, f: &Edge| {
             counts.pairs += 1;
             if crosses(*e, *f) {
                 counts.crossings += 1;
             }
-            !counts.pairs.is_multiple_of(CHECK) || go_on(*counts)
+            !counts.pairs.is_multiple_of(CHECK) || go_on(counts)
         };
-        if items.len() <= FEW {
-            // An edge of `others` pairs only with those of `edges`, which come before it; a box
-            // that is not finite meets none.
-            for (i, (b, e)) in items.iter().enumerate().take(n) {
-                for (c, f) in items.iter().skip(i + 1) {
-                    let meet = c[0] <= b[2] && b[0] <= c[2] && c[1] <= b[3] && b[1] <= c[3];
-                    if meet && !test(e, f, &mut counts) {
-                        return counts;
-                    }
-                }
-            }
+        if others.is_empty() && edges.len() > FEW && cells.pairs(edges, items, tree, &mut test) {
+            #[cfg(test)]
+            seen::by_cells();
             return counts;
         }
+        items.clear();
+        items.extend(all().map(|&e| (if finite(&e) { bounds(e) } else { [f64::NAN; 4] }, e)));
+        pairs(items, edges.len(), tree, &mut |a, b| test(&a.1, &b.1));
+        counts
+    }
+}
+
+/// Gives `pair` each pair whose boxes meet once: those within the first `n` items and those between
+/// them and the rest, never two of the rest. Up to [`FEW`] items every pair is tested, over that by
+/// [`Tree::pairs`]. `pair` stops the search with `false`, which is then the answer.
+fn pairs(
+    items: &[Item],
+    n: usize,
+    tree: &mut Tree,
+    pair: &mut impl FnMut(&Item, &Item) -> bool,
+) -> bool {
+    if items.len() > FEW {
+        return tree.pairs(items, n, pair);
+    }
+    // An item of the rest pairs only with the first `n`, which come before it; a box that is not
+    // finite meets none.
+    for (i, a) in items.iter().enumerate().take(n) {
+        for d in items.iter().skip(i + 1) {
+            #[cfg(test)]
+            seen::boxes(1);
+            let (b, c) = (&a.0, &d.0);
+            let meet = c[0] <= b[2] && b[0] <= c[2] && c[1] <= b[3] && b[1] <= c[3];
+            if meet && !pair(a, d) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+impl Tree {
+    /// [`pairs`] by a sweep in `y`: the items in the order of their box's `y0` ([`by_key`]), each
+    /// meeting the live ones of the sets it pairs with, then made live; the live items of a set are
+    /// a tree over the order of `x0` ([`Live`]) that finds those whose box meets the item's in `x`,
+    /// and one whose box ends below the item's `y0` leaves its set where found.
+    fn pairs(
+        &mut self,
+        items: &[Item],
+        n: usize,
+        pair: &mut impl FnMut(&Item, &Item) -> bool,
+    ) -> bool {
+        let Tree {
+            sets,
+            place,
+            by_y,
+            found,
+        } = self;
         let keys = |key: fn(&[f64; 4]) -> f64, set: bool| {
             items
                 .iter()
                 .enumerate()
-                .filter(move |(i, (b, _))| live(b) && (*i >= n) == set)
+                .filter(move |(i, (b, _))| !b[0].is_nan() && (*i >= n) == set)
                 .map(move |(i, (b, _))| (key(b), i))
         };
         sets[0].reset(keys(|b| b[0], false));
@@ -421,24 +479,27 @@ impl Sweeper {
         by_y.extend(keys(|b| b[1], true));
         by_y.sort_unstable_by(by_key);
         for &(y0, i) in by_y.iter() {
-            let (Some((b, e)), Some(&at)) = (items.get(i), place.get(i)) else {
+            let (Some(a), Some(&at)) = (items.get(i), place.get(i)) else {
                 continue;
             };
+            let b = &a.0;
             let own = usize::from(i >= n);
             for set in sets.iter_mut().take(2 - own) {
                 found.clear();
                 set.meeting([b[0], b[2]], found);
+                #[cfg(test)]
+                seen::boxes(found.len() as u64);
                 for &p in found.iter() {
                     let Some((_, j)) = set.x0.get(p).copied() else {
                         continue;
                     };
-                    let Some((c, f)) = items.get(j) else {
+                    let Some(c) = items.get(j) else {
                         continue;
                     };
-                    if c[3] < y0 {
+                    if c.0[3] < y0 {
                         set.remove(p);
-                    } else if !test(e, f, &mut counts) {
-                        return counts;
+                    } else if !pair(a, c) {
+                        return false;
                     }
                 }
             }
@@ -446,7 +507,33 @@ impl Sweeper {
                 set.insert(at, b[2]);
             }
         }
-        counts
+        true
+    }
+}
+
+/// What the counts of this thread did, for the tests: it outlives the buffers.
+#[cfg(test)]
+mod seen {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BOXES: Cell<u64> = const { Cell::new(0) };
+        static CELLS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// `n` box tests: a pair tested for meeting boxes, or one a tree found by `x`.
+    pub(super) fn boxes(n: u64) {
+        BOXES.with(|b| b.set(b.get() + n));
+    }
+
+    /// A count by cells.
+    pub(super) fn by_cells() {
+        CELLS.with(|c| c.set(c.get() + 1));
+    }
+
+    /// The box tests and the counts by cells since the last call.
+    pub(super) fn take() -> (u64, u64) {
+        (BOXES.take(), CELLS.take())
     }
 }
 
@@ -497,32 +584,12 @@ fn total(base: u64, counts: Sweep, v: u64) -> u64 {
         .saturating_add(CROSSING.saturating_mul(x).saturating_mul(term))
 }
 
-/// The largest charge of an operation over `ne` edges of its own and `no` others ([`sweep`]): every
-/// pair the count may test (`ne (ne - 1) / 2` within, `ne · no` across) tested and crossing, at the
-/// count's weights (the gate's pair bound).
-fn bound(base: u64, ne: u64, no: u64) -> u64 {
-    let pairs = (ne.saturating_mul(ne.saturating_sub(1)) / 2).saturating_add(ne.saturating_mul(no));
-    let v = ne.saturating_add(no);
-    total(
-        base,
-        Sweep {
-            pairs: v.saturating_add(pairs),
-            crossings: pairs,
-        },
-        v,
-    )
-}
-
 /// A polygon operation (`run`) over the work's `edges` (and its `others`), charged: `weight` per
 /// input vertex (`vertices`), the pair tests of its crossing count and its crossings, one charge
 /// made or refused whole; then its output vertices. Over the budget left by its vertices alone the
-/// charge is refused before the count. When its largest charge ([`bound`]) fits in the budget left
-/// (the gate), the operation runs first and the count after it, whose charge cannot be refused.
-/// Otherwise the count runs first and stops once its running charge passes the budget left
-/// (checked every 1 024 pair tests), and the charge is made or refused before the operation runs:
-/// every crossing is paid before the operation or the operation does not run. Both ways count the
-/// same, so a budget not reached changes no charge. The edge buffers over [`KEEP`] edges are not
-/// kept.
+/// charge is refused before the count. The count stops once its running charge passes the budget
+/// left (checked every 1 024 pair tests), and the charge is made or refused before the operation
+/// runs: every crossing is paid before the operation or the operation does not run.
 fn operation(
     work: &mut Work,
     weight: u64,
@@ -531,31 +598,32 @@ fn operation(
 ) -> Result<Area, Error> {
     let base = weight.saturating_mul(vertices);
     let left = work.left();
-    let (ne, no) = (work.edges.len() as u64, work.others.len() as u64);
-    let v = ne.saturating_add(no);
-    let gate = base <= left && bound(base, ne, no) <= left;
-    let count = |work: &mut Work| {
-        let counts = sweep(&work.edges, &work.others, &mut work.sweeper, |counts| {
-            gate || total(base, counts, v) <= left
-        });
-        for buffer in [&mut work.edges, &mut work.others] {
-            if buffer.capacity() > KEEP {
-                *buffer = Vec::new();
-            }
-        }
-        total(base, counts, v)
-    };
-    let area = if gate {
-        let area = work.run(run);
-        let charge = count(work);
-        work.charge(charge)?;
-        area
+    let v = (work.edges.len() as u64).saturating_add(work.others.len() as u64);
+    let charge = if base > left {
+        base
     } else {
-        let charge = if base > left { base } else { count(work) };
-        work.charge(charge)?;
-        work.run(run)
+        total(base, crossings(work, |c| total(base, c, v) <= left), v)
     };
-    work.charge(OUTPUT.saturating_mul(self::vertices(&area)))?;
+    paid(work, charge, run)
+}
+
+/// The crossing count of the work's `edges` and `others` ([`sweep`]). The edge buffers over
+/// [`KEEP`] edges are not kept.
+fn crossings(work: &mut Work, go_on: impl FnMut(Sweep) -> bool) -> Sweep {
+    let counts = sweep(&work.edges, &work.others, &mut work.sweeper, go_on);
+    for buffer in [&mut work.edges, &mut work.others] {
+        if buffer.capacity() > KEEP {
+            *buffer = Vec::new();
+        }
+    }
+    counts
+}
+
+/// A polygon operation once its charge is made, then the charge of its output vertices.
+fn paid(work: &mut Work, charge: u64, run: impl FnOnce() -> Area) -> Result<Area, Error> {
+    work.charge(charge)?;
+    let area = work.run(run);
+    work.charge(OUTPUT.saturating_mul(vertices(&area)))?;
     Ok(area)
 }
 
@@ -640,20 +708,93 @@ fn union_of(work: &mut Work, areas: &[&Area]) -> Result<Area, Error> {
 /// The union of normalised areas, charged.
 pub(crate) fn union(work: &mut Work, areas: &[Area]) -> Result<Area, Error> {
     if work.on {
-        edges_of(areas.iter().flatten().flatten(), None, &mut work.edges);
-        work.others.clear();
-        let vertices = work.edges.len() as u64;
+        let vertices = own_edges(work, areas);
         return operation(work, UNION, vertices, || boolean::union(areas));
     }
     Ok(boolean::union(areas))
+}
+
+/// The union of the pieces of a stroke (normalised areas in the order of its path), charged. Up to
+/// [`GROUP`] areas, or with no more crossings than edges, it is [`union`], at its charge. With
+/// more, whose one union takes a time that grows faster than its input, every [`GROUP`]
+/// consecutive areas are united, level by level, until one is left: neighbours on the path
+/// overlap, so a group shrinks early. Each group is an operation with its own count and charge, a
+/// last group of one too; all are on the grid of the one union ([`boolean::Grid`]).
+///
+/// The count that chooses stops once it passes the edges, or once the budget left does not hold
+/// what either way charges at least: every edge once in a union and the pairs counted so far.
+/// Before the groups those pairs are charged.
+pub(crate) fn union_pieces(work: &mut Work, mut areas: Vec<Area>) -> Result<Area, Error> {
+    if areas.len() <= GROUP {
+        return union(work, &areas);
+    }
+    let v = own_edges(work, &areas);
+    let base = UNION.saturating_mul(v);
+    let left = work.left();
+    if base > left {
+        work.charge(base)?;
+    }
+    let least = |c: Sweep| base.saturating_add(PAIR.saturating_mul(c.pairs));
+    let counts = crossings(work, |c| c.crossings <= v && least(c) <= left);
+    if least(counts) > left {
+        work.charge(least(counts))?;
+    }
+    if counts.crossings <= v {
+        // The count is complete.
+        return paid(work, total(base, counts, v), || boolean::union(&areas));
+    }
+    work.charge(PAIR.saturating_mul(counts.pairs))?;
+    let Some(grid) = boolean::Grid::of(&areas) else {
+        return Ok(Area::new());
+    };
+    while areas.len() > 1 {
+        let mut next = Vec::with_capacity(areas.len().div_ceil(GROUP));
+        for group in areas.chunks(GROUP) {
+            let vertices = own_edges(work, group);
+            next.push(operation(work, UNION, vertices, || grid.union(group))?);
+        }
+        areas = next;
+    }
+    Ok(areas.pop().unwrap_or_default())
+}
+
+/// Makes the edges of the areas the work's own, with no others; their number.
+fn own_edges(work: &mut Work, areas: &[Area]) -> u64 {
+    edges_of(areas.iter().flatten().flatten(), None, &mut work.edges);
+    work.others.clear();
+    work.edges.len() as u64
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn count(edges: &[[[f64; 2]; 2]]) -> u64 {
-        sweep(edges, &[], &mut Sweeper::default(), |_| true).crossings
+    /// The whole count of `edges`, which every pair tested gives too, with its box tests and
+    /// whether it went by cells.
+    fn counted(edges: &[Edge]) -> (Sweep, u64, bool) {
+        seen::take();
+        let counts = sweep(edges, &[], &mut Sweeper::default(), |_| true);
+        let (boxes, cells) = seen::take();
+        let mut every = Sweep {
+            pairs: edges.len() as u64,
+            crossings: 0,
+        };
+        for (i, &e) in edges.iter().enumerate() {
+            let b = bounds(e);
+            for &f in &edges[i + 1..] {
+                let c = bounds(f);
+                if c[0] <= b[2] && b[0] <= c[2] && c[1] <= b[3] && b[1] <= c[3] {
+                    every.pairs += 1;
+                    every.crossings += u64::from(crosses(e, f));
+                }
+            }
+        }
+        assert_eq!(counts, every);
+        (counts, boxes, cells > 0)
+    }
+
+    fn count(edges: &[Edge]) -> u64 {
+        counted(edges).0.crossings
     }
 
     fn edges<'a>(rings: impl Iterator<Item = &'a Vec<[f64; 2]>>) -> Vec<Edge> {
@@ -699,39 +840,6 @@ mod tests {
         assert_eq!(work.count, 0);
     }
 
-    /// The gate. A filled star {n/2}, each edge crossing two others: with no budget its largest
-    /// charge (every pair crossing) fits, so it is normalised before its count; under a budget of
-    /// its work, which its largest charge passes, the count runs first; both give the same area and
-    /// work. Under a budget one unit short of its charge before the output it gives up before the
-    /// normalisation runs.
-    #[test]
-    fn the_gate() {
-        let n = 41u64;
-        let star = vec![
-            (0..n)
-                .map(|k| {
-                    let a = std::f64::consts::TAU * (2 * k % n) as f64 / n as f64;
-                    [100.0 * a.cos(), 100.0 * a.sin()]
-                })
-                .collect::<Vec<_>>(),
-        ];
-        let run = |budget: Option<u64>| {
-            let mut work = Work::new(budget, Cancel::new());
-            let area = normalize(&mut work, &star, FillRule::EvenOdd).ok();
-            (area, work.count, work.ran)
-        };
-        let (area, w, ran) = run(None);
-        let area = area.expect("the star normalised with no budget");
-        assert_eq!(ran, 1);
-        assert!(
-            bound(NORMALIZE * n, n, 0) > w,
-            "the largest charge fits in {w}"
-        );
-        let before = w - OUTPUT * vertices(&area);
-        assert_eq!(run(Some(w)), (Some(area), w, 1));
-        assert_eq!(run(Some(before - 1)), (None, 0, 0));
-    }
-
     /// The crossing count has no cap. A filled star {601/300}, even-odd: its count tests more than
     /// 256 pairs per vertex (the cap SR3 dropped) and finds more than 256 crossings per vertex.
     /// Under a budget one unit short of its whole charge before the output, which its charge
@@ -766,7 +874,8 @@ mod tests {
         assert!(out.is_err() && work.gave_up, "the star normalised");
     }
 
-    /// The crossing count on segments with a count known by construction.
+    /// The crossing count on segments with a count known by construction; each set gives the
+    /// counts of every pair tested ([`counted`]).
     #[test]
     fn crossing_count() {
         // Over `FEW` edges: the sweep's tree, not the direct pairing.
@@ -798,5 +907,122 @@ mod tests {
             [[3.0, 6.0], [6.0, 3.0]],
         ];
         assert_eq!(count(&three), 1);
+        // A net of `s · s` squares of side 1, apart: at each inner corner the sides of the squares
+        // around it end, touch and run on one another (their borders are those of the cells: the
+        // box is `s` wide and the grid divides it evenly). Over it the diagonals of blocks of
+        // three squares, through the corners, and lines over the whole net.
+        let s = 16u64;
+        let mut net: Vec<Edge> = Vec::new();
+        for (x, y) in (0..s * s).map(|k| ((k % s) as f64, (k / s) as f64)) {
+            net.push([[x, y], [x + 1.0, y]]);
+            net.push([[x, y], [x, y + 1.0]]);
+            if x + 3.0 <= s as f64 && y + 3.0 <= s as f64 {
+                net.push([[x, y], [x + 3.0, y + 3.0]]);
+                net.push([[x, y + 2.5], [x + 3.0, y]]);
+            }
+        }
+        net.extend((0..=s).map(|k| [[0.0, k as f64], [s as f64, (s - k) as f64]]));
+        let (counts, _, cells) = counted(&net);
+        assert!(
+            cells && counts.crossings > 0,
+            "{counts:?}, by cells: {cells}"
+        );
+    }
+
+    /// The count stays near its pairs on edges a grid does not part. `n` short lines over one
+    /// another, apart in `y`, and one far away, which stretches the grid: one cell holds all but
+    /// one. And long lines that all cross, along one row of a field of short ones: each cell of
+    /// the row is crowded and holds both. Both counts are those of every pair tested, and the box
+    /// tests are at most 3 per edge and pair counted, and not fewer than the lines of the spot
+    /// that have one before them.
+    #[test]
+    fn crowded_cells() {
+        let line = |x: f64, y: f64, w: f64, h: f64| [[x, y], [x + w, y + h]];
+        let n = 4096;
+        let spot = |k: usize| line(500.0, 500.0 + k as f64 / n as f64, 1.0, 0.5 / n as f64);
+        let mut far: Vec<Edge> = (0..n).map(spot).collect();
+        far.push(line(0.0, 0.0, 1.0, 1.0));
+        let mut field: Vec<Edge> = (0..n)
+            .map(|k| line((k % 64) as f64, (k / 64) as f64, 0.5, 0.5))
+            .collect();
+        let slope = |k: usize| 0.2 * k as f64 / 256.0;
+        field.extend((0..256).map(|k| line(0.0, 32.4 + slope(k), 64.0, 0.2 - 2.0 * slope(k))));
+        for (name, edges) in [("far", far), ("field", field)] {
+            let (counts, boxes, cells) = counted(&edges);
+            println!("{name}: {counts:?}, {boxes} box tests");
+            assert!(cells, "{name}: not by cells");
+            assert!(
+                (n as u64 - 1..=3 * counts.pairs).contains(&boxes),
+                "{name}: {boxes} box tests for {counts:?}"
+            );
+        }
+    }
+
+    /// The largest distance of a vertex of `a` from the lines of `b`.
+    fn distance(a: &Area, b: &Area) -> f64 {
+        let lines = edges(b.iter().flatten());
+        let from = |p: [f64; 2]| {
+            let one = |&[a, b]: &Edge| {
+                let (d, q) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+                let s = (q[0] * d[0] + q[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]);
+                let s = s.clamp(0.0, 1.0);
+                (q[0] - s * d[0]).hypot(q[1] - s * d[1])
+            };
+            lines.iter().map(one).fold(f64::INFINITY, f64::min)
+        };
+        let points = a.iter().flatten().flatten();
+        points.map(|&p| from(p)).fold(0.0, f64::max)
+    }
+
+    /// The union of stroke pieces in groups against the one union of the same areas. 41 regular
+    /// 24-gons over one another, the last group of the first level one of them: more crossings than
+    /// edges, so in groups; the same rings, every vertex of either within one step of the grid from
+    /// the other's lines, for less work; that work is enough of a budget and one unit less is not.
+    /// 20 of them in a row, only neighbours overlapping: fewer crossings than edges, so the one
+    /// union at its charge.
+    #[test]
+    fn union_in_groups() {
+        let polygon = |x: f64, y: f64| -> Area {
+            let at = |j: u32| std::f64::consts::TAU * f64::from(j) / 24.0;
+            let point = |j| [x + 20.0 * at(j).cos(), y + 20.0 * at(j).sin()];
+            vec![vec![(0..24).map(point).collect()]]
+        };
+        let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
+        let around = |k: u32| {
+            let (y, x) = (f64::from(k) * golden).sin_cos();
+            polygon(300.0 + 2.0 * x, 300.0 + 2.0 * y)
+        };
+        let spot: Vec<Area> = (0..41).map(around).collect();
+        let row: Vec<Area> = (0..20)
+            .map(|k| polygon(300.0 + 30.0 * f64::from(k), 300.0))
+            .collect();
+        let one = |areas: &[Area]| {
+            let mut work = Work::new(None, Cancel::new());
+            let area = union(&mut work, areas).expect("the one union");
+            (area, work.count)
+        };
+        let pieces = |areas: &[Area], budget: Option<u64>| {
+            let mut work = Work::new(budget, Cancel::new());
+            let area = union_pieces(&mut work, areas.to_vec()).ok();
+            (area, work.count, work.gave_up)
+        };
+        let (whole, charge) = one(&spot);
+        let (area, count, _) = pieces(&spot, None);
+        let area = area.expect("the union in groups");
+        let rings = |a: &Area| a.iter().flatten().count();
+        assert_eq!(rings(&area), rings(&whole));
+        // The grid of today's union: 2^29 steps over half the larger side, scaled down to a power
+        // of two (`FloatPointAdapter::new_conservative`).
+        let b = extent(&edges(spot.iter().flatten().flatten()));
+        let half = (b[2] - b[0]).max(b[3] - b[1]) / 2.0;
+        let step = half.log2().ceil().exp2() / f64::from(1u32 << 29);
+        let far = distance(&area, &whole).max(distance(&whole, &area));
+        println!("spot: {far:e}, step {step:e}, work {count}, one union {charge}");
+        assert!(far <= step, "{far:e} over a step of {step:e}");
+        assert!(count < charge, "{count} against {charge}");
+        assert_eq!(pieces(&spot, Some(count)), (Some(area), count, false));
+        let short = pieces(&spot, Some(count - 1));
+        assert!(short.0.is_none() && short.2, "{short:?}");
+        assert_eq!(pieces(&row, None).1, one(&row).1);
     }
 }

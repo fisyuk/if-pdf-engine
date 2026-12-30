@@ -578,6 +578,7 @@ pub fn walk(doc: &Document, budget: &mut Budget) -> Result<Walk, Error> {
         faults: Faults::default(),
         values: Values::default(),
         budget,
+        strings: BTreeMap::new(),
         nchannel: BTreeMap::new(),
         names: BTreeMap::new(),
         located: BTreeMap::new(),
@@ -725,6 +726,8 @@ struct Walker<'d, 'b> {
     values: Values,
     /// The common work budget of the plan: elements of the resolved objects and cache hits.
     budget: &'b mut Budget,
+    /// The names of the `/DeviceColorant` strings by `ObjId` ([`string_name`]).
+    strings: BTreeMap<ObjId, Option<(Name, Option<bool>)>>,
     /// NChannel flag of an attributes dictionary by `ObjId`.
     nchannel: BTreeMap<ObjId, bool>,
     /// Inks of a DeviceN names array by `ObjId` (read for NChannel only).
@@ -926,6 +929,22 @@ impl Walker<'_, '_> {
             None => false,
         };
         self.nchannel.insert(end, found);
+        Ok(found)
+    }
+
+    /// [`string_name`] of the object at the end of the reference `target`: decoded once per object,
+    /// however many pages name it; the places share the name.
+    fn device_colorant(&mut self, target: ObjId) -> Result<Option<(Name, Option<bool>)>, Error> {
+        let Some(end) = self.source().at(target) else {
+            return Ok(None);
+        };
+        self.budget.spend(1)?;
+        if let Some(known) = self.strings.get(&end) {
+            return Ok(known.clone());
+        }
+        let value = self.source().end(end)?;
+        let found = value.as_ref().and_then(Value::object).and_then(string_name);
+        self.strings.insert(end, found.clone());
         Ok(found)
     }
 
@@ -1309,18 +1328,16 @@ impl Walker<'_, '_> {
                 let Some(value) = dict.get(b"DeviceColorant") else {
                     return Ok(());
                 };
-                match (self.links.name(value), value) {
-                    (Some(name), _) => vec![name.clone()],
-                    (None, Object::Str(bytes)) => {
-                        utf16 = Some(bytes.starts_with(&[0xFE, 0xFF]));
-                        let text = ifpdf_info::text(bytes);
-                        match ifpdf_info::name_bytes(&text) {
-                            Ok(name) if ifpdf_info::name(&name) == text => vec![Name::new(name)],
-                            _ => return Ok(()),
-                        }
-                    }
-                    _ => return Ok(()),
-                }
+                let found = match (self.links.name(value), value) {
+                    (Some(name), _) => Some((name.clone(), None)),
+                    (None, Object::Ref(target)) => self.device_colorant(*target)?,
+                    (None, value) => string_name(value),
+                };
+                let Some((name, encoding)) = found else {
+                    return Ok(());
+                };
+                utf16 = encoding;
+                vec![name]
             }
             _ => return Ok(()),
         };
@@ -1364,6 +1381,18 @@ impl Walker<'_, '_> {
             utf16,
         });
     }
+}
+
+/// The colorant name of `/DeviceColorant` as a string, and whether its encoding is UTF-16BE; `None` —
+/// not a string, or a text that is no name.
+fn string_name(value: &Object) -> Option<(Name, Option<bool>)> {
+    let Object::Str(bytes) = value else {
+        return None;
+    };
+    let text = ifpdf_info::text(bytes);
+    let name = ifpdf_info::name_bytes(&text).ok()?;
+    let same = ifpdf_info::name(&name) == text;
+    same.then(|| (Name::new(name), Some(bytes.starts_with(&[0xFE, 0xFF]))))
 }
 
 /// Dictionary keys, except `protect`.
@@ -1426,6 +1455,38 @@ pub(crate) mod tests {
         // The budget is 2^25; each reading makes 2^20 bytes and the name's own charge.
         let refused = (0..64).position(|_| read(&items[0]).is_err());
         assert_eq!(refused, Some(31));
+    }
+
+    /// A `/DeviceColorant` string by reference, through a chain and in UTF-16BE too, is read as the
+    /// direct one is; the places over one string object share its name.
+    ///
+    #[test]
+    fn device_colorant_strings_by_reference() {
+        let info =
+            |value: &str| format!("<</SeparationInfo <</Pages [3 0 R] /DeviceColorant {value}>>>>");
+        let bodies = [
+            "(Spot A)".to_string(),
+            "4 0 R".to_string(),
+            "<FEFF00530070006F007400200041>".to_string(),
+            info("(Spot A)"),
+            info("4 0 R"),
+            info("5 0 R"),
+            info("6 0 R"),
+        ];
+        let doc = document(&bodies, &Limits::default());
+        let walked = walk(&doc, &mut Budget::default()).expect("walk");
+        let found = walked.containers.iter();
+        let found: Vec<_> = found.map(|c| (c.id.num, &c.names[..], c.utf16)).collect();
+        let name = [Name::new("Spot A")];
+        assert_eq!(
+            found,
+            [(7, false), (8, false), (9, false), (10, true)].map(|(number, utf16)| (
+                number,
+                &name[..],
+                Some(utf16)
+            ))
+        );
+        assert!(found[1].1[0].shares(&found[2].1[0]));
     }
 
     /// The objects held stay within `Limits::cache_items` of the document, by the items they

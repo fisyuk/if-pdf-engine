@@ -68,6 +68,14 @@ impl Default for Params {
 /// The remainder of the decompression work counter. The caller holds it: `File` does not keep a
 /// counter, and the decompression result does not depend on what was decompressed before on the
 /// same file.
+///
+/// A decode takes the larger of two: the output of every filter of the chain, and half of the bytes
+/// its first filter looked at, white space after the end of its data included, since a filter can
+/// read any number of bytes and give nothing (encoders give at least a byte for two). The second
+/// takes at most what is left and refuses nothing: with the counter at 0 a filter that gives
+/// nothing still reads its input once. `File::decode` and `Store::decode` also take 256 for each
+/// item above 64 of the values they read for the chain and for `/F`; with the counter at 0 such a
+/// value behind a reference is a limit before it is read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Work {
     left: usize,
@@ -104,6 +112,13 @@ impl Work {
         self.left
     }
 
+    /// Take `cost`; more than what is left takes all of it and is the refusal of the counter.
+    pub(crate) fn take(&mut self, cost: usize) -> Result<(), Error> {
+        let left = self.left.checked_sub(cost);
+        self.left = left.unwrap_or(0);
+        left.map(|_| ()).ok_or_else(exhausted)
+    }
+
     /// The switch of the incomplete last predictor row: on, a Flate or LZW predictor passes the
     /// bytes of a last row that ends inside the row, decoded over its own bytes, with the warning
     /// `pdf.gs_repair`; off (the default), the row is dropped. Measured for image data with
@@ -133,7 +148,8 @@ impl Work {
 ///
 /// The output of each filter is subtracted from `work`, and the filter stops as soon as the output
 /// exceeds the remainder. An error costs as much: the whole cap of the filter that hit it, the bytes
-/// produced before any other error. Without filters there is no decompression, and the counter does
+/// produced before any other error. In all at least half of the bytes the first filter looked at is
+/// subtracted, after an error too ([`Work`]). Without filters there is no decompression, and the counter does
 /// not change ([`decode_predicted`] says whose duty those bytes are).
 pub fn decode(
     data: &[u8],
@@ -178,8 +194,37 @@ pub(crate) fn decode_predicted_with(
     predictor: Option<Predictor>,
     budget: usize,
     work: &mut Work,
+    append: impl FnMut(&[u8]),
+    adler32: bool,
+) -> Result<Vec<Warning>, Error> {
+    let start = work.left;
+    let mut read = 0;
+    let result = decode_chain(
+        data, filters, params, predictor, budget, work, append, adler32, &mut read,
+    );
+    charge_read(work, start, read);
+    result
+}
+
+/// The charge of a decode that began with `start` in the counter grows to half of the bytes its
+/// first filter looked at, by at most what is left.
+fn charge_read(work: &mut Work, start: usize, read: usize) {
+    work.left = work.left.min(start.saturating_sub(read / 2));
+}
+
+/// [`decode_predicted_with`] that takes only the output of the filters from `work`; `read` becomes
+/// the count of the bytes of `data` up to the furthest one the first filter looked at.
+#[allow(clippy::too_many_arguments)]
+fn decode_chain(
+    data: &[u8],
+    filters: &[Filter],
+    params: &[Params],
+    predictor: Option<Predictor>,
+    budget: usize,
+    work: &mut Work,
     mut append: impl FnMut(&[u8]),
     adler32: bool,
+    read: &mut usize,
 ) -> Result<Vec<Warning>, Error> {
     if filters.len() > MAX_FILTERS {
         return Err(unsupported("filter chain longer than 4"));
@@ -200,8 +245,12 @@ pub(crate) fn decode_predicted_with(
     };
     let mut warnings = Vec::new();
     let mut current = Cow::Borrowed(data);
+    // The later filters read what the counter has already paid.
+    let mut paid = 0;
+    let mut read = Some(read);
     for (filter, params) in links {
         let mut next = Vec::new();
+        let read = read.take().unwrap_or(&mut paid);
         charged(budget, work, |cap, produced| {
             warnings.extend(link(
                 *filter,
@@ -212,6 +261,7 @@ pub(crate) fn decode_predicted_with(
                 |block| next.extend_from_slice(block),
                 adler32,
                 false,
+                read,
             )?);
             Ok(())
         })?;
@@ -222,6 +272,7 @@ pub(crate) fn decode_predicted_with(
         .transpose()?;
     // The fault is recorded only for a chain of one `/FlateDecode`.
     let single = work.partial && filters.len() == 1 && *last == Filter::Flate;
+    let read = read.take().unwrap_or(&mut paid);
     let result = charged(budget, work, |cap, produced| {
         warnings.extend(link(
             *last,
@@ -235,6 +286,7 @@ pub(crate) fn decode_predicted_with(
             },
             adler32,
             single,
+            read,
         )?);
         Ok(())
     });
@@ -296,7 +348,8 @@ pub(crate) fn inflate_structural(
     append: impl FnMut(&[u8]),
     adler32: bool,
 ) -> Result<Vec<Warning>, Error> {
-    flate::inflate_with(data, budget, append, flate::Tail::Padded, true, adler32)
+    let tail = flate::Tail::Padded;
+    flate::inflate_with(data, budget, append, tail, true, adler32, &mut 0)
 }
 
 /// The inflater reported a data error: a bad zlib header or deflate data that does not decode. A
@@ -314,7 +367,9 @@ pub(crate) fn inflater_error(error: &Error) -> bool {
 /// of an xref stream before the predictor, or by the remainder for an `/ObjStm`. An output of the
 /// last link longer than `xref_size` is `pdf.malformed`; the remainder exceeded is `pdf.limit`. A
 /// last predictor row that ends inside the row is `pdf.malformed`. `adler32`: the repair kind of
-/// that name in the opener's set, for every FlateDecode link.
+/// that name in the opener's set, for every FlateDecode link. The bytes read are not charged as
+/// [`decode`] does: these streams do not overlap and each is read once, and the check of whole rows
+/// counts the output by `work`.
 pub(crate) fn decode_structural(
     data: &[u8],
     filters: &[Filter],
@@ -345,7 +400,7 @@ pub(crate) fn decode_structural(
         data
     } else {
         let remainder = work.left;
-        warnings.extend(decode_predicted_with(
+        warnings.extend(decode_chain(
             data,
             leading,
             leading_params,
@@ -354,6 +409,7 @@ pub(crate) fn decode_structural(
             work,
             |block| middle.extend_from_slice(block),
             adler32,
+            &mut 0,
         )?);
         &middle
     };
@@ -361,7 +417,7 @@ pub(crate) fn decode_structural(
     let budget = xref_size.unwrap_or(before);
     let mut out = Vec::new();
     warnings.extend(
-        decode_predicted_with(
+        decode_chain(
             input,
             last,
             last_params,
@@ -370,6 +426,7 @@ pub(crate) fn decode_structural(
             work,
             |block| out.extend_from_slice(block),
             adler32,
+            &mut 0,
         )
         .map_err(|error| {
             if error.kind == crate::ErrorKind::Limit && xref_size.is_some() && budget <= before {
@@ -430,7 +487,7 @@ pub(crate) fn decode_structural_broken(
         data
     } else {
         let remainder = work.left;
-        warnings.extend(decode_predicted_with(
+        warnings.extend(decode_chain(
             data,
             leading,
             leading_params,
@@ -439,6 +496,7 @@ pub(crate) fn decode_structural_broken(
             work,
             |block| middle.extend_from_slice(block),
             adler32,
+            &mut 0,
         )?);
         &middle
     };
@@ -461,6 +519,7 @@ pub(crate) fn decode_structural_broken(
         flate::Tail::Padded,
         true,
         adler32,
+        &mut 0,
     );
     work.left = work.left.checked_sub(produced).ok_or_else(over_budget)?;
     if let Some(error) = unpredict
@@ -502,12 +561,13 @@ fn charged(
     let limited = matches!(&result, Err(error) if error.kind == crate::ErrorKind::Limit);
     work.left -= if limited { cap } else { produced.min(cap) };
     if limited && cap < budget {
-        return Err(limit("total decompression budget of the file exceeded"));
+        return Err(exhausted());
     }
     result
 }
 
-/// One link; `produced` is the number of its output bytes, after an error too.
+/// One link; `produced` is the number of its output bytes, after an error too, and `read` that of the
+/// bytes of `data` up to the furthest one looked at.
 #[allow(clippy::too_many_arguments)]
 fn link(
     filter: Filter,
@@ -518,13 +578,15 @@ fn link(
     mut append: impl FnMut(&[u8]),
     adler32: bool,
     partial: bool,
+    read: &mut usize,
 ) -> Result<Vec<Warning>, Error> {
     if filter == Filter::Flate {
         let append = |block: &[u8]| {
             *produced += block.len();
             append(block);
         };
-        return flate::inflate_with(data, budget, append, flate::Tail::Padded, partial, adler32);
+        let tail = flate::Tail::Padded;
+        return flate::inflate_with(data, budget, append, tail, partial, adler32, read);
     }
     let mut out = Output {
         append,
@@ -532,16 +594,21 @@ fn link(
         left: budget,
     };
     let result = match filter {
-        Filter::Lzw => lzw(data, params.early_change, &mut out),
-        Filter::AsciiHex => ascii_hex(data, &mut out),
-        Filter::Ascii85 => ascii85(data, &mut out),
-        Filter::RunLength => run_length(data, &mut out),
+        Filter::Lzw => lzw(data, params.early_change, &mut out, read),
+        Filter::AsciiHex => ascii_hex(data, &mut out, read),
+        Filter::Ascii85 => ascii85(data, &mut out, read),
+        Filter::RunLength => run_length(data, &mut out, read),
         Filter::Flate => Err(malformed("unreadable FlateDecode")),
     };
     *produced = budget - out.left;
     result?;
     out.finish();
     Ok(Vec::new())
+}
+
+/// The refusal of the shared counter.
+fn exhausted() -> Error {
+    limit("total decompression budget of the file exceeded")
 }
 
 fn over_budget() -> Error {
@@ -589,27 +656,32 @@ impl<F: FnMut(&[u8])> Output<F> {
     }
 }
 
-fn skip_whitespace(bytes: &[u8]) -> &[u8] {
-    let start = bytes
-        .iter()
-        .position(|byte| !whitespace(*byte))
-        .unwrap_or(bytes.len());
-    bytes.get(start..).unwrap_or_default()
+/// The place of the first byte of `data` from `at` on that is not white space; `read` becomes the
+/// count of the bytes up to it.
+fn skip_whitespace(data: &[u8], at: usize, read: &mut usize) -> Option<usize> {
+    let rest = data.get(at..).unwrap_or_default();
+    let other = rest.iter().position(|byte| !whitespace(*byte));
+    *read = at + other.map_or(rest.len(), |other| other + 1);
+    other.map(|other| at + other)
 }
 
-/// After EOD only the white-space characters of §7.2 are allowed.
-fn whitespace_tail(rest: &[u8], filter: &str) -> Result<(), Error> {
-    if rest.iter().all(|byte| whitespace(*byte)) {
-        Ok(())
-    } else {
-        Err(malformed(format!("data after EOD in {filter}")))
+/// After EOD, which ends at `at`, only the white-space characters of §7.2 are allowed.
+fn whitespace_tail(data: &[u8], at: usize, filter: &str, read: &mut usize) -> Result<(), Error> {
+    match skip_whitespace(data, at, read) {
+        None => Ok(()),
+        Some(_) => Err(malformed(format!("data after EOD in {filter}"))),
     }
 }
 
 /// ASCIIHexDecode, §7.4.2: white space is skipped, an odd last digit is padded with 0.
-fn ascii_hex<F: FnMut(&[u8])>(data: &[u8], out: &mut Output<F>) -> Result<(), Error> {
+fn ascii_hex<F: FnMut(&[u8])>(
+    data: &[u8],
+    out: &mut Output<F>,
+    read: &mut usize,
+) -> Result<(), Error> {
     let mut high = None;
     for (index, &byte) in data.iter().enumerate() {
+        *read = index + 1;
         if whitespace(byte) {
             continue;
         }
@@ -617,7 +689,7 @@ fn ascii_hex<F: FnMut(&[u8])>(data: &[u8], out: &mut Output<F>) -> Result<(), Er
             if let Some(high) = high {
                 out.extend(&[high << 4])?;
             }
-            return whitespace_tail(data.get(index + 1..).unwrap_or_default(), "ASCIIHexDecode");
+            return whitespace_tail(data, index + 1, "ASCIIHexDecode", read);
         }
         let digit = char::from(byte)
             .to_digit(16)
@@ -633,10 +705,15 @@ fn ascii_hex<F: FnMut(&[u8])>(data: &[u8], out: &mut Output<F>) -> Result<(), Er
 
 /// ASCII85Decode, §7.4.3. Errors: a character outside `!`…`u`, `z`, `~>` and white space; `z`
 /// inside a group; a group greater than 2³²−1; a last group of one character.
-fn ascii85<F: FnMut(&[u8])>(data: &[u8], out: &mut Output<F>) -> Result<(), Error> {
+fn ascii85<F: FnMut(&[u8])>(
+    data: &[u8],
+    out: &mut Output<F>,
+    read: &mut usize,
+) -> Result<(), Error> {
     let mut group = [0u8; 5];
     let mut count = 0;
     for (index, &byte) in data.iter().enumerate() {
+        *read = index + 1;
         match byte {
             _ if whitespace(byte) => {}
             b'z' if count == 0 => out.extend(&[0; 4])?,
@@ -652,9 +729,8 @@ fn ascii85<F: FnMut(&[u8])>(data: &[u8], out: &mut Output<F>) -> Result<(), Erro
                 }
             }
             b'~' => {
-                let rest = skip_whitespace(data.get(index + 1..).unwrap_or_default());
-                let rest = rest
-                    .strip_prefix(b">")
+                let end = skip_whitespace(data, index + 1, read)
+                    .filter(|end| data.get(*end) == Some(&b'>'))
                     .ok_or_else(|| malformed("invalid EOD in ASCII85Decode"))?;
                 match count {
                     0 => {}
@@ -673,7 +749,7 @@ fn ascii85<F: FnMut(&[u8])>(data: &[u8], out: &mut Output<F>) -> Result<(), Erro
                         )?;
                     }
                 }
-                return whitespace_tail(rest, "ASCII85Decode");
+                return whitespace_tail(data, end + 1, "ASCII85Decode", read);
             }
             _ => return Err(malformed("invalid character in ASCII85Decode")),
         }
@@ -689,13 +765,18 @@ fn group_value(group: &[u8; 5]) -> Result<u32, Error> {
 }
 
 /// RunLengthDecode, §7.4.5: EOD (128) is required, nothing after it.
-fn run_length<F: FnMut(&[u8])>(data: &[u8], out: &mut Output<F>) -> Result<(), Error> {
+fn run_length<F: FnMut(&[u8])>(
+    data: &[u8],
+    out: &mut Output<F>,
+    read: &mut usize,
+) -> Result<(), Error> {
     let mut rest = data;
     loop {
         let (&length, tail) = rest
             .split_first()
             .ok_or_else(|| malformed("RunLengthDecode without EOD"))?;
         rest = tail;
+        *read = data.len() - rest.len();
         match length {
             0..=127 => {
                 let (run, tail) = rest
@@ -740,7 +821,12 @@ struct Entry {
 /// code equal to the size, without a previous code, is an error. After 4096 entries the codes up to
 /// Clear are read as 12 bits without new entries. EOD is required; after it only zero bits up to
 /// the end of the byte.
-fn lzw<F: FnMut(&[u8])>(data: &[u8], early_change: bool, out: &mut Output<F>) -> Result<(), Error> {
+fn lzw<F: FnMut(&[u8])>(
+    data: &[u8],
+    early_change: bool,
+    out: &mut Output<F>,
+    read: &mut usize,
+) -> Result<(), Error> {
     let broken = || malformed("unreadable LZWDecode");
     let mut table: Vec<Entry> = (0..FIRST_FREE)
         .map(|code| {
@@ -764,9 +850,9 @@ fn lzw<F: FnMut(&[u8])>(data: &[u8], early_change: bool, out: &mut Output<F>) ->
     let mut scratch = Vec::with_capacity(FULL_TABLE);
     loop {
         let width = code_width(table.len(), early_change);
-        let code = bits
-            .read(width)
-            .ok_or_else(|| malformed("LZWDecode without EOD"))?;
+        let code = bits.read(width);
+        *read = bits.next;
+        let code = code.ok_or_else(|| malformed("LZWDecode without EOD"))?;
         match code {
             CLEAR => {
                 table.truncate(FIRST_FREE);

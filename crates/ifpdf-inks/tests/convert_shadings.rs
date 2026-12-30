@@ -1049,3 +1049,54 @@ fn tint_type2_clips_to_own_domain() {
     let input = page_doc(false, "/Sh sh", &[(30, axial(&sep(g), F2, ""))]);
     like_unavailable(&input, &["X"], SMOOTH);
 }
+
+/// A number by reference is the number, in the dictionary of a shading and in those of its
+/// functions. The file with the reference and the file with the value convert to equal plates.
+///
+#[test]
+fn numbers_by_reference() {
+    let of = |function: &str| {
+        let shading = axial(&sep(G2), function, "");
+        String::from_utf8(shading).expect("ASCII")
+    };
+    let ramp = |c0: &str| format!("<</FunctionType 2 /Domain [0 1] /C0 [{c0}] /C1 [1] /N 1>>");
+    let shading = |extra: &str| {
+        format!(
+            "<</ShadingType 2 /ColorSpace {} /Coords [40 0 60 0] /Function {F2} {extra}>>",
+            sep(G2)
+        )
+    };
+    let stitching = of(&format!(
+        "<</FunctionType 3 /Domain [0 1] /Functions [{F2} {}] /Bounds [~.3~] \
+         /Encode [~1~ ~0~ 0 ~.5~]>>",
+        ramp(".4")
+    ));
+    let mesh = "/ShadingType 4 /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8";
+    for body in [
+        shading("/Domain [~.2~ ~.6~]"),
+        shading("/Background [~.5~]"),
+        of("<</FunctionType 2 /Domain [~.2~ ~1~] /C0 [~.9~] /C1 [~.1~] /N ~2~>>")
+            .replace("/Extend", "/Domain [.2 1] /Extend"),
+        of("<</FunctionType ~2~ /Domain [0 1] /Range [~.2~ ~.5~] /C0 [0] /C1 [1] /N 1>>"),
+        stitching,
+        format!(
+            "{mesh} /ColorSpace {} /Function {F2} /Decode [0 100 0 100 ~.3~ ~.8~]",
+            sep(G2)
+        ),
+    ] {
+        let (direct, referring, numbers) = by_reference(&body);
+        let output = |body: &str| {
+            let object = match body.starts_with(mesh) {
+                true => stream(body, &[0, 20, 60, 0, 0, 240, 60, 255, 0, 120, 230, 128]),
+                false => body.as_bytes().to_vec(),
+            };
+            let mut objects = numbers.clone();
+            objects.push((30, object));
+            let draw = "/Pattern cs /P scn 0 20 100 60 re f";
+            let input = page_doc(false, draw, &objects);
+            let edited = edit(&input, &convert(&["X"])).expect("conversion");
+            plates(&edited.bytes)
+        };
+        assert_eq!(output(&referring), output(&direct), "{body}");
+    }
+}

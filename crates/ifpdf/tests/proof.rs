@@ -137,6 +137,7 @@ fn api_preview(
         antialias: k > 1,
         transparent,
         keep_faint: false,
+        target: None,
     };
     preview_max_k(&doc, &page, &o, k).unwrap()
 }
@@ -335,8 +336,7 @@ fn antialias_by_alpha_bits() {
     assert_eq!(err.matches("Warning: switch.alpha: ").count(), 1, "{err}");
 }
 
-/// R5 classes on RGB devices: code and `switch.unsupported` on `png16m` with a key, the earlier
-/// class on `tiffsep`.
+/// R5 classes on RGB devices: the code on `png16m` with a key, the earlier class on `tiffsep`.
 #[test]
 fn rgb_classes_by_row() {
     let d = dir("p5a_classes");
@@ -353,10 +353,11 @@ fn rgb_classes_by_row() {
         ("-dNoUserUnit", "one.pdf", 0, 0),
         (&gray, "one.pdf", 0, 0),
         (&cmyk, "one.pdf", 0, 0),
+        // A CMYK profile is not one of the device.
         (&output, "one.pdf", 1, 0),
-        (&rgb, "one.pdf", 1, 0),
+        (&rgb, "one.pdf", 0, 0),
         ("-dBlackPtComp=1", "one.pdf", 0, 0),
-        ("-dBlackPtComp=0", "one.pdf", 1, 0),
+        ("-dBlackPtComp=0", "one.pdf", 0, 0),
         ("-dMaxSpots=1", "spots.pdf", 0, 1),
         // Without an output intent — no action (on the proof — as on CMYK).
         ("-dUsePDFX3Profile", "one.pdf", 0, 0),
@@ -370,7 +371,7 @@ fn rgb_classes_by_row() {
         assert_eq!(code(&o), on_rgb, "{switch}: {}", stderr(&o));
         if on_rgb == 1 {
             assert!(
-                stderr(&o).contains(&format!("Error: switch.unsupported: {switch}")),
+                stderr(&o).contains(&format!("Error: profile.space: {switch}")),
                 "{switch}: {}",
                 stderr(&o)
             );
@@ -383,7 +384,7 @@ fn rgb_classes_by_row() {
     }
 }
 
-/// The action of R5 keys on RGB: a DeviceCMYK profile reaches `render.profiles`,
+/// The action of R5 keys on RGB: a DeviceCMYK profile is the press, source and print profile,
 /// `-dNoUserUnit` removes `/UserUnit`, a profile of another space — `profile.space`.
 #[test]
 fn rgb_switches_act() {
@@ -407,12 +408,8 @@ fn rgb_switches_act() {
     let with = std::fs::read(d.join("p.png")).unwrap();
     let b = Profiles::default();
     let b = b.bytes();
-    let profiles = Profiles::new(
-        Arc::from(b.gray),
-        Arc::from(b.rgb),
-        Arc::from(std::fs::read(PSO).unwrap()),
-        Arc::from(b.output),
-    );
+    let press: Arc<[u8]> = Arc::from(std::fs::read(PSO).unwrap());
+    let profiles = Profiles::new(Arc::from(b.gray), Arc::from(b.rgb), press.clone(), press);
     assert_eq!(with, api(&pdf, 72, 1, false, profiles));
     let o = run(
         &d,
@@ -549,4 +546,31 @@ fn page_under_one_pixel_is_skipped() {
         "{err}"
     );
     assert!(files.is_empty(), "{:?}", files.keys());
+}
+
+/// Small text keeps its stems on a page with transparency (ISO 32000-2, 10.7.4): 5 pt at 100 ppi
+/// without anti-aliasing gives the same file with a transparency sign in the resources and without
+/// it.
+#[test]
+fn small_text_is_the_same_beside_transparency() {
+    let d = dir("s1426_stems");
+    let page = |state: &str| {
+        let text =
+            "BT /F 5 Tf 4 24 Td (Willing illusion, hilt and tilt) Tj 0 -8 Td (minimum HILLS) Tj ET";
+        let resources = format!(
+            "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >> >> /ExtGState << {state} >>"
+        );
+        common::page_pdf(text, &resources, "", "", &[])
+    };
+    let png = |name: &str, state: &str| {
+        std::fs::write(d.join(name), page(state)).expect("input");
+        let o = run(
+            &d,
+            &["-q", "-sDEVICE=png16m", PROOF, "-r100", "-o", "s.png", name],
+        );
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        std::fs::read(d.join("s.png")).expect("page")
+    };
+    let plain = png("plain.pdf", "");
+    assert!(plain == png("group.pdf", "/G << /ca 0.5 >>"));
 }

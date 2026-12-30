@@ -279,6 +279,7 @@ fn library(pdf: &[u8], ppi: u32, annotations: bool, transparent: bool) -> crate:
             antialias: true,
             transparent,
             keep_faint: false,
+            target: None,
         },
     )
     .unwrap()
@@ -597,6 +598,7 @@ fn passes_give_same_preview() {
                 antialias,
                 transparent,
                 keep_faint: false,
+                target: None,
             },
         )
         .unwrap();
@@ -1290,6 +1292,7 @@ fn window_preview_k4() {
             antialias: true,
             transparent: rgb,
             keep_faint: false,
+            target: None,
         }
     };
     // The composite averager.

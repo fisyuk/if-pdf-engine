@@ -210,22 +210,8 @@ fn images_shadings_groups_refused() {
 }
 
 #[test]
-fn black_point_and_need_appearances_refused() {
+fn need_appearances_refused() {
     let plan = plan();
-    let ubpc = one(
-        "",
-        "/Resources << /ExtGState << /GS0 << /UseBlackPtComp /ON >> >> >>",
-        b"/GS0 gs 1 0 0 rg 0 0 1 1 re f",
-        vec![],
-    );
-    refused(
-        "ubpc",
-        ubpc,
-        &plan,
-        code::NOT_READY,
-        "/UseBlackPtComp",
-        "GS0",
-    );
     refused(
         "acro",
         need_appearances(),
@@ -592,23 +578,20 @@ fn uncalled_streams_refuse_what_they_cannot_translate() {
     }
 }
 
-/// P3: a form under a disabled `/OC` inherits the caller's space (T9, §8.6.8): DeviceRGB — its `sc`
+/// P3: a form whose `/BBox` has no height, which no pass enters, inherits the caller's space (T9, §8.6.8): DeviceRGB — its `sc`
 /// is converted into four operands; the caller's ICC-RGB — the form's `sc` before its own `cs` —
-/// `transform.not_ready` with a place in the form.
+/// leaves the form as written, and it is named.
 #[test]
 fn hidden_form_inherits_caller_space() {
     let hidden = |set: &str, extra: Vec<Vec<u8>>| {
-        let mut rest = vec![
-            stream(
-                "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /OC 6 0 R",
-                b"0.1 0.2 0.3 sc 0 0 3 3 re f",
-            ),
-            b"<< /Type /OCG /Name (L) >>".to_vec(),
-        ];
+        let mut rest = vec![stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 0]",
+            b"0.1 0.2 0.3 sc 0 0 3 3 re f",
+        )];
         rest.extend(extra);
         one(
-            "/OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >>",
-            "/Resources << /XObject << /Fm0 5 0 R >> /ColorSpace << /CS0 [/ICCBased 7 0 R] >> >>",
+            "",
+            "/Resources << /XObject << /Fm0 5 0 R >> /ColorSpace << /CS0 [/ICCBased 6 0 R] >> >>",
             format!("{set} 0.5 0.5 0.5 sc /Fm0 Do 0 0 1 1 re f").as_bytes(),
             rest,
         )
@@ -623,13 +606,14 @@ fn hidden_form_inherits_caller_space() {
         "P3: {lines:?}"
     );
     let srgb = stream("/N 3", &profile("ifpdf-color/profiles/sRGB.icc"));
-    refused(
-        "ICC вызывающего",
-        hidden("/CS0 cs", vec![srgb]),
-        &plan(),
-        code::NOT_READY,
-        "caller's color space",
-        "obj 5 0",
+    let mut icc = hidden("/CS0 cs", vec![srgb]);
+    let before = stream_ops(&icc, 5);
+    let report = run(&mut icc, &plan(), &Limits::default()).expect("the caller's ICC space");
+    assert_eq!(stream_ops(&icc, 5), before);
+    assert_eq!(report.uncalled_kept, 1, "{report}");
+    assert!(
+        report.warnings.iter().any(|w| w.places == ["obj 5 0"]),
+        "{report}"
     );
 }
 

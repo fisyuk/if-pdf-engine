@@ -306,6 +306,11 @@ fn space(doc: &Document, holder: u32, name: &str) -> (String, Vec<u8>) {
         panic!("{name}: {array:?}")
     };
     assert_eq!(show(&items[2]), "/DeviceRGB", "{name}");
+    (show(&items[1]), function(doc, &items))
+}
+
+/// The samples of the tint function of a Separation or DeviceN array.
+fn function(doc: &Document, items: &[Object]) -> Vec<u8> {
     let tint = doc
         .value(items[3].as_ref_id().expect("function"))
         .expect("value")
@@ -316,7 +321,27 @@ fn space(doc: &Document, holder: u32, name: &str) -> (String, Vec<u8>) {
         samples.extend_from_slice(b)
     })
     .expect("decode");
-    (show(&items[1]), samples)
+    samples
+}
+
+/// The samples of the function of the entry `/Spot` of `/Colorants` of the DeviceN `name`.
+fn colorant(doc: &Document, name: &str) -> Vec<u8> {
+    let read = |object: &Object| match object {
+        Object::Ref(id) => written(doc, id.num).0,
+        direct => direct.clone(),
+    };
+    let array = read(&resource(doc, 3, "ColorSpace", name).expect(name));
+    let Object::Array(items) = array else {
+        panic!("{name}: {array:?}")
+    };
+    let attributes = read(&items[4]);
+    let colorants = read(attributes.as_dict().unwrap().get(b"Colorants").expect(name));
+    let entry = read(colorants.as_dict().unwrap().get(b"Spot").expect(name));
+    let Object::Array(items) = entry else {
+        panic!("{name}: {entry:?}")
+    };
+    assert_eq!(show(&items[2]), "/DeviceRGB", "{name}");
+    function(doc, &items)
 }
 
 /// The samples of the tint function at the target under one intent for all.
@@ -376,6 +401,30 @@ fn separation_under_two_intents() {
     assert_eq!(settings(&doc, 4), ["/CS0", "/CV0", "/CS0"], "d");
     assert!(space(&doc, 3, "CV0") == space(&only, 3, "CS0"), "d");
     assert!(space(&doc, 3, "CV0") != space(&doc, 3, "CS0"), "d");
+}
+
+/// A DeviceN with `/Colorants` under three intents: in each of its spaces the tint function and
+/// that of the entry are those of a document with this intent alone.
+#[test]
+fn colorants_of_a_version() {
+    let attributes = "<< /Colorants << /Spot 7 0 R >> >>";
+    let intents = ["RelativeColorimetric", "Saturation", "Perceptual"];
+    let set = |intent: &str| format!("/{intent} ri {}", paint("CS0"));
+    let mut doc = two_inks(&intents.map(set).concat(), attributes);
+    converted("three intents", &mut doc);
+    let names = settings(&doc, 4);
+    assert_eq!(names.len(), 3);
+    let mut seen = std::collections::BTreeSet::new();
+    for (intent, name) in intents.iter().zip(&names) {
+        let mut only = two_inks(&set(intent), attributes);
+        assert_eq!(converted(intent, &mut only).space_versions, 0);
+        let name = name.trim_start_matches('/');
+        assert!(space(&doc, 3, name) == space(&only, 3, "CS0"), "{intent}");
+        let entry = colorant(&doc, name);
+        assert!(entry == colorant(&only, "CS0"), "{intent}: /Colorants");
+        seen.insert(entry);
+    }
+    assert_eq!(seen.len(), 3, "the intents differ");
 }
 
 /// T4: the setting is known through `q`/`Q` and in a called form; its new name is in every
@@ -466,6 +515,78 @@ fn versions_across_streams_and_dictionaries() {
     assert_eq!(array(&doc, 3), array(&doc, 7), "c");
 }
 
+/// A value written for the region names the copies. A form drawn by the page and by a soft mask
+/// is copied with the Separation 5; the copy keeps no way to the DeviceCMYK original through an
+/// `/Indexed` array over 5, neither in its `/ColorSpace` nor in the image it draws.
+#[test]
+fn indexed_over_a_copied_space() {
+    const INDEXED: &str = "[/Indexed 5 0 R 1 <00FF>]";
+    let image = stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace {INDEXED}"
+        ),
+        &[0, 1],
+    );
+    let base = |doc: &Document, value: Option<Object>| -> Object {
+        let Some(Object::Array(items)) = value else {
+            panic!("no array: {value:?}");
+        };
+        let space = items[1].as_ref_id().expect("the base");
+        let (space, _) = written(doc, space.num);
+        let Object::Array(space) = space else {
+            panic!("the base: {space:?}");
+        };
+        space[2].clone()
+    };
+    for (name, resources, content) in [
+        (
+            "resources",
+            format!("/ColorSpace << /CS0 5 0 R /I {INDEXED} >>"),
+            "/CS0 cs 1 scn 0 0 1 1 re f /I cs 1 sc 1 1 2 2 re f",
+        ),
+        (
+            "image",
+            format!("{CS0} /XObject << /Im 9 0 R >>"),
+            "/CS0 cs 1 scn 0 0 1 1 re f /Im Do",
+        ),
+    ] {
+        let mut doc = spot(
+            "/XObject << /F 7 0 R >> /ExtGState << /E1 << /SMask << /S /Luminosity /G 8 0 R >> >> >>",
+            "/F Do q /E1 gs 0 g 0 0 1 1 re f Q",
+            vec![
+                stream(
+                    &format!("{FORM} /Resources << {resources} >>"),
+                    content.as_bytes(),
+                ),
+                stream(
+                    &format!("{GROUP} /Resources << /XObject << /F 7 0 R >> >>"),
+                    b"0 g /F Do",
+                ),
+                image.clone(),
+            ],
+        );
+        converted(name, &mut doc);
+        let copy = resource(&doc, 3, "XObject", "F").and_then(|f| f.as_ref_id());
+        let copy = copy.expect("the copy").num;
+        assert_ne!(copy, 7, "{name}");
+        let indexed = |holder: u32| match name {
+            "image" => {
+                let image = resource(&doc, holder, "XObject", "Im").and_then(|i| i.as_ref_id());
+                let (dict, _) = written(&doc, image.expect("the image").num);
+                dict.as_dict()?.get(b"ColorSpace").cloned()
+            }
+            _ => resource(&doc, holder, "ColorSpace", "I"),
+        };
+        let name_of = |text: &str| Object::Name(ifpdf_model::Name::new(text.as_bytes()));
+        assert_eq!(base(&doc, indexed(copy)), name_of("DeviceRGB"), "{name}");
+        assert_eq!(
+            base(&doc, indexed(7)),
+            name_of("DeviceCMYK"),
+            "{name}: mask"
+        );
+    }
+}
+
 /// Two pages with the content stream 4; the second page is object 7 with `/Contents contents`,
 /// object 8 is a stream for it.
 fn two_pages(content: &str, contents: &str, other: &[u8]) -> Document {
@@ -513,10 +634,6 @@ fn one_setting_under_two_intents_refused() {
         (
             "one stream as two parts",
             two_pages(&paint("CS0"), "[8 0 R 4 0 R]", b"/Saturation ri"),
-        ),
-        (
-            "/Colorants",
-            two_inks(&three("CS0"), "<< /Colorants << /Spot 7 0 R >> >>"),
         ),
     ];
     for (name, doc) in rows {
@@ -652,6 +769,36 @@ fn samples_count_against_work() {
     assert_eq!(error, code::LIMIT);
     let report = convert(["CS0", "CS1"], 1 << 24).expect("enough work");
     assert_eq!(report.space_versions, 2);
+
+    // Equal samples of two functions: the second function costs more than the first by the
+    // comparison, a unit for each 64 bytes. Both documents have both spaces, and set and paint
+    // as often.
+    let least = |painted: [&str; 2]| {
+        let content = painted.map(|set| format!("{set} 0 0 1 1 re f ")).concat();
+        let make = || {
+            let same = b"[/Separation /Spot /DeviceCMYK 8 0 R]".to_vec();
+            let page = "/ColorSpace << /CS0 5 0 R /CS1 7 0 R >>";
+            spot(page, &content, vec![same, function.into()])
+        };
+        let (mut low, mut enough) = (0, 1 << 24);
+        while enough - low > 1 {
+            let middle = (low + enough) / 2;
+            let mut limits = Limits::default();
+            limits.work = middle;
+            match run(&mut make(), &rgb(), &limits) {
+                Ok(_) => enough = middle,
+                Err(_) => low = middle,
+            }
+        }
+        enough
+    };
+    let (none, one, two) = ("/DeviceRGB cs 1 0 0 sc", "/CS0 cs 1 scn", "/CS1 cs 1 scn");
+    let work = [[none, none], [one, none], [one, two]].map(least);
+    let compared = samples("RelativeColorimetric").len().div_ceil(64) as u64;
+    assert!(
+        (work[2] - work[1]).abs_diff(work[1] - work[0] + compared) <= 2,
+        "{work:?}, {compared}"
+    );
 }
 
 /// A document with the claim PDF/X-4, the Separation `ink` as `/CS0`.

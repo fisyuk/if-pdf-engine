@@ -69,7 +69,9 @@ ifpdf -q -sDEVICE=tiff32nc -r72 -sCompression=lzw -o cmyk.tif input.pdf
 
 These devices separate each selected page into plates and build the CMYK image from
 them; the PSD devices write the plates themselves as channels. Colour is converted with
-the built-in profiles unless switches name others; the help lists those switches.
+the built-in profiles unless switches name others; a file that claims PDF/X goes through the
+profile of its own output intent ([Ghostscript compatibility](compatibility.md), "Differs by
+the standard"). The help lists the profile switches.
 
 ### `tiffsep`
 
@@ -114,8 +116,8 @@ ifpdf -q -sDEVICE=tiffsep -r72 -o sep%d.tif input.pdf
   without transparency keep the `tiffsep` values.
 - The files are uncompressed; `-sCompression=lzw` writes LZW.
 - The file carries the output profile as its ICC profile: the built-in print profile,
-  the profile given with `-sOutputICCProfile`, or the output intent profile with
-  `-dUsePDFX3Profile`. It records its resolution in ppi.
+  the profile given with `-sOutputICCProfile`, or the output intent profile of a file that
+  claims PDF/X or, with `-dUsePDFX3Profile`, of any file. It records its resolution in ppi.
 
 ```sh
 # page 1 as one CMYK TIFF with LZW compression
@@ -243,8 +245,8 @@ the block instead (see 1-bit output below).
   rounded down, divided by N² and rounded down; 8 and 16 bits alike. Pixels on the right
   and bottom edges that do not fill a block are dropped.
 - On the RGB and gray devices the same rule takes each channel as the file stores
-  it (255 is white), after the page is drawn in the device colour space or, with
-  `-difPDFProof`, after the print proof. On `pngalpha` and `png16malpha` each colour counts by
+  it (255 is white), after the page is drawn in the device colour space or as the print
+  proof. On `pngalpha` and `png16malpha` each colour counts by
   its alpha, so an edge keeps the colour of its object, and the alpha is the mean of the
   block, an exact half rounded down.
 - Spot plates are reduced the same way, and the composite is built from the reduced
@@ -265,20 +267,74 @@ the block instead (see 1-bit output below).
 
 ## RGB and gray devices
 
-Without `-difPDFProof` the RGB and gray devices draw the page in the colour space of the
-device, as ISO 32000-2 describes it (8.6.4.1, 10.2): DeviceRGB stays as it is on RGB
-devices, other colour goes through ICC profiles to the device profile, overprint is not
-applied (8.6.7). The device profile is `-sOutputICCProfile` (an RGB profile on RGB devices,
-a gray one on gray devices), by default the engine's sRGB or sGrey; `-sDefaultRGBProfile`,
-`-sDefaultGrayProfile` and `-sDefaultCMYKProfile` give the source profiles of the device
-spaces, and `-dBlackPtComp=0` turns black point compensation off. The files carry the
-device profile (see each device below).
+These devices draw a file in one of two ways, and the file itself decides which, one input
+at a time:
 
-With `-difPDFProof` before the first input the same devices write a print proof instead:
-the page is separated into plates, the plates are combined into CMYK, and the CMYK is
-converted through the print profile to sRGB, or to sGrey on the gray devices. Text and
-graphics share one anti-aliasing setting, the larger of `-dTextAlphaBits` and
-`-dGraphicsAlphaBits`; without these switches it is 1 (none), and 4 on `pngalpha`.
+- **In the colour space of the device**, as ISO 32000-2 describes it (8.6.4.1, 10.2):
+  DeviceRGB stays as it is on RGB devices, other colour goes through ICC profiles to the
+  device profile, overprint is not applied (8.6.7).
+- **As the print proof**, for a file made for print: the page is separated into plates, the
+  plates are combined into CMYK, and the CMYK is converted through the print profile to the
+  device profile. Overprint shows as it prints. Text and graphics share one anti-aliasing
+  setting, the larger of `-dTextAlphaBits` and `-dGraphicsAlphaBits`; without these switches
+  it is 1 (none), and 4 on `pngalpha`. On a page with transparency small text keeps the
+  pixels it has on a page without it.
+
+A file is made for print if either of these holds:
+
+- Overprint: a graphics state with `/OP true` or `/op true` can be reached from the resources
+  of a page, also through forms, patterns, Type 3 fonts, soft masks and annotations, whether
+  the content sets it or not.
+- It claims PDF/X, unless the print condition (the `GTS_PDFX` output intent) of every page is
+  an RGB or a gray one.
+
+All pages of the document are looked at, not only the selected ones, so a page looks the same
+whatever the selection. A file with too many resources to look through counts as one with
+overprint. Such a file gets a line, for example:
+
+```text
+Warning: pdf.by_standard: input.pdf: drawn as in print: PDF/X; -difPDFProof=false draws the colours of the device
+```
+
+Without a claim that counts, `overprint on page 3` stands in place of `PDF/X`. The line does not
+stop a run under `-difPDFStrict`.
+
+The keys choose the way too:
+
+| Key, before the first input | A file made for print | Any other file |
+|---|---|---|
+| none, `-dOverprint=/enable`, `-dOverprint=/simulate` | print proof | colour space of the device |
+| `-difPDFProof` | print proof | print proof |
+| `-difPDFProof=false` | colour space of the device | colour space of the device |
+| `-dOverprint=/disable` | overprint does not count: a file that claims PDF/X gives the print proof with every object knocking out, any other file the colour space of the device | colour space of the device |
+
+The last `-difPDFProof` counts; with it there is no line.
+
+The 1-bit devices `pbmraw`, `pngmono`, `pngmonod` and `tiffscaled` draw every file in the colour
+space of the device, because a simulated black there would be a screen of dots. A file with
+overprint gets a line that says it is not applied; `-difPDFProof` applies it, and
+`-dOverprint=/simulate` without it is refused.
+
+The profile keys mean the same both ways:
+
+| Key | What it gives |
+|---|---|
+| `-sOutputICCProfile` | the device profile, RGB on RGB devices and gray on gray ones, also the one in the file; by default the engine's sRGB or sGrey |
+| `-sDefaultRGBProfile` | the source of DeviceRGB; without it, in the print proof, the RGB print condition of a PDF/X file |
+| `-sDefaultCMYKProfile` | the source of DeviceCMYK; in the print proof the print profile as well, so DeviceCMYK keeps its numbers and its overprint |
+| `-sDefaultGrayProfile` | the source of DeviceGray; not applied in the print proof, where DeviceGray is the black ink, with a `switch.ignored` line |
+| `-dBlackPtComp=0` | no black point compensation; in the print proof on the way into the plates only |
+| `-dUsePDFX3Profile` | the print profile from the output intent, in the print proof; refused for a file with an output intent that is drawn in the colour space of the device |
+| `-dDeviceGrayToK=false` | no action; `switch.ignored` where the file chose the print proof, refused with `-difPDFProof` |
+
+On an RGB device DeviceRGB drawn in the colour space of the device keeps its numbers, whatever
+`-sDefaultRGBProfile` says. The files carry the device profile (see each device below).
+
+On `pngalpha` and `png16malpha` painted white is opaque, bare paper is transparent, and a
+translucent object keeps its alpha, both ways. In the print proof the alpha is that of the page
+drawn in the colour space of the device, raised only where the print colour needs more to show
+over white, and over white the picture is that of `png16m`, to one level. The page is drawn
+twice for it.
 
 PNG and JPEG files record the resolution of the picture per axis: PNG in whole pixels per metre,
 JPEG as its JFIF density in whole pixels per inch (none above 65,535). Without a number in
@@ -293,10 +349,12 @@ with `-sOutputICCProfile` it has an `iCCP` chunk with that profile, named after 
 value.
 
 ```sh
-# every page in the device colour space
+# every page; a file made for print is drawn as in print
 ifpdf -q -sDEVICE=png16m -r72 -o page%d.png input.pdf
-# page 1 as a print proof in PNG
+# every page as a print proof
 ifpdf -q -sDEVICE=png16m -difPDFProof -r72 -o proof%d.png input.pdf
+# every page in the colour space of the device
+ifpdf -q -sDEVICE=png16m -difPDFProof=false -r72 -o device%d.png input.pdf
 ```
 
 ### `pngalpha`
@@ -444,6 +502,11 @@ Every other 8-bit image goes as above.
   tables of tint functions and large images on all cores of the machine, and the output does
   not depend on their number. `-dNumRenderingThreads` has no action here, as in
   Ghostscript.
+- `-sColorConversionStrategy=CMYK` converts to the profile of `-sOutputICCProfile`, else to that
+  of the output intent of a definition file, or of a first input that claims PDF/X, else to the
+  built-in print profile. The output intent with that profile stays in the output;
+  `-dUsePDFX3Profile` takes the output intent of any file, `=false` the built-in profile
+  ([Ghostscript compatibility](compatibility.md)).
 - Under a colour conversion a `Separation` space, or a `DeviceN` space without `/Colorants`,
   painted under several rendering intents, each `cs` or `CS` operator under one, gets a new
   colour space `/CV<n>` for each further result of its tint function, and the operators of
@@ -457,14 +520,11 @@ Every other 8-bit image goes as above.
   that sets a colour in it is left out: an alpha mask ignores colour.
 - `-dCompatibilityLevel` sets the version of the output, from 1.3 to 1.7, or 2. A
   version below that of the input is reached by changing the document:
-  - below 1.4 transparency is flattened. Under `-dPDFX` and `-dPDFA` the raster of a
-    flattened page is DeviceCMYK of the output condition, at 720 ppi, without black point
-    compensation. Without them it has the colour of
-    [`-dHaveTransparency=false`](#-dhavetransparencyfalse) (with
-    `-sColorConversionStrategy=CMYK` a CMYK output intent, of a definition file for
-    example, comes first), at the resolution of `-r` (the first value of `-r<x>x<y>`), 720
-    without it; `-dBlackPtComp` acts on it, on without it, and the image keys leave it as it
-    is. In a file with no
+  - below 1.4 transparency is flattened as by
+    [`-dHaveTransparency=false`](#-dhavetransparencyfalse), with the same colour, the same
+    keys and the annotations drawn in; of an uneven `-r<x>x<y>` the image takes the larger
+    value. The same holds for a file that is already PDF 1.3. Under `-dPDFX=1`, `=3` and `-dPDFA=1` the image is DeviceCMYK of the output
+    condition; the same section lists what else differs there. In a file with no
     transparent page the keys of transparency are removed where a page, a kept
     annotation or the default resources of the form (`/DR`) reach them. An annotation
     that is not printed and has a transparent appearance keeps them, except a form field
@@ -655,10 +715,22 @@ Each transparent page becomes one image of the whole page; opaque pages stay as 
 - A CMYK image keeps the spot inks as plates of their own, in a `/DeviceN` image
   (Ghostscript writes DeviceCMYK). In a gray or RGB image a spot ink is painted through
   its alternate space.
+- `-sDefaultGrayProfile` and `-sDefaultRGBProfile` are the sources of Device colour, and
+  `-sDefaultCMYKProfile` where the file has no CMYK output intent: beside one DeviceCMYK
+  stays the numbers of that condition.
 - `-dBlackPtComp` acts on the image, on without it, where the graphics state has no
-  `/UseBlackPtComp` `ON` or `OFF` (ISO 32000-2, 8.6.5.9). Under `-dPDFX` and `-dPDFA` a CMYK
-  image has no black point compensation.
-- The image keys and `-dPDFSETTINGS` act on the image as on any other.
+  `/UseBlackPtComp` `ON` or `OFF` and the intent is not absolute colorimetric (ISO 32000-2,
+  8.6.5.9).
+- `-dRenderIntent` replaces the rendering intents of the page, without it they stand.
+  `-dVectorIntent`, `-dTextIntent` and `-dImageIntent` come before it for the marks of their
+  kind; beside `-sColorConversionStrategy` they are refused.
+- `-dKPreserve=1` and `=2` act in a CMYK image only.
+- `-dOverrideICC=true` without a strategy and `-dUseFastColor=true` do not act on the image: the
+  warning `switch.ignored` names them where a page was flattened. The compensation,
+  black-keeping and profile keys of the kinds (`-dVectorBlackPt`, `-dVectorKPreserve`,
+  `-sVectorICCProfile` and the like) do not act on it either, without a message.
+- The image keys and `-dPDFSETTINGS` act on the image as on any other, except beside a
+  strategy with `-difPDFKeepUnconverted=true` at a version below 1.4.
 - The annotations that print are drawn into the image and leave `/Annots`. A link whose
   border prints is one of them and loses its action; a link of border width 0 stays.
   Ghostscript draws annotations that do not print too and drops `/Annots`. Form fields
@@ -667,12 +739,23 @@ Each transparent page becomes one image of the whole page; opaque pages stay as 
   image, with the warnings `flatten.layers` and `flatten.structure`.
 - A page that cannot be flattened stops the run (`flatten.not_ready`, `flatten.render`), and
   so do more spot inks than a CMYK image can hold (`flatten.spots`): four in a PDF below 1.5.
-- Under `-dPDFX=1`, `=3` and `-dPDFA=1` the key changes nothing: these flatten to their
-  output condition. Under `-dPDFX=4`, `-dPDFA=2` and `=3` the rules above hold.
-- The output intent of a definition file or of `-c` is not yet known when the image is made,
-  so rule 2 does not see it: give `-sColorConversionStrategy` for its colour space, or the
-  image is DeviceRGB beside a CMYK condition and the file can lose its claim. The flattening
-  of `-dCompatibilityLevel` below 1.4 comes later and does see it.
+- Under `-dPDFX=4`, `-dPDFA=2` and `=3` the rules above hold.
+- Rule 2 counts an output intent of a definition file or of `-c` too; it replaces those of
+  the input.
+
+Under `-dPDFX=1`, `=3` and `-dPDFA=1` the key changes nothing: these flatten to their output
+condition themselves. The rules above hold for that image too, with these differences:
+
+- It is always DeviceCMYK, with spot inks as plates, through the CMYK profile of the output
+  intent; under `-dPDFX=1` and `=3` without one, through that of
+  `-sColorConversionStrategy=CMYK`. Without either, `-dPDFX=1` and `=3` stop with
+  `version.lower`. `-dPDFA=1` without an output intent with a CMYK profile keeps the
+  transparency and writes no claim; under `-dPDFACompatibilityPolicy=1` and `=2` the run stops.
+- Of an uneven `-r<x>x<y>` it takes the larger value on both axes, with the warning
+  `switch.ignored`.
+- It is made after the image keys have run, so they and `-dPDFSETTINGS` leave it as it is.
+- `-dPDFA=1` also makes an image of an opaque page with a transparency group; such a page
+  keeps its annotations and form fields.
 
 ```sh
 # every transparent page as one image at 150 ppi
@@ -701,7 +784,8 @@ changes: page boxes and content stay as they are.
 - A page whose content ends in an error neither counts nor turns, with a
   `switch.ignored` warning that names it.
 - With `-dNoOutputFonts` no page is turned, as in Ghostscript. A page flattened by
-  `-dHaveTransparency=false` has no text left.
+  `-dHaveTransparency=false`, or by a `-dCompatibilityLevel` below 1.4 without `-dPDFX` and
+  `-dPDFA`, has no text left.
 
 ```sh
 # turn each page to the direction of its text
