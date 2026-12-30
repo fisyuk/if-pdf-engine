@@ -591,6 +591,23 @@ fn gray_count() {
         count(&group_page("/DeviceGray", "0.5 g"), Bits::Eight),
         (1, 0)
     );
+    // The note names the space: an ICCBased gray alone gives its own text, beside a DeviceGray
+    // both.
+    let both = "/G cs 0.5 scn 0 0 9 9 re f 0.98 g 0 0 9 9 re f";
+    for (body, device) in [("/G cs 0.5 scn 0 0 9 9 re f", 0), (both, 1)] {
+        let mut page = Pdf::new("0 0 72 72", body);
+        page.resources = "/ColorSpace << /G [/ICCBased 5 0 R] >>".into();
+        page.objects.push(stream("/N 1", GREY));
+        let r = rendered(&page, true, Bits::Sixteen, false);
+        for (text, n) in [
+            (ifpdf_render::GRAY_PROFILE_BY_STANDARD, 1),
+            (ifpdf_render::GRAY_BY_STANDARD, device),
+        ] {
+            let notes = r.warnings.iter().filter(|w| w.text.starts_with(text));
+            assert_eq!(notes.count(), n, "{body}: {text}");
+        }
+        assert_eq!(r.spent.color.gray_exact, 1 + device as u64, "{body}");
+    }
     // The gs rule — no count.
     let r = rendered(&fill("/Perceptual ri 0.1 g"), true, Bits::Eight, true);
     assert_eq!((r.spent.color.gray_exact, r.spent.color.gray_first), (0, 0));

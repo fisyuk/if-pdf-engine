@@ -12,18 +12,30 @@ pub(crate) fn build(tree: &Document<'_>, decoded: &Decoded<'_>) -> Packet {
     let text: &str = &decoded.text;
     let mut properties = Vec::new();
     let mut truncated = false;
+    let mut rdf_end = None;
+    let mut about = None;
     for rdf in tree.descendants().filter(|node| is_rdf(node, "RDF")) {
         for description in rdf.children().filter(|node| is_rdf(node, "Description")) {
             fields(description, text, 0, &mut truncated, &mut properties);
+            about = about
+                .or_else(|| rdf_attribute(&description, "about").map(|a| a.value().to_string()));
+        }
+        if !start_tag(text, rdf.range().start).1 {
+            // The last end, not the end of the last one: an `rdf:RDF` may hold another.
+            rdf_end = rdf_end.max(Some(content(&rdf, text).end));
         }
     }
-    translate(&mut properties, decoded);
+    translate(&mut properties, &mut rdf_end, decoded);
     Packet {
         encoding: decoded.encoding,
         header: xpacket(tree),
         namespaces: namespaces(tree, text),
         properties,
         truncated,
+        rdf: Box::new(crate::Rdf {
+            end: rdf_end,
+            about: about.unwrap_or_default(),
+        }),
     }
 }
 
@@ -362,13 +374,14 @@ fn namespaces(tree: &Document<'_>, text: &str) -> Vec<(String, String)> {
 }
 
 /// Offsets of the model (in the text after decoding) into the bytes of the input.
-fn translate(properties: &mut [Property], decoded: &Decoded<'_>) {
+fn translate(properties: &mut [Property], rdf_end: &mut Option<usize>, decoded: &Decoded<'_>) {
     if decoded.encoding == Encoding::Utf8 {
         let bom = decoded.bom;
         apply(properties, &mut |at| at + bom);
+        *rdf_end = rdf_end.map(|at| at + bom);
         return;
     }
-    let mut offsets = Vec::new();
+    let mut offsets: Vec<usize> = rdf_end.iter().copied().collect();
     collect(properties, &mut offsets);
     offsets.sort_unstable();
     offsets.dedup();
@@ -382,13 +395,15 @@ fn translate(properties: &mut [Property], decoded: &Decoded<'_>) {
         }
         mapped.push(decoded.bom + 2 * units);
     }
-    apply(properties, &mut |at| {
+    let mut place = |at| {
         offsets
             .binary_search(&at)
             .ok()
             .and_then(|index| mapped.get(index).copied())
             .unwrap_or(at)
-    });
+    };
+    apply(properties, &mut place);
+    *rdf_end = rdf_end.map(place);
 }
 
 fn collect(properties: &[Property], out: &mut Vec<usize>) {

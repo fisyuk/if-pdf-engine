@@ -1008,3 +1008,84 @@ fn claimed_input_with_null_kids_keeps_its_claim() {
     assert_eq!(claims(&out), ["PDF/X-4"]);
     assert_eq!(open(&out).page_count(), 1);
 }
+
+// --- A failed output ---
+
+/// Spools whose first output fails and whose second would succeed: of the three writers that read
+/// an error of the save, none saves again and none takes it for a broken claim.
+#[test]
+fn a_failed_output_is_no_broken_claim() {
+    use ifpdf_cos::testing::spool::Kept;
+
+    let limits = Limits::default();
+    let failing = |doc: &mut Document| {
+        let kept = Kept::gated(|output, piece| match (output, piece) {
+            (1, 2) => Err(std::io::Error::other("no space")),
+            _ => Ok(()),
+        });
+        doc.set_spools(Some(std::sync::Arc::new(kept.clone())));
+        kept
+    };
+    let once = |writer: &str, kept: &Kept, code: &str, text: &str| {
+        assert_eq!(code, "output.write", "{writer}: {text}");
+        assert!(text.ends_with("no space"), "{writer}: {text}");
+        assert_eq!(kept.outputs().len(), 1, "{writer}: a second output");
+    };
+
+    let x4 = Input::x4().bytes();
+    let mut doc = open(&x4);
+    let watch = guard::begin(&mut doc, &guard::SETS, "in").unwrap();
+    assert!(matches!(watch, Watch::Guarded(_)), "the claim is guarded");
+    let kept = failing(&mut doc);
+    let error = guard::save(watch, &mut doc, &SaveOptions::default(), "in").unwrap_err();
+    once("the guard", &kept, error.code, &error.text);
+
+    let mut doc = open(&x4);
+    let target = ifpdf_pdfx::PdfxTarget {
+        mode: ifpdf_pdfx::Mode::X4,
+        policy: ifpdf_pdfx::Policy::Keep,
+        output_intent: Some(ifpdf_pdfx::PdfxIntent {
+            profile: ifpdf_model::Bytes::from(
+                include_bytes!("../../ifpdf-color/profiles/ISOcoated_v2_bas.ICC").to_vec(),
+            ),
+            condition_identifier: "FOGRA39".to_owned(),
+            condition: None,
+            registry_name: Some("http://www.color.org".to_owned()),
+            info: None,
+        }),
+        date: None,
+        title: None,
+        trapped: Some(false),
+        fonts: None,
+        flatten: None,
+    };
+    let converted = ifpdf_pdfx::convert(&mut doc, &target, &limits).unwrap();
+    assert!(converted.claimable, "{:?}", converted.warnings);
+    let kept = failing(&mut doc);
+    let error = ifpdf_pdfx::write(&mut doc, &converted, &limits)
+        .err()
+        .unwrap();
+    once("PDF/X", &kept, error.code, &error.message);
+
+    let mut doc = open(&raw_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>".to_string(),
+    ]));
+    let target = ifpdf_pdfa::PdfaTarget {
+        part: &ifpdf_pdfa::A2B,
+        policy: ifpdf_pdfa::Policy::Keep,
+        output_intent: None,
+        device_defaults: None,
+        date: None,
+        flatten: None,
+        fonts: None,
+    };
+    let converted = ifpdf_pdfa::convert(&mut doc, &target, &limits).unwrap();
+    assert!(converted.claimable, "{:?}", converted.warnings);
+    let kept = failing(&mut doc);
+    let error = ifpdf_pdfa::write_with(&mut doc, &converted, &limits, ifpdf_model::Layout::Auto)
+        .err()
+        .unwrap();
+    once("PDF/A", &kept, error.code, &error.message);
+}

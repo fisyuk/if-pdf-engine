@@ -3,7 +3,7 @@
 use ifpdf_conform::{
     Carrier, Claim, Error, Expect, Limits, Part, Report, RuleSet, WRITER, Written,
 };
-use ifpdf_cos::{Layout, SaveOptions};
+use ifpdf_cos::{ErrorKind, Layout, SaveOptions};
 use ifpdf_model::Document;
 
 use crate::convert::{self, Converted, Mode};
@@ -15,12 +15,13 @@ const OPTIONS: SaveOptions = SaveOptions {
     compress: true,
     strip_unreachable: true,
     verify: true,
+    linearized: false,
 };
 
 /// Write the converted document. Under `X4` with `converted.claimable` the claim
 /// `pdfxid:GTS_PDFXVersion` `PDF/X-4` goes into the catalog packet; every claim left must
 /// conform in the re-read output (`Expect::Conforms`), else the written claim is dropped again
-/// and the error is `conform.writer`. No claim left: the file is written with no violation
+/// and the error is `conform.writer`, or `output.write` of a failed output. No claim left: the file is written with no violation
 /// beyond R1 (`Expect::NoNew`).
 ///
 /// # Examples
@@ -48,6 +49,11 @@ const OPTIONS: SaveOptions = SaveOptions {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn write(doc: &mut Document, converted: &Converted, limits: &Limits) -> Result<Written, Error> {
+    // The caller asks for a linearized file through the document.
+    let options = SaveOptions {
+        linearized: doc.save_options().linearized,
+        ..OPTIONS
+    };
     let sets: [&dyn RuleSet; 1] = [&crate::SET];
     let mut parts: Vec<&'static Part> = converted
         .judged
@@ -66,9 +72,9 @@ pub fn write(doc: &mut Document, converted: &Converted, limits: &Limits) -> Resu
     }
     if parts.is_empty() {
         let before: Vec<Report> = Vec::new();
-        return ifpdf_conform::write_checked(doc, &sets, &Expect::NoNew(&before), &OPTIONS, limits);
+        return ifpdf_conform::write_checked(doc, &sets, &Expect::NoNew(&before), &options, limits);
     }
-    match ifpdf_conform::write_checked(doc, &sets, &Expect::Conforms(&parts), &OPTIONS, limits) {
+    match ifpdf_conform::write_checked(doc, &sets, &Expect::Conforms(&parts), &options, limits) {
         Ok(written) => Ok(written),
         Err(error) => {
             if written_claim {
@@ -79,14 +85,17 @@ pub fn write(doc: &mut Document, converted: &Converted, limits: &Limits) -> Resu
                 };
                 convert::batch(doc, |batch| crate::keep::drop_claim(batch, &claim))?;
             }
-            Err(if error.code == WRITER {
-                error
-            } else {
-                Error::new(
-                    WRITER,
-                    format!("the claimed output failed: {}", error.message),
-                )
-            })
+            // A failed or cancelled output says nothing of the claim.
+            Err(
+                if [WRITER, ErrorKind::Output.code()].contains(&error.code) {
+                    error
+                } else {
+                    Error::new(
+                        WRITER,
+                        format!("the claimed output failed: {}", error.message),
+                    )
+                },
+            )
         }
     }
 }

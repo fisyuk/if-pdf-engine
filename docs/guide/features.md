@@ -130,6 +130,9 @@ Every raster device of the command line draws pages with this renderer
 - The whole media box: a page, or a window of it, drawn with what lies outside its CropBox
   (`Options::crop_clip` of `ifpdf-render`;
   [using the engine as a library](embedding.md#windows-of-a-page)).
+- A page drawn without chosen objects, each named by its operator and the forms around it
+  (`Options::left_out` of `ifpdf-render`;
+  [using the engine as a library](embedding.md#paints-left-out-by-name)).
 - Inks hidden and recoloured on screen without a new render: the composite of chosen plates
   in 16 bits of a wide RGB, the spot inks in the colours the file gives them (`spot_colours`
   and `ScreenLink` of `ifpdf-preview`;
@@ -144,8 +147,8 @@ Every raster device of the command line draws pages with this renderer
   `-sTextICCProfile`, with the intent, black point and black preservation keys of the
   same three kinds, set the conversion of the objects of one kind; `-sProofProfile`
   converts every colour through a proof profile on the way to the output profile;
-  `-dKPreserve=1` or `2` preserves black where CMYK object colour is converted. A
-  page with transparency stops with `render.not_ready` when a proof profile is given.
+  a page with transparency is composed in the space of the proof profile;
+  `-dKPreserve=1` or `2` preserves black where CMYK object colour is converted.
   `-sDeviceLinkProfile` sends the process plates of the rendered page through a CMYK to
   CMYK device link profile; spot plates stay as they are.
 - `-dBlackText` and `-dBlackVector`, with `-dBlackThresholdL` and `-dBlackThresholdC`,
@@ -219,6 +222,9 @@ Every raster device of the command line draws pages with this renderer
   the output.
 - Writing only the objects reachable from the document; with `pdfwrite`, objects of
   pages left out are not written.
+- pdfmarks in `-c` or in a definition file: a crop for all pages (`/PAGES`), the boxes of a
+  page (`/PAGE`), document information in Info and XMP (`/DOCINFO`), bookmarks (`/OUT`) and
+  the way the document opens (`/DOCVIEW`).
 - The command line: Ghostscript-style switches and their classes, `-c`, `@` files, exit
   codes; devices `nullpage`, `pdfwrite` (joining inputs, page selection, page boxes,
   `-dNoUserUnit`), `tiffsep`, `tiff32nc`, `tiffscaled32`, `tiff64nc`, `pamcmyk32`,
@@ -239,8 +245,14 @@ Every raster device of the command line draws pages with this renderer
   - transparency flattening (`ifpdf-flatten`, Rust API): finding transparency,
     neutralising leftover transparency keys, a raster of a flattened page with its spot
     inks; parts that are not available yet stop with `flatten.not_ready`. On the command
-    line it runs when `pdfwrite` writes a version below PDF 1.4; `-dHaveTransparency=false`
-    is refused with `switch.unsupported`;
+    line it runs when `pdfwrite` writes a version below PDF 1.4 and under
+    [`-dHaveTransparency=false`](output.md#-dhavetransparencyfalse), into DeviceCMYK,
+    DeviceRGB or DeviceGray;
+  - removing overprint, transfer, black generation, undercolour removal and halftone
+    settings from the graphics states of `pdfwrite`
+    ([the keys](output.md#removing-device-settings));
+  - turning pages by the direction of their text, on `pdfwrite`
+    ([`-dAutoRotatePages`](output.md#-dautorotatepages));
   - keeping, removing or stamping annotations into the page content (`ifpdf-content`);
     on `pdfwrite`, `-dPreserveAnnots`, `-dShowAnnots`, `-dPrinted` and `-dShowAcroForm`
     choose them as Ghostscript does: an annotation outside the kept set is stamped into
@@ -260,8 +272,8 @@ Every raster device of the command line draws pages with this renderer
     an object), and
     `-dPDFSTOPONERROR` narrows them; `info --repair` reports on the repaired file;
   - lowering the PDF version (`ifpdf-version`): on the command line `-dCompatibilityLevel`
-    from 1.3 to 1.7 below the version of the input flattens transparency below PDF 1.4 to
-    a CMYK output profile (without a transparent page, removes the keys of transparency),
+    from 1.3 to 1.7 below the version of the input flattens transparency below PDF 1.4
+    (without a transparent page, removes the keys of transparency),
     resolves optional content below PDF 1.5, removing what is hidden, and converts JBIG2,
     JPEG 2000 and 16-bit images, OpenType font programs and the UTF-8 text strings of a
     PDF 2.0 file where the level has no such feature; what cannot be converted
@@ -299,6 +311,11 @@ comes from the font's `/ToUnicode`, then the glyph name or, for a CJK collection
 Unicode map of the collection (`Adobe-<Ordering>-UCS2`, see
 [Ghostscript compatibility](compatibility.md)), then the character code (ISO 32000-2,
 9.10.2); positions follow `-r` and the page box switches.
+
+**The box of the marks.** The `bbox` device prints `%%BoundingBox:` and
+`%%HiResBoundingBox:` for each selected page on standard error, as Ghostscript does, for
+cropping and for EPS. It takes the box from the page content without a raster
+([Page boxes](output.md#page-boxes)).
 
 ## Editing
 
@@ -343,11 +360,11 @@ Unicode map of the collection (`Adobe-<Ordering>-UCS2`, see
   writes PDF/X-4 in PDF 1.6; pages get a TrimBox and, under `=3` and `=4`, a BleedBox
   where they have none, transfer functions are removed, and a PDF/A claim of the input is
   dropped. `=4` also removes the halftone keys PDF/X forbids (`=1` and `=3` only when the
-  input or the definition file states a PDF/X claim the engine can check), names the
+  input or a `/DOCINFO` mark states a PDF/X claim the engine can check), names the
   default layer configuration and completes its `/Order`, and adds missing `/Colorants`
-  from the Separations of the file. The output intent comes from a pdfmark definition
-  file; `=4` writes the PDF/X-4 claim when the written file passes the PDF/X-4 check,
-  `=1` and `=3` only the claim of the definition file's `/DOCINFO`.
+  from the Separations of the file. The output intent comes from pdfmarks, in a
+  definition file or in `-c`; `=4` writes the PDF/X-4 claim when the written file passes the PDF/X-4 check,
+  `=1` and `=3` only the claim of a `/DOCINFO` mark.
   `-dPDFACompatibilityPolicy` chooses what happens when the file cannot conform. Through the
   Rust API the PDF/X check stops on a cancel flag with `conform.cancelled`.
 - PDF/A: a check by ISO 19005-1, -2 and -3 at levels A, B and U: structure, metadata,

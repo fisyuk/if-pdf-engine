@@ -17,10 +17,10 @@ pub const SCHEMA: u32 = 1;
 /// used by the refusal of [`check`] on a part not from the set.
 pub const PART_RULE: &str = "conform.part";
 
-/// The mechanism `unchecked` rule: the page tree holds skipped `/Kids` items
-/// (`Document::null_kids`; strength `Shall`, cause `File`). The rules read the pages the document
-/// model finds, where gs may print pages the check never saw, so the verdict is never `Conforms`.
-///
+/// The mechanism `unchecked` rule: the page tree is one `Document::drop_null_kids` would mend
+/// (`Document::mends_page_tree`: skipped `/Kids` items, a `/Count`, `/Kids` or `/Type` that does
+/// not fit; strength `Shall`, cause `File`). The rules read the pages the document model finds,
+/// where gs may print pages the check never saw, so the verdict is never `Conforms`.
 pub const PAGE_TREE_RULE: &str = "conform.page_tree";
 
 /// The mechanism note: the input was opened with repair (`Document::repaired`). The set
@@ -263,8 +263,8 @@ impl Collector {
 /// [`RuleSet::parts`] of the set is the refusal [`PART_RULE`]; a part with `supported: false` is
 /// `Undetermined` with an `unchecked` [`PART_RULE`]. For the rules of the part: `Checked` runs by
 /// the walk of the set, `NotImplemented` is an `unchecked` 'not implemented' (`Engine`),
-/// `NotChecked` goes to `not_checked`. A page tree with skipped `/Kids` items
-/// (`Document::null_kids`) adds an `unchecked` [`PAGE_TREE_RULE`] (`File`) to the rules run on the
+/// `NotChecked` goes to `not_checked`. A page tree `Document::drop_null_kids` would mend
+/// (`Document::mends_page_tree`) adds an `unchecked` [`PAGE_TREE_RULE`] (`File`) to the rules run on the
 /// pages found. `Err` is a refusal of the set or a part not from the set.
 ///
 /// # Examples
@@ -355,16 +355,16 @@ fn check_polled(
     let part = part.or_else(|| identified.claims.first().map(|claim| claim.part));
     let mut report = evaluate(doc, set, identified, part, scopes, limits, cancel)?;
     // The rules ran on the pages found in a page tree with skipped `/Kids` items, where gs may
-    // print pages the check never saw: a rule that cannot decide is never a pass.
+    // print pages the check never saw: a rule that cannot decide is never a pass. The same for
+    // every tree `Document::drop_null_kids` would mend.
     //
-    if let Some(&(node, count)) = doc.null_kids().first()
+    if let Some((node, defect)) = doc.mends_page_tree()
         && report.part.is_some_and(|part| part.supported)
     {
         report.unchecked.push(Unchecked {
             rule: PAGE_TREE_RULE,
             reason: format!(
-                "page tree: node {} {} holds {count} null /Kids items: the rules read the pages \
-                 found",
+                "page tree: node {} {} {defect}: the rules read the pages found",
                 node.num, node.r#gen
             ),
             cause: Cause::File,

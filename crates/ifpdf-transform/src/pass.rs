@@ -789,6 +789,17 @@ pub(crate) fn place_of(span: &Span) -> String {
     }
 }
 
+/// What a colour converted by [`Colors::plates_with`] is.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Use {
+    /// [`Colors::plates`].
+    Colour,
+    /// [`Colors::plates_paint`].
+    Paint,
+    /// [`Colors::plates_sample`].
+    Sample,
+}
+
 /// Colour conversion: the `Converter` and the comparison of profiles with P.
 pub(crate) struct Colors<'d> {
     pub doc: &'d Document,
@@ -1330,7 +1341,34 @@ impl<'d> Colors<'d> {
         components: &[f64],
         intent: Intent,
     ) -> Result<[u16; 4], String> {
-        self.plates_with(space, components, intent, false)
+        self.plates_with(space, components, intent, Use::Colour)
+    }
+
+    /// [`Colors::plates`] for an image sample, or the `/Matte` of an image, in the space of the
+    /// image: a `/Range` that is not the numbers' own does not clamp it
+    /// (`Converter::convert_sample`).
+    pub(crate) fn plates_sample(
+        &mut self,
+        space: &Arc<ColorSpace>,
+        components: &[f64],
+        intent: Intent,
+    ) -> Result<[u16; 4], String> {
+        self.plates_with(space, components, intent, Use::Sample)
+    }
+
+    /// What the samples of an image in `space` stand for, by the space the converter converts
+    /// ([`Colors::leaf`]; `Converter::image_numbers`).
+    pub(crate) fn image_numbers(
+        &mut self,
+        space: &Arc<ColorSpace>,
+    ) -> Result<ifpdf_content::IccNumbers, String> {
+        match self.leaf(space).cloned() {
+            Some(leaf) => self
+                .converter
+                .image_numbers(&leaf)
+                .map_err(|e| format!("{e:?}")),
+            None => Ok(ifpdf_content::IccNumbers::Unit),
+        }
     }
 
     /// [`Colors::plates`] for a paint colour (operands of colour operators): the own
@@ -1342,7 +1380,7 @@ impl<'d> Colors<'d> {
         components: &[f64],
         intent: Intent,
     ) -> Result<[u16; 4], String> {
-        self.plates_with(space, components, intent, true)
+        self.plates_with(space, components, intent, Use::Paint)
     }
 
     /// Plates of an operand of a colour operator. `kept`: the nearest effective group is kept by
@@ -1443,12 +1481,14 @@ impl<'d> Colors<'d> {
         }
     }
 
-    /// A converter of its own for a worker with the values of [`Colors::plates`] in
-    /// `space`; `None` — only the calling thread converts them.
+    /// A converter of its own for a worker with the values of [`Colors::plates`] in `space`,
+    /// with `sample` those of [`Colors::plates_sample`]; `None` — only the calling thread
+    /// converts them.
     pub(crate) fn fork(
         &mut self,
         space: &Arc<ColorSpace>,
         intent: Intent,
+        sample: bool,
     ) -> Option<ifpdf_color::ImageFork> {
         let leaf = self.leaf(space)?.clone();
         let probe = vec![0f32; leaf.components()];
@@ -1457,7 +1497,7 @@ impl<'d> Colors<'d> {
             .convert(&leaf, &probe, intent, &mut [0u16; 4])
             .ok()?;
         self.converter
-            .image_fork(&leaf, &probe, intent, false, 0, false, false)
+            .image_fork(&leaf, &probe, intent, false, 0, false, false, sample)
     }
 
     fn plates_with(
@@ -1465,7 +1505,7 @@ impl<'d> Colors<'d> {
         space: &Arc<ColorSpace>,
         components: &[f64],
         intent: Intent,
-        paint: bool,
+        of: Use,
     ) -> Result<[u16; 4], String> {
         let values: Vec<f32> = components.iter().map(|c| *c as f32).collect();
         let mut out = [0u16; 4];
@@ -1474,18 +1514,21 @@ impl<'d> Colors<'d> {
             ColorSpace::IccBased { n: 1, .. }
                 if self.target.override_embedded && model == Model::Cmyk =>
             {
-                return self.override_gray(&values, intent, paint);
+                return self.override_gray(&values, intent, of == Use::Paint);
             }
             _ => match self.leaf(space) {
                 Some(leaf) => leaf.clone(),
                 None => return self.override_own(&values, intent),
             },
         };
-        let converted = if paint {
-            self.converter
-                .convert_paint(&space, &values, intent, &mut out)
-        } else {
-            self.converter.convert(&space, &values, intent, &mut out)
+        let converted = match of {
+            Use::Paint => self
+                .converter
+                .convert_paint(&space, &values, intent, &mut out),
+            Use::Sample => self
+                .converter
+                .convert_sample(&space, &values, intent, &mut out),
+            Use::Colour => self.converter.convert(&space, &values, intent, &mut out),
         };
         converted.map_err(|e| format!("{e:?}"))?;
         Ok(out)

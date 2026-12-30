@@ -64,6 +64,8 @@ pub(crate) struct RawStats {
     pub call_opcodes: u64,
     pub call_runs: u64,
     pub remembered: u64,
+    pub outline_work: u64,
+    pub call_outline_work: u64,
 }
 
 #[repr(C)]
@@ -134,6 +136,8 @@ unsafe extern "C" {
         budget: usize,
         call_opcodes: u64,
         opcodes: u64,
+        call_outline_work: u64,
+        outline_work: u64,
         stepping: c_int,
         out: *mut *mut RawLibrary,
         err: *mut RawError,
@@ -230,20 +234,17 @@ impl Drop for LibraryHandle {
     }
 }
 
-pub(crate) fn library_new(
-    budget: usize,
-    call_opcodes: u64,
-    opcodes: u64,
-    stepping: bool,
-) -> Result<LibraryHandle, Fail> {
+pub(crate) fn library_new(limits: &crate::Limits, stepping: bool) -> Result<LibraryHandle, Fail> {
     let mut out = std::ptr::null_mut();
     let mut err = RawError::new();
     // SAFETY: the output pointers point to own variables.
     let status = unsafe {
         pdfe_ft_library_new(
-            budget,
-            call_opcodes,
-            opcodes,
+            limits.memory,
+            limits.call_opcodes,
+            limits.opcodes,
+            limits.call_outline_work,
+            limits.outline_work,
             c_int::from(stepping),
             &mut out,
             &mut err,

@@ -77,6 +77,14 @@ unsafe extern "C" {
         info: *mut RawInfo,
         err: *mut RawError,
     ) -> c_int;
+    fn pdfe_icc_profile_from_lab(
+        bytes: *const u8,
+        len: usize,
+        builtin: c_int,
+        budget: usize,
+        has: *mut c_int,
+        err: *mut RawError,
+    ) -> c_int;
     fn pdfe_icc_transform_new(
         src: *const RawSide,
         dst: *const RawSide,
@@ -209,6 +217,31 @@ pub(crate) fn profile_info(source: Source<'_>, budget: usize) -> Result<Info, Fa
         })
     } else {
         Err(failure(status, &err))
+    }
+}
+
+/// Whether Lab D50 → the profile builds at relative colorimetric, in a temporary context with the
+/// budget `budget`.
+pub(crate) fn profile_from_lab(source: Source<'_>, budget: usize) -> Result<bool, Failure> {
+    let side = source.raw(0);
+    let mut has: c_int = 0;
+    let mut err = RawError::new();
+    // SAFETY: `side.bytes` points to `side.len` live bytes (or NULL for a built-in profile); the
+    // shim only reads them and does not keep them after the return. `has` and `err` — own values
+    // with the C layout.
+    let status = unsafe {
+        pdfe_icc_profile_from_lab(
+            side.bytes,
+            side.len,
+            side.builtin,
+            budget,
+            &mut has,
+            &mut err,
+        )
+    };
+    match status {
+        STATUS_OK => Ok(has != 0),
+        _ => Err(failure(status, &err)),
     }
 }
 

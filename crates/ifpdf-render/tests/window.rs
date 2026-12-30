@@ -4709,26 +4709,51 @@ fn threads_served() {
     }
 }
 
-/// The tile sample raster of a tiling pattern is charged once per thread (`device/tiles.rs`), so a
-/// page record whose phase A charged it serves only a render of its own thread count. After
-/// [`tiling`]'s [`SCREEN`] through a store with one thread, the screen with 4 threads takes no
-/// page record (the prepared page replays its calls on the render's own device, which charges its
-/// own threads); the record it puts serves the next screen with 4 threads. Each equals the fresh
-/// 4-thread render field by field, `Spent::memory` included.
-///
+/// The sample of a tiling pattern is built and charged once, not once per thread: the page record
+/// of [`tiling`]'s [`SCREEN`] put with one thread serves the screen with 4 threads, and equals its
+/// fresh render field by field, `Spent::memory` included.
 #[test]
 fn tiling_threads() {
     let doc = Arc::new(open(&tiling().bytes()));
     let kept = KeptDocument::new(doc.clone(), u64::MAX);
     measured(&doc, &threaded(SCREEN, 1, Some(&kept)));
+    let before = kept.stats();
     let fresh = measured(&doc, &threaded(SCREEN, 4, None));
-    for hits in [0, 1] {
-        let before = kept.stats();
-        let served = measured(&doc, &threaded(SCREEN, 4, Some(&kept)));
-        assert_eq!(served, fresh, "the screen at 4 threads, page hits +{hits}");
-        let after = kept.stats();
-        assert_eq!(after.page_hits, before.page_hits + hits, "{after:?}");
-    }
+    let served = measured(&doc, &threaded(SCREEN, 4, Some(&kept)));
+    assert_eq!(served, fresh, "the screen at 4 threads");
+    let after = kept.stats();
+    assert_eq!(after.page_hits, before.page_hits + 1, "{after:?}");
+}
+
+/// A page record keeps what a cell writes, not a raster of it, with every fill: 100 fills with
+/// one cell of an inch take less than a tenth of 100 rasters of the cell.
+#[test]
+fn tiling_samples_held() {
+    let held = |fills: usize| {
+        let mut content = String::from("/Pattern cs /P scn ");
+        for k in 0..fills {
+            content.push_str(&format!("{} {} 12 12 re f ", 14 * (k % 10), 7 * (k / 10)));
+        }
+        let cell = "1 0 0 0 k 0 0 40 40 re f 0 1 0 0 k 20 20 40 40 re f";
+        let mut pdf = Pdf::new(MEDIA, &content);
+        pdf.resources = "/Pattern << /P 5 0 R >>".into();
+        pdf.objects = vec![stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 72 72] \
+             /XStep 72 /YStep 72 /Resources << >>",
+            cell.as_bytes(),
+        )];
+        let doc = Arc::new(open(&pdf.bytes()));
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        measured(&doc, &threaded(SCREEN, 1, Some(&kept)));
+        kept.stats().held
+    };
+    let (one, hundred) = (held(1), held(101));
+    // The planes' values and flags and the coverage of a pixel.
+    let raster = u64::from(PPI * PPI) * (3 * 4 + 1);
+    assert!(
+        hundred - one < 100 * raster / 10,
+        "{one} {hundred}, a raster {raster}"
+    );
 }
 
 /// A page of one fill inside [`SCREEN`] after a path of 1000 line segments: with `clip`, the path
@@ -6788,7 +6813,8 @@ fn exact_after_rough() {
 /// time, and may end before it.
 #[test]
 fn rough_and_exact_interleave() {
-    // The flag is polled once per 1024 operators or replayed calls: a tail of them, then a bar
+    // The flag is polled once per 4,096 units of the interpreter's work, 683 of these
+    // operators, or 1024 replayed calls: a tail of them, then a bar
     // across both windows that a page cut short does not have. The fills of the tail lie in every
     // window of the test: a replay passes those that miss its window in one call.
     let tail = "78 60 1 1 re f ".repeat(TAIL);

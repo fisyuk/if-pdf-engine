@@ -225,7 +225,7 @@ fn limit(holder: ObjId, why: &str) -> Error {
     Error::new("pdf.limit", format!("shading {}: {why}", holder.num)).at(holder)
 }
 
-/// Normalized 16-bit component sample.
+/// Normalized 16-bit component sample; `lo` ≤ `hi` ([`super::image::Base::clip_ranges`]).
 fn quantize(value: f32, (lo, hi): (f32, f32)) -> u16 {
     let v = if value.is_finite() {
         value.clamp(lo, hi)
@@ -475,7 +475,7 @@ impl Converter<'_> {
         }
         let out = self.out_of(&conv);
         let base = self.base(&out)?;
-        tr.ranges = base.clip_ranges().to_vec();
+        tr.ranges = base.clip_ranges();
         tr.cmyk = base.cmyk;
         tr.space = out.space.clone();
         tr.g = Some(self.g_spec(&conv)?);

@@ -1058,7 +1058,9 @@ fn flatten_and_annotations_with_inks() {
             color: ifpdf_flatten::Color {
                 gray: profile("ifpdf-color/profiles/sGrey-v4.icc"),
                 rgb: profile("ifpdf-color/profiles/sRGB.icc"),
-                output: profile(P),
+                cmyk: profile(P),
+                target: ifpdf_flatten::Target::Cmyk,
+                bpc: false,
             },
             annotations: ifpdf_flatten::Annotations::Render,
             unavailable: Vec::new(),

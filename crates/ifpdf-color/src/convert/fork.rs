@@ -14,7 +14,7 @@ pub struct Event;
 /// only for `ifpdf-render`, which converts the rows of an image on its workers, and for
 /// `ifpdf-transform`, which converts the colours of a tint function and the rows of an image on
 /// its own (a fork made with `flag` false, `mode` 0, `marked` false and `exact` false gives the
-/// values of [`Converter::convert`]); not an interface for other callers.
+/// values of [`Converter::convert`], with `sample` those of [`Converter::convert_sample`]); not an interface for other callers.
 pub struct ImageFork {
     converter: Converter<'static>,
     slot: Slot,
@@ -79,7 +79,7 @@ impl ImageFork {
 
     /// The marks of the kinds (Ts1, Ts2, Ts3) of the conversions since the last call, for
     /// [`Converter::add_image_marks`].
-    pub fn take_marks(&mut self) -> u8 {
+    pub fn take_marks(&mut self) -> u16 {
         std::mem::take(&mut self.converter.gray_pending)
     }
 }
@@ -90,9 +90,11 @@ impl Converter<'_> {
     /// converts them all. A fork needs a space this converter has converted a sample of, outside a
     /// row ([`Converter::image_row_begin`]), and of a form whose conversions are values and marks
     /// alone (D4): a device, CIE-based or ICCBased leaf with its links built, or an Indexed space
-    /// over one; not a tint function, a Lab input, a `/Range` other than [0, 1] or a short Indexed
-    /// table. `probe`, a sample of the image, is converted in the new fork: a page whose counts
-    /// ([`Converter::spent`]) it moves gets no fork.
+    /// over one; not a tint function, a Lab input, a `/Range` other than [0, 1] that clamps the
+    /// colours or a short Indexed table. `sample`: the colours are image samples, which the `/Range`
+    /// of a processed profile does not clamp, not colours of the space. `probe`, a sample of the
+    /// image, is converted in the new fork: a page whose counts ([`Converter::spent`]) it moves gets
+    /// no fork.
     #[allow(clippy::too_many_arguments)]
     pub fn image_fork(
         &mut self,
@@ -103,9 +105,10 @@ impl Converter<'_> {
         mode: u8,
         marked: bool,
         exact: bool,
+        sample: bool,
     ) -> Option<ImageFork> {
-        let mut fork = self.fork_of(space, intent, flag, mode, marked, exact)?;
-        let leaf = plain_leaf(&fork.slot.prepared)?;
+        let mut fork = self.fork_of(space, intent, flag, mode, marked, exact, sample)?;
+        let leaf = plain_leaf(&fork.slot.prepared, sample)?;
         if let Way::Link { links, .. } = &leaf.way
             && matches!(fork.converter.leaf_target(leaf), Target::Planes)
         {
@@ -118,11 +121,12 @@ impl Converter<'_> {
 
     /// Adds the marks of the samples a fork converted ([`ImageFork::take_marks`]) to the current
     /// colour event.
-    pub fn add_image_marks(&mut self, marks: u8) {
+    pub fn add_image_marks(&mut self, marks: u16) {
         self.gray_pending |= marks;
     }
 
     /// [`Converter::image_fork`] without the conditions on the form and without the probe.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn fork_of(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -131,6 +135,7 @@ impl Converter<'_> {
         mode: u8,
         marked: bool,
         exact: bool,
+        sample: bool,
     ) -> Option<ImageFork> {
         let intent = self.object_intent(intent);
         let set = self.enter();
@@ -139,6 +144,7 @@ impl Converter<'_> {
             let mut converter = self.detached(&links);
             converter.padded = marked;
             converter.exact = exact;
+            converter.sample = sample;
             ImageFork {
                 converter,
                 slot: Slot {
@@ -208,7 +214,7 @@ impl Converter<'_> {
             SpaceKind::File(loaded) => icc_model(loaded.model()),
             kind => self.profiles.own_model(own_of(kind)),
         };
-        let keep = self.keep.effective(model, dst);
+        let keep = self.object_keep(Some(&group), intent).effective(model, dst);
         Some(self.target_key(&from, model, &group, intent, keep))
     }
 
@@ -267,6 +273,7 @@ impl Converter<'_> {
             padded: self.padded,
             shade_raw: false,
             exact: self.exact,
+            sample: self.sample,
             exact_out: None,
             icc_depth: 0,
             lab_d50: self.lab_d50,
@@ -279,6 +286,8 @@ impl Converter<'_> {
             active: 0,
             kind_set: [0; 3],
             object_set: 0,
+            composed: self.composed.clone(),
+            first_set: self.first_set,
             table: None,
             dependence: self.dependence.clone(),
         }
@@ -298,18 +307,21 @@ fn leaf_of(prepared: &mut Prepared) -> Option<&mut Leaf> {
 }
 
 /// The leaf of a space whose conversions leave no note (D4): components in [0, 1] into the link or
-/// the curve.
-fn plain_leaf(prepared: &Prepared) -> Option<&Leaf> {
-    let leaf = match prepared {
-        Prepared::Leaf(leaf) => leaf,
+/// the curve. A `/Range` other than that is none for an image `sample` in the space itself, where it
+/// does not clamp it ([`Leaf::bound`]).
+fn plain_leaf(prepared: &Prepared, sample: bool) -> Option<&Leaf> {
+    let (leaf, free) = match prepared {
+        Prepared::Leaf(leaf) => (leaf, sample && !leaf.bound),
         Prepared::Indexed(indexed) => match &indexed.base {
-            Prepared::Leaf(leaf) => leaf,
+            Prepared::Leaf(leaf) => (leaf, false),
             _ => return None,
         },
         _ => return None,
     };
     match &leaf.input {
-        Input::Unit(ranges) if ranges.iter().all(|range| *range == (0.0, 1.0)) => Some(leaf),
+        Input::Unit(ranges) if free || ranges.iter().all(|range| *range == (0.0, 1.0)) => {
+            Some(leaf)
+        }
         _ => None,
     }
 }

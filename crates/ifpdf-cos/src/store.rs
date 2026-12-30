@@ -14,7 +14,7 @@ use crate::filter::{self, Work};
 use crate::lexer::{Lexer, Token};
 use crate::object::{Body, Dict, Name, ObjId, Object, Parsed, Stream, Version};
 use crate::repair::RepairKind;
-use crate::write::{SaveOptions, Saved};
+use crate::write::{SaveOptions, Saved, Spools};
 
 /// Stream data in an edit.
 #[derive(Clone, Debug)]
@@ -818,7 +818,26 @@ impl Store {
     /// Write the document as a full save (R4) with an output check (R14); appending is done by the
     /// product (`pdfe-incremental`).
     pub fn save(&self, options: &SaveOptions) -> Result<Saved, Error> {
-        crate::write::save(self, options)
+        crate::write::save(self, options, None)
+    }
+
+    /// [`Store::save`] with the output sent to `spools` as it is written, the same bytes: the
+    /// memory of the save does not grow with the streams. `Saved::bytes` are what
+    /// [`Spool::finish`](crate::Spool::finish) gave.
+    pub fn save_to(&self, options: &SaveOptions, spools: &dyn Spools) -> Result<Saved, Error> {
+        crate::write::save(self, options, Some(spools))
+    }
+
+    /// The save with `SaveOptions::linearized`: `pages`, or why the document cannot be linearized.
+    /// `ifpdf_model::Document::save` calls it.
+    #[doc(hidden)]
+    pub fn save_linear(
+        &self,
+        options: &SaveOptions,
+        pages: Result<&crate::Linear, String>,
+        spools: Option<&dyn Spools>,
+    ) -> Result<Saved, Error> {
+        crate::write::save_linear(self, options, pages, spools)
     }
 
     /// The generation of an in-use number: edits first, then the source.

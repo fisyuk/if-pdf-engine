@@ -6,9 +6,9 @@
 
 use ifpdf_model::{Bytes, Document, Limits, Page};
 use ifpdf_preview::{
-    ImageRows, NO_AA, NO_EQUIVALENT, PngRows, PreviewOptions, Samples, SrgbLink, block_average,
-    compose, device_max_k, device_rows_max_k, gray_from_composite, preview_max_k,
-    preview_plates_max_k, proof_image_max_k, proof_rows_max_k,
+    BlockRow, ImageRows, NO_AA, NO_EQUIVALENT, PngRows, PreviewOptions, Samples, SrgbLink,
+    block_average, compose, device_max_k, device_rows_max_k, gray_from_composite, preview_max_k,
+    preview_plates_beside, preview_plates_max_k, proof_image_max_k, proof_rows_max_k,
 };
 use ifpdf_render::{
     Bits, Error, Options, Plane, Plates, Process, Profiles, Window, geometry, render,
@@ -406,6 +406,10 @@ fn preview_plates_compose_to_preview() {
 /// The per-plane relation. The averaged plates are the planes and the shared buffer of the render
 /// at 4 × 72 ppi, each through `block_average` onto the 72 ppi grid, with the render's names,
 /// equivalents, capacity and free places; in one pass and in passes of 7 rows.
+///
+/// With two functions beside, the greatest sample and the mean through a curve that is 9 at 0,
+/// `plates`, k and the warnings are the same, and each set of `beside` is a direct computation
+/// over the planes of that render, with the same names and places.
 #[test]
 fn preview_plates_are_averaged_render_plates() {
     let doc = open(pdf(
@@ -421,13 +425,12 @@ fn preview_plates_are_averaged_render_plates() {
     // Four spot names (`All` is not one), three painted; `All` painted on a free place.
     assert_eq!(k4.free, 1);
     assert!(k4.shared.is_some());
-    let average = |samples: &ifpdf_render::Samples| match samples {
-        ifpdf_render::Samples::U8(v) => {
-            ifpdf_render::Samples::U8(block_average(v, k4.width, k4.height, 4, w, h))
-        }
+    type Reduce<'a> = &'a dyn Fn(&[u8]) -> Vec<u8>;
+    let made = |reduce: Reduce<'_>, samples: &ifpdf_render::Samples| match samples {
+        ifpdf_render::Samples::U8(v) => ifpdf_render::Samples::U8(reduce(v)),
         ifpdf_render::Samples::U16(_) => panic!("8-bit plates expected"),
     };
-    let expected = Plates {
+    let set = |reduce: Reduce<'_>| Plates {
         width: w,
         height: h,
         bits: k4.bits,
@@ -436,24 +439,73 @@ fn preview_plates_are_averaged_render_plates() {
             .iter()
             .map(|plane| Plane {
                 name: plane.name.clone(),
-                samples: average(&plane.samples),
+                samples: made(reduce, &plane.samples),
                 equivalent: plane.equivalent,
             })
             .collect(),
         capacity: k4.capacity,
         free: k4.free,
-        shared: k4.shared.as_ref().map(average),
+        shared: k4.shared.as_ref().map(|shared| made(reduce, shared)),
     };
+    let expected = set(&|v| block_average(v, k4.width, k4.height, 4, w, h));
     for pass_rows in [0u32, 7] {
         o.render.pass_rows = pass_rows;
         let p = preview_plates_max_k(&doc, &page, &o, 4).unwrap();
         assert_eq!(p.k, 4, "pass_rows {pass_rows}");
         assert_eq!(p.plates, expected, "pass_rows {pass_rows}");
+        assert!(p.beside.is_empty(), "pass_rows {pass_rows}");
     }
+
+    // The 16 samples of every pixel by index, 0 outside the raster: rows 4·y + d and on.
+    let d = i64::from(k4.height) - 4 * i64::from(h);
+    let blocks = |v: &[u8], of: &dyn Fn(&[u8; 16]) -> u8| -> Vec<u8> {
+        let sample = |x: u32, y: i64| match u32::try_from(y) {
+            Ok(y) if y < k4.height && x < k4.width => v[(y * k4.width + x) as usize],
+            _ => 0,
+        };
+        (0..w * h)
+            .map(|at| {
+                let (x, y) = (4 * (at % w), i64::from(4 * (at / w)) + d);
+                of(&std::array::from_fn(|c| {
+                    let c = c as u32;
+                    sample(x + c % 4, y + i64::from(c / 4))
+                }))
+            })
+            .collect()
+    };
+    let curve = |s: u8| 9 + u32::from(s) / 2;
+    let greatest = set(&|v| blocks(v, &|block| *block.iter().max().unwrap()));
+    let curved = set(&|v| {
+        blocks(v, &|block| {
+            ((block.iter().map(|&s| curve(s)).sum::<u32>() + 8) / 16) as u8
+        })
+    });
+
+    let block = |b: &BlockRow<'_>, x: usize| -> Vec<u8> {
+        let rows = b.rows.iter().flat_map(|row| &row[4 * x..4 * x + 4]);
+        rows.copied().collect()
+    };
+    let lent_greatest = |b: &BlockRow<'_>, out: &mut [u8]| {
+        for (x, out) in out.iter_mut().enumerate() {
+            *out = block(b, x).into_iter().max().unwrap();
+        }
+    };
+    let lent_curved = |b: &BlockRow<'_>, out: &mut [u8]| {
+        for (x, out) in out.iter_mut().enumerate() {
+            *out = ((block(b, x).into_iter().map(curve).sum::<u32>() + 8) / 16) as u8;
+        }
+    };
+    o.render.pass_rows = 0;
+    let alone = preview_plates_max_k(&doc, &page, &o, 4).unwrap();
+    let p = preview_plates_beside(&doc, &page, &o, 4, &[&lent_greatest, &lent_curved]).unwrap();
+    assert_eq!((p.k, &p.plates), (alone.k, &alone.plates));
+    assert_eq!(format!("{:?}", p.warnings), format!("{:?}", alone.warnings));
+    assert_eq!(p.beside, [greatest, curved]);
 }
 
 /// The result is reserved at its bound, (4 + `color.spots`) · w · h bytes, so a memory limit one
-/// byte below it is the `memory` refusal before the render.
+/// byte below it is the `memory` refusal before the render. Two functions beside reserve as much
+/// each.
 #[test]
 fn preview_plates_memory_bound() {
     let doc = open(pdf(MEDIA, CONTENT));
@@ -468,6 +520,12 @@ fn preview_plates_memory_bound() {
             got,
             Err(Error::Limit { what: "memory", need, limit }) if need == bound && limit == bound - 1
         ),
+        "{got:?}"
+    );
+    let nothing = |_: &BlockRow<'_>, _: &mut [u8]| ();
+    let got = preview_plates_beside(&doc, &page, &o, 4, &[&nothing, &nothing]);
+    assert!(
+        matches!(got, Err(Error::Limit { what: "memory", need, .. }) if need == 3 * bound),
         "{got:?}"
     );
 }

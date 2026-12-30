@@ -40,9 +40,18 @@ const CONTENT_STOP: [&str; 1] = [
     "ref_missing_contents",
 ];
 
-/// A `/Kids` item that refers to a missing object: with the switch the stop check refuses as gs
-/// stops; without it the item is dropped.
-const KIDS_STOP: [&str; 1] = ["kids_missing_ref"];
+/// A page tree read past a defect: with the switch the stop check refuses as gs stops, without it
+/// the tree is mended: a `/Kids` item that refers to a missing object, one that leads back to the
+/// root, one without a `/Type`, one that does not read (with `--repair`), a `/Count` that does
+/// not fit.
+const KIDS_STOP: [&str; 6] = [
+    "kids_missing_ref",
+    "kids_cycle",
+    "page_no_type",
+    "dupok_zero3",
+    "count_more",
+    "count_less",
+];
 
 /// `/Contents 7 0 R` of page 2 under `/Size 7`, no entry, its body in a gap: the reference reads
 /// null in every reading (ISO 32000-2 7.3.10), so with the switch the stop check refuses as for
@@ -125,12 +134,12 @@ fn oracle(data: &[u8], repair: Repair) -> (Result<Vec<u8>, &'static str>, Vec<&'
         Ok(doc) => doc,
         Err(e) => return (Err(e.kind.code()), Vec::new()),
     };
-    // The command line drops the skipped `/Kids` items before it writes and, when it dropped
-    // one, writes without the unreachable (path (A)).
-    let dropped = match doc.drop_null_kids() {
-        Ok(edited) => !edited.warnings.is_empty(),
-        Err(e) => return (Err(e.kind.code()), Vec::new()),
-    };
+    // The command line mends the page tree before it writes and, when a skipped `/Kids` item left
+    // it, writes without the unreachable.
+    let dropped = !doc.null_kids().is_empty();
+    if let Err(e) = doc.drop_null_kids() {
+        return (Err(e.kind.code()), Vec::new());
+    }
     let saved = doc.save(&SaveOptions {
         layout: Layout::Auto,
         strip_unreachable: dropped,
@@ -1208,4 +1217,49 @@ fn stop_read_above_size_and_adler32() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A mended `/Count` throws nothing out: an object nothing refers to stays.
+#[test]
+fn a_mended_count_keeps_the_unreachable() {
+    let d = dir("s1392-count");
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 5 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+        "(alone)",
+    ]
+    .map(String::from);
+    let input = d.join("in.pdf");
+    std::fs::write(&input, common::raw_pdf(&objs)).expect("input");
+    let (ran, file) = pdfwrite(&[], &input, &d.join("out.pdf"));
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let out = common::raws(&file.expect("output"));
+    assert!(
+        out.values()
+            .any(|body| body.windows(7).any(|part| part == b"(alone)")),
+        "{out:?}"
+    );
+}
+
+/// A document of 0 pages takes the path of `pages.none`: a raster device warns and exits 0 as gs
+/// does, `pdfwrite` refuses.
+#[test]
+fn a_document_without_pages() {
+    let d = dir("s1392-empty");
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+    ]
+    .map(String::from);
+    let input = d.join("in.pdf");
+    std::fs::write(&input, common::raw_pdf(&objs)).expect("input");
+    let raster = d.join("out-%d.tif");
+    let ran = run(&["-q", "-sDEVICE=tiff32nc", "-o", path(&raster), path(&input)]);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.err.contains("Warning: pages.none: "), "{}", ran.err);
+    let (ran, file) = pdfwrite(&[], &input, &d.join("out.pdf"));
+    assert_eq!(ran.code, 1, "{}", ran.err);
+    assert!(ran.err.contains("Error: pages.none: "), "{}", ran.err);
+    assert!(file.is_none());
 }

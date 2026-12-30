@@ -818,8 +818,8 @@ fn refused() {
         ("-dCompatibilityLevel=1.45", "this value is not supported"),
         ("-dPDFA=4", "-dPDFA takes 1, 2, 3, true, false or no value"),
         (
-            "-dHaveTransparency=false",
-            "not supported yet: transparency flattening",
+            "-dTransferFunctionInfo=/Apply",
+            "not supported yet: applying transfer functions",
         ),
         (
             "-sColorConversionStrategy=/CMYK",
@@ -892,10 +892,10 @@ fn refused() {
     assert!(!d.join("o.pdf").exists());
 }
 
-/// Conditions on the selected pages: `/HT` — a refusal; without it — code 0. Annotation keys —
-/// code 0: a printable widget with an appearance is stamped (`/Widget` is not in the output),
-/// `/AcroForm` is removed (§3 item 6). A non-embedded font with embedding keys — code 0: the font
-/// is embedded (checks — `pdfwrite_embed.rs`).
+/// Keys that depend on the file: `/HT` leaves the graphics states. Annotation keys — code 0: a
+/// printable widget with an appearance is stamped (`/Widget` is not in the output), `/AcroForm` is
+/// removed (§3 item 6). A non-embedded font with embedding keys — code 0: the font is embedded
+/// (checks — `pdfwrite_embed.rs`).
 ///
 #[test]
 fn file_conditions() {
@@ -949,106 +949,42 @@ fn file_conditions() {
     ] {
         write(&d, name, &bytes);
     }
-    let cases: [(&str, &str, Option<&str>); 9] = [
-        ("-dPreserveHalftoneInfo=false", "plain.pdf", None),
-        ("-dPreserveHalftoneInfo=false", "ht.pdf", Some("/HT")),
-        ("-dEmbedAllFonts=true", "helv.pdf", None),
-        ("-dEmbedAllFonts=false", "arial.pdf", None),
-        ("-dEmbedSubstituteFonts=true", "arial.pdf", None),
-        ("-dShowAnnots=true", "square.pdf", None),
-        ("-dShowAnnots=true", "widget.pdf", None),
-        ("-dPreserveAnnots=true", "form.pdf", None),
-        ("-dShowAcroForm=false", "widget.pdf", None),
+    let cases: [(&str, &str); 9] = [
+        ("-dPreserveHalftoneInfo=false", "plain.pdf"),
+        ("-dPreserveHalftoneInfo=false", "ht.pdf"),
+        ("-dEmbedAllFonts=true", "helv.pdf"),
+        ("-dEmbedAllFonts=false", "arial.pdf"),
+        ("-dEmbedSubstituteFonts=true", "arial.pdf"),
+        ("-dShowAnnots=true", "square.pdf"),
+        ("-dShowAnnots=true", "widget.pdf"),
+        ("-dPreserveAnnots=true", "form.pdf"),
+        ("-dShowAcroForm=false", "widget.pdf"),
     ];
-    for (switch, file, refused) in cases {
+    for (switch, file) in cases {
         let _ = std::fs::remove_file(d.join("o.pdf"));
         let input = format!("{{d}}/{file}");
         let r = pdfwrite(&d, &[switch, "-o", "{d}/o.pdf", &input]);
-        match refused {
-            None => {
-                assert_eq!(r.code, 0, "{switch} {file}: {}", r.err);
-                let out = read(&d, "o.pdf");
-                if file == "widget.pdf" {
-                    assert!(!has(&out, "/Widget"), "{switch}: the widget is not stamped");
-                    assert!(
-                        has(&out, "0 0 1 rg"),
-                        "{switch}: the appearance is not in the output"
-                    );
-                }
-                if file == "form.pdf" {
-                    assert!(
-                        !has(&out, "/AcroForm"),
-                        "{switch}: /AcroForm is not removed"
-                    );
-                }
-            }
-            Some(text) => {
-                assert_eq!(r.code, 1, "{switch} {file}");
+        assert_eq!(r.code, 0, "{switch} {file}: {}", r.err);
+        let out = read(&d, "o.pdf");
+        match file {
+            "ht.pdf" => assert!(!has(&out, "/HT"), "{switch}: the halftone stays"),
+            "widget.pdf" => {
+                assert!(!has(&out, "/Widget"), "{switch}: the widget is not stamped");
                 assert!(
-                    r.err.starts_with("Error: switch.unsupported: ") && r.err.contains(text),
-                    "{switch} {file}: {}",
-                    r.err
+                    has(&out, "0 0 1 rg"),
+                    "{switch}: the appearance is not in the output"
                 );
-                assert!(!d.join("o.pdf").exists(), "{switch} {file}");
             }
+            "form.pdf" => assert!(
+                !has(&out, "/AcroForm"),
+                "{switch}: /AcroForm is not removed"
+            ),
+            _ => {}
         }
     }
     // Without a key — a copy (S-3): the condition is not checked.
     let r = pdfwrite(&d, &["-o", "{d}/o.pdf", "{d}/widget.pdf"]);
     assert_eq!(r.code, 0, "{}", r.err);
-}
-
-/// The `/HT` condition on a chain of nested forms: `/HT` is in the last form. 3 forms — a refusal
-/// with `/HT`; 10,000 — `pdf.limit` (the nesting limit of the interpreter), code 1, not an abnormal
-/// exit; without a key — a copy, code 0. The binary as a separate process: a stack overflow would
-/// give code 134, not a crash of the test suite. Rollback: the recursive walk (before the edit) —
-/// code 134, the test is red.
-#[test]
-fn halftone_deep_forms() {
-    let d = dir("pw-ht-deep");
-    let chain =
-        |n: usize| {
-            let extra: Vec<String> = (0..n)
-            .map(|i| {
-                let resources = if i + 1 < n {
-                    format!("/XObject << /F {} 0 R >>", 6 + i)
-                } else {
-                    "/ExtGState << /G1 << /HT /Default >> >>".to_owned()
-                };
-                stream(
-                    &format!(
-                        "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << {resources} >>"
-                    ),
-                    if i + 1 < n { "/F Do" } else { "/G1 gs 0 0 9 9 re f" },
-                )
-            })
-            .collect();
-            page_pdf("/F Do", "/XObject << /F 5 0 R >>", "", "", &extra)
-        };
-    write(&d, "short.pdf", &chain(3));
-    write(&d, "deep.pdf", &chain(10_000));
-    let run = |args: &[&str]| {
-        let _ = std::fs::remove_file(d.join("o.pdf"));
-        let mut all = vec!["-q", "-sDEVICE=pdfwrite", "-o", "o.pdf"];
-        all.extend_from_slice(args);
-        let o = call(&bin(), &all, &d);
-        (
-            o.status.code(),
-            String::from_utf8_lossy(&o.stderr).into_owned(),
-        )
-    };
-    let (code, err) = run(&["-dPreserveHalftoneInfo=false", "short.pdf"]);
-    assert_eq!(code, Some(1), "{err}");
-    assert!(
-        err.starts_with("Error: switch.unsupported: ") && err.contains("/HT"),
-        "{err}"
-    );
-    let (code, err) = run(&["-dPreserveHalftoneInfo=false", "deep.pdf"]);
-    assert_eq!(code, Some(1), "{err}");
-    assert!(err.starts_with("Error: pdf.limit: "), "{err}");
-    assert!(!d.join("o.pdf").exists());
-    let (code, err) = run(&["deep.pdf"]);
-    assert_eq!(code, Some(0), "{err}");
 }
 
 /// Without pages (`FirstPage > LastPage`, `FirstPage` past the end, without inputs, every
@@ -1226,8 +1162,132 @@ fn version_and_layout() {
     assert!(has(&read(&d, "l.pdf"), "/ObjStm"));
 }
 
-/// A write failure after the output started: the files of this run are deleted (R10). The second
-/// file `%d` — into a folder that does not exist.
+/// `-dFastWebView`: the key alone linearizes, through each of the writes of the pipeline (the
+/// guard, PDF/A, PDF/X) and in each file of `%d`; `=false` does not.
+#[test]
+fn fast_web_view() {
+    let d = dir("pw-linear");
+    write(
+        &d,
+        "two.pdf",
+        &pdf(&["0 0 0 1 k 0 0 9 9 re f", "1 0 0 0 k 0 0 9 9 re f"]),
+    );
+    let linearized = |name: &str| {
+        let bytes = read(&d, name);
+        has(&bytes[..bytes.len().min(1024)], "/Linearized")
+    };
+    let cases: [(&[&str], bool); 5] = [
+        (&["-dFastWebView"], true),
+        (&["-dFastWebView=false"], false),
+        (&["-dFastWebView=true", "-dFastWebView=false"], false),
+        (&["-dFastWebView", "-dPDFA=2"], true),
+        (&["-dFastWebView", "-dPDFX=4"], true),
+    ];
+    for (switches, expected) in cases {
+        let args = [switches, &["-o", "{d}/o.pdf", "{d}/two.pdf"]].concat();
+        let r = pdfwrite(&d, &args);
+        assert_eq!(r.code, 0, "{switches:?}: {}", r.err);
+        assert_eq!(linearized("o.pdf"), expected, "{switches:?}: {}", r.err);
+        assert_eq!(open(&read(&d, "o.pdf")).page_count(), 2, "{switches:?}");
+    }
+    // No colour and no font: nothing keeps PDF/A-2b from being claimed.
+    write(&d, "plain.pdf", &pdf(&["0 0 9 9 re n"]));
+    let args = [
+        "-dFastWebView",
+        "-dPDFA=2",
+        "-o",
+        "{d}/o.pdf",
+        "{d}/plain.pdf",
+    ];
+    let r = pdfwrite(&d, &args);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let bytes = read(&d, "o.pdf");
+    assert!(
+        linearized("o.pdf") && has(&bytes, "pdfaid:part>2<"),
+        "{}",
+        r.err
+    );
+    let report = ifpdf_pdfa::check(&open(&bytes), &ifpdf_conform::Options::default());
+    let verdict = report.expect("check").verdict;
+    assert_eq!(verdict, ifpdf_conform::Verdict::Conforms);
+    let r = pdfwrite(&d, &["-dFastWebView", "-o", "{d}/p%d.pdf", "{d}/two.pdf"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(linearized("p1.pdf") && linearized("p2.pdf"));
+    // Object streams are asked for and not written: a warning, not silence (D12).
+    let r = pdfwrite(
+        &d,
+        &[
+            "-dFastWebView",
+            "-dWriteObjStms=true",
+            "-o",
+            "{d}/o.pdf",
+            "{d}/two.pdf",
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(
+        r.err
+            .contains("Warning: switch.ignored: -dWriteObjStms=true: "),
+        "{}",
+        r.err
+    );
+}
+
+/// The linearized save after the steps of `pdfwrite` before it: the mend of the page tree, the turn
+/// and the flattening, the marks of `-c`, the lowering, PDF/A, PDF/X. The file keeps the rules of
+/// Annex F and is the document of the same run without the key.
+#[test]
+fn linearized_after_the_steps() {
+    let d = dir("pw-linear-steps");
+    // A wrong `/Count`, an item of `/Kids` that is no page, a page that is a stream object.
+    let page = "/Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /ExtGState << /A 6 0 R >> \
+                /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+    let content = "BT /H 4 Tf 0 1 -1 0 10 2 Tm (abc) Tj ET /A gs 0 g 10 0 5 5 re f";
+    let input = raw_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /OpenAction [4 0 R /Fit] >>".into(),
+        "<< /Type /Pages /Count 7 /Kids [3 0 R 12 4 0 R] /MediaBox [0 0 20 20] >>".into(),
+        format!("<< {page} >>"),
+        stream(page, "x"),
+        stream("", content),
+        "<< /ca 0.5 >>".into(),
+    ]);
+    write(&d, "in.pdf", &input);
+    let marks = "[/Title (one) /Page 2 /View [/Fit] /OUT pdfmark [/Title (two) /DOCINFO pdfmark \
+                 [/CropBox [0 0 18 18] /PAGE pdfmark";
+    let cases: [&[&str]; 6] = [
+        &["-dAutoRotatePages=/PageByPage"],
+        &["-dHaveTransparency=false", "-r72"],
+        &["-dCompatibilityLevel=1.3", "-r72"],
+        &["-dPDFA=2"],
+        &["-dPDFA=1", "-r72"],
+        &["-dPDFX=4"],
+    ];
+    for switches in cases {
+        let ran = |key: &str, name: &str| {
+            let target = format!("{{d}}/{name}");
+            let files = [key, "-o", &target, "-c", marks, "-f", "{d}/in.pdf"];
+            let r = pdfwrite(&d, &[switches, &files].concat());
+            assert_eq!(r.code, 0, "{switches:?} {key}: {}", r.err);
+            (read(&d, name), r.err)
+        };
+        let (ordinary, said) = ran("-dFastWebView=false", "o.pdf");
+        let (linear, also) = ran("-dFastWebView", "l.pdf");
+        assert_eq!(said, also, "{switches:?}");
+        assert!(has(&ordinary, "/Outlines"), "{switches:?}: no mark");
+        let checked = ifpdf_cos::testing::linear::check(&linear);
+        let checked = checked.unwrap_or_else(|e| panic!("{switches:?}: {e}"));
+        assert_eq!(checked.pages.len(), 2, "{switches:?}");
+        ifpdf_cos::testing::compare::renumbered(
+            open(&ordinary).store(),
+            open(&linear).store().file().expect("file"),
+        )
+        .unwrap_or_else(|e| panic!("{switches:?}: {e}"));
+    }
+}
+
+/// A write failure after the output started: no file of this run appears (R10), and an old file at
+/// the target of the first page keeps its bytes. The second file `%d` — into a folder that does
+/// not exist.
 #[test]
 fn written_files_removed_on_failure() {
     let d = dir("pw-fail");
@@ -1239,13 +1299,73 @@ fn written_files_removed_on_failure() {
     // A template with the number in the folder name: `o1/x.pdf` can be created if the folder
     // exists.
     std::fs::create_dir_all(d.join("o1")).expect("folder");
-    let r = pdfwrite(&d, &["-o", "{d}/o%d/x.pdf", "{d}/two.pdf"]);
-    assert_eq!(r.code, 1);
-    assert!(r.err.starts_with("Error: output.write: "), "{}", r.err);
-    assert!(
-        !d.join("o1").join("x.pdf").exists(),
-        "the file of the first page remained"
-    );
+    for old in [None, Some(&b"old"[..])] {
+        if let Some(old) = old {
+            write(&d, "o1/x.pdf", old);
+        }
+        let r = pdfwrite(&d, &["-o", "{d}/o%d/x.pdf", "{d}/two.pdf"]);
+        assert_eq!(r.code, 1);
+        assert!(r.err.starts_with("Error: output.write: "), "{}", r.err);
+        let left: Vec<_> = std::fs::read_dir(d.join("o1"))
+            .expect("the folder")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        match old {
+            None => assert!(left.is_empty(), "files remained: {left:?}"),
+            Some(old) => {
+                assert_eq!(left, ["x.pdf"]);
+                assert_eq!(read(&d, "o1/x.pdf"), old);
+            }
+        }
+    }
+}
+
+/// A target that is no file of a folder is written directly: by its kind, a FIFO that stays one
+/// and gives its reader the bytes of an ordinary output, and by its path, a descriptor that leads
+/// to a regular file.
+#[cfg(unix)]
+#[test]
+fn pipes_and_descriptors_are_written_directly() {
+    use std::os::unix::fs::FileTypeExt as _;
+
+    let d = dir("pw-direct");
+    write(&d, "one.pdf", &pdf(&["0 0 0 1 k 0 0 9 9 re f"]));
+    let r = pdfwrite(&d, &["-o", "{d}/plain.pdf", "{d}/one.pdf"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let plain = read(&d, "plain.pdf");
+
+    let fifo = d.join("fifo");
+    let _ = std::fs::remove_file(&fifo);
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.expect("mkfifo").success());
+    let reader = std::thread::spawn({
+        let fifo = fifo.clone();
+        move || std::fs::read(fifo)
+    });
+    let r = pdfwrite(&d, &["-o", "{d}/fifo", "{d}/one.pdf"]);
+    let kind = std::fs::symlink_metadata(&fifo)
+        .expect("the FIFO")
+        .file_type();
+    // A run that never opened the FIFO leaves its reader waiting: only then is it not joined.
+    assert!(kind.is_fifo(), "the FIFO was replaced");
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(reader.join().expect("the reader").expect("a read"), plain);
+
+    let target = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(d.join("stdin.pdf"))
+        .expect("the file behind the descriptor");
+    let status = std::process::Command::new(bin())
+        .args(["-q", "-sDEVICE=pdfwrite", "-o", "/dev/fd/0"])
+        .arg(d.join("one.pdf"))
+        .stdin(target)
+        .status()
+        .expect("the run");
+    assert!(status.success(), "{status}");
+    assert_eq!(read(&d, "stdin.pdf"), plain);
 }
 
 /// Every key of the `pdfwrite` table is in the `-h` help (R12); every name of the common table

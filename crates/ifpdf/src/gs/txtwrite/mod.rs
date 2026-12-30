@@ -77,18 +77,37 @@ fn stops(plan: &Plan, opened: &[Opened]) -> Result<(), CliError> {
                 .ok_or_else(|| CliError::new("pages.not_found", label.clone()))?
                 .map_err(model)?;
             let geometry = geometry(plan, source, doc, number, &page, &label)?;
-            let options = Options {
-                annotations: cond::annotations(&source.keys),
-                ..options(geometry.value.device)
-            };
-            let mut read = cond::interpreter(doc, &source.keys, options).map_err(model)?;
-            read.value.set_gs_reading(true);
-            read.value.set_tint_check(every_colourant());
-            let outcome = read.value.census(&page, &mut Discard).map_err(model)?;
-            super::stop::page(&o.label, number, &outcome)?;
+            stop(source, doc, &o.label, number, &page, geometry.value.device)?;
         }
     }
     Ok(())
+}
+
+/// The check of [`stops`] of page `number` of the input `label`; `bbox` runs it page by
+/// page.
+pub(super) fn stop(
+    source: &super::plan::Source,
+    doc: &ifpdf_model::Document,
+    label: &str,
+    number: u32,
+    page: &ifpdf_model::Page<'_>,
+    device: [f64; 6],
+) -> Result<(), CliError> {
+    let model = |e: ifpdf_model::Error| {
+        CliError::new(
+            e.kind.code(),
+            format!("{label}: page {number}: {}", e.message),
+        )
+    };
+    let options = Options {
+        annotations: cond::annotations(&source.keys),
+        ..options(device)
+    };
+    let mut read = cond::interpreter(doc, &source.keys, options).map_err(model)?;
+    read.value.set_gs_reading(true);
+    read.value.set_tint_check(every_colourant());
+    let outcome = read.value.census(page, &mut Discard).map_err(model)?;
+    super::stop::page(label, number, &outcome)
 }
 
 /// A sink that keeps nothing.
@@ -98,7 +117,7 @@ impl ifpdf_content::Sink for Discard {
 }
 
 /// The page geometry of the extraction run.
-fn geometry(
+pub(super) fn geometry(
     plan: &Plan,
     source: &super::plan::Source,
     doc: &ifpdf_model::Document,
@@ -115,7 +134,7 @@ fn geometry(
 }
 
 /// A warning line with the page and the object (decision 14).
-fn line(w: &Warning, label: &str, number: u32) -> String {
+pub(super) fn line(w: &Warning, label: &str, number: u32) -> String {
     match w.object {
         Some(id) => format!(
             "Warning: {}: {label}: page {number}: object {} {}: {}",

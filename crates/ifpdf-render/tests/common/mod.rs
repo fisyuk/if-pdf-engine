@@ -193,8 +193,8 @@ pub fn by_standard_beyond_first(warnings: &[ifpdf_model::Warning]) -> bool {
     })
 }
 
-/// Whether there is a `pdf.by_standard` entry other than both Ts1 entries (the exact sub-count
-/// and the 'first event'): a 'matched with the Ts1 count' row ([`SameRow`]) is lawful only with
+/// Whether there is a `pdf.by_standard` entry other than the Ts1 entries (the exact sub-count,
+/// of DeviceGray and of an ICCBased gray, and the 'first event'): a 'matched with the Ts1 count' row ([`SameRow`]) is lawful only with
 /// them.
 #[allow(dead_code)]
 pub fn by_standard_beyond_gray(warnings: &[ifpdf_model::Warning]) -> bool {
@@ -202,6 +202,7 @@ pub fn by_standard_beyond_gray(warnings: &[ifpdf_model::Warning]) -> bool {
         w.code == "pdf.by_standard"
             && !w.text.starts_with(ifpdf_render::GRAY_FIRST_BY_STANDARD)
             && !w.text.starts_with(ifpdf_render::GRAY_BY_STANDARD)
+            && !(w.text).starts_with(ifpdf_render::GRAY_PROFILE_BY_STANDARD)
     })
 }
 

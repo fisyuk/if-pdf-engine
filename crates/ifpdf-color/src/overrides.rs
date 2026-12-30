@@ -66,10 +66,18 @@ pub struct Overrides {
     /// Proof profile: the colour of an object goes from its ICC source S to the output
     /// profile D of its kind through this profile R, S → R → R → D. S byte-equal to R goes
     /// by the ordinary link; DeviceGray, and ICCBased with the gray profile of the set, go
-    /// as without it; spot inks on their plates do not change. Acts where a kind acts. A
-    /// profile that cannot be read, or cannot stand in the middle of a chain:
-    /// [`Error::Profile`](crate::Error) from [`Converter::new`](crate::Converter::new) or
-    /// a refused link.
+    /// as without it; spot inks on their plates do not change. Acts where a kind acts.
+    ///
+    ///
+    /// A page of a CMYK device that goes to the transparency compositor is composed as on a device
+    /// whose output profile is R (ISO 32000-2 §11.4.7): S → R by the intent of the object,
+    /// DeviceGray included, and the finished page R → D once, RelativeColorimetric; the output
+    /// profile of a kind does not act there. R byte-equal to D changes nothing on such a page
+    /// ([`Converter::compose_under_proof`](crate::Converter::compose_under_proof)).
+    ///
+    /// A profile that cannot be read, or cannot stand in the
+    /// middle of a chain: [`Error::Profile`](crate::Error) from
+    /// [`Converter::new`](crate::Converter::new) or a refused link.
     pub proof: Option<Arc<[u8]>>,
 }
 

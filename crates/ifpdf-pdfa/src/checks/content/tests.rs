@@ -1757,7 +1757,7 @@ fn a_set_flag_stops_the_walks_of_annotations_and_hidden_text() {
         obj("<< /Type /Catalog /Pages 2 0 R >>"),
         obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
         obj(page),
-        // The interpreter reads the flag at each 1,024th operator.
+        // The interpreter reads the flag at each 4,096th unit of its work: four for an operator.
         stream("", &"q Q ".repeat(600)),
         obj(
             "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4 /AS /a \

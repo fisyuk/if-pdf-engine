@@ -28,6 +28,7 @@ ifpdf-content = { workspace = true }
 ifpdf-downsample = { workspace = true }
 ifpdf-flatten = { workspace = true }
 ifpdf-font = { workspace = true }
+ifpdf-geometry = { workspace = true }
 ifpdf-host = { workspace = true }
 ifpdf-info = { workspace = true }
 ifpdf-model = { workspace = true }
@@ -51,7 +52,6 @@ ifpdf-conform = { path = "../ifpdf-conform", features = ["testing"] }
 ifpdf-cos = { path = "../ifpdf-cos", features = ["testing"] }
 ifpdf-flatten = { path = "../ifpdf-flatten" }
 ifpdf-freetype = { path = "../ifpdf-freetype" }
-ifpdf-geometry = { path = "../ifpdf-geometry" }
 ifpdf-icc = { path = "../ifpdf-icc" }
 ifpdf-image = { path = "../ifpdf-image" }
 ifpdf-inks = { path = "../ifpdf-inks" }

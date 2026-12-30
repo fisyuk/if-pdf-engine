@@ -9,7 +9,8 @@
 //! - The 1-bit image of the gray path: screen or error diffusion of a gray [`Image`]
 //!   ([`Image::halftone`]) and its PBM, PNG and TIFF files ([`OneBitImage`]).
 //! - A viewer's inks: the preview's averaged plates before the composite
-//!   ([`preview_plates_max_k`]) and one sRGB link for many composites, and one Lab colour to and
+//!   ([`preview_plates_max_k`]), the samples of their blocks lent to functions of the caller
+//!   ([`preview_plates_beside`]), and one sRGB link for many composites, and one Lab colour to and
 //!   from it ([`SrgbLink`]).
 //!
 //! # Examples
@@ -50,7 +51,7 @@ mod onebit;
 mod plates;
 mod screen;
 mod srgb;
-pub use composite::{Composed, NO_EQUIVALENT, block_average, compose, shift};
+pub use composite::{BlockFn, BlockRow, Composed, NO_EQUIVALENT, block_average, compose, shift};
 pub use encode::{EncodeError, PngRows, pixels_per_meter};
 pub use file::{
     Data, Encoded, Error, FileOptions, Format, MAX_INPUT_BYTES, MAX_OUTPUT_PIXELS, MESSAGES_MAX,
@@ -65,8 +66,8 @@ pub use image::{FileProfile, Image, Samples, TiffCompression, png_keyword};
 pub use onebit::{Halftone, OneBitCompression, OneBitImage, Screen, ScreenInk, ScreenPage};
 pub use plates::{
     DevicePage, ImageRows, NO_AA, PageRows, Preview, PreviewOptions, PreviewPlates, device_max_k,
-    device_memory, device_rows_max_k, own_memory, preview, preview_max_k, preview_plates_max_k,
-    proof_image_max_k, proof_rows_max_k, screen_page,
+    device_memory, device_rows_max_k, own_memory, preview, preview_max_k, preview_plates_beside,
+    preview_plates_max_k, proof_image_max_k, proof_rows_max_k, screen_page,
 };
 pub use screen::{
     ScreenLink, Show, SpotColour, SpotColours, spot_colours, wide_from_srgb, wide_profile,

@@ -30,13 +30,22 @@
  * the instruction, as TT_RunIns does. The hook counts runs and instructions per call and per
  * library; budget exhausted — the limit flag and the error Execution_Too_Long.
  *
+ * Outline work: what a load costs beside the number of its instructions, in units of about the
+ * price of one point. The reading functions of a TrueType face are ours (read_simple,
+ * read_composite) and call FreeType's: a composite is charged before its records are read, a
+ * simple glyph before its points are. FreeType grows the array of components by two and copies it
+ * whole each time; read_composite grows it by half before the read, so a load is linear in the
+ * expanded number of components. The hook charges a run of a glyph program, since FreeType copies
+ * the program for it, and every instruction with a loop, a copy or a skip whose length the font
+ * gives (weight_of); pdfe_ft_set_size charges the tables that the next hinted load scales or clears.
+ *
  * Memory between loads: the hook counts in `remembered` the programs after which a later load may
  * answer otherwise than it would without them, pdfe_ft_load the charstrings that do
  * (charstrings_left). A size's bytecode state lives in the size object, a size in its face, a face
  * in its library; the count lives in the library structure and is never set back, so it outlives
  * every state it speaks of.
  *
- * Call result: if the limit flag (memory or opcodes) was raised even once — LIMIT, whatever
+ * Call result: if the limit flag (memory, opcodes or outline work) was raised even once — LIMIT, whatever
  * FreeType returned.
 */
 
@@ -56,6 +65,7 @@
 #include FT_FONT_FORMATS_H
 
 #include <freetype/internal/cfftypes.h>
+#include <freetype/internal/ftgloadr.h>
 #include <freetype/internal/t1types.h>
 #include <freetype/internal/tttypes.h>
 
@@ -71,6 +81,18 @@
 
 /* The seed of a Type 1 face: what FreeType takes for a CFF Private DICT without one (cffload.c). */
 #define RANDOM_SEED 987654321
+
+/* Units of outline work: of a component, and of reading, scaling and writing out a point; an
+ * enclosing composite passes over the point at 1. */
+#define COMPONENT 16
+#define POINT 1
+
+/* The hinter of FreeType (src/autofit) compares the segments of an outline in pairs and keeps its
+ * edges in order by moving them: of n points it takes n * n / PAIRS units (measured: the same file,
+ * "The hinter of FreeType"). It leaves out an axis of over 1,000 segments (aflatin.c,
+ * af_latin_hints_compute_segments), and an outline has that many on both from PAIRED points on. */
+#define PAIRS 8
+#define PAIRED 2000
 
 /* Call results; the same numbers in src/ffi.rs. */
 #define PDFE_FT_OK 0
@@ -150,6 +172,14 @@ typedef struct {
   int limit;                    /* memory budget refused in the current call */
   int opcode_limit;             /* opcode budget exhausted in the current call */
   int stepping;                 /* 1 — the hook runs instruction by instruction */
+  int outline_limit;            /* outline work budget exhausted in the current call */
+  int scaled;                   /* the current load asks for an outline at a size */
+  uint64_t call_outline_budget; /* outline work per call */
+  uint64_t outline_budget;      /* outline work per library */
+  uint64_t call_outline_work;
+  uint64_t outline_work;
+  TT_Loader_ReadGlyphFunc read_simple;    /* FreeType's, the same for every TrueType face */
+  TT_Loader_ReadGlyphFunc read_composite;
   uint64_t call_opcode_budget;  /* opcodes per call */
   uint64_t opcode_budget;       /* opcodes per library */
   uint64_t call_opcodes;
@@ -172,6 +202,7 @@ typedef struct {
   pdfe_ft_library *lib;
   CFF_Font cff;                 /* a face of the CFF driver */
   T1_Face type1;                /* a face of the Type 1 driver */
+  TT_Face truetype;             /* a face of the TrueType driver */
 } pdfe_ft_face;
 
 typedef struct {
@@ -187,6 +218,8 @@ typedef struct {
   uint64_t call_opcodes;
   uint64_t call_runs;
   uint64_t remembered;
+  uint64_t outline_work;
+  uint64_t call_outline_work;
 } pdfe_ft_stats;
 
 typedef struct {
@@ -302,50 +335,276 @@ static void *mem_realloc(FT_Memory memory, long cur_size, long new_size,
   return fresh;
 }
 
-/* ---- bytecode hook --------------------------------------------------------- */
+/* ---- outline work ---------------------------------------------------------- */
 
-/* Whether the opcode may make a size's functions and instructions depend on the sizes loaded before
- * it: FDEF and IDEF in a CVT program, as it may define at some sizes only; in the font program, run
- * once at the first size, anything but pushes and definitions (it may ask for the size). */
-static int defines_by_size(FT_Int range, FT_Byte opcode) {
-  int definition = opcode == 0x2C || opcode == 0x89;
-  if (range == tt_coderange_cvt) return definition;
-  return range == tt_coderange_font && !definition && opcode != 0x40 &&
-         opcode != 0x41 && (opcode & 0xF0) != 0xB0;
+/* Charges the call and the library. Past a budget: what is left of the smaller one is spent, so that
+ * the counts stay within the budgets and every later charge is refused too. */
+static FT_Error charge(pdfe_ft_state *st, uint64_t units) {
+  uint64_t call = st->call_outline_budget - st->call_outline_work;
+  uint64_t all = st->outline_budget - st->outline_work;
+  uint64_t left = call < all ? call : all;
+  int over = units > left;
+
+  if (over) {
+    units = left;
+    st->outline_limit = 1;
+  }
+  st->call_outline_work += units;
+  st->outline_work += units;
+  return over ? FT_ERR(Execution_Too_Long) : FT_Err_Ok;
 }
 
-/* Runs the program; *defines — defines_by_size of any opcode (a whole run does not tell: 1). */
-static FT_Error run(TT_ExecContext exc, pdfe_ft_state *st, int *defines) {
-  unsigned long count = 0;
+/* The component records FreeType is going to read: it stops after the last one, and at one it
+ * refuses, which counts here as well. Flags by the OpenType specification, `glyf`. */
+static FT_UInt components(TT_Loader loader) {
+  const FT_Byte *p = loader->cursor;
+  const FT_Byte *limit = loader->limit;
+  FT_UInt n = 0;
+
+  for (;;) {
+    FT_UInt flags, index;
+    ptrdiff_t size;
+
+    n++;
+    if (limit - p < 4) return n;
+    flags = ((FT_UInt)p[0] << 8) | p[1];
+    size = 4 + ((flags & 0x0001) ? 4 : 2);                               /* words */
+    index = ((FT_UInt)p[2] << 8) | p[3];
+    if (loader->face->is_extended_glyf && (flags & 0x2000)) {            /* 24-bit glyph */
+      if (limit - p < 5) return n;
+      index = (index << 8) | p[4];
+      size++;
+    }
+    if (index >= (FT_UInt)loader->face->root.num_glyphs) return n;
+    if (flags & 0x0008) size += 2;                                       /* a scale */
+    else if (flags & 0x0040) size += 4;                                  /* two scales */
+    else if (flags & 0x0080) size += 8;                                  /* a matrix */
+    if (limit - p < size) return n;
+    p += size;
+    if (!(flags & 0x0020)) return n;
+  }
+}
+
+static FT_Error read_composite(TT_Loader loader) {
+  pdfe_ft_state *st = (pdfe_ft_state *)loader->face->root.memory->user;
+  FT_GlyphLoader gloader = loader->gloader;
+  FT_UInt held = gloader->base.num_subglyphs + gloader->current.num_subglyphs;
+  FT_UInt more = components(loader);
+  FT_Error error = charge(st, (uint64_t)more * COMPONENT);
+
+  if (error) return error;
+  if (held + more > gloader->max_subglyphs) {
+    FT_UInt grown = gloader->max_subglyphs + gloader->max_subglyphs / 2;
+    if (grown > held + more) more = grown - held;
+    error = FT_GlyphLoader_CheckSubGlyphs(gloader, more);
+    if (error) return error;
+  }
+  return st->read_composite(loader);
+}
+
+/* What the hinter of FreeType takes for an outline of so many points. */
+static uint64_t pairs(uint64_t points) {
+  if (points > PAIRED) points = PAIRED;
+  return points * points / PAIRS;
+}
+
+/* The points of the glyph for each time they are processed: by themselves, and by every composite
+ * around them, which moves, scales or hints them again. A node of `composites` left by a
+ * deeper sibling counts too, up to the next composite: the number is never too low, and depends on
+ * the glyph alone. The points are the last contour's end, read before FreeType, for it does its work
+ * on a glyph that it then refuses as well.
+ * A load without a scale inside one at a size is the hinter's own (afloader.c; the glyphs its metrics
+ * come from, aflatin.c and afcjk.c): its pairs are charged too, those with the points of the parts
+ * read before included. */
+static FT_Error read_simple(TT_Loader loader) {
+  pdfe_ft_state *st = (pdfe_ft_state *)loader->face->root.memory->user;
+  ptrdiff_t ends = 2 * (ptrdiff_t)loader->n_contours;
+  uint64_t points = 0, price = POINT, units;
+  FT_ListNode node;
   FT_Error error;
 
-  st->call_runs++;
-  st->runs++;
-  *defines = !st->stepping;
-  if (!st->stepping) return TT_RunIns(exc);
+  if (loader->limit - loader->cursor >= ends && ends > 0) {
+    const FT_Byte *last = loader->cursor + ends - 2;
+    points = (((uint64_t)last[0] << 8) | last[1]) + 1;
+  }
+  for (node = loader->composites.head; node != NULL; node = node->next)
+    if (node->data != (void *)-1) price++;
+  units = points * price;
+  if (st->scaled && (loader->load_flags & FT_LOAD_NO_SCALE)) {
+    uint64_t before = loader->gloader->base.outline.n_points;
+    units += pairs(before + points) - pairs(before);
+  }
+  error = charge(st, units);
+  return error ? error : st->read_simple(loader);
+}
+
+/* ---- bytecode hook --------------------------------------------------------- */
+
+/* The instructions of ttinterp.c that cost more than one: what their length is. */
+enum {
+  W_ONE,
+  W_POINTS,       /* a loop over the points of the glyph zone */
+  W_CONTOUR,      /* a loop over a contour of zone zp2, at most all its points */
+  W_ZONE,         /* a loop over the zone the argument names */
+  W_LOOP,         /* SLOOP */
+  W_PAIRS,        /* the pairs on the stack; for the CVT a working copy too */
+  W_BYTES,        /* the count after the opcode */
+  W_INDEX,        /* a move within the stack */
+  W_FUNCTION,     /* a search for a function, where its own place does not hold it */
+  W_DEFINE,       /* a search in the functions, and the body skipped */
+  W_DEFINE_OWN,   /* a search in the instructions, and the body skipped */
+  W_OWN,          /* an opcode that only IDEF gives a meaning: the same search */
+  W_SKIP,         /* code skipped */
+  W_WRITE         /* a working copy of the storage area or the CVT */
+};
+
+/* Beside the weight, in the same byte, so that a usual instruction takes one lookup: whether the
+ * opcode only pushes or defines (NPUSHB, NPUSHW, PUSHB, PUSHW; FDEF, IDEF). */
+#define QUIET 0x80
+#define WEIGHT 0x7F
+
+static const FT_Byte weights[256] = {
+    [0x1B] = W_SKIP,       [0x26] = W_INDEX,      [0x28] = W_OWN,
+    [0x2A] = W_FUNCTION,   [0x2B] = W_FUNCTION,
+    [0x30] = W_POINTS,     [0x31] = W_POINTS,     [0x32] = W_LOOP,
+    [0x33] = W_LOOP,       [0x34] = W_CONTOUR,    [0x35] = W_CONTOUR,
+    [0x36] = W_ZONE,       [0x37] = W_ZONE,       [0x38] = W_LOOP,
+    [0x39] = W_LOOP,       [0x3C] = W_LOOP,       [0x42] = W_WRITE,
+    [0x44] = W_WRITE,
+    [0x58] = W_SKIP,       [0x5D] = W_PAIRS,      [0x70] = W_WRITE,
+    [0x71] = W_PAIRS,      [0x72] = W_PAIRS,      [0x73] = W_PAIRS,
+    [0x74] = W_PAIRS,      [0x75] = W_PAIRS,      [0x7B] = W_OWN,
+    [0x80] = W_LOOP,       [0x81] = W_POINTS,     [0x82] = W_POINTS,
+    [0x83] = W_OWN,        [0x84] = W_OWN,
+    [0x8F] = W_OWN,        [0x90] = W_OWN,        [0x91] = W_OWN,
+    [0x92] = W_OWN,        [0x93] = W_OWN,        [0x94] = W_OWN,
+    [0x95] = W_OWN,        [0x96] = W_OWN,        [0x97] = W_OWN,
+    [0x98] = W_OWN,        [0x99] = W_OWN,        [0x9A] = W_OWN,
+    [0x9B] = W_OWN,        [0x9C] = W_OWN,        [0x9D] = W_OWN,
+    [0x9E] = W_OWN,        [0x9F] = W_OWN,        [0xA0] = W_OWN,
+    [0xA1] = W_OWN,        [0xA2] = W_OWN,        [0xA3] = W_OWN,
+    [0xA4] = W_OWN,        [0xA5] = W_OWN,        [0xA6] = W_OWN,
+    [0xA7] = W_OWN,        [0xA8] = W_OWN,        [0xA9] = W_OWN,
+    [0xAA] = W_OWN,        [0xAB] = W_OWN,        [0xAC] = W_OWN,
+    [0xAD] = W_OWN,        [0xAE] = W_OWN,        [0xAF] = W_OWN,
+    [0x2C] = W_DEFINE | QUIET, [0x89] = W_DEFINE_OWN | QUIET,
+    [0x40] = W_BYTES | QUIET,  [0x41] = W_BYTES | QUIET,
+    [0xB0] = QUIET, [0xB1] = QUIET, [0xB2] = QUIET, [0xB3] = QUIET,
+    [0xB4] = QUIET, [0xB5] = QUIET, [0xB6] = QUIET, [0xB7] = QUIET,
+    [0xB8] = QUIET, [0xB9] = QUIET, [0xBA] = QUIET, [0xBB] = QUIET,
+    [0xBC] = QUIET, [0xBD] = QUIET, [0xBE] = QUIET, [0xBF] = QUIET,
+};
+
+/* The units of an instruction beside its opcode, read before it. */
+static uint64_t weight_of(TT_ExecContext exc, int kind) {
+  /* The stack without the first argument, and the argument; an empty stack gives zeros. */
+  FT_Long below = exc->top > 0 ? exc->top - 1 : 0;
+  FT_Long arg = exc->top > 0 ? exc->stack[below] : 0;
+
+  switch (kind) {
+  case W_POINTS:
+    return exc->pts.n_points;
+  case W_CONTOUR:
+    return exc->zp2.n_points;
+  case W_ZONE:
+    /* The instruction takes the low 32 bits: ADD of two large numbers gives an FT_Long above them. */
+    return (FT_Int)arg == 0 ? exc->twilight.n_points : exc->pts.n_points;
+  case W_LOOP:
+    return exc->GS.loop > 0 ? (uint64_t)exc->GS.loop : 0;
+  case W_PAIRS:
+    return (uint64_t)(arg < 0 || arg > below / 2 ? below / 2 : arg);
+  case W_BYTES:
+    return exc->IP + 1 < exc->codeSize ? exc->code[exc->IP + 1] : 0;
+  case W_INDEX:
+    return arg > 0 && arg <= below ? (uint64_t)arg / 8 : 0;
+  case W_FUNCTION:
+    /* LOOPCALL takes two arguments; TT_RunIns puts zeros for both where one is missing. */
+    if (exc->code[exc->IP] == 0x2A && exc->top < 2) arg = 0;
+    if (exc->FDefs == NULL || arg < 0 || arg > (FT_Long)exc->maxFunc) return 0;
+    if (exc->maxFunc + 1 == exc->numFDefs && exc->FDefs[arg].opc == (FT_ULong)arg) return 0;
+    return exc->numFDefs;
+  case W_DEFINE:
+    return exc->numFDefs;
+  case W_DEFINE_OWN:
+  case W_OWN:
+    return exc->numIDefs;
+  default:
+    return 0;
+  }
+}
+
+/* One instruction that weighs more than its opcode. The code it skips and the working copy it makes
+ * are known after it: a copy is what moves the pointer, and FreeType drops it with the load. */
+static FT_Error run_weighed(TT_ExecContext exc, pdfe_ft_state *st, int kind) {
+  const FT_Long *cvt = exc->cvt;
+  const FT_Long *storage = exc->storage;
+  FT_Long at = exc->IP;
+  uint64_t after = 0;
+  FT_Error error = charge(st, weight_of(exc, kind));
+
+  if (!error) {
+    error = TT_RunIns(exc);
+    if (kind == W_SKIP || kind == W_DEFINE || kind == W_DEFINE_OWN)
+      after = exc->IP > at + 1 ? (uint64_t)(exc->IP - at - 1) : 0;
+    if (exc->cvt != cvt) after += (uint64_t)exc->cvtSize / 4;
+    if (exc->storage != storage) after += (uint64_t)exc->storeSize / 4;
+    if (charge(st, after)) error = FT_ERR(Execution_Too_Long);
+  }
+  exc->error = error;
+  return error;
+}
+
+/* Runs the program instruction by instruction; *defines: whether a size's functions and instructions
+ * may depend on the sizes loaded before it. FDEF and IDEF do it in a CVT program, as it may define at
+ * some sizes only; in the font program, run once at the first size, anything but pushes and
+ * definitions (it may ask for the size). */
+static FT_Error step(TT_ExecContext exc, pdfe_ft_state *st, int *defines) {
+  unsigned long count = 0;
+  FT_Byte quiet = QUIET; /* every opcode so far only pushed or defined */
+  int defined = 0;
+  FT_Error error;
 
   exc->instruction_trap = TRUE;
   for (;;) {
+    FT_Byte of;
     /* The TT_RunIns limit per run: the check comes before the instruction. */
     if (++count > TT_CONFIG_OPTION_MAX_RUNNABLE_OPCODES) {
-      exc->error = FT_ERR(Execution_Too_Long);
-      return exc->error;
+      error = exc->error = FT_ERR(Execution_Too_Long);
+      break;
     }
     if (st->call_opcodes >= st->call_opcode_budget ||
         st->opcodes >= st->opcode_budget) {
       st->opcode_limit = 1;
-      exc->error = FT_ERR(Execution_Too_Long);
-      return exc->error;
+      error = exc->error = FT_ERR(Execution_Too_Long);
+      break;
     }
     st->call_opcodes++;
     st->opcodes++;
     /* The byte TT_RunIns reads first. */
-    *defines |= defines_by_size(exc->iniRange, exc->code[exc->IP]);
-    error = TT_RunIns(exc);
-    if (error) return error;
+    of = weights[exc->code[exc->IP]];
+    quiet &= of;
+    if ((of & WEIGHT) == W_ONE) {
+      error = TT_RunIns(exc);
+    } else {
+      int kind = of & WEIGHT;
+      defined |= kind == W_DEFINE || kind == W_DEFINE_OWN;
+      error = run_weighed(exc, st, kind);
+    }
     /* After the last instruction of the program TT_RunIns would return success. */
-    if (exc->IP >= exc->codeSize) return FT_Err_Ok;
+    if (error || exc->IP >= exc->codeSize) break;
   }
+  *defines = exc->iniRange == tt_coderange_cvt ? defined
+                                               : exc->iniRange == tt_coderange_font && !quiet;
+  return error;
+}
+
+/* Runs the program; a whole run does not tell what it defines: 1. */
+static FT_Error run(TT_ExecContext exc, pdfe_ft_state *st, int *defines) {
+  st->call_runs++;
+  st->runs++;
+  if (st->stepping) return step(exc, st, defines);
+  *defines = 1;
+  return TT_RunIns(exc);
 }
 
 static void zone_copy(pdfe_ft_zone *to, const TT_GlyphZoneRec *zone, size_t n) {
@@ -369,7 +628,7 @@ static int zone_differs(const pdfe_ft_zone *was, const TT_GlyphZoneRec *zone, si
  *   over the points the program could reach (n_points as TT_Run_Context left it);
  * - the scan mode of the last program, which a glyph without instructions takes (TT_Load_Glyph): a
  *   program that left another one than the size holds;
- * - the functions and instructions, kept over a change of the size: defines_by_size;
+ * - the functions and instructions, kept over a change of the size: step;
  * - the graphics state of the CVT program, set back to the default by the first load where the
  *   program asked so (INSTCTRL, selector 2; tt_loader_init): that load alone sees its selector 1. */
 static FT_Error pdfe_ft_hook(void *arg) {
@@ -381,6 +640,11 @@ static FT_Error pdfe_ft_hook(void *arg) {
   int defines, kept;
   FT_Error error;
 
+  /* A glyph program is copied whole for each run, however little of it runs. */
+  if (glyph && charge(st, 4 + (uint64_t)exc->codeSize / 64 + (compared ? points / 4 : 0))) {
+    exc->error = FT_ERR(Execution_Too_Long);
+    return exc->error;
+  }
   if (compared) zone_copy(&st->zone, &exc->twilight, points);
   error = run(exc, st, &defines);
   if (exc->iniRange == tt_coderange_cvt)
@@ -426,6 +690,8 @@ static void set_error(pdfe_ft_error *err, FT_Error code) {
 static void begin(pdfe_ft_state *st) {
   st->limit = 0;
   st->opcode_limit = 0;
+  st->outline_limit = 0;
+  st->call_outline_work = 0;
   st->call_opcodes = 0;
   st->call_runs = 0;
 }
@@ -433,7 +699,7 @@ static void begin(pdfe_ft_state *st) {
 /* Call result: the limit flag is raised — LIMIT, otherwise kind on an error. */
 static int finish(pdfe_ft_state *st, FT_Error error, int kind,
                   pdfe_ft_error *err) {
-  if (st->limit || st->opcode_limit) {
+  if (st->limit || st->opcode_limit || st->outline_limit) {
     set_error(err, error ? error : FT_Err_Out_Of_Memory);
     return PDFE_FT_LIMIT;
   }
@@ -447,6 +713,7 @@ static int finish(pdfe_ft_state *st, FT_Error error, int kind,
 /* ---- library ------------------------------------------------------------ */
 
 int pdfe_ft_library_new(size_t budget, uint64_t call_opcodes, uint64_t opcodes,
+                        uint64_t call_outline_work, uint64_t outline_work,
                         int stepping, pdfe_ft_library **out,
                         pdfe_ft_error *err) {
   pdfe_ft_library *lib;
@@ -464,6 +731,8 @@ int pdfe_ft_library_new(size_t budget, uint64_t call_opcodes, uint64_t opcodes,
   lib->st.budget = budget;
   lib->st.call_opcode_budget = call_opcodes;
   lib->st.opcode_budget = opcodes;
+  lib->st.call_outline_budget = call_outline_work;
+  lib->st.outline_budget = outline_work;
   lib->st.stepping = stepping;
   lib->memory.user = &lib->st;
   lib->memory.alloc = mem_alloc;
@@ -502,6 +771,8 @@ void pdfe_ft_library_stats(const pdfe_ft_library *lib, pdfe_ft_stats *out) {
   out->call_opcodes = lib->st.call_opcodes;
   out->call_runs = lib->st.call_runs;
   out->remembered = lib->st.remembered;
+  out->outline_work = lib->st.outline_work;
+  out->call_outline_work = lib->st.call_outline_work;
 }
 
 void pdfe_ft_library_version(const pdfe_ft_library *lib, int32_t out[3]) {
@@ -547,6 +818,13 @@ int pdfe_ft_face_new(pdfe_ft_library *lib, const uint8_t *bytes, size_t len,
     face->cff = (CFF_Font)((TT_Face)face->face)->extra.data;
   else if (format != NULL && strcmp(format, "Type 1") == 0)
     face->type1 = (T1_Face)face->face;
+  else if (format != NULL && strcmp(format, "TrueType") == 0) {
+    TT_Face tt = face->truetype = (TT_Face)face->face;
+    lib->st.read_simple = tt->read_simple_glyph;
+    lib->st.read_composite = tt->read_composite_glyph;
+    tt->read_simple_glyph = read_simple;
+    tt->read_composite_glyph = read_composite;
+  }
   *out = face;
   return PDFE_FT_OK;
 }
@@ -667,6 +945,13 @@ int pdfe_ft_set_size(pdfe_ft_face *face, int64_t width, int64_t height,
   FT_Error error;
   memset(err, 0, sizeof *err);
   begin(&face->lib->st);
+  /* tt_size_run_prep scales or clears these at the first hinted load of the size. */
+  if (face->truetype != NULL) {
+    const TT_MaxProfile *maxp = &face->truetype->max_profile;
+    uint64_t entries = (uint64_t)face->truetype->cvt_size + maxp->maxStorage + maxp->maxTwilightPoints;
+    error = charge(&face->lib->st, entries / 4);
+    if (error) return finish(&face->lib->st, error, PDFE_FT_LOAD, err);
+  }
   error = FT_Set_Char_Size(face->face, (FT_F26Dot6)width, (FT_F26Dot6)height,
                            xres, yres);
   return finish(&face->lib->st, error, PDFE_FT_LOAD, err);
@@ -752,6 +1037,7 @@ int pdfe_ft_load(pdfe_ft_face *face, uint32_t gid, int32_t flags,
   generators_start(face);
   was = generators(face);
   begin(&face->lib->st);
+  face->lib->st.scaled = (flags & FT_LOAD_NO_SCALE) == 0;
   error = FT_Face_Properties(face->face, 1, &random);
   if (!error) error = FT_Load_Glyph(face->face, gid, (FT_Int32)flags);
   if (charstrings_left(face, was)) face->lib->st.remembered++;

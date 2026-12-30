@@ -4,6 +4,18 @@
 //! and fonts change; the rest is kept byte for byte.
 //!
 //!
+//! - Hidden text is converted like the rest: the run takes every layer as on, the marks of the
+//!   layers stay in the stream, so a layer that is off goes on hiding the outlines.
+//! - A stroke in a Type 3 `d1` glyph takes the nonstroking colour of the show (ISO 32000-2, Table
+//!   111).
+//! - Under transparency one object is one group (9.3.8, 11.7.4.4): the glyphs of a text object that
+//!   overlap at `TK` true, the paints of a Type 3 glyph, the two paints of a glyph with outline
+//!   points become a form with a knockout transparency group, called in the state of the show. What
+//!   one call cannot give (glyphs that differ in state, a stroke with `ca` unlike `CA`, a glyph that
+//!   sets transparency itself) is refused, [`codes::NOT_READY`].
+//! - A repair inside a text object refuses, [`codes::REPAIR`], unless it changes no text operator
+//!   ([`ifpdf_content::keeps_text`]).
+//!
 //! # Examples
 //!
 //! ```no_run
@@ -37,7 +49,7 @@
     )
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use ifpdf_model::{Document, ObjId, Warning};
@@ -176,8 +188,6 @@ pub struct Report {
     /// Glyphs by font kind (`Type1`, `TrueType`, `CFF`, `Type3`, `Type0` with a program)
     /// and by `Tr` mode.
     pub glyphs: BTreeMap<(String, u8), u64>,
-    /// Glyphs of hidden optional content (counted in `glyphs` too).
-    pub hidden_glyphs: u64,
     /// Removed glyphs of mode 3.
     pub dropped: u64,
     /// Glyphs under a degenerate CTM or with a degenerate glyph matrix (degenerate `Tm`):
@@ -186,6 +196,8 @@ pub struct Report {
     pub forms: u64,
     pub in_place: u64,
     pub clips: u64,
+    /// Transparency groups written for glyphs that knock out one another or for the two paints of a
+    /// glyph with points, over all calls of their places.
     pub knockout_groups: u64,
     pub freed: u64,
     pub freed_bytes: u64,
@@ -246,51 +258,6 @@ pub(crate) fn shows_text(doc: &Document, id: ObjId) -> bool {
     }
 }
 
-/// The form `id` or the forms of its `/Resources /XObject` (in depth) have a show or `Tf`: a hidden
-/// form with text (T16). The walk is without recursion, at most `limit` streams.
-pub(crate) fn shows_text_deep(doc: &Document, id: ObjId, limit: usize) -> Result<bool, Error> {
-    let mut seen = BTreeSet::new();
-    let mut stack = vec![id];
-    while let Some(id) = stack.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        if seen.len() > limit {
-            return Err(Error::limit("holders", limit as u64));
-        }
-        if shows_text(doc, id) {
-            return Ok(true);
-        }
-        let Ok(Some(p)) = doc.get(id) else {
-            continue;
-        };
-        let ifpdf_model::Body::Stream(s) = &p.body else {
-            continue;
-        };
-        let Some(x) = s
-            .dict
-            .get(b"Resources")
-            .and_then(|r| write::get_dict(doc, r))
-            .and_then(|r| r.get(b"XObject").and_then(|x| write::get_dict(doc, x)))
-        else {
-            continue;
-        };
-        for (_, v) in x.iter() {
-            if let Some(r) = v.as_ref_id()
-                && let Ok(Some(p)) = doc.get(r)
-                && let ifpdf_model::Body::Stream(f) = &p.body
-                && f.dict
-                    .get(b"Subtype")
-                    .and_then(ifpdf_model::Object::as_name)
-                    == Some(b"Form")
-            {
-                stack.push(r);
-            }
-        }
-    }
-    Ok(false)
-}
-
 /// Converts all text of the document to curves (R1): preparation works on `&Document`, writing is
 /// one `edit_pages` transaction; on an error the document is unchanged.
 ///
@@ -323,9 +290,9 @@ pub fn run(doc: &mut Document, plan: &TextPaths, limits: &Limits) -> Result<Repo
             annotations: ifpdf_model::AnnotationChoice::Print,
             ..ifpdf_content::Options::default()
         };
-        let interpreter = ifpdf_content::Interpreter::new(doc, options)
-            .map_err(|e| Error::model(&e))?
-            .value;
+        // Every layer is on: hidden text is converted like the rest, its marks stay in the stream.
+        let interpreter =
+            ifpdf_content::Interpreter::with_layers(doc, doc.layers_ignored(), options);
         for number in 1..=doc.page_count() {
             let Some(page) = doc.page(number) else {
                 continue;
@@ -351,10 +318,13 @@ pub fn run(doc: &mut Document, plan: &TextPaths, limits: &Limits) -> Result<Repo
             // BT…ET; unknown, with text on the page, is also a refusal.
             for w in &outcome.repairs {
                 // A name taken from the resources of the calling stream, as gs does, is converted as
-                // before. So is text in a font with a repaired CMap; every other repair inside a
-                // text object still refuses.
+                // before. So is text in a font with a repaired CMap and a page with a note that
+                // changes no text operator; every other repair inside a text object still refuses.
                 //
-                if ifpdf_content::caller_resources(w) || ifpdf_content::cmap::repaired(w) {
+                if ifpdf_content::caller_resources(w)
+                    || ifpdf_content::cmap::repaired(w)
+                    || ifpdf_content::keeps_text(w)
+                {
                     continue;
                 }
                 let inside = match (w.object, w.offset) {

@@ -805,7 +805,9 @@ fn image(space: &str, extra: &str) -> (u32, Vec<u8>) {
 fn range_default_clamps_and_keeps_rgb_decode() {
     // An ICCBased with `/Range [0 0.5 …]` as `/DefaultRGB`: the value is clamped into its range
     // (§8.6.5.6), the image `/DeviceRGB` has the default `/Decode` of DeviceRGB [0 1] (Table 90),
-    // not the replacement's `/Range`.
+    // not the replacement's `/Range`. An image in the ICCBased space itself takes no `/Range` either,
+    // so the pairs of the `/Range` are written out to show that the case tells them from [0 1].
+    //
     let range = icc("/Range [0 0.5 0 0.5 0 0.5]");
     let dflt = "/ColorSpace << /DefaultRGB [/ICCBased 14 0 R] >>";
     let x = "/ColorSpace << /X [/ICCBased 14 0 R] >>";
@@ -852,7 +854,12 @@ fn range_default_clamps_and_keeps_rgb_decode() {
         twin("/Decode [0 1 0 1 0 1]"),
         "/Decode of the image"
     );
-    assert_ne!(own.hash, twin(""), "the case does not distinguish /Decode");
+    assert_eq!(own.hash, twin(""), "an image takes no /Range");
+    assert_ne!(
+        own.hash,
+        twin("/Decode [0 0.5 0 0.5 0 0.5]"),
+        "the case does not distinguish /Decode"
+    );
 }
 
 /// The profile `profile` as an ICCBased stream `/N n` with `/Range` [0 0.5] per component (object
@@ -886,8 +893,10 @@ fn image_of(space: &str, extra: &str, data: &[u8]) -> (u32, Vec<u8>) {
 fn range_default_keeps_gray_cmyk_decode() {
     // For an image `/DeviceGray` and `/DeviceCMYK` replaced by an ICCBased `/DefaultGray` and
     // `/DefaultCMYK` with a `/Range` other than [0 1] (ISO 32000-2 §8.6.5.6), the default `/Decode`
-    // is that of the Device spaces, [0 1] (Table 90), not the replacement's `/Range`; an XObject
-    // and an inline one (`BI`). The data are printable bytes (the page content is text).
+    // is that of the Device spaces, [0 1] (Table 90), not the replacement's `/Range`; an XObject and
+    // an inline one (`BI`). The data are printable bytes (the page content is text). An image in the
+    // ICCBased space itself takes no `/Range` either: the pairs of the `/Range` are written out to
+    // show that the case tells them from [0 1].
     //
     for (key, device, short, n, profile, data) in [
         (
@@ -909,6 +918,7 @@ fn range_default_keeps_gray_cmyk_decode() {
     ] {
         let half = icc_half(n, profile);
         let decode = vec!["0 1"; n].join(" ");
+        let halved = vec!["0 0.5"; n].join(" ");
         let dflt = format!("/ColorSpace << /{key} [/ICCBased 14 0 R] >>");
         let x = "/ColorSpace << /X [/ICCBased 14 0 R] >>";
         let draw = "q 50 0 0 50 10 10 cm /Im Do Q";
@@ -927,9 +937,10 @@ fn range_default_keeps_gray_cmyk_decode() {
         };
         let declared = format!("/Decode [{decode}]");
         assert_eq!(own.hash, twin(&declared), "{key}, XObject: /Decode");
+        assert_eq!(own.hash, twin(""), "{key}, XObject: no /Range");
         assert_ne!(
             own.hash,
-            twin(""),
+            twin(&format!("/Decode [{halved}]")),
             "{key}, XObject: the case does not distinguish /Decode"
         );
         let data = String::from_utf8_lossy(data);
@@ -949,9 +960,10 @@ fn range_default_keeps_gray_cmyk_decode() {
         };
         let declared = format!("/D [{decode}]");
         assert_eq!(own.hash, twin(&declared), "{key}, BI: /Decode");
+        assert_eq!(own.hash, twin(""), "{key}, BI: no /Range");
         assert_ne!(
             own.hash,
-            twin(""),
+            twin(&format!("/D [{halved}]")),
             "{key}, BI: the case does not distinguish /Decode"
         );
     }

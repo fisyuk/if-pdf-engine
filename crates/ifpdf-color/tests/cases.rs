@@ -24,7 +24,8 @@ fn codes(id: &str, draft: bool, reading: Reading) -> Vec<&'static str> {
         // F17's drawn kind, and the note of F09 (F11, F16 at the standard reading) whose fill is
         // left out, stand in `Notes::drawn`, checked in `run_all`.
         "O04" | "O15" | "O17" | "O18" | "O19" => vec!["pdf.by_standard"],
-        "R14" => vec!["pdf.gs_limit"],
+        // The `/Range` of the space is not its profile's.
+        "R14" => vec!["pdf.content", "pdf.gs_limit"],
         _ => Vec::new(),
     }
 }

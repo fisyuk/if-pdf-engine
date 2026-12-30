@@ -494,10 +494,22 @@ fn pass_bomb_refuses_by_work() {
     let page = doc.page(1).expect("page 1").expect("page");
     let mut options = Options::new(72);
     let (_, _, content) = ifpdf_render::render_measured(&doc, &page, &options);
-    // The limit is two and a half passes.
+    let spare = options.content.operators;
+    // The limit is two and a half passes: of the operators, then of the interpreter's work with
+    // the operators at their default.
     options.content.operators = content.operators * 5 / 2;
+    let mut by_work = options.clone();
+    by_work.content.operators = spare;
+    by_work.content.work = content.work * 5 / 2;
     ifpdf_render::render(&doc, &page, &options).expect("in one pass — within the limit");
-    for rows in [1u32, 10, 100] {
+    ifpdf_render::render(&doc, &page, &by_work).expect("in one pass — within the limit");
+    let (operators, work) = (options.content.operators, by_work.content.work);
+    for (options, name, one, most, rows) in [
+        (&options, "operators", content.operators, operators, 1u32),
+        (&options, "operators", content.operators, operators, 10),
+        (&options, "operators", content.operators, operators, 100),
+        (&by_work, "content_work", content.work, work, 100),
+    ] {
         let mut o = options.clone();
         o.pass_rows = rows;
         let mut passes = 0u32;
@@ -509,18 +521,15 @@ fn pass_bomb_refuses_by_work() {
             ifpdf_render::render_rows_measured(&doc, &page, &o, &mut count)
         };
         match result {
-            Err(Error::Limit {
-                what: "operators",
-                need,
-                limit,
-            }) => {
-                assert_eq!(limit, o.content.operators);
-                assert_eq!(need, 3 * content.operators, "passes of {rows}");
+            Err(Error::Limit { what, need, limit }) => {
+                assert_eq!((what, limit), (name, most), "passes of {rows}");
+                assert_eq!(need, 3 * one, "{name}, passes of {rows}");
             }
-            other => panic!("passes of {rows}: {other:?}"),
+            other => panic!("{name}, passes of {rows}: {other:?}"),
         }
-        assert_eq!(passes, 2, "passes of {rows}");
+        assert_eq!(passes, 2, "{name}, passes of {rows}");
         assert!(total.operators <= o.content.operators, "passes of {rows}");
+        assert!(total.work <= o.content.work, "passes of {rows}");
     }
 }
 

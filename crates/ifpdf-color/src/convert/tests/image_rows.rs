@@ -139,14 +139,17 @@ fn image_fork_forms() {
         let space = space(&spaces, name);
         let short = name == "Short";
         let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
-        let fork = |c: &mut Converter<'_>| {
-            c.image_fork(space, colour, INTENT, false, 0, short, false)
+        let fork = |c: &mut Converter<'_>, sample| {
+            c.image_fork(space, colour, INTENT, false, 0, short, false, sample)
                 .is_some()
         };
-        assert!(!fork(&mut c), "{name}: a space never converted");
+        assert!(!fork(&mut c, true), "{name}: a space never converted");
         let painted = c.image(space, colour, INTENT, false, 0, short, &mut out);
         assert!(matches!(painted, Ok(Painted::Ink)), "{name}: {painted:?}");
-        assert_eq!(fork(&mut c), forked, "{name}");
+        assert_eq!(fork(&mut c, false), forked, "{name}");
+        // The `/Range` of a processed profile clamps no image sample.
+        let forked = forked || name == "Wide";
+        assert_eq!(fork(&mut c, true), forked, "{name}: samples");
     }
 
     // A DeviceRGB sample in a group with an ICCBased RGB space of its own is counted.
@@ -156,14 +159,16 @@ fn image_fork_forms() {
     c.image(rgb, &colour, INTENT, false, 0, false, &mut out)
         .unwrap();
     assert_eq!(c.spent().group_cie, [1, 1]);
-    let fork = c.image_fork(rgb, &colour, INTENT, false, 0, false, false);
+    let fork = c.image_fork(rgb, &colour, INTENT, false, 0, false, false, true);
     assert!(fork.is_none());
 
     let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
     let wide = space(&spaces, "Wide");
     c.image(wide, &colour, INTENT, false, 0, false, &mut out)
         .unwrap();
-    let mut fork = c.fork_of(wide, INTENT, false, 0, false, false).unwrap();
+    let mut fork = c
+        .fork_of(wide, INTENT, false, 0, false, false, false)
+        .unwrap();
     assert_eq!(fork.image(&colour, &mut out), Ok(()));
     assert_eq!(fork.image(&[1.5, 0.4, 0.6], &mut out), Err(fork::Event));
 }
@@ -241,7 +246,7 @@ fn image_fork_equals_image() {
             // D2: the cache does not notice which of the colours the converter itself converts.
             let held = c.cache.total();
             let mut fork = c
-                .image_fork(space, &colours[255], INTENT, false, 0, false, exact)
+                .image_fork(space, &colours[255], INTENT, false, 0, false, exact, true)
                 .unwrap_or_else(|| panic!("{row}, {name}: no fork"));
             for colour in &colours {
                 let mut out = Ink::new(&planes);

@@ -46,4 +46,6 @@ pub use ifpdf_host::Permit;
 pub use object::{Body, Dict, Name, ObjId, Object, Parsed, Real, Stream, Version, operand};
 pub use repair::{REPAIRED_COPY, Repair, RepairKind};
 pub use store::{Put, Store, StreamData, Touched, Txn};
-pub use write::{Dropped, Layout, SaveOptions, Saved, Summary};
+pub use write::{Dropped, Layout, SaveOptions, Saved, Spool, Spools, Summary};
+#[doc(hidden)]
+pub use write::{Inherited, Linear, LinearPage, LinearShared};

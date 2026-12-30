@@ -455,12 +455,13 @@ impl Band {
         Ok(())
     }
 
-    /// A periodic fill: the raster of the sample — the sets of the sublist in the tile frame in
-    /// order (the value and 'written' by planes, the coverage); a pixel of the region in the band
-    /// rows takes the sample of the tile drawn last among those whose clip touches it and whose
-    /// sample writes this plane (the order of rule 4: later — more to the right and lower), with
-    /// an offset by a whole number of pixels. The same as tiles one at a time: each tile is the
-    /// same raster with its own whole offset (rule 3).
+    /// A periodic fill: a pixel of the region in the band rows takes the sample of the tile drawn
+    /// last among those whose clip touches it and whose sample writes this plane (the order of
+    /// rule 4: later — more to the right and lower), with an offset by a whole number of pixels.
+    /// The same as tiles one at a time: each tile is the same raster with its own whole offset
+    /// (rule 3). The order goes by the column first, and in one column the sample's column is the
+    /// same for every row of tiles, so these are laid into one row first.
+    ///
     pub(crate) fn periodic(&mut self, p: &crate::list::Periodic) -> Result<(), Error> {
         let outer = p.region.outer();
         let (Ok(top), Ok(bottom)) = (i32::try_from(self.y0), i32::try_from(self.y1)) else {
@@ -477,43 +478,13 @@ impl Band {
         if y0 >= y1 || x0 >= x1 {
             return Ok(());
         }
-        let (Ok(w), Ok(h)) = (usize::try_from(p.x.clip), usize::try_from(p.y.clip)) else {
-            return Ok(());
-        };
         let planes = self.planes();
-        let size = w.saturating_mul(h);
-        let mut value = vec![0u16; planes.saturating_mul(size)];
-        let mut written = vec![false; planes.saturating_mul(size)];
-        let mut covered = vec![false; size];
-        for (runs, ink) in &p.cells {
-            let (values, mask) = crate::list::Periodic::ink(ink);
-            let Some(b) = runs.bounds() else {
-                continue;
-            };
-            for v in b.y0.max(0)..b.y1.min(i32::try_from(h).unwrap_or(i32::MAX)) {
-                let row = v as usize * w;
-                for &[a, b] in runs.row(v) {
-                    let a = usize::try_from(a.max(0)).unwrap_or(0).min(w);
-                    let b = usize::try_from(b.max(0)).unwrap_or(0).min(w);
-                    for at in row + a..row + b {
-                        if let Some(c) = covered.get_mut(at) {
-                            *c = true;
-                        }
-                        for (k, (&val, &paint)) in values.iter().zip(mask).enumerate().take(planes)
-                        {
-                            if paint && let Some(i) = at.checked_add(k * size) {
-                                if let Some(slot) = value.get_mut(i) {
-                                    *slot = val;
-                                }
-                                if let Some(slot) = written.get_mut(i) {
-                                    *slot = true;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let w = p.sample.width;
+        // One row of the raster of the sample, at the rows of all tiles that meet the band row.
+        let mut value = vec![0u16; planes.saturating_mul(w)];
+        let mut written = vec![false; planes.saturating_mul(w)];
+        let mut covered = vec![false; if self.smooth.is_some() { w } else { 0 }];
+        let mut parts: Vec<(i32, i32)> = Vec::new();
         // The offsets of the sample along the axes: the windows of the distinct tile origins — for
         // the band row and for the pixels of the row, by descending origin (the later drawn —
         // first).
@@ -554,13 +525,71 @@ impl Band {
                     cols.push((at, xs.window(at, p.x.clip)));
                 }
             }
+            // The columns of the sample under the pixels of the row: all, or those of each tile
+            // that meets a span, where they are fewer.
+            parts.clear();
+            let mut wide = 0;
+            'parts: for &(a, b) in &row_px {
+                let (a, b) = (a.max(x0), b.min(x1));
+                if a >= b {
+                    continue;
+                }
+                let (a, b) = (i64::from(a) - p.frame.0, i64::from(b) - p.frame.0);
+                for &t in xs.between(a, b, p.x.clip) {
+                    let (from, to) = ((a - t).max(0), (b - t).min(p.x.clip));
+                    if let (Ok(from), Ok(to)) = (i32::try_from(from), i32::try_from(to))
+                        && from < to
+                    {
+                        parts.push((from, to));
+                        wide += (to - from) as usize;
+                    }
+                    if wide >= w {
+                        parts.clear();
+                        parts.push((0, i32::try_from(w).unwrap_or(i32::MAX)));
+                        break 'parts;
+                    }
+                }
+            }
+            for &(from, to) in &parts {
+                let part = from as usize..to as usize;
+                for k in 0..planes {
+                    if let Some(flags) = written.get_mut(k * w + part.start..k * w + part.end) {
+                        flags.fill(false);
+                    }
+                }
+                if let Some(flags) = covered.get_mut(part) {
+                    flags.fill(false);
+                }
+            }
+            // The sample rows of the tiles, the one drawn last over the others.
+            for &v in vs.iter().rev() {
+                for &(from, to) in &parts {
+                    for ([a, b], values, mask) in p.sample.row(v, from, to) {
+                        let (a, b) = (a as usize, b as usize);
+                        for (k, (&val, _)) in (values.iter().zip(mask).enumerate().take(planes))
+                            .filter(|(_, (_, paint))| **paint)
+                        {
+                            let at = k * w + a..k * w + b;
+                            if let Some(row) = value.get_mut(at.clone()) {
+                                row.fill(val);
+                            }
+                            if let Some(row) = written.get_mut(at) {
+                                row.fill(true);
+                            }
+                        }
+                        if let Some(row) = covered.get_mut(a..b) {
+                            row.fill(true);
+                        }
+                    }
+                }
+            }
             for k in 0..planes {
                 found.clear();
                 hit.clear();
-                let base = k * size;
+                let base = k * w;
                 for &(at, col) in &cols {
                     let winner =
-                        candidates(at, col, &vs, w).find(|&i| written.get(base + i) == Some(&true));
+                        candidates(at, col).find(|&i| written.get(base + i) == Some(&true));
                     hit.push(winner.is_some());
                     found.push(
                         winner
@@ -611,7 +640,7 @@ impl Band {
                 let cover: Vec<usize> = cols
                     .iter()
                     .filter(|&&(at, col)| {
-                        candidates(at, col, &vs, w).any(|i| covered.get(i) == Some(&true))
+                        candidates(at, col).any(|i| covered.get(i) == Some(&true))
                     })
                     .filter_map(|&(at, _)| usize::try_from(at + p.frame.0 - i64::from(off)).ok())
                     .collect();
@@ -625,6 +654,96 @@ impl Band {
             }
         }
         Ok(())
+    }
+
+    /// A fill on a turned or skewed lattice: the tiles that meet the rows of the band in drawing
+    /// order, each the spans of the cell sample at its shift, clipped by the region. The last tile
+    /// wins, as with [`Band::put`] in the same order.
+    pub(crate) fn slanted(&mut self, p: &crate::list::Slanted) -> Result<(), Error> {
+        let outer = p.region.outer();
+        let side = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
+        let (x0, x1) = (
+            i64::from(outer.x0).max(side(self.x0)),
+            i64::from(outer.x1).min(side(self.x0 + self.width)),
+        );
+        let (y0, y1) = (
+            i64::from(outer.y0).max(side(self.y0)),
+            i64::from(outer.y1).min(side(self.y1)),
+        );
+        if x0 >= x1 || y0 >= y1 {
+            return Ok(());
+        }
+        let (dx, dy) = p.frame;
+        let (width, height) = p.slant.clip;
+        let bounds = [x0 - dx, y0 - dy, x1 - dx, y1 - dy];
+        let cancel = self.cancel.clone();
+        let mut last = None;
+        crate::tiling::over(&p.slant, bounds, &cancel, |(x, y)| {
+            // At steps under a pixel a tile often falls on the one before it: the same paint.
+            if last.replace((x, y)) == Some((x, y)) {
+                return Ok(());
+            }
+            let (x, y) = (x + dx, y + dy);
+            let (from, to) = (x.max(x0), x.saturating_add(width).min(x1));
+            if from >= to {
+                return Ok(());
+            }
+            for row in y.max(y0)..y.saturating_add(height).min(y1) {
+                // Inside the page: they fit `i32` and `usize`.
+                let (at, v) = (row as i32, (row - y) as usize);
+                for ([a, b], values, mask) in p.sample.row(v, (from - x) as i32, (to - x) as i32) {
+                    let (a, b) = ((i64::from(a) + x) as i32, (i64::from(b) + x) as i32);
+                    match &*p.region {
+                        ifpdf_raster::Area::Rect(_) => self.paint(at, (a, b), values, mask)?,
+                        ifpdf_raster::Area::Runs(runs) | ifpdf_raster::Area::Cut { runs, .. } => {
+                            let spans = runs.row(at);
+                            let first = spans.partition_point(|&[_, end]| end <= a);
+                            let spans = spans.get(first..).unwrap_or_default();
+                            for &[c, d] in spans.iter().take_while(|&&[c, _]| c < b) {
+                                self.paint(at, (a.max(c), b.min(d)), values, mask)?;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The span [a, b) of the row `y` in the band as [`Band::put`] paints it.
+    fn paint(
+        &mut self,
+        y: i32,
+        (a, b): (i32, i32),
+        values: &[u16],
+        mask: &[bool],
+    ) -> Result<(), Error> {
+        let cols = self.cols_of(i64::from(a), i64::from(b));
+        for (k, (&value, _)) in (values.iter().zip(mask).enumerate().take(self.planes()))
+            .filter(|(_, (_, paint))| **paint)
+        {
+            let (level, eight) = (self.level(value), (self.eight)(value));
+            match self.row(k, y, value != 0)? {
+                Some(Row::U8(row)) => {
+                    if let Some(row) = row.get_mut(cols.clone()) {
+                        row.fill(eight);
+                    }
+                }
+                Some(Row::U16(row)) => {
+                    if let Some(row) = row.get_mut(cols.clone()) {
+                        row.fill(level);
+                    }
+                }
+                None => {}
+            }
+        }
+        self.smooth_span(y, a, b, Some(None));
+        Ok(())
+    }
+
+    /// The cancel flag of the run.
+    pub(crate) fn cancel(&self) -> &ifpdf_host::Cancel {
+        &self.cancel
     }
 
     /// The 'smooth colour' mask of the band's pixels `runs` — `source` (removal — `None`).
@@ -990,18 +1109,12 @@ fn allocate(bits: Bits, area: usize, fail: &Error) -> Result<Buffer, Error> {
     })
 }
 
-/// The sample pixels that touch the pixel `at` by x (the starts `col` ascending) and the band row
-/// (the offsets `vs`) — in the order 'drawn later — first' (rule 4).
-fn candidates<'a>(
-    at: i64,
-    col: &'a [i64],
-    vs: &'a [usize],
-    w: usize,
-) -> impl Iterator<Item = usize> + 'a {
+/// The sample columns that touch the pixel `at` (the starts `col` ascending), in the order 'drawn
+/// later — first' (rule 4).
+fn candidates(at: i64, col: &[i64]) -> impl Iterator<Item = usize> {
     col.iter()
         .rev()
         .filter_map(move |&t| usize::try_from(at - t).ok())
-        .flat_map(move |u| vs.iter().map(move |&v| v * w + u))
 }
 
 /// A write of `value` into the pixels `runs` of the rows `rows` of the band buffer with the first

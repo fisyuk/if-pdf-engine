@@ -554,6 +554,10 @@ fn private(doc: &Document, ids: &[ObjId]) -> Result<(BTreeSet<ObjId>, Links), Er
             .iter()
             .filter_map(|key| trailer.get(key).and_then(Object::as_ref_id)),
     );
+    // An `/Info` in the trailer itself is as public.
+    if let (None, Some(info)) = (doc.info_id(), doc.info()) {
+        dict_references(info, false, &mut roots, &mut Vec::new());
+    }
     let public = closure(roots, &outside);
     Ok((reached.difference(&public).copied().collect(), links))
 }

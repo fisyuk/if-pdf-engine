@@ -214,6 +214,8 @@ pub struct Work {
     pub operators: u64,
     /// Bytes through the lexer, with repeats: 2³⁶.
     pub bytes: u64,
+    /// The interpreter's work ([`ifpdf_content::Limits::work`]), with repeats: 2³³.
+    pub work: u64,
     /// Bytes of decompressed streams (each stream once per page pass): 1 GiB.
     pub decoded: u64,
 }
@@ -227,6 +229,7 @@ impl Default for Work {
         Work {
             operators: page.operators.saturating_mul(WORK_PAGES),
             bytes: page.bytes.saturating_mul(WORK_PAGES),
+            work: page.work.saturating_mul(WORK_PAGES),
             decoded: (page.decoded as u64).saturating_mul(WORK_PAGES),
         }
     }
@@ -236,6 +239,7 @@ impl Work {
     const ZERO: Work = Work {
         operators: 0,
         bytes: 0,
+        work: 0,
         decoded: 0,
     };
 
@@ -243,6 +247,7 @@ impl Work {
         Work {
             operators: spent.operators,
             bytes: spent.bytes,
+            work: spent.work,
             decoded: spent.decoded as u64,
         }
     }
@@ -251,6 +256,7 @@ impl Work {
         Work {
             operators: self.operators.saturating_add(other.operators),
             bytes: self.bytes.saturating_add(other.bytes),
+            work: self.work.saturating_add(other.work),
             decoded: self.decoded.saturating_add(other.decoded),
         }
     }
@@ -259,6 +265,7 @@ impl Work {
         Work {
             operators: self.operators.saturating_mul(k),
             bytes: self.bytes.saturating_mul(k),
+            work: self.work.saturating_mul(k),
             decoded: self.decoded.saturating_mul(k),
         }
     }
@@ -268,6 +275,7 @@ impl Work {
         [
             ("operators", self.operators, limit.operators),
             ("lexer bytes", self.bytes, limit.bytes),
+            ("work", self.work, limit.work),
             ("decompression bytes", self.decoded, limit.decoded),
         ]
         .into_iter()

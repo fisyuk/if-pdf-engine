@@ -132,7 +132,8 @@ pub(crate) struct Compose {
     /// A fill with a shading pattern under a mask is running, at a mode not idempotent for shading
     /// ([`Device::compose_shading_cut`]).
     pattern_mask_cut: bool,
-    /// The conversion of the page buffer into plates (the page group is not in the output profile).
+    /// The conversion of the page buffer into plates: the page group is not in the output profile,
+    /// or the page is composed in a proof profile ([`Compose::set_proof`]).
     page_convert: Option<BufferConvert>,
     /// The gs complaints of the compositor (R13) and the kinds without a model — after the pass.
     pub(crate) repairs: Vec<String>,
@@ -462,7 +463,7 @@ impl Blend {
         match self {
             Blend::D8(s) => s.mask_state(on),
             Blend::D16(s) => s.mask_state(on),
-            Blend::List(r) => r.record(BlendCmd::MaskState(on), 0),
+            Blend::List(r) => r.mask_state(on),
         }
     }
 
@@ -792,7 +793,7 @@ impl Blend {
                 }
                 let convert = through.map(|t| t.link.clone());
                 r.record(BlendCmd::Finish { convert, device }, 0);
-                r.sink.flush();
+                r.flush();
                 Ok(if r.sixteen {
                     Planes::U16(Vec::new())
                 } else {
@@ -1364,6 +1365,32 @@ impl EntryBuilder {
         (inks, fresh, std::mem::take(&mut self.fresh_blocks))
     }
 
+    /// The entries pushed since the last row was taken or dropped.
+    pub(crate) fn entries(&self) -> u32 {
+        self.entries
+    }
+
+    /// The entries pushed after the first `entries` dropped: a row that does not fit the block of
+    /// rows being built.
+    pub(crate) fn cut(&mut self, entries: u32) {
+        let count = entries as usize;
+        let values = count.saturating_mul(self.width.map_or(0, |(width, _)| width));
+        self.of.truncate(count);
+        self.ink8.truncate(values);
+        self.ink16.truncate(values);
+        self.entries = self.entries.min(entries);
+    }
+
+    /// A copy of the entries pushed so far as rows built apart, for [`EntryBuilder::adopt`]; the
+    /// buffers stay for the next rows.
+    pub(crate) fn apart(&mut self) -> RowInks {
+        let (inks, ..) = self.share();
+        RowInks {
+            inks,
+            entries: self.entries,
+        }
+    }
+
     /// The row being built dropped (its templates stay with the draw).
     pub(crate) fn abandon(&mut self) {
         self.of.clear();
@@ -1431,7 +1458,7 @@ pub(crate) struct EntryForm {
 pub(crate) type MakeEntry<'a> = dyn FnMut(&[u16], &[bool]) -> Option<Option<u32>> + 'a;
 
 /// The buffers of [`EntryForm::entry`]: the drawn set and the ink at both bit depths.
-type EntryScratch<'a> = (&'a mut Vec<bool>, &'a mut Vec<u8>, &'a mut Vec<u16>);
+pub(crate) type EntryScratch<'a> = (&'a mut Vec<bool>, &'a mut Vec<u8>, &'a mut Vec<u16>);
 
 impl EntryForm {
     /// The process and spot channels of an entry's ink.
@@ -1442,7 +1469,7 @@ impl EntryForm {
 
     /// The object of the colour `values` with the drawn planes `drawn` into the row `inks` builds;
     /// the results are those of [`Device::compose_entry`].
-    fn entry(
+    pub(crate) fn entry(
         &self,
         values: &[u16],
         drawn: &[bool],
@@ -1485,6 +1512,18 @@ impl EntryForm {
         entries.saturating_mul(ink).saturating_add(template as u64)
     }
 
+    /// A builder of entries that share one template, with room for `entries` of them.
+    pub(crate) fn builder(&self, entries: usize) -> EntryBuilder {
+        let (process, spots) = self.channels();
+        let mut inks = EntryBuilder::new(1);
+        let values = entries.saturating_mul(process + spots);
+        match self.depth.0 {
+            false => inks.ink8.reserve_exact(values),
+            true => inks.ink16.reserve_exact(values),
+        }
+        inks
+    }
+
     /// A row of `entries` entries at most built apart: `fill` gives each entry's colour and drawn
     /// planes to the function it is handed. `None` where `fill` gives up or the entries do not
     /// share one template.
@@ -1493,14 +1532,8 @@ impl EntryForm {
         entries: usize,
         fill: impl FnOnce(&mut MakeEntry<'_>) -> Option<T>,
     ) -> Option<(T, RowInks)> {
-        let (process, spots) = self.channels();
-        let mut inks = EntryBuilder::new(1);
         // Reserved to `row_bytes`: they never grow.
-        let values = entries.saturating_mul(process + spots);
-        match self.depth.0 {
-            false => inks.ink8.reserve_exact(values),
-            true => inks.ink16.reserve_exact(values),
-        }
+        let mut inks = self.builder(entries);
         let (mut set, mut ink, mut ink16) = (Vec::new(), Vec::new(), Vec::new());
         let made = fill(&mut |values, drawn| {
             let scratch = (&mut set, &mut ink, &mut ink16);
@@ -1798,6 +1831,8 @@ pub(crate) enum BlendCmd {
     /// Marks recorded as a run: its parts are `Mark` calls.
     Marks(Box<MarkRun>),
     Rows(Box<MarkRows>),
+    /// A fill with a tiling pattern.
+    Tiles(Arc<Tiles>),
     /// An image row under the compositor: its marks, by device row then x.
     ImageRow(Box<crate::image::ImageRow>),
     /// The coverage of the top group's paintings on the whole page ([`Stack::set_cover`]).
@@ -1955,6 +1990,7 @@ impl BlendCmd {
                     + run.template.heap_blocks()
             }
             BlendCmd::ImageRow(row) => row.blocks(),
+            BlendCmd::Tiles(tiles) => tiles.blocks(),
             _ => 0,
         }
     }
@@ -1981,6 +2017,10 @@ impl BlendCmd {
             BlendCmd::Rows(run) => Some((i64::from(run.y), i64::from(run.y) + i64::from(run.rows))),
             // Not a run: one part, routed by its device rows.
             BlendCmd::ImageRow(row) => Some(row.rows()),
+            BlendCmd::Tiles(tiles) => {
+                let b = tiles.region.outer();
+                Some((i64::from(b.y0), i64::from(b.y1)))
+            }
             _ => None,
         }
     }
@@ -2073,6 +2113,188 @@ fn rows_each<T: Sample>(
     }
 }
 
+/// A fill with a tiling pattern under the compositor: the marks of the cell in order, in the
+/// raster of the cell, on every tile of the lattice, clipped by the region.
+pub(crate) struct Tiles {
+    marks: Vec<(Runs, Arc<OwnSource>)>,
+    pub(crate) lattice: crate::tiling::Lattice,
+    /// The shift of the pattern drawing frame, px.
+    pub(crate) frame: (i64, i64),
+    pub(crate) region: Arc<ifpdf_raster::Area>,
+}
+
+impl Tiles {
+    /// The spans of the marks within `bounds`, tile by tile in drawing order and mark by mark: the
+    /// row, the columns, the number of the mark. A tile whose part of the bounds `known` answers
+    /// `true` for is left out.
+    fn each(
+        &self,
+        bounds: Rect,
+        cancel: &ifpdf_host::Cancel,
+        mut span: impl FnMut(u32, (u32, u32), usize) -> Result<(), Error>,
+        mut known: impl FnMut(&Rect) -> bool,
+    ) -> Result<(), Error> {
+        let outer = self.region.outer();
+        let (x0, y0) = (
+            i64::from(bounds.x0).max(i64::from(outer.x0)),
+            i64::from(bounds.y0).max(i64::from(outer.y0)),
+        );
+        let (x1, y1) = (
+            i64::from(bounds.x1).min(i64::from(outer.x1)),
+            i64::from(bounds.y1).min(i64::from(outer.y1)),
+        );
+        if x0 >= x1 || y0 >= y1 {
+            return Ok(());
+        }
+        let (dx, dy) = self.frame;
+        let at = [x0 - dx, y0 - dy, x1 - dx, y1 - dy];
+        (self.lattice).over(at, cancel, |(x, y), [a, c, b, d]| {
+            let (x, y) = (x + dx, y + dy);
+            let (a, b) = ((a + dx).max(x0), (b + dx).min(x1));
+            let (c, d) = ((c + dy).max(y0), (d + dy).min(y1));
+            // Inside `bounds`: the numbers fit `u32` and `i32`.
+            if a >= b || c >= d || known(&Rect::new(a as u32, c as u32, b as u32, d as u32)) {
+                return Ok(());
+            }
+            for (n, (runs, _)) in self.marks.iter().enumerate() {
+                let Some(rows) = runs.bounds() else {
+                    continue;
+                };
+                for row in c.max(y + i64::from(rows.y0))..d.min(y + i64::from(rows.y1)) {
+                    for &[from, to] in runs.row((row - y) as i32) {
+                        let from = (x + i64::from(from)).max(a) as i32;
+                        let to = (x + i64::from(to)).min(b) as i32;
+                        if from >= to {
+                            continue;
+                        }
+                        match &*self.region {
+                            ifpdf_raster::Area::Rect(_) => {
+                                span(row as u32, (from as u32, to as u32), n)?;
+                            }
+                            ifpdf_raster::Area::Runs(area)
+                            | ifpdf_raster::Area::Cut { runs: area, .. } => {
+                                let area = area.row(row as i32);
+                                let first = area.partition_point(|&[_, end]| end <= from);
+                                let area = area.get(first..).unwrap_or_default();
+                                for &[c, d] in area.iter().take_while(|&&[c, _]| c < to) {
+                                    let part = (from.max(c) as u32, to.min(d) as u32);
+                                    span(row as u32, part, n)?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The marks of the tiles into the buffers `stack`, in the pixels `rect`.
+    fn paint(
+        &self,
+        stack: &mut Blend,
+        rect: Rect,
+        cancel: &ifpdf_host::Cancel,
+        work: &mut Work,
+    ) -> Result<(), Error> {
+        let sources: Vec<Source<'_>> = self.marks.iter().map(|(_, src)| src.source()).collect();
+        let mark = |y, (a, b), n: usize| match sources.get(n) {
+            Some(src) => stack.mark(y, a, b, src, work).map_err(blend_error),
+            None => Ok(()),
+        };
+        self.each(rect, cancel, mark, |_| false)
+    }
+
+    /// The bytes of the marks, a source shared by neighbours once.
+    fn bytes(marks: &[(Runs, Arc<OwnSource>)]) -> usize {
+        let mut last = None;
+        marks.iter().fold(0, |sum, (runs, src)| {
+            let own = last.replace(Arc::as_ptr(src)) != Some(Arc::as_ptr(src));
+            let own = if own {
+                std::mem::size_of::<OwnSource>() + src.heap()
+            } else {
+                0
+            };
+            sum + std::mem::size_of::<(Runs, Arc<OwnSource>)>() + runs.memory() as usize + own
+        })
+    }
+
+    /// The allocator's blocks it owns.
+    fn blocks(&self) -> u64 {
+        let mut last = None;
+        let marks = self.marks.iter().fold(0, |sum, (runs, src)| {
+            let own = last.replace(Arc::as_ptr(src)) != Some(Arc::as_ptr(src));
+            sum + crate::list::runs_blocks(runs) + if own { src.blocks() } else { 0 }
+        });
+        crate::kept::arc_block::<Tiles>() + crate::kept::vec_block(&self.marks) + marks
+    }
+}
+
+/// The marks of one execution of a cell ([`Recorder::cell`]).
+pub(crate) struct CellMarks {
+    marks: Vec<(Runs, Arc<OwnSource>)>,
+    /// The 'after the mask' state every mark was made in ([`Blend::mask_state`]).
+    masked: Option<bool>,
+}
+
+impl CellMarks {
+    /// No mark paints a pixel.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.marks.iter().all(|(runs, _)| runs.is_empty())
+    }
+
+    /// The work of painting them in a tile of `rows` rows: the pixels of their spans and 64 a span,
+    /// since a mark on the stack costs far more than a copied span; for each row 8 to find the tile
+    /// and 1 a mark, since every band walks the tiles that meet it and may be of one row, and the
+    /// number of bands is not in the charge. Of an empty cell 0: nothing walks its tiles.
+    pub(crate) fn work(&self, rows: i64) -> u64 {
+        if self.is_empty() {
+            return 0;
+        }
+        let walk = u64::try_from(rows)
+            .unwrap_or(0)
+            .saturating_mul(self.marks.len() as u64 + 8);
+        self.marks.iter().fold(walk, |sum, (runs, _)| {
+            let spans = runs.rows().fold(0, |n, (_, spans)| n + spans.len() as u64);
+            sum.saturating_add(runs.count())
+                .saturating_add(spans.saturating_mul(64))
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        Tiles::bytes(&self.marks) as u64
+    }
+}
+
+/// The cell being recorded in place of the page's commands: the recorder's state before it.
+struct CellRecord {
+    levels: Vec<Shadow>,
+    base_by_mark: Option<bool>,
+    masks: usize,
+    last: Option<Arc<OwnSource>>,
+    marks: Vec<(Runs, Arc<OwnSource>)>,
+    /// The bytes of the runs, and the most there may be.
+    bytes: u64,
+    most: u64,
+    masked: Option<bool>,
+    /// Something else than the segments of a set was recorded.
+    other: bool,
+}
+
+/// What the compositor remembers of its last painting, before a cell ([`Device::cell_begin`]).
+pub(crate) struct CellBefore {
+    op_seen: bool,
+    drawn: Vec<bool>,
+    unsure: bool,
+    opm1: bool,
+    /// The counts of the page's `pdf.by_standard` messages: the compositor's, the strokes', their
+    /// kinds and the strokes of text.
+    gs_differs: [u64; ifpdf_blend::GS_ERRORS],
+    strokes: (u64, ifpdf_raster::StrokeKinds, u64),
+    /// The buffers of a page that has no fill list: a recorder stands in for them.
+    held: Option<Blend>,
+}
+
 /// The stack shadow level: what phase A reads of the stack.
 #[derive(Clone, Copy)]
 struct Shadow {
@@ -2102,7 +2324,8 @@ fn hull(a: Option<Rect>, b: Rect) -> Option<Rect> {
 /// channels, frames, knockout, the first event of the base buffer) — as a shadow by the rules of
 /// [`Stack`] on the whole page.
 pub(crate) struct Recorder {
-    sink: crate::list::Sink,
+    /// `None`: it records one cell alone, on a page without a fill list ([`Recorder::beside`]).
+    sink: Option<crate::list::Sink>,
     sixteen: bool,
     page: Rect,
     levels: Vec<Shadow>,
@@ -2110,6 +2333,8 @@ pub(crate) struct Recorder {
     masks: usize,
     released: Arc<Mutex<Vec<usize>>>,
     last: Option<Arc<OwnSource>>,
+    /// A cell is recorded alone.
+    cell: Option<Box<CellRecord>>,
 }
 
 impl Recorder {
@@ -2130,7 +2355,7 @@ impl Recorder {
             ));
         }
         let mut recorder = Recorder {
-            sink,
+            sink: Some(sink),
             sixteen,
             page,
             levels: vec![Shadow {
@@ -2144,26 +2369,138 @@ impl Recorder {
             masks: 0,
             released: Arc::new(Mutex::new(Vec::new())),
             last: None,
+            cell: None,
         };
         recorder.record(BlendCmd::Start { layout, page_group }, 0);
         Ok(recorder)
     }
 
+    /// A recorder for one cell over the buffers `stack` of the page `page`: as deep as they are,
+    /// with the top level alone as it is, for nothing reads the others while a cell runs.
+    fn beside(stack: &Blend, sixteen: bool, page: Rect) -> Recorder {
+        let top = Shadow {
+            frame: stack.top_frame(),
+            layout: stack.top_layout(),
+            knockout: stack.top_knockout(),
+            mask: false,
+            bbox: None,
+        };
+        Recorder {
+            sink: None,
+            sixteen,
+            page,
+            levels: vec![top; stack.depth() + 1],
+            base_by_mark: stack.base_by_mark(),
+            masks: 0,
+            released: Arc::new(Mutex::new(Vec::new())),
+            last: None,
+            cell: None,
+        }
+    }
+
+    /// From here to [`Recorder::cell_end`] the commands go into a record of their own, of at most
+    /// `most` bytes: nothing of them reaches the list.
+    fn cell_begin(&mut self, most: u64) {
+        self.cell = Some(Box::new(CellRecord {
+            levels: self.levels.clone(),
+            base_by_mark: self.base_by_mark,
+            masks: self.masks,
+            last: self.last.take(),
+            marks: Vec::new(),
+            bytes: 0,
+            most,
+            masked: None,
+            other: false,
+        }));
+    }
+
+    /// The recorder as before [`Recorder::cell_begin`]; the marks of the cell, if it recorded
+    /// nothing else.
+    fn cell_end(&mut self) -> Option<CellMarks> {
+        let cell = *self.cell.take()?;
+        self.levels = cell.levels;
+        self.base_by_mark = cell.base_by_mark;
+        self.masks = cell.masks;
+        self.last = cell.last;
+        (!cell.other).then_some(CellMarks {
+            marks: cell.marks,
+            masked: cell.masked,
+        })
+    }
+
+    /// A fill of tiles into the list: the shadow takes what its marks would have changed.
+    fn tiles(&mut self, tiles: Tiles, cancel: &ifpdf_host::Cancel) -> Result<(), Error> {
+        let Some(top) = self.levels.last().copied() else {
+            return Ok(());
+        };
+        if self.levels.len() == 1 && self.base_by_mark.is_none() {
+            let found = Cell::new(false);
+            let mark = |_, _, _| {
+                found.set(true);
+                Ok(())
+            };
+            tiles.each(self.page, cancel, mark, |_| found.get())?;
+            if found.get() {
+                self.first_event(true);
+            }
+        }
+        if self.sixteen && self.levels.len() > 1 {
+            // A tile inside the hull so far adds nothing to it.
+            let bbox = Cell::new(top.bbox);
+            let mark = |y: u32, (a, b): (u32, u32), _| {
+                bbox.set(hull(bbox.get(), Rect::new(a, y, b, y + 1)));
+                Ok(())
+            };
+            let known = |r: &Rect| {
+                (bbox.get())
+                    .is_some_and(|b| b.x0 <= r.x0 && b.y0 <= r.y0 && r.x1 <= b.x1 && r.y1 <= b.y1)
+            };
+            tiles.each(self.page.intersect(&top.frame), cancel, mark, known)?;
+            if let Some(top) = self.levels.last_mut() {
+                top.bbox = bbox.get();
+            }
+        }
+        let bytes = Tiles::bytes(&tiles.marks);
+        self.record(BlendCmd::Tiles(Arc::new(tiles)), bytes);
+        Ok(())
+    }
+
     /// A command into the list; the masks released before it — earlier than it.
     fn record(&mut self, cmd: BlendCmd, bytes: usize) {
+        if let Some(cell) = self.cell.as_mut() {
+            cell.other = true;
+            return;
+        }
         self.releases();
-        self.sink.push(crate::list::Cmd::Blend(cmd), bytes);
+        if let Some(sink) = self.sink.as_mut() {
+            sink.push(crate::list::Cmd::Blend(cmd), bytes);
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(sink) = self.sink.as_mut() {
+            sink.flush();
+        }
+    }
+
+    /// [`Blend::mask_state`]; of a cell once, for its marks are repeated in one state.
+    fn mask_state(&mut self, on: bool) {
+        match self.cell.as_mut() {
+            Some(cell) => cell.other |= *cell.masked.get_or_insert(on) != on,
+            None => self.record(BlendCmd::MaskState(on), 0),
+        }
     }
 
     /// The masks released since the last command, into the list.
     fn releases(&mut self) {
         // Nothing to release until there was a single mask (without a lock on every command).
-        if self.masks > 0 {
+        if let Some(sink) = self.sink.as_mut()
+            && self.masks > 0
+        {
             let released =
                 std::mem::take(&mut *self.released.lock().unwrap_or_else(|e| e.into_inner()));
             for id in released {
-                self.sink
-                    .push(crate::list::Cmd::Blend(BlendCmd::Release(id)), 0);
+                sink.push(crate::list::Cmd::Blend(BlendCmd::Release(id)), 0);
             }
         }
     }
@@ -2185,12 +2522,18 @@ impl Recorder {
         }
         let own = Arc::new(OwnSource::of(src));
         // A new shared object: its blocks charged once, here.
-        self.sink.charge(0, own.blocks());
+        if let Some(sink) = self.sink.as_mut() {
+            sink.charge(0, own.blocks());
+        }
         self.last = Some(Arc::clone(&own));
         own
     }
 
     fn mark(&mut self, y: u32, x0: u32, x1: u32, src: &Source<'_>) {
+        if let Some(cell) = self.cell.as_mut() {
+            cell.other = true;
+            return;
+        }
         if let Some(top) = self.levels.last_mut()
             && y >= top.frame.y0
             && y < top.frame.y1
@@ -2211,35 +2554,55 @@ impl Recorder {
             Some(crate::list::Cmd::Blend(cmd)) => cmd.feed(y, x, src),
             _ => false,
         };
-        if !fed(&mut self.sink) && !(self.sink.split() && fed(&mut self.sink)) {
+        let joined = |sink: &mut crate::list::Sink| fed(sink) || sink.split() && fed(sink);
+        if !self.sink.as_mut().is_some_and(joined) {
             let fresh = !self.last.as_ref().is_some_and(|last| last.is(src));
             let shared = self.source(src);
             if fresh && matches!(src.ink, Paint::Const8(_) | Paint::Const16(_)) {
                 // A new shared object: its allocation joins the record's count.
                 let arc = 2 * std::mem::size_of::<usize>() + std::mem::size_of::<OwnSource>();
-                self.sink.charge(arc + shared.heap(), 0);
+                if let Some(sink) = self.sink.as_mut() {
+                    sink.charge(arc + shared.heap(), 0);
+                }
             }
             let Some(run) = BlendCmd::run(y, x, src, Arc::clone(&shared)) else {
                 let bytes = shared.bytes();
                 self.record(BlendCmd::Mark { y, x, src: shared }, bytes);
                 return;
             };
-            self.sink.open(crate::list::Cmd::Blend(run));
+            if let Some(sink) = self.sink.as_mut() {
+                sink.open(crate::list::Cmd::Blend(run));
+            }
         }
         let bytes = ink_bytes(&src.ink);
+        let Some(sink) = self.sink.as_mut() else {
+            return;
+        };
         // D5: what `push_kept` derives for this part is what the base counted for its mark. A
         // cancelled sink (a record past its bound) takes no new run and keeps the last one open.
         if cfg!(debug_assertions)
-            && !self.sink.is_cancelled()
-            && let Some(crate::list::Cmd::Blend(cmd)) = self.sink.open_mut()
+            && !sink.is_cancelled()
+            && let Some(crate::list::Cmd::Blend(cmd)) = sink.open_mut()
         {
             debug_assert_eq!(cmd.last_bytes(), bytes, "a run part's data bytes");
         }
-        self.sink.part(i64::from(y), bytes);
+        sink.part(i64::from(y), bytes);
     }
 
     /// The `runs` segments of the page `width × height` ([`Compose::mark_runs`]).
     fn mark_runs(&mut self, runs: &Runs, src: &Source<'_>, width: u32, height: u32) {
+        if let Some(cell) = self.cell.as_mut() {
+            cell.bytes = cell.bytes.saturating_add(runs.memory());
+            cell.other |= cell.bytes > cell.most;
+            if !cell.other && !runs.is_empty() {
+                let src = match cell.marks.last() {
+                    Some((_, last)) if last.is(src) => Arc::clone(last),
+                    _ => Arc::new(OwnSource::of(src)),
+                };
+                cell.marks.push((runs.clone(), src));
+            }
+            return;
+        }
         if self.sixteen
             && self.levels.len() > 1
             && let Some(top) = self.levels.last_mut()
@@ -2478,7 +2841,7 @@ impl Replay {
     pub(crate) fn apply(
         &mut self,
         cmd: &BlendCmd,
-        _band: &mut crate::band::Band,
+        band: &mut crate::band::Band,
     ) -> Result<(), Error> {
         if let BlendCmd::Start { layout, page_group } = cmd {
             let stack = Blend::new(
@@ -2540,6 +2903,11 @@ impl Replay {
             BlendCmd::MaskState(on) => {
                 stack.mask_state(*on);
                 Ok(())
+            }
+            BlendCmd::Tiles(tiles) => {
+                let bottom = self.rect.y1.min(self.height);
+                let rect = Rect::new(self.rect.x0, self.rect.y0, self.rect.x1, bottom);
+                return tiles.paint(stack, rect, band.cancel(), work);
             }
             BlendCmd::Runs { runs, src } => {
                 let src = src.source();
@@ -3712,6 +4080,14 @@ impl Compose {
         self.plain = plain;
     }
 
+    /// A page of a CMYK device composed under a proof profile: the page buffer without a group
+    /// space of its own is in `space`, and `back` takes it to the plates. A page group with a
+    /// space of its own replaces both.
+    pub(crate) fn set_proof(&mut self, space: GroupSpace, back: BufferConvert) {
+        self.output = space;
+        self.page_convert = Some(back);
+    }
+
     /// The gs compositor is not enabled on the page: the buffer is only the buffer of an RGB
     /// or gray device, the raster — as without a compositor.
     pub(crate) fn plain(&self) -> bool {
@@ -3774,7 +4150,7 @@ impl Compose {
     /// The fill list: the unfinished window — to the bands.
     pub(crate) fn flush(&mut self) {
         if let Some(Blend::List(recorder)) = self.stack.as_mut() {
-            recorder.sink.flush();
+            recorder.flush();
         }
         if let Some(sink) = self.sink.as_mut() {
             sink.flush();
@@ -4069,6 +4445,27 @@ impl Compose {
             }
             false
         });
+    }
+
+    /// An object under `/BM /CompatibleOverprint` was left out, for the page has no overprint yet.
+    /// In a cell a later object may turn it on, and the next tile then draws this one: such a cell
+    /// is not repeated. Nor is one with an image that only some tiles may show
+    /// ([`Device::tile_sampled`]).
+    pub(super) fn left_out(&mut self) {
+        if let Some(Blend::List(recorder)) = self.stack.as_mut()
+            && let Some(cell) = recorder.cell.as_mut()
+        {
+            cell.other = true;
+        }
+    }
+
+    /// What it remembers of its last painting, as before a cell.
+    fn cell_undo(&mut self, before: CellBefore) {
+        self.op_seen = before.op_seen;
+        self.work.gs_differs = before.gs_differs;
+        self.last_drawn = before.drawn;
+        self.last_unsure.set(before.unsure);
+        self.last_opm1 = before.opm1;
     }
 
     /// The 'after the mask' state of the top level before an object: `on` — in the graphics state
@@ -5499,24 +5896,26 @@ impl Device<'_> {
             }
             own = None;
         }
-        let spaces = match own {
-            None => vec![None],
-            Some(own) => self.group_candidates(own)?.into_iter().map(Some).collect(),
-        };
         let mut first = None;
-        let mut found = None;
-        for (at, own) in spaces.iter().enumerate() {
-            match self.page_group_space(own.as_ref())? {
-                Ok(space) => {
-                    found = Some((at, space));
-                    break;
-                }
-                Err(kind) => {
-                    first.get_or_insert(kind);
+        let found = match own {
+            None => Some((None, (self.output_space(), None))),
+            Some(own) => {
+                let mut from = 0;
+                loop {
+                    let Some(taken) = self.group_walk(own, from, &mut first)? else {
+                        break None;
+                    };
+                    from = taken.at + 1;
+                    match self.page_group_space(taken.group.clone())? {
+                        Ok(space) => break Some((Some(taken), space)),
+                        Err(kind) => {
+                            first.get_or_insert(kind);
+                        }
+                    }
                 }
             }
-        }
-        let Some((at, (space, convert))) = found else {
+        };
+        let Some((taken, (space, convert))) = found else {
             if let Some(compose) = self.compose.as_mut() {
                 let kind = first.unwrap_or_default();
                 compose.unmodeled.push(format!("page group space: {kind}"));
@@ -5525,17 +5924,19 @@ impl Device<'_> {
             }
             return Ok(());
         };
-        if at > 0
-            && let (Some(kind), Some(Some(taken))) = (first, spaces.get(at))
-        {
-            self.group_fallback_note("page", &kind, taken, at + 1 < spaces.len());
+        if let (Some(kind), Some(taken)) = (first, taken.filter(|taken| taken.at > 0)) {
+            self.group_fallback_note("page", &kind, &taken);
             if let Some(compose) = self.compose.as_mut() {
                 compose.page_cs_dropped = true;
             }
         }
         if let Some(compose) = self.compose.as_mut() {
             compose.start(Some((group.knockout, &space)))?;
-            compose.page_convert = convert;
+            // Without a conversion of its own the page keeps the one it began with: the return leg
+            // of a proof profile, else none.
+            if convert.is_some() {
+                compose.page_convert = convert;
+            }
         }
         let target = self.top_target();
         self.set_target(target);
@@ -5561,72 +5962,62 @@ impl Device<'_> {
         })
     }
 
-    /// The space of the page group of `/CS` `own` (`None`: the output) and the conversion of its
-    /// buffer into the output (`None`: the output itself), or the kind without a model.
+    /// The space of the page group of the `/CS` with the group space `own` and the conversion of its
+    /// buffer into the output (`None`: the output itself), or the kind without a model. Under a
+    /// proof profile the output is the simulated device
+    /// ([`ifpdf_color::Converter::compose_under_proof`]).
     #[allow(clippy::type_complexity)]
     fn page_group_space(
         &mut self,
-        own: Option<&ColorSpace>,
+        own: GroupSpace,
     ) -> Result<Result<(GroupSpace, Option<BufferConvert>), String>, Error> {
-        let space = match own {
-            None => self.output_space(),
-            Some(own) => match self.group_space(own)? {
-                Ok(space) => self.group_within(space, None),
-                Err(kind) => return Ok(Err(kind)),
-            },
-        };
-        if space.is_output() {
-            return Ok(Ok((space, None)));
+        let space = self.group_within(own, None);
+        if (self.converter.as_ref()).map_or(space.is_output(), |c| c.is_page_space(&space)) {
+            return Ok(Ok((self.output_space(), None)));
         }
         // Black point compensation by the option (§11.4.7; landing 8).
         //
         //
-        if let Some(converter) = self.converter.as_mut() {
-            converter.set_black_point(ifpdf_content::BlackPoint::Default);
-        }
-        let output = self.output_space();
-        Ok(self
-            .buffer_convert(&space, &output, ifpdf_color::Intent::RelativeColorimetric)?
-            .map(|link| (space, Some(link))))
+        let Some(converter) = self.converter.as_mut() else {
+            return Ok(Err("colour conversion is removed".into()));
+        };
+        converter.set_black_point(ifpdf_content::BlackPoint::Default);
+        Ok(converter
+            .page_convert(&space)?
+            .map(|link| (space, Some(link)))
+            .map_err(str::to_string))
     }
 
-    /// The group `/CS` `own` and after it, for an ICCBased one outside a soft mask, the spaces it
-    /// takes in order when the engine cannot use its profile (ISO 32000-2 8.6.5.5, Table 66,
-    /// `Alternate`: [`ifpdf_color::Converter::icc_group_fallbacks`]). In a soft mask an ICCBased
-    /// group space is the internal mask profile by `/N`, whatever the profile.
-    ///
-    ///
-    /// A space [`crate::Options::icc_cmyk`] reads as DeviceCMYK has no fallback: its profile
-    /// is not asked for.
-    fn group_candidates(&mut self, own: &ColorSpace) -> Result<Vec<ColorSpace>, Error> {
-        let mut spaces = vec![own.clone()];
-        if self.cmyk_replaced(own)? {
-            return Ok(spaces);
+    /// The space the group `/CS` `own` takes from the place `from` of the walk
+    /// ([`ifpdf_color::Converter::group_walk`]); `first` keeps the first refusal.
+    fn group_walk(
+        &mut self,
+        own: &ColorSpace,
+        from: usize,
+        first: &mut Option<String>,
+    ) -> Result<Option<ifpdf_color::GroupTaken>, Error> {
+        let Some(converter) = self.converter.as_mut() else {
+            first.get_or_insert_with(|| "colour conversion is removed".into());
+            return Ok(None);
+        };
+        let walk = converter.group_walk(own, from)?;
+        if let Some(kind) = walk.refused {
+            first.get_or_insert_with(|| kind.to_string());
         }
-        let in_mask = self.compose.as_ref().is_some_and(Compose::in_mask);
-        if !in_mask && let Some(converter) = self.converter.as_ref() {
-            spaces.extend(converter.icc_group_fallbacks(own));
-        }
-        Ok(spaces)
+        Ok(walk.taken)
     }
 
     /// The `pdf.by_standard` note of a `which` (page or form) group whose ICCBased `/CS` the engine
-    /// cannot use (`kind`) and that took `taken`: its `/Alternate` (`alternate`) or the Device
-    /// space by `/N`.
-    fn group_fallback_note(
-        &mut self,
-        which: &str,
-        kind: &str,
-        taken: &ColorSpace,
-        alternate: bool,
-    ) {
-        let taken = match alternate {
-            true => format!("its /Alternate {}", taken.family()),
-            false => format!("{} by /N", taken.family()),
+    /// cannot use (`kind`) and that took `taken`: its `/Alternate` or the Device space by `/N`.
+    fn group_fallback_note(&mut self, which: &str, kind: &str, taken: &ifpdf_color::GroupTaken) {
+        let family = taken.space.family();
+        let taken = match taken.alternate {
+            true => format!("its /Alternate {family}"),
+            false => format!("{family} by /N"),
         };
         let text = format!(
             "{which} group: the profile of the ICCBased /CS is not usable ({kind}), the group takes \
-             {taken} (ISO 32000-2 8.6.5.5, Table 66, Alternate)"
+             {taken} (ISO 32000-2 8.6.5.5, Table 65, Alternate)"
         );
         if let Some(compose) = self.compose.as_mut() {
             compose.standard_note(&text);
@@ -5885,43 +6276,33 @@ impl Device<'_> {
             && let (Some(own), Some(parent)) = (own, parent_space.as_ref())
         {
             // The space of the group only when the link of the buffer is built: else an ICCBased
-            // `/CS` takes its fallback ([`Device::group_candidates`]); a space none of which
+            // `/CS` takes its fallback ([`Device::group_walk`]); a space none of which
             // builds is a kind without a model, the form left out.
             self.mark_group_space(own)?;
-            let spaces = self.group_candidates(own)?;
             let mut first = None;
-            let mut found = None;
-            for (at, own) in spaces.iter().enumerate() {
-                let resolved = match self.group_space(own)? {
-                    Ok(found) => {
-                        let found = self.group_within(found, Some(parent));
-                        match found.same(parent) {
-                            true => Ok((found, None)),
-                            false => self
-                                .buffer_convert(&found, parent, intent)?
-                                .map(|link| (found, Some(link))),
-                        }
-                    }
-                    Err(kind) => Err(kind),
+            let mut from = 0;
+            let found = loop {
+                let Some(taken) = self.group_walk(own, from, &mut first)? else {
+                    break None;
                 };
-                match resolved {
-                    Ok(resolved) => {
-                        found = Some((at, resolved));
-                        break;
-                    }
+                from = taken.at + 1;
+                let found = self.group_within(taken.group.clone(), Some(parent));
+                if found.same(parent) {
+                    break Some((taken, found, None));
+                }
+                match self.buffer_convert(&found, parent, intent)? {
+                    Ok(link) => break Some((taken, found, Some(link))),
                     Err(kind) => {
                         first.get_or_insert(kind);
                     }
                 }
-            }
-            let Some((at, (found, link))) = found else {
+            };
+            let Some((taken, found, link)) = found else {
                 let kind = first.unwrap_or_default();
                 return Ok(Some(format!("group space: {kind}")));
             };
-            if at > 0
-                && let (Some(kind), Some(taken)) = (first, spaces.get(at))
-            {
-                self.group_fallback_note("form", &kind, taken, at + 1 < spaces.len());
+            if let (Some(kind), true) = (first, taken.at > 0) {
+                self.group_fallback_note("form", &kind, &taken);
             }
             match link {
                 Some(link) => {
@@ -6382,6 +6763,7 @@ impl Device<'_> {
         // `/BM /CompatibleOverprint` without `op`.
         if mode == Mode::CompatibleOverprint && !op {
             if !compose.op_seen {
+                compose.left_out();
                 return Ok(());
             }
             mode = Mode::Normal;
@@ -7114,6 +7496,7 @@ impl Device<'_> {
         };
         if mode == Mode::CompatibleOverprint && !op {
             if !compose.op_seen {
+                compose.left_out();
                 release(compose, own);
                 return Ok(false);
             }
@@ -7448,9 +7831,13 @@ impl Device<'_> {
             }
         }
         // The draw's own data and the templates the row made.
-        recorder.sink.charge(0, blocks);
-        if first {
-            recorder.sink.charge_area(row.area());
+        if recorder.cell.is_none()
+            && let Some(sink) = recorder.sink.as_mut()
+        {
+            sink.charge(0, blocks);
+            if first {
+                sink.charge_area(row.area());
+            }
         }
         recorder.record(BlendCmd::ImageRow(Box::new(row)), bytes);
     }
@@ -7579,6 +7966,7 @@ impl Device<'_> {
         let op = op && !(rollback.process_no_overprint && !overprint_space(space));
         if mode == Mode::CompatibleOverprint && !op {
             if !compose.op_seen {
+                compose.left_out();
                 return Ok(false);
             }
             mode = Mode::Normal;
@@ -7786,6 +8174,93 @@ impl Device<'_> {
             }
         }
         self.unmodeled_kind(kind);
+    }
+
+    /// The cell of a tiling pattern recorded alone, in at most `most` bytes, till
+    /// [`Device::cell_end`].
+    pub(super) fn cell_begin(&mut self, most: u64) -> Option<CellBefore> {
+        let strokes = self.stroke_differs();
+        let compose = self.compose.as_mut()?;
+        let page = compose.page();
+        // Its own recorder where the page has its buffers and no list: the cell is found to fit,
+        // and charged, by the same rule whatever the bands.
+        let held = match compose.stack.as_mut()? {
+            Blend::List(recorder) => {
+                recorder.cell_begin(most);
+                None
+            }
+            direct => {
+                let mut recorder = Recorder::beside(direct, compose.sixteen, page);
+                recorder.cell_begin(most);
+                Some(std::mem::replace(direct, Blend::List(recorder)))
+            }
+        };
+        Some(CellBefore {
+            held,
+            op_seen: compose.op_seen,
+            drawn: compose.last_drawn.clone(),
+            unsure: compose.last_unsure.get(),
+            opm1: compose.last_opm1,
+            gs_differs: compose.work.gs_differs,
+            strokes,
+        })
+    }
+
+    /// The marks of the cell; `None`: it did more than mark. If it is not repeated,
+    /// [`Device::cell_undo`] is due.
+    pub(super) fn cell_end(&mut self, before: &mut CellBefore) -> Option<CellMarks> {
+        let compose = self.compose.as_mut()?;
+        let Some(Blend::List(recorder)) = compose.stack.as_mut() else {
+            return None;
+        };
+        let marks = recorder.cell_end();
+        if let Some(held) = before.held.take() {
+            compose.stack = Some(held);
+        }
+        marks
+    }
+
+    /// Nothing is left of a cell whose tiles go one by one, but its work.
+    pub(super) fn cell_undo(&mut self, before: CellBefore) {
+        self.set_stroke_differs(before.strokes);
+        if let Some(compose) = self.compose.as_mut() {
+            compose.cell_undo(before);
+        }
+    }
+
+    /// The fill of the marks of a cell on every tile of `lattice`, into the list; of an empty cell
+    /// the state its objects leave alone.
+    pub(super) fn cell_tiles(
+        &mut self,
+        cell: CellMarks,
+        lattice: crate::tiling::Lattice,
+        frame: (i64, i64),
+        region: Arc<ifpdf_raster::Area>,
+    ) -> Result<(), Error> {
+        let cancel = self.cancel.clone();
+        let Some(compose) = self.compose.as_mut() else {
+            return Ok(());
+        };
+        let page = compose.page();
+        let Some(stack) = compose.stack.as_mut() else {
+            return Ok(());
+        };
+        if let Some(on) = cell.masked {
+            stack.mask_state(on);
+        }
+        if cell.is_empty() {
+            return Ok(());
+        }
+        let tiles = Tiles {
+            marks: cell.marks,
+            lattice,
+            frame,
+            region,
+        };
+        match stack {
+            Blend::List(recorder) => recorder.tiles(tiles, &cancel),
+            direct => tiles.paint(direct, page, &cancel, &mut compose.work),
+        }
     }
 
     /// Open a tile group: a non-isolated non-knockout group with the parameters `paint` in the

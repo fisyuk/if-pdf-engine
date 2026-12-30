@@ -37,33 +37,34 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 ///   rollback). `Profiles` compares by pointer: a caller reuses one `Profiles` value across the
 ///   renders of a store; a new one is another configuration and builds its links again.
 /// - **Bound.** The store holds at most `limit` bytes (the links' transform memory, the image rows
-///   and their notes, and the images being captured), the least recently used entries evicted
-///   first (under a set [`crate::Limits::cut_page_bytes`], the cut page records it kept leave
-///   before every other entry, but for those of a window that holds the whole page); an entry
-///   larger than the limit less the captures in progress is not kept, `0` keeps nothing. The
-///   store's bytes are outside the render's `memory` limit. An image record is not reserved before
-///   its decode, and an image larger than the limit or [`crate::Limits::image_bytes`] is not
-///   captured. A capture counts as it grows: in chunks of whole rows, each charged to the limit
-///   before it is allocated, evicting entries. A capture
+///   and their notes, and the images being captured), the least recently used entries evicted first
+///   (under a set [`crate::Limits::cut_page_bytes`], the cut page records it kept leave before
+///   every other entry, but for those of a window that holds the whole page); an entry larger than
+///   the limit less the captures in progress is not kept, `0` keeps nothing. The names of
+///   [`Options::left_out`] that the pages of a set are kept by count too, once for all of them that
+///   share the caller's set. The store's bytes are outside the render's `memory` limit. An image
+///   record is not reserved before its decode, and an image larger than the limit or
+///   [`crate::Limits::image_bytes`] is not captured. A capture counts as it grows: in chunks of
+///   whole rows, each charged to the limit before it is allocated, evicting entries. A capture
 ///   whose next chunk does not fit beside the other captures in progress is dropped and the image
-///   decoded as without it. A capture that ends early (a stopped or failed decode) may already
-///   have evicted entries. An entry evicted while a render still reads it (a record being served)
-///   is freed when that render drops it.
+///   decoded as without it. A capture that ends early (a stopped or failed decode) may already have
+///   evicted entries. An entry evicted while a render still reads it (a record being served) is
+///   freed when that render drops it.
 /// - **Windows and levels.** A page record is kept per page and per options, [`Options::window`],
 ///   [`Options::threads`], [`crate::Limits::memory`], [`crate::Limits::cut_page_bytes`] and
 ///   [`ColorLimits::spots`] aside: every window of one resolution (a zoom level of a viewer) shares
 ///   it at any thread count, memory limit and spot ceiling, and a tile of a kept level replays only
 ///   the rasterisation of the page's fill list. [`crate::Spent`] and the refusals are those of a
 ///   fresh render at the thread count of the render served. So a record serves only its own count
-///   where they are not known for another: its page has a tiling pattern drawn through a tile sample
-///   raster (charged once per thread), or a JPEG image whose restart markers let it decode in bands
-///   on several threads and one of these: it is damaged and was decoded on one thread; it was
-///   decoded on several, and [`crate::Limits::codec_memory`] is below their number times one
-///   decoder's working set; [`crate::Limits::image_work`] leaves less than one more decode above
-///   the page's work. No other page record serves a count of several at which `codec_memory` is
-///   below that product. A window's records are those of what it processes (it leaves out the
-///   objects that miss it and cuts an image draw to its area), and whatever serves a render gives that
-///   render's fresh records: a record put by a window render that left an object out or cut a
+///   where they are not known for another: its page has a JPEG image whose restart markers let it
+///   decode in bands on several threads and one of these: it is damaged and was decoded on one
+///   thread; it was decoded on several, and [`crate::Limits::codec_memory`] is below their number
+///   times one decoder's working set; [`crate::Limits::image_work`] leaves less than one more
+///   decode above the page's work. No other page record serves a count of several at which
+///   `codec_memory` is below that product. A window's records are those of what it processes
+///   (it leaves out the objects that miss it and cuts an image draw to its area), and whatever
+///   serves a render gives that render's fresh records:
+///   a record put by a window render that left an object out or cut a
 ///   draw serves that window only; one that left nothing out and cut nothing serves renders
 ///   without a window and windows that hold its window; one put without a window serves only
 ///   renders without a window. A window render puts a prepared page: its walk makes every call of
@@ -83,11 +84,12 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 ///
 /// - **The ink list.** The census of a page (its inks, features and page group colour space, which
 ///   choose the plates) is kept per page and per options, with [`Options::ppi`], the window and the
-///   limits [`crate::Limits::for_ppi`] and [`ColorLimits::for_ppi`] scale aside, so the first render
-///   at another `ppi` does not read the content for it again ([`KeptStats::census`],
-///   [`KeptStats::census_hits`]). [`Options::resolution`] is part of the key: each of its values
-///   reads the content once. A page with a valid `/FixedPrint`, a document that reads external files
-///   and one opened as the stop variant keep none.
+///   limits [`crate::Limits::for_ppi`] and [`ColorLimits::for_ppi`] scale aside, so the first
+///   render at another `ppi` does not read the content for it again ([`KeptStats::census`],
+///   [`KeptStats::census_hits`]). It is one for every set of [`Options::left_out`]: a page drawn
+///   without some of its paints keeps its plates. [`Options::resolution`] is part of the key: each
+///   of its values reads the content once. A page with a valid `/FixedPrint`, a document that reads
+///   external files and one opened as the stop variant keep none.
 /// - **Not served.** A record serves only a render whose fresh path is the fill list in one pass
 ///   and whose own planes' memory, with the record's largest need of the content's run above it, is
 ///   within [`crate::Limits::memory`]. The fill list is the path of every window render that is not
@@ -471,7 +473,8 @@ pub(crate) struct Index {
 }
 
 /// The bytes of an entry: its own and, by address with their blocks, the clip areas it holds,
-/// which other entries may hold too.
+/// which other entries may hold too, as the names of its key are ([`PageKey::sized`]).
+///
 #[derive(Default)]
 pub(crate) struct Size {
     own: u64,
@@ -487,6 +490,12 @@ impl Size {
         areas.sort_unstable();
         areas.dedup_by_key(|(area, _)| *area);
         Size { own, areas }
+    }
+
+    /// The entry also holds the block at `address`, of `blocks` bytes with what it holds.
+    fn holding(mut self, address: usize, blocks: u64) -> Size {
+        self.areas.push((address, blocks));
+        self
     }
 
     /// The bytes of the entry alone in a store.
@@ -820,8 +829,8 @@ impl KeptDocument {
     /// window's held area `held`: the record of no cut when the area its eligible image draws
     /// sampled lies inside `held`, else the record cut for `held`; either only where it serves
     /// the render's thread count `threads` ([`PageRecord::serves_threads`]): any, but for a page
-    /// with a tile sample raster, or with a JPEG decoded in bands whose charge there is not
-    /// known. Only the record that serves is refreshed: one looked at and left keeps its place.
+    /// with a JPEG decoded in bands whose charge there is not known. Only the record that serves
+    /// is refreshed: one looked at and left keeps its place.
     ///
     pub(crate) fn page(
         &self,
@@ -884,7 +893,8 @@ impl KeptDocument {
     /// Put a page record of `bytes`: it replaces the record of an equal key. A record of a cut key
     /// is put only within `bound` ([`crate::Limits::cut_page_bytes`]): a larger one is counted and
     /// leaves a record of an equal key in place; one kept under a bound below `u64::MAX` is marked
-    /// to leave first. The bound takes the whole size, the areas other entries hold included.
+    /// to leave first. The bound takes the whole size, the areas other entries hold included, but
+    /// not the names of the key: it is one of the record.
     ///
     pub(crate) fn put_page(
         &self,
@@ -901,6 +911,7 @@ impl KeptDocument {
                 return;
             }
             let marked = cut && bound < u64::MAX;
+            let size = key.sized(size);
             store.put_keyed(self.0.limit, key, Value::Page(record), size, marked);
         }
     }
@@ -1010,6 +1021,7 @@ impl KeptDocument {
             if Arc::ptr_eq(&charge.kept.0, &self.0) {
                 charge.release(&mut store);
             }
+            let size = key.sized(size);
             store.put_keyed(
                 self.0.limit,
                 PreparedKey(key),
@@ -1248,11 +1260,11 @@ impl Drop for Charge {
 /// whose head comes from the store makes the same check itself ([`crate::render`]).
 ///
 ///
-/// The thread count is left out: it chooses the bands of a render (whether a record serves it, 'Not
-/// served' above) and who runs them, not the commands a record holds. Two reads change what a
-/// record counts: the bands of a DCT decode, whose memory and charge the record gives for the count
-/// of the render served, and the tile sample raster, charged per thread, which bounds the renders
-/// it serves ([`PageRecord::serves_threads`]).
+/// The thread count is left out: it chooses the bands of a render (whether a record serves it,
+/// 'Not served' above) and who runs them, not the commands a record holds. One read changes
+/// what a record counts: the bands of a DCT decode, whose memory and charge the record gives
+/// for the count of the render served where they are known ([`PageRecord::serves_threads`]).
+///
 ///
 #[derive(Clone, PartialEq)]
 pub(crate) struct PageKey {
@@ -1299,6 +1311,19 @@ impl PageKey {
         }
     }
 
+    /// The size of an entry of `size` under this key, with the names of [`Options::left_out`] the key
+    /// holds: they are the caller's own block, which the keys of other entries may hold too, and
+    /// they grow with the page.
+    fn sized(&self, size: Size) -> Size {
+        let names = self.options.left_out.names();
+        if names.is_empty() {
+            return size;
+        }
+        let within = names.iter().map(|name| vec_block(&name.within));
+        let blocks = arc_slice_block::<ifpdf_content::PaintName>(names.len());
+        size.holding(names.as_ptr().addr(), blocks + within.sum::<u64>())
+    }
+
     /// The key of the record cut for the held area `held`.
     pub(crate) fn cut(&self, held: ifpdf_raster::PixelRect) -> PageKey {
         PageKey {
@@ -1313,13 +1338,14 @@ impl PageKey {
 #[derive(Clone, PartialEq)]
 struct PreparedKey(PageKey);
 
-/// The key of a census record: the page key in memory with the values of a level set to one:
-/// `ppi` and the limits [`crate::Limits::for_ppi`] and [`ColorLimits::for_ppi`] scale. The census
-/// reads none of them; a census that read a device value is not kept. [`Options::output_pixel`]
-/// is one too: the census draws no pixel, so one serves every k of a preview. `resolution` with
-/// equal axes is one as `ppi` is: only the scale differs, so `ppi = n` and `[n, n]` share a
-/// record. Unequal axes stay: a ratio of the axes other than 1 is not checked there.
-///
+/// The key of a census record: the page key in memory with the values of a level set to one: `ppi`
+/// and the limits [`crate::Limits::for_ppi`] and [`ColorLimits::for_ppi`] scale. The census reads
+/// none of them; a census that read a device value is not kept. [`Options::output_pixel`] is one
+/// too: the census draws no pixel, so one serves every k of a preview. `resolution` with equal
+/// axes is one as `ppi` is: only the scale differs, so `ppi = n` and `[n, n]` share a record.
+/// Unequal axes stay: a ratio of the axes other than 1 is not checked there. The paints left out
+/// by name ([`Options::left_out`]) are reset too: the census takes no set, so it is equal for
+/// every one.
 ///
 #[derive(Clone, PartialEq)]
 pub(crate) struct CensusKey(PageKey);
@@ -1332,6 +1358,7 @@ impl CensusKey {
         key.options.color.function_ops = 0;
         key.options.output_pixel = 1;
         key.options.resolution = key.options.resolution.filter(|[rx, ry]| rx != ry);
+        key.options.left_out = ifpdf_content::PaintNames::default();
         CensusKey(key)
     }
 }

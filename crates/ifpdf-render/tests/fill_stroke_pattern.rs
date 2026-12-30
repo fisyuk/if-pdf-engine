@@ -510,13 +510,15 @@ fn tiling_group_closes_once() {
         );
         pixels(&inner(&b("PE", "PE", "")), &inner(""), "in a cell, zero");
     }
-    // The tile limit in the fill cell: the limit error.
+    // The tile limit in the fill cell: the limit error. Tile by tile: as one command the fill
+    // counts as one tile and the page is drawn.
     let mut o = options(How {
         ppi: 72,
         sixteen: false,
         gs_mode: false,
     });
     o.limits.tiles = 3;
+    o.rollback.tiling_raster_off = true;
     let pdf = balance_page(&b("PC", "PK", ""), "");
     let doc = common::open(&pdf);
     let page = doc.page(1).expect("page").expect("page reads");

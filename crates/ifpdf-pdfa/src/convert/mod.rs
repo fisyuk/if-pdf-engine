@@ -37,6 +37,7 @@ use ifpdf_model::{Batch, Document};
 
 pub use fields::{DeviceDefaults, FIELD, PdfaIntent};
 pub use plan::Item;
+pub use xmp::{info_into_packet, packet_keys};
 
 /// The target is not a part of PDF/A-1, -2 or -3 (part 4 is not a target).
 pub const TARGET: &str = "pdfa.target";

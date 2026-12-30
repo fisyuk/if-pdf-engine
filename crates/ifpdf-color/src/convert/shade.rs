@@ -267,7 +267,7 @@ impl Converter<'_> {
             let Ok(link) = profiles.device(model, intent) else {
                 return Ok(None);
             };
-            let channels = leaf.channels.min(4);
+            let channels = leaf.channels().min(4);
             let mut v = [0u16; 1];
             let Some(input) = u.get(..channels) else {
                 return Ok(None);
@@ -298,7 +298,7 @@ impl Converter<'_> {
                 && group.model() == crate::link::Model::Rgb
                 && let Some(values) = mask_rgb_unlinked(
                     mask_model(&from),
-                    u.get(..leaf.channels.min(4)).unwrap_or(&u[..]),
+                    u.get(..leaf.channels().min(4)).unwrap_or(&u[..]),
                     intent,
                 )
             {
@@ -311,7 +311,7 @@ impl Converter<'_> {
                 Ok(link) => link,
                 Err(_) => return Ok(None),
             };
-            let channels = leaf.channels.min(4);
+            let channels = leaf.channels().min(4);
             let mut out = [0u16; 4];
             let n = group.channels().min(4);
             let (Some(input), Some(output)) = (u.get(..channels), out.get_mut(..n)) else {

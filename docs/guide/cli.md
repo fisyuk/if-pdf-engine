@@ -57,14 +57,55 @@ help lists one table for raster devices and one for `pdfwrite`.
 Documented Ghostscript switches that are not classified yet are refused; switches
 Ghostscript does not document are ignored with a warning.
 
+## Marks in `-c`
+
+`pdfwrite` takes pdfmarks in the text of `-c`, as Ghostscript does. `-f` ends the text. Two
+common lines, after `ifpdf -sDEVICE=pdfwrite -o out.pdf`:
+
+- crop every page that has no crop box of its own:
+  `-c "[/CropBox [24 72 559 794] /PAGES pdfmark" -f in.pdf`;
+- give the output a title: `in.pdf -c "[/Title (New title) /DOCINFO pdfmark"`.
+
+The marks:
+
+- `/PAGES` takes `/CropBox`, the default of the document: a page with its own crop box keeps
+  it, wherever the mark stands.
+- `/PAGE` takes `/CropBox`, `/TrimBox` and `/BleedBox` and sets them on one page, the current
+  page: the first one written from the next input.
+- `/DOCINFO` takes any key. The eight keys that XMP repeats, such as `/Title` and `/Author`,
+  also change in the XMP packet of the document, where it has one; the rest of the packet
+  stays as it is. An empty string, as in `/Author ()`, clears the author in both.
+- `/OUT` adds a bookmark: `/Title` (required), `/Page` (a page of the output, from 1; without
+  it the current page), `/View` and `/Count` (the number of the next `/OUT` marks that lie
+  under it, negative for a closed one). Among the bookmarks of the inputs it stands by the
+  place of the mark.
+- `/DOCVIEW` takes `/PageMode`, `/PageLayout`, and `/Page` and `/View` for the page the
+  document opens at.
+- `/OBJ` and `/PUT` work as in a PDF/A definition file. Every mark also works in such a
+  file, given as an input.
+
+The place counts: a mark before the input leaves the input's own document information,
+page mode, page layout and opening page, one behind the input replaces them. So a `/PAGE`
+or an `/OUT` without `/Page` stands before its input: behind the last input there is no
+current page, and the run warns. A value that the input holds in its XMP packet alone is
+also its own: with such a title, `/Title` before the input is not written, and no message
+says so. A mark may be split over two `-c`, but not left open over
+an input. Write text outside ASCII as UTF-16 in hexadecimal, `/Title <FEFF0416>`: UTF-8
+typed in a shell is read as PDFDocEncoding. There is no PostScript interpreter: a kind of
+mark outside this list, or an operator outside the set named in
+[Diagnostic codes](codes.md), stops the run with `postscript.pdfmark`, and nothing is
+written. Every other device reads the marks too and reports their errors; they change
+nothing in its output.
+
 ## Exit codes and messages
 
 - `0`: the run is complete. Warnings may have been printed.
 - `1`: the run stopped on an error. The message starts with `Error: <code>:` on standard
   error. Unless standard output carries data or `-sstdout=%stderr` is given, the
   error is repeated on standard output after `**** `, as Ghostscript does.
-- A raster run stopped by SIGINT or SIGTERM (Unix) removes its files and ends by that
-  signal, with no message, as Ghostscript 10.08 does (measured). A shell
+- A raster or `pdfwrite` run stopped by SIGINT or SIGTERM (Unix) removes the files it was
+  writing and ends by that signal, with no message; Ghostscript 10.08 ends a raster run
+  so (measured). A shell
   reports a status above 128 (POSIX.1-2017, Shell Command Language, 2.8.2): 130 or 143
   in bash, zsh and dash.
 
@@ -74,7 +115,7 @@ it, in [Diagnostic codes](codes.md).
 ## Untrusted input
 
 An input can name other files: a stream with `/F` keeps its data in one (ISO 32000-2,
-7.3.8.2), and `file` of a pdfmark definition file opens one. Without a switch a PDF reads
+7.3.8.2), and `file` in a pdfmark definition file or in the marks of `-c` opens one. Without a switch a PDF reads
 the files of its own folder and below, so on a server that keeps all uploads in one folder
 one upload can read another. Whoever runs a server:
 
@@ -109,8 +150,8 @@ earlier run never reads as this run's. A line reads `{"input":1,"page":3,"omitte
 input file's number on the command line, `page` the page number in the document.
 What a record holds, the reasons and the limit of 1024 records per page are in
 [Objects a page leaves out](omitted.md); [omitted-schema.json](omitted-schema.json) is
-the JSON Schema of a line. `pdfwrite`, `txtwrite` and `nullpage` draw no pages: the
-file stays empty, and one line says so:
+the JSON Schema of a line. `pdfwrite`, `txtwrite`, `bbox` and `nullpage` draw no pages:
+the file stays empty, and one line says so:
 `Warning: render.omitted: -sifPDFOmitted writes nothing for <device>: it draws no page`.
 
 ## Full reference

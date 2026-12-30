@@ -12,7 +12,7 @@
 //!
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -64,12 +64,23 @@ pub(crate) struct Ink {
 }
 
 impl Ink {
+    /// The bytes of an `Arc<Ink>`, the pointer to it too.
+    fn bytes(&self) -> u64 {
+        let own = std::mem::size_of::<Ink>() + 24;
+        own as u64 + vec_bytes(&self.values) + vec_bytes(&self.mask)
+    }
+
     /// The allocator's blocks of an `Arc<Ink>`.
     fn blocks(&self) -> u64 {
         crate::kept::arc_block::<Ink>()
             + crate::kept::vec_block(&self.values)
             + crate::kept::vec_block(&self.mask)
     }
+}
+
+/// The bytes of a vector's buffer.
+fn vec_bytes<T>(v: &Vec<T>) -> u64 {
+    (v.capacity() * std::mem::size_of::<T>()) as u64
 }
 
 /// A pixel-writing command.
@@ -120,6 +131,8 @@ pub(crate) enum Cmd {
     },
     /// A periodic fill with a tiling pattern ([`Band::periodic`]).
     Periodic(Arc<Periodic>),
+    /// A fill on a turned or skewed lattice ([`Band::slanted`]).
+    Slanted(Arc<Slanted>),
     /// An action on the compositor stack.
     Blend(BlendCmd),
     /// The spans of an image row ([`crate::image::paint_rows`]).
@@ -353,15 +366,12 @@ impl Cmd {
             Cmd::Linear { c, .. } => block_of::<i64>(c.len()),
             Cmd::Pixels { values, .. } => block_of::<u16>(values.len()),
             Cmd::Periodic(periodic) => {
-                let cells = (periodic.cells.iter())
-                    .map(|(runs, ink)| runs_blocks(runs) + ink.blocks())
-                    .sum::<u64>();
                 crate::kept::arc_block::<Periodic>()
-                    + crate::kept::vec_block(&periodic.cells)
-                    + cells
+                    + periodic.sample.blocks()
                     + block(periodic.starts.0.bytes())
                     + block(periodic.starts.1.bytes())
             }
+            Cmd::Slanted(fill) => crate::kept::arc_block::<Slanted>() + fill.sample.blocks(),
             Cmd::Blend(cmd) => cmd.blocks(),
             Cmd::SourceRow(row) => {
                 block(std::mem::size_of::<SourceRow>() as u64)
@@ -418,11 +428,311 @@ pub(crate) struct RowDraw {
     pub(crate) planes: usize,
 }
 
-/// A periodic fill: the cell sample — sets and paints in the tile frame [0, `x.clip`) × [0,
-/// `y.clip`) — on the tiles of an axis-aligned lattice, clipped by the drawing region. The
-/// sample raster is built by a band ([`Band::periodic`]).
+/// What one execution of the cell writes: built once, in phase A, and shared by all bands. The
+/// spans of each row in order, none over another, each with its paint: a mark's own, or the marks
+/// one over another there, a later one replacing the planes it writes. A pixel under a span is
+/// covered, also where its paint writes no plane.
+pub(crate) struct Sample {
+    /// The width, px.
+    pub(crate) width: usize,
+    /// The number of the first span of each row, and of the end of the last one.
+    rows: Vec<u32>,
+    spans: Vec<([i32; 2], u32)>,
+    paints: Vec<Arc<Ink>>,
+}
+
+/// Why the build of a [`Sample`] stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Halt {
+    /// It came to so many bytes, past its room.
+    Memory(u64),
+    Cancelled,
+}
+
+/// The paints of a [`Sample`] while it is built, and the bytes the build holds.
+struct Paints<'a> {
+    paints: Vec<Arc<Ink>>,
+    /// The paint of a mark over a paint: one for each distinct set of marks, for the marks come in
+    /// one order.
+    over: std::collections::HashMap<(u32, u32), u32>,
+    /// The bytes of the inks.
+    inks: u64,
+    /// Those of the tables beside the paints: the marks by row, the spans, the row in work.
+    tables: u64,
+    /// The most bytes there were, and the most there may be.
+    peak: u64,
+    room: u64,
+    cancel: &'a ifpdf_host::Cancel,
+}
+
+impl Paints<'_> {
+    /// The bytes held now, within the room.
+    fn count(&mut self) -> Result<(), Halt> {
+        let over = std::mem::size_of::<((u32, u32), u32)>() + 4;
+        let bytes = (self.inks)
+            .saturating_add(self.tables)
+            .saturating_add((self.paints.capacity() * std::mem::size_of::<Arc<Ink>>()) as u64)
+            .saturating_add((self.over.capacity() * over) as u64);
+        self.peak = self.peak.max(bytes);
+        match bytes > self.room {
+            true => Err(Halt::Memory(bytes)),
+            false => Ok(()),
+        }
+    }
+
+    /// The cancel flag, read once a mark of a row: the build is one step of phase A.
+    fn poll(&self) -> Result<(), Halt> {
+        match self.cancel.is_cancelled() {
+            true => Err(Halt::Cancelled),
+            false => Ok(()),
+        }
+    }
+
+    /// The paint `top` of a mark over the paint `under`.
+    fn compose(&mut self, under: u32, top: u32) -> Result<u32, Halt> {
+        if let Some(&paint) = self.over.get(&(under, top)) {
+            return Ok(paint);
+        }
+        let (Some(below), Some(above)) = (
+            self.paints.get(under as usize),
+            self.paints.get(top as usize),
+        ) else {
+            return Ok(top);
+        };
+        let hidden = |(&b, &a): (&bool, &bool)| a || !b;
+        let paint = if below.mask.iter().zip(&above.mask).all(hidden) {
+            top
+        } else if !above.mask.contains(&true) {
+            under
+        } else {
+            let mut ink = Ink {
+                values: below.values.clone(),
+                mask: below.mask.clone(),
+            };
+            for (((v, m), &value), _) in (ink.values.iter_mut().zip(&mut ink.mask))
+                .zip(&above.values)
+                .zip(&above.mask)
+                .filter(|(_, paint)| **paint)
+            {
+                (*v, *m) = (value, true);
+            }
+            self.inks = self.inks.saturating_add(ink.bytes());
+            self.paints.push(Arc::new(ink));
+            u32::try_from(self.paints.len() - 1).unwrap_or(u32::MAX)
+        };
+        self.over.insert((under, top), paint);
+        self.count()?;
+        Ok(paint)
+    }
+
+    /// The span [a, b) of the mark `top` over the spans of a row, by their first column.
+    fn lay(
+        &mut self,
+        row: &mut BTreeMap<i32, (i32, u32)>,
+        [a, b]: [i32; 2],
+        top: u32,
+    ) -> Result<(), Halt> {
+        let mut at = a;
+        // The span that begins before the mark is cut at its edge.
+        if let Some((&from, &(to, paint))) = row.range(..a).next_back()
+            && to > a
+        {
+            row.insert(from, (a, paint));
+            row.insert(a, (to, paint));
+        }
+        while at < b {
+            let next = row.range(at..b).next().map(|(&from, &span)| (from, span));
+            let Some((from, (to, paint))) = next else {
+                row.insert(at, (b, top));
+                break;
+            };
+            if from > at {
+                row.insert(at, (from, top));
+            }
+            if to > b {
+                row.insert(b, (to, paint));
+            }
+            let end = to.min(b);
+            row.insert(from, (end, self.compose(paint, top)?));
+            at = end;
+        }
+        Ok(())
+    }
+}
+
+/// The bytes of a span of the row in work: the entry of the map and its share of a half full node.
+const ROW_SPAN: u64 = 32;
+
+impl Sample {
+    /// The marks of the cell, in order, on the pixels [0, `width`) × [0, `height`), and the most
+    /// bytes the build held; past `room` bytes it stops there. The cost goes by the spans, not by
+    /// the pixels.
+    pub(crate) fn new(
+        cells: &[(Runs, Arc<Ink>)],
+        (width, height): (usize, usize),
+        room: u64,
+        cancel: &ifpdf_host::Cancel,
+    ) -> Result<(Sample, u64), Halt> {
+        let (w, h) = (
+            i32::try_from(width).unwrap_or(i32::MAX),
+            i32::try_from(height).unwrap_or(i32::MAX),
+        );
+        let of = |runs: &Runs| runs.bounds().map_or(0..0, |b| b.y0.max(0)..b.y1.min(h));
+        // The tables of the marks by row, before they are made: three numbers a row and one for
+        // each mark of it.
+        let marks = |sum: u64, (runs, _): &(Runs, _)| sum.saturating_add(of(runs).len() as u64);
+        let marks = cells.iter().fold(0u64, marks);
+        let lines = (height as u64).saturating_add(1).saturating_mul(12);
+        let mut paints = Paints {
+            paints: Vec::new(),
+            over: std::collections::HashMap::new(),
+            inks: cells.iter().map(|(_, ink)| ink.bytes()).sum(),
+            tables: marks.saturating_mul(4).saturating_add(lines),
+            peak: 0,
+            room,
+            cancel,
+        };
+        paints.count()?;
+        if u32::try_from(marks).is_err() {
+            return Err(Halt::Memory(paints.peak));
+        }
+        // The marks of each row, in their order: `marks[first[y]..first[y + 1]]`.
+        let mut first = vec![0u32; height + 1];
+        for (runs, _) in cells {
+            paints.poll()?;
+            for y in of(runs) {
+                if let Some(n) = first.get_mut(y as usize + 1) {
+                    *n += 1;
+                }
+            }
+        }
+        let mut sum = 0;
+        for n in &mut first {
+            sum += *n;
+            *n = sum;
+        }
+        let mut marks = vec![0u32; sum as usize];
+        let mut next = first.clone();
+        for (mark, (runs, _)) in cells.iter().enumerate() {
+            paints.poll()?;
+            for y in of(runs) {
+                if let Some(n) = next.get_mut(y as usize)
+                    && let Some(slot) = marks.get_mut(*n as usize)
+                {
+                    *slot = mark as u32;
+                    *n += 1;
+                }
+            }
+        }
+        drop(next);
+        paints.paints = cells.iter().map(|(_, ink)| Arc::clone(ink)).collect();
+        let by_row = paints.tables;
+        let mut rows = Vec::with_capacity(height + 1);
+        let mut spans: Vec<([i32; 2], u32)> = Vec::new();
+        let mut row = BTreeMap::new();
+        rows.push(0);
+        for (y, ends) in first.windows(2).enumerate() {
+            let marks = match ends {
+                &[from, to] => marks.get(from as usize..to as usize).unwrap_or_default(),
+                _ => &[],
+            };
+            let of = |mark: u32| {
+                (cells.get(mark as usize).into_iter())
+                    .flat_map(move |(runs, _)| runs.row(y as i32))
+                    .map(move |&[a, b]| [a.max(0), b.min(w)])
+                    .filter(|[a, b]| a < b)
+            };
+            let done = by_row.saturating_add(vec_bytes(&spans));
+            if let &[mark] = marks {
+                paints.poll()?;
+                spans.extend(of(mark).map(|span| (span, mark)));
+            } else {
+                row.clear();
+                for &mark in marks {
+                    paints.poll()?;
+                    for span in of(mark) {
+                        paints.lay(&mut row, span, mark)?;
+                    }
+                    paints.tables = done.saturating_add(row.len() as u64 * ROW_SPAN);
+                    paints.count()?;
+                }
+                spans.extend(row.iter().map(|(&a, &(b, paint))| ([a, b], paint)));
+            }
+            let row = row.len() as u64 * ROW_SPAN;
+            paints.tables = by_row.saturating_add(vec_bytes(&spans)).saturating_add(row);
+            paints.count()?;
+            rows.push(u32::try_from(spans.len()).unwrap_or(u32::MAX));
+        }
+        drop((first, marks, row));
+        // The paints a span names, in the order of the spans: those a later mark went over
+        // everywhere are gone.
+        let Paints {
+            paints: all, peak, ..
+        } = paints;
+        let mut names = vec![u32::MAX; all.len()];
+        let mut paints = Vec::new();
+        for (_, paint) in &mut spans {
+            let Some(name) = names.get_mut(*paint as usize) else {
+                continue;
+            };
+            if *name == u32::MAX
+                && let Some(ink) = all.get(*paint as usize)
+            {
+                *name = u32::try_from(paints.len()).unwrap_or(u32::MAX);
+                paints.push(Arc::clone(ink));
+            }
+            *paint = *name;
+        }
+        spans.shrink_to_fit();
+        paints.shrink_to_fit();
+        let sample = Sample {
+            width,
+            rows,
+            spans,
+            paints,
+        };
+        let peak = peak.max(sample.bytes());
+        Ok((sample, peak))
+    }
+
+    /// The spans of the row `y` that meet the columns [x0, x1), in order, with their paints.
+    pub(crate) fn row(
+        &self,
+        y: usize,
+        x0: i32,
+        x1: i32,
+    ) -> impl Iterator<Item = ([i32; 2], &[u16], &[bool])> {
+        let of = |y: usize| self.rows.get(y).map_or(0, |&n| n as usize);
+        let spans = self.spans.get(of(y)..of(y + 1)).unwrap_or_default();
+        let from = spans.partition_point(|([_, b], _)| *b <= x0);
+        (spans.get(from..).unwrap_or_default().iter())
+            .take_while(move |([a, _], _)| *a < x1)
+            .filter_map(move |&([a, b], paint)| {
+                let ink = self.paints.get(paint as usize)?;
+                Some(([a.max(x0), b.min(x1)], &*ink.values, &*ink.mask))
+            })
+    }
+
+    /// Its bytes: the spans and the paints.
+    pub(crate) fn bytes(&self) -> u64 {
+        let paints: u64 = self.paints.iter().map(|ink| ink.bytes()).sum();
+        vec_bytes(&self.rows) + vec_bytes(&self.spans) + paints
+    }
+
+    /// The allocator's blocks of its tables.
+    fn blocks(&self) -> u64 {
+        use crate::kept::vec_block;
+        vec_block(&self.rows)
+            + vec_block(&self.spans)
+            + vec_block(&self.paints)
+            + self.paints.iter().map(|ink| ink.blocks()).sum::<u64>()
+    }
+}
+
+/// A periodic fill: the cell sample on the tiles of an axis-aligned lattice, clipped by the
+/// drawing region ([`Band::periodic`]).
 pub(crate) struct Periodic {
-    pub(crate) cells: Vec<(Runs, Arc<Ink>)>,
+    pub(crate) sample: Sample,
     pub(crate) x: crate::tiling::Axis,
     pub(crate) y: crate::tiling::Axis,
     /// The shift of the pattern drawing frame, px: the origin of tile k — `frame` + `start` + the
@@ -433,11 +743,14 @@ pub(crate) struct Periodic {
     pub(crate) starts: (crate::tiling::Starts, crate::tiling::Starts),
 }
 
-impl Periodic {
-    /// The values and drawn planes of the paint of the sample set.
-    pub(crate) fn ink(ink: &Ink) -> (&[u16], &[bool]) {
-        (&ink.values, &ink.mask)
-    }
+/// A fill on a lattice not parallel to the device axes: the cell sample on the tiles that meet
+/// the drawing region, clipped by it ([`Band::slanted`]).
+pub(crate) struct Slanted {
+    pub(crate) sample: Sample,
+    pub(crate) slant: crate::tiling::Slant,
+    /// The shift of the pattern drawing frame, px.
+    pub(crate) frame: (i64, i64),
+    pub(crate) region: Arc<ifpdf_raster::Area>,
 }
 
 /// A cell sample record: the sets [`Target::put`] in the tile frame in order; any other pixel
@@ -523,22 +836,27 @@ impl Target {
         match self {
             Target::Band(band) => band.periodic(&periodic),
             Target::List(sink) => {
-                let bytes = periodic
-                    .cells
-                    .iter()
-                    .map(|(runs, ink)| runs.memory() as usize + ink.values.len() * 3)
-                    .sum::<usize>()
-                    .saturating_add(
-                        usize::try_from(
-                            periodic
-                                .starts
-                                .0
-                                .bytes()
-                                .saturating_add(periodic.starts.1.bytes()),
-                        )
-                        .unwrap_or(usize::MAX),
-                    );
+                let starts = periodic.starts.0.bytes() + periodic.starts.1.bytes();
+                let bytes = periodic.sample.bytes().saturating_add(starts);
+                let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
                 sink.push(Cmd::Periodic(Arc::new(periodic)), bytes);
+                sink.check()
+            }
+            Target::Bands(_) => Ok(()),
+            Target::Record(record) => {
+                record.other = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// [`Band::slanted`].
+    pub(crate) fn slanted(&mut self, fill: Slanted) -> Result<(), Error> {
+        match self {
+            Target::Band(band) => band.slanted(&fill),
+            Target::List(sink) => {
+                let bytes = usize::try_from(fill.sample.bytes()).unwrap_or(usize::MAX);
+                sink.push(Cmd::Slanted(Arc::new(fill)), bytes);
                 sink.check()
             }
             Target::Bands(_) => Ok(()),
@@ -1818,6 +2136,7 @@ impl Job {
                 smooth,
             } => band.pixels(*y, *x, values, drawn, *smooth),
             Cmd::Periodic(periodic) => band.periodic(periodic),
+            Cmd::Slanted(fill) => band.slanted(fill),
             Cmd::SourceRow(row) => crate::image::paint_rows(band, row),
             Cmd::Spans(_) => Ok(()),
             Cmd::Blend(cmd) => match self.replay.as_mut() {
@@ -2030,8 +2349,12 @@ impl Pipeline {
     /// bands of the frame, the rest (the structure of the compositor stack) — all.
     fn route(&self, cmd: &Cmd) -> std::ops::Range<usize> {
         let rows = match cmd {
-            Cmd::Periodic(periodic) => {
-                let b = periodic.region.outer();
+            Cmd::Periodic(_) | Cmd::Slanted(_) => {
+                let b = match cmd {
+                    Cmd::Periodic(fill) => fill.region.outer(),
+                    Cmd::Slanted(fill) => fill.region.outer(),
+                    _ => return 0..0,
+                };
                 if b.y0 >= b.y1 {
                     return 0..0;
                 }
@@ -2393,6 +2716,58 @@ mod tests {
     use ifpdf_raster::PixelRect;
 
     use super::*;
+
+    /// `n` marks of two rows on `side` columns, each inside the one before it, a column less on
+    /// both sides, that write one of two planes in turn.
+    fn nested(n: i32, side: i32) -> Vec<(Runs, Arc<Ink>)> {
+        (0..n)
+            .map(|i| {
+                let rect = PixelRect {
+                    x0: i,
+                    y0: 0,
+                    x1: side - i,
+                    y1: 2,
+                };
+                let ink = Ink {
+                    values: vec![i as u16 + 1; 2],
+                    mask: vec![i % 2 == 0, i % 2 == 1],
+                };
+                (Runs::from_rect(&rect), Arc::new(ink))
+            })
+            .collect()
+    }
+
+    /// Overlapping marks that leave each other's planes: the sample keeps the paints its spans
+    /// name and no other, one a mark here and not two; the build stops where it passes its room,
+    /// before its end, and at a cancel.
+    #[test]
+    fn sample_counts_its_paints() {
+        let cancel = ifpdf_host::Cancel::new();
+        for n in [4, 64] {
+            let cells = nested(n, 200);
+            let build = |room| Sample::new(&cells, (200, 2), room, &cancel);
+            let (sample, peak) = build(u64::MAX).expect("no limit");
+            // Three row numbers; in each row a span on both sides for every mark but the last, 12
+            // bytes each; the inks of two planes.
+            let (n, ink) = (n as u64, cells[0].1.bytes());
+            assert_eq!(
+                sample.bytes(),
+                3 * 4 + 2 * (2 * n - 1) * 12 + n * ink,
+                "{n}"
+            );
+            assert!(build(peak).is_ok(), "{n}: the peak is enough");
+            let room = peak * 3 / 4;
+            match build(room) {
+                Err(Halt::Memory(bytes)) => {
+                    assert!(room < bytes && bytes < peak, "{n}: {room}, {bytes}, {peak}");
+                }
+                _ => panic!("{n}: past its room"),
+            }
+        }
+        cancel.cancel();
+        let halted = Sample::new(&nested(2, 9), (9, 2), u64::MAX, &cancel);
+        assert_eq!(halted.err(), Some(Halt::Cancelled));
+    }
 
     /// The result of `f` no later than `seconds` seconds; a hang is a test failure, not an endless
     /// run.

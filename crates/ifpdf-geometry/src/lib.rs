@@ -21,6 +21,7 @@ mod clip;
 mod cost;
 mod cut;
 mod edges;
+mod extent;
 mod flat;
 #[doc(hidden)]
 pub mod follow;
@@ -47,6 +48,8 @@ use ifpdf_model::{Document, LayerChoiceError, Page};
 
 pub use ifpdf_model::{AnnotationChoice, LayerChoice, Warning};
 
+#[doc(hidden)]
+pub use extent::{Extent, ExtentQuery};
 pub use markup::{MarkupArea, markup_on_screen};
 
 use store::Stored;
@@ -809,6 +812,8 @@ pub struct PageGeometry {
     index: index::Grid,
     /// The distinct marked-content levels.
     marked: Vec<Marked>,
+    /// The plain colours of the paints ([`PageGeometry::for_extent`]), by the index in `store::Stored`.
+    colours: Vec<paints::Colour>,
 }
 
 impl PageGeometry {
@@ -859,7 +864,28 @@ impl PageGeometry {
     /// }
     /// ```
     pub fn new(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageGeometry, Error> {
-        let found = prepare(doc, page, options);
+        PageGeometry::walked(doc, page, options, false)
+    }
+
+    /// [`PageGeometry::new`] with what [`PageGeometry::extent`] needs besides: the plain colours of
+    /// the paints are kept, and the glyph procedures of a Type 3 font shown in the text rendering
+    /// modes 3 and 7 give no object (ISO 32000-2, 9.3.6).
+    #[doc(hidden)]
+    pub fn for_extent(
+        doc: &Document,
+        page: &Page<'_>,
+        options: &Options,
+    ) -> Result<PageGeometry, Error> {
+        PageGeometry::walked(doc, page, options, true)
+    }
+
+    fn walked(
+        doc: &Document,
+        page: &Page<'_>,
+        options: &Options,
+        extent: bool,
+    ) -> Result<PageGeometry, Error> {
+        let found = prepare(doc, page, options, extent);
         if options.cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -919,7 +945,12 @@ impl PageGeometry {
     }
 }
 
-fn prepare(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageGeometry, Error> {
+fn prepare(
+    doc: &Document,
+    page: &Page<'_>,
+    options: &Options,
+    extent: bool,
+) -> Result<PageGeometry, Error> {
     let (layers, mut warnings) = match doc.chosen_layers(&options.layers) {
         Ok(found) => found,
         Err(LayerChoiceError::Pdf(error)) => {
@@ -957,6 +988,7 @@ fn prepare(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageGeo
     let media = page.media_box();
     let media = [media.left, media.bottom, media.right, media.top];
     let mut walk = walk::Walk::new(doc, fonts, layers, options, media);
+    walk.extent = extent;
     let outcome = interpreter.run(page, &mut walk);
     if let Some(error) = walk.error.take() {
         return Err(error);
@@ -977,6 +1009,7 @@ fn prepare(doc: &Document, page: &Page<'_>, options: &Options) -> Result<PageGeo
         media,
         limits: options.limits,
         marked: walked.marked,
+        colours: walked.colours,
     })
 }
 

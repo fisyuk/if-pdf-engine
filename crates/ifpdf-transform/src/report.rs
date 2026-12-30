@@ -61,6 +61,8 @@ pub struct Warning {
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
+    /// Graphics states that lost an entry of `Plan::settings`.
+    pub states: usize,
     /// Colour operators rewritten.
     pub operators: usize,
     /// Resource entries rewritten in place.
@@ -142,10 +144,12 @@ impl Report {
     /// Do not write what is unreachable (`SaveOptions { strip_unreachable: true, .. }`): the
     /// conversion
     /// removed references; annotations were removed or flattened, `/AcroForm` was removed;
-    /// flattening replaced the content, neutralized keys, removed annotations.
+    /// flattening replaced the content, neutralized keys, removed annotations; a graphics state
+    /// lost its halftone or function.
     ///
     pub fn strip_unreachable(&self) -> bool {
         self.removed_refs > 0
+            || self.states > 0
             || self
                 .annotations
                 .as_ref()
@@ -172,6 +176,9 @@ impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let u = &self.uncalled;
         let a = &self.annotation_entries;
+        if self.states > 0 {
+            writeln!(f, "states={}", self.states)?;
+        }
         writeln!(
             f,
             "operators={} resources={} initial_colors={} devicen={} copies={} defaults_removed={} removed_refs={}",

@@ -5,6 +5,10 @@
 //! `/Next`, direct or by reference; a `/Dest` and a destination in `/OpenAction` go. Any other
 //! reference to the page: the dictionary key goes (§7.3.7: `null` equals absence), an array item
 //! becomes `null`.
+//!
+//! Exception: a page the mend of the page tree gave a new object (`Document::drop_null_kids`). A
+//! reference to the old object, which stays in the file, is not one to a removed page: it stays,
+//! the old object stays reachable by it, and no `pdfwrite.page_ref` tells of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 

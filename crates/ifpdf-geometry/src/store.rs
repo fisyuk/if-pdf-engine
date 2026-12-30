@@ -77,6 +77,10 @@ pub(crate) struct Stored {
     /// The fill's or the stroke's space, or the base of its Indexed space or uncoloured tiling
     /// pattern, is a Separation: its one ink reaches at any tint (D4).
     pub(crate) separation: [bool; 2],
+    /// The plain colours of the fill and the stroke of a path or a text, by index into the page's
+    /// colour list; `None`: a pattern, another kind of paint, or the page is not from
+    /// [`crate::PageGeometry::for_extent`].
+    pub(crate) tones: [Option<u32>; 2],
 }
 
 /// `a` then `b`, row vectors as in the standard.

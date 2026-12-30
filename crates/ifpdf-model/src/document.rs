@@ -6,14 +6,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ifpdf_cos::filter::Work;
 use ifpdf_cos::{
     Body, Bytes, Decoded, Dict, Error, ErrorKind, ExternalFiles, File, Limits, ObjId, Object,
-    Parsed, Put, Repair, SaveOptions, Store, Stream, Version, Warning,
+    Parsed, Put, Repair, SaveOptions, Spools, Store, Stream, Version, Warning,
 };
 
 use crate::edit::Watch;
 use crate::intents;
 use crate::page::{BoxKind, Page};
 use crate::read::{
-    self, ABSENT, Ends, Got, NullItem, Reach, Reader, STOP, kind_of, malformed, number, warning,
+    self, ABSENT, Defect, Ends, Got, NullItem, Reach, Reader, Refusal, STOP, kind_of, malformed,
+    number, warning,
 };
 use crate::tree::{self, Tree};
 use crate::value::{Value, empty};
@@ -24,10 +25,12 @@ use crate::value::{Value, empty};
 pub struct Document {
     pub(crate) store: Store,
     pub(crate) limits: Limits,
-    catalog: Value,
-    info: Option<Value>,
+    pub(crate) catalog: Value,
+    info: Option<Info>,
     version: Version,
     warnings: Vec<Warning>,
+    //
+    pub(crate) refusals: Vec<Refusal>,
     /// Objects read on opening: their warnings are only in `warnings()`.
     pub(crate) opened: BTreeSet<ObjId>,
     pub(crate) tree: Tree,
@@ -38,6 +41,8 @@ pub struct Document {
     pub(crate) ends: Ends,
     /// Document save parameters by the operation registry.
     save_options: SaveOptions,
+    /// Where the saves write ([`Document::set_spools`]).
+    pub(crate) spools: Place,
     /// The instance number in the process.
     instance: u64,
     /// The gs reading ([`Document::open_gs_reading`]).
@@ -54,6 +59,16 @@ pub struct Document {
     /// The sizes of the pages with no `/MediaBox` as Ghostscript reads it, by page number, that
     /// the walk of [`Document::set_page_sizes`] reached.
     sizes: BTreeMap<usize, [f64; 2]>,
+}
+
+/// The spools of a document; `None`: its saves write into the memory.
+#[derive(Clone, Default)]
+pub(crate) struct Place(pub(crate) Option<Arc<dyn Spools>>);
+
+impl std::fmt::Debug for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "spools" } else { "memory" })
+    }
 }
 
 /// Where a reference leads past a reference chain ([`Document::follow`]).
@@ -95,6 +110,19 @@ impl Document {
     /// (`ifpdf_conform::check`) read the pages found and list such a tree unchecked
     /// (`conform.page_tree`). Such items of `/Annots`, `/AS`, `/OutputIntents` and `/Contents`
     /// keep the refusal.
+    ///
+    /// So is every other odd item of a `/Kids`: a value of another kind, a dictionary or a stream
+    /// without a `/Type` name, a node that leads back to itself, and, with `body` or `objstm` in
+    /// the repair set, an object that does not read. A limit always fails the open. The pages are
+    /// the leaves of `/Kids`, whatever the `/Count` (Table 30): one that does not fit gives a
+    /// `pdf.page_tree` warning, one per document. Another `/Type` than `/Page` and `/Pages` is a
+    /// node when there is a `/Kids` array, otherwise a page; a stream is read by its dictionary; a
+    /// `/Kids` below the root that is no array has no pages. A tree without pages opens with 0
+    /// pages when no item was skipped and every node has a `/Kids` array or the root's `/Count` is 0.
+    /// [`Document::mends_page_tree`] says whether the tree holds one of these. A catalog without
+    /// `/Type /Catalog` is read as the catalog, a trailer `/Info` as far as it is a dictionary, an
+    /// `/OutputIntents` that is no array as none, a `/Version` reference chain that loops as
+    /// absent, each with its note.
     ///
     /// The page boxes Ghostscript reads on silently are read as [`Document::open_gs_reading`]
     /// reads them: a page's `/CropBox` with a null or undefined item and no `/CropBox` above its
@@ -394,11 +422,13 @@ impl Document {
             info: view.info,
             version: view.version,
             warnings: view.warnings,
+            refusals: view.refusals,
             opened: view.opened,
             tree: view.tree,
             watch: view.watch,
             ends,
             save_options: SaveOptions::default(),
+            spools: Place::default(),
             instance: INSTANCES.fetch_add(1, Ordering::Relaxed) + 1,
             gs_reading,
             gs_stop,
@@ -428,6 +458,13 @@ impl Document {
     /// product's (`pdfe-incremental`; a ticket flag, decision 2026-11-27).
     pub fn set_save_options(&mut self, options: SaveOptions) {
         self.save_options = options;
+    }
+
+    /// Where every later [`Document::save`] of this document writes, the ones inside a guard or a
+    /// conversion included; `None`, as at first: into the memory. The bytes are the same.
+    ///
+    pub fn set_spools(&mut self, spools: Option<Arc<dyn Spools>>) {
+        self.spools = Place(spools);
     }
 
     /// `Store::get`: the value of an in-use entry with edits; `None` — the object is absent
@@ -587,9 +624,17 @@ impl Document {
         Ok(())
     }
 
-    /// The trailer `/Info` dictionary, checked on opening.
+    /// The trailer `/Info` dictionary, read on opening past a reference chain (ISO 32000-2
+    /// §7.3.10) and also where it stands in the trailer itself; `None` for no information, a value
+    /// of another kind included.
     pub fn info(&self) -> Option<&Dict> {
-        self.info.as_ref().and_then(Value::dict)
+        self.info.as_ref().map(Info::dict)
+    }
+
+    /// The object that is the dictionary of [`Document::info`], at the end of its reference chain;
+    /// `None` where there is none or it stands in the trailer itself.
+    pub fn info_id(&self) -> Option<ObjId> {
+        self.info.as_ref().and_then(Info::id)
     }
 
     /// Opening warnings: `File::warnings()`, then its own and the warnings of the values of the
@@ -618,11 +663,12 @@ impl Document {
     }
 
     /// The page tree nodes of the open view whose `/Kids` holds items every reading skips (a
-    /// direct `null`, a reference to an undefined object, and an item of a `/Kids` that refers to
-    /// a single-reference member of an object stream or to a reference chain that loops), in the
-    /// order the walk meets them, each as the object that holds the node with the number of such
-    /// items. The pages are those found; until [`Document::drop_null_kids`] the page tree edits
-    /// refuse such a tree. No object is read.
+    /// direct `null`, a reference to an undefined object, an item that refers to a
+    /// single-reference member of an object stream or to a reference chain that loops), in the order
+    /// the walk meets them, each as the object that holds the node with the number of such items. The
+    /// pages are those found; until [`Document::drop_null_kids`] the page tree edits refuse such a
+    /// tree. No object is read.
+    ///
     pub fn null_kids(&self) -> Vec<(ObjId, usize)> {
         self.tree
             .null_kids
@@ -632,6 +678,35 @@ impl Document {
                 Some((record.holder, items.len()))
             })
             .collect()
+    }
+
+    /// Whether [`Document::drop_null_kids`] has something to mend in the page tree: the object that
+    /// holds the first such entry and what is wrong there, a verb first. Ghostscript can read other
+    /// pages in such a tree. A `/Count` written as a real, a direct dictionary and a `/Parent` do not
+    /// count. `None` for a tree that stays as it is. No object is read.
+    pub fn mends_page_tree(&self) -> Option<(ObjId, String)> {
+        let skipped = self.tree.null_kids.first();
+        let mend = self.tree.mends.iter().find(|(_, mend)| mend.told());
+        let holder = |record: usize| Some(self.tree.records.get(record)?.holder);
+        match (skipped, mend) {
+            (Some((record, items)), mend) if mend.is_none_or(|(at, _)| record <= at) => Some((
+                holder(*record)?,
+                format!("holds {} skipped /Kids items", items.len()),
+            )),
+            (_, Some((record, mend))) => {
+                let text = if mend.stream {
+                    "is a stream, not a dictionary"
+                } else if mend.kind {
+                    "has a /Type other than that of the page or node it is read as"
+                } else if mend.kids {
+                    "has no /Kids array"
+                } else {
+                    "has a /Count that does not fit its pages"
+                };
+                Some((holder(*record)?, text.into()))
+            }
+            _ => None,
+        }
     }
 
     /// The page objects of the open view that stand in the page tree more than once with an
@@ -712,6 +787,7 @@ impl Document {
         self.info = view.info;
         self.version = view.version;
         self.warnings = view.warnings;
+        self.refusals = view.refusals;
         self.opened = view.opened;
         self.tree = view.tree;
         self.watch = view.watch;
@@ -726,9 +802,10 @@ impl Document {
 /// The open view: what `open` reads and checks at once.
 pub(crate) struct View {
     catalog: Value,
-    info: Option<Value>,
+    info: Option<Info>,
     version: Version,
     warnings: Vec<Warning>,
+    refusals: Vec<Refusal>,
     opened: BTreeSet<ObjId>,
     tree: Tree,
     watch: Watch,
@@ -761,47 +838,44 @@ impl View {
         let tree = tree?;
         let mut warnings = store.warnings().to_vec();
         warnings.extend(reader.warnings);
-        let watch = Watch::new(info.as_ref().map(Value::holder), &tree, &reader.chained);
+        let watch = Watch::new(info.as_ref().and_then(Info::id), &tree, &reader.chained);
         Ok(View {
             catalog,
             info,
             version,
             warnings,
+            refusals: reader.refusals,
             opened: reader.seen,
             tree,
             watch,
         })
     }
 
-    /// The view rebuilt after an edit: an edit creates no skipped `/Kids` item the reading only
-    /// tolerates.
-    ///
-    ///
-    ///
-    pub(crate) fn refuse_new_null_kids(&self, before: &Tree) -> Result<(), Error> {
-        if self.tree.null_kids_refusals.is_empty() {
+    /// The view rebuilt after an edit: an edit creates no defect the reading only tolerates. Under
+    /// the default reading, a defect beyond the number of its kind that its object held in the view
+    /// `before` the edit (one of a new object included) refuses as the open refused it before; the
+    /// defects read at open stay readable, those of the page tree leave by
+    /// [`Document::drop_null_kids`].
+    pub(crate) fn refuse_new(&self, before: &[Refusal]) -> Result<(), Error> {
+        if self.refusals.is_empty() {
             return Ok(());
         }
-        let mut held: BTreeMap<ObjId, usize> = BTreeMap::new();
-        for (record, items) in &before.null_kids {
-            if let Some(entry) = before.records.get(*record) {
-                *held.entry(entry.holder).or_default() += items.len();
-            }
+        let mut held: BTreeMap<(Option<ObjId>, Defect), usize> = BTreeMap::new();
+        for refusal in before {
+            *held.entry((refusal.object, refusal.defect)).or_default() += 1;
         }
-        for (record, error) in &self.tree.null_kids_refusals {
-            let Some(entry) = self.tree.records.get(*record) else {
-                continue;
-            };
-            match held.get_mut(&entry.holder) {
+        for refusal in &self.refusals {
+            match held.get_mut(&(refusal.object, refusal.defect)) {
                 Some(left) if *left > 0 => *left -= 1,
-                _ => return Err(error.clone()),
+                _ => return Err(refusal.error.clone()),
             }
         }
         Ok(())
     }
 }
 
-/// The catalog: a dictionary with `/Type /Catalog` (Table 28).
+/// The catalog: the dictionary of the trailer's `/Root` (Table 15), which says what it is. A `/Type`
+/// that is absent or no `/Catalog` (Table 29) is read past with `pdf.gs_repair`.
 fn catalog(reader: &mut Reader<'_>) -> Result<Value, Error> {
     let file = reader.file();
     let id = file
@@ -820,17 +894,28 @@ fn catalog(reader: &mut Reader<'_>) -> Result<Value, Error> {
             kind_of(catalog.object())
         )));
     }
-    match reader.key(&catalog, b"Type")? {
-        Got::Absent => Err(refuse("catalog has no /Type")),
-        Got::Missing(target) => Err(refuse(&format!(
+    let error = match reader.key_usable(&catalog, b"Type") {
+        Ok(Ok(Got::Found(value)))
+            if value.object().and_then(Object::as_name) == Some(b"Catalog") =>
+        {
+            return Ok(catalog);
+        }
+        Ok(Ok(Got::Absent)) => refuse("catalog has no /Type"),
+        Ok(Ok(Got::Missing(target))) => refuse(&format!(
             "catalog /Type refers to a missing object {}",
             number(target)
-        ))),
-        Got::Found(value) if value.object().and_then(Object::as_name) == Some(b"Catalog") => {
-            Ok(catalog)
-        }
-        Got::Found(_) => Err(refuse("catalog /Type is not /Catalog")),
-    }
+        )),
+        Ok(Ok(Got::Found(_))) => refuse("catalog /Type is not /Catalog"),
+        Ok(Err(unusable)) => refuse(&unusable.text("catalog /Type")),
+        Err(error) => reader.unread(error)?,
+    };
+    let text = format!(
+        "{}: /Root names it, it is read as the catalog",
+        error.message
+    );
+    reader.tolerate(Some(id), Defect::Catalog, error)?;
+    reader.warn(warning(file, read::GS_REPAIR, Some(id), text));
+    Ok(catalog)
 }
 
 /// The document version: the catalog's `/Version` — a name 'digits.digits', takes effect if greater
@@ -839,7 +924,18 @@ fn version(reader: &mut Reader<'_>, catalog: &Value) -> Result<Version, Error> {
     let file = reader.file();
     let header = file.header();
     let id = catalog.holder();
-    let found = match reader.key(catalog, b"Version")? {
+    let got = match reader.key_usable(catalog, b"Version")? {
+        Ok(got) => got,
+        // gs draws on, under the stop variant too.
+        Err(unusable) => {
+            let error = malformed(file, Some(id), unusable.text("/Version"));
+            let text = format!("catalog {}: version from the header", error.message);
+            reader.remember(Some(id), Defect::Version, error);
+            reader.warn(warning(file, "pdf.version", Some(id), text));
+            return Ok(header);
+        }
+    };
+    let found = match got {
         // A null value is the absent key (§7.3.7); a reference to a missing object is null
         // (§7.3.10), the key absent with a warning.
         Got::Absent => return Ok(header),
@@ -892,11 +988,43 @@ fn parse_version(name: &[u8]) -> Option<Version> {
     })
 }
 
+/// The document information dictionary the trailer `/Info` gives.
+#[derive(Clone, Debug)]
+pub(crate) enum Info {
+    /// The object at the end of the reference chain.
+    At(Value),
+    /// A dictionary in the trailer itself.
+    Direct(Dict),
+}
+
+impl Info {
+    fn dict(&self) -> &Dict {
+        match self {
+            Info::At(value) => value.dict().unwrap_or_else(|| empty()),
+            Info::Direct(dict) => dict,
+        }
+    }
+
+    fn id(&self) -> Option<ObjId> {
+        match self {
+            Info::At(value) => value.id(),
+            Info::Direct(_) => None,
+        }
+    }
+}
+
+/// The trailer `/Info` as every reader takes it: the dictionary, with its object, or `None` for
+/// no information.
+pub(crate) fn info_in(store: &Store, ends: &Ends) -> Result<Option<(Option<ObjId>, Dict)>, Error> {
+    let info = info(&mut Reader::new(store, None, ends))?;
+    Ok(info.map(|info| (info.id(), info.dict().clone())))
+}
+
 /// The trailer `/Info`: an indirect reference to a dictionary (Table 15). `null`, a reference to
 /// a null and a reference to a missing object — no document information (§7.3.7, §7.3.10). A
-/// direct dictionary and a non-dictionary — a refusal: Ghostscript complains on any run.
-///
-fn info(reader: &mut Reader<'_>) -> Result<Option<Value>, Error> {
+/// reference chain is followed to its end (§7.3.10) and a direct dictionary is read, under the stop
+/// variant too; any other value is no information, with `pdf.gs_repair`.
+fn info(reader: &mut Reader<'_>) -> Result<Option<Info>, Error> {
     let file = reader.file();
     // The place is the trailer section of the original if the trailer was not edited: for an edited
     // one the old offset would point to the wrong trailer.
@@ -911,101 +1039,110 @@ fn info(reader: &mut Reader<'_>) -> Result<Option<Value>, Error> {
         object,
         offset,
     };
-    let raw = file.trailer().get(b"Info");
-    let id = match raw {
+    // The defect belongs to the trailer, whatever object the refusal names.
+    let nothing = |reader: &mut Reader<'_>, error: Error| {
+        let (object, text) = (error.object, error.message.clone());
+        reader.tolerate(None, Defect::Info, error)?;
+        let text = format!("{text}: no document information");
+        reader.warn(warning(file, read::GS_REPAIR, object, text));
+        Ok(None)
+    };
+    let id = match file.trailer().get(b"Info") {
         // Under the stop variant a null `/Info` refuses (`info_n`).
         Some(Object::Null) if reader.gs_stop => {
             return Err(refuse(None, format!("trailer /Info is null{STOP}")));
         }
         None | Some(Object::Null) => return Ok(None),
         Some(Object::Ref(id)) => *id,
-        Some(Object::Dict(_)) => {
-            return Err(refuse(
-                None,
-                "trailer /Info is a direct dictionary, not an indirect reference".into(),
-            ));
+        Some(Object::Dict(dict)) => {
+            let text = "trailer /Info is a direct dictionary, not an indirect reference";
+            reader.remember(None, Defect::Info, refuse(None, text.into()));
+            let text = format!("{text}: it is read");
+            reader.warn(warning(file, read::GS_REPAIR, None, text));
+            return Ok(Some(Info::Direct(dict.clone())));
         }
         Some(other) => {
-            return Err(refuse(
-                None,
-                format!(
-                    "trailer /Info is not a reference to a dictionary: {}",
-                    kind_of(Some(other))
-                ),
-            ));
+            let kind = kind_of(Some(other));
+            let text = format!("trailer /Info is not a reference to a dictionary: {kind}");
+            return nothing(reader, refuse(None, text));
         }
     };
-    let Some(parsed) = reader.get(id)? else {
-        // A free entry does not stop (`info_m`); a number with no cross-reference entry is
-        // not measured and stops as the other keys.
-        if reader.stop_got(&Got::Missing(id), false) {
-            return Err(refuse(
-                None,
-                format!(
-                    "trailer /Info refers to a missing object {}{STOP}",
-                    number(id)
-                ),
-            ));
+    // An edit of the object the trailer names reads the information anew, also where it gives none.
+    reader.chained.insert(id);
+    let (end, parsed) = match reader.usable(id, true) {
+        Ok(Ok(Got::Found(value))) => (value.holder(), value),
+        Ok(Ok(Got::Missing(target))) => {
+            // A free entry does not stop (`info_m`); a number with no cross-reference entry is
+            // not measured and stops as the other keys.
+            if reader.stop_got(&Got::Missing(target), false) {
+                return Err(refuse(
+                    None,
+                    format!(
+                        "trailer /Info refers to a missing object {}{STOP}",
+                        number(target)
+                    ),
+                ));
+            }
+            reader.missing(None, "trailer /Info", target, ABSENT);
+            return Ok(None);
         }
-        reader.missing(None, "trailer /Info", id, ABSENT);
-        return Ok(None);
+        Ok(Ok(Got::Absent)) => return Ok(None),
+        Ok(Err(unusable)) => return nothing(reader, refuse(None, unusable.text("trailer /Info"))),
+        Err(error) => {
+            let error = reader.unread(error)?;
+            return nothing(reader, error);
+        }
     };
-    match &parsed.body {
-        Body::Object(Object::Dict(_)) => Ok(Some(Value::whole(parsed, id))),
-        Body::Object(Object::Null) => Ok(None),
-        Body::Object(other) => Err(refuse(
-            Some(id),
-            format!(
-                "trailer /Info is not a dictionary: {}",
-                kind_of(Some(other))
-            ),
-        )),
-        Body::Stream(_) => Err(refuse(Some(id), "trailer /Info is a stream".into())),
+    match parsed.object() {
+        Some(Object::Dict(_)) => {}
+        Some(Object::Null) => return Ok(None),
+        Some(other) => {
+            let kind = kind_of(Some(other));
+            let text = format!("trailer /Info is not a dictionary: {kind}");
+            return nothing(reader, refuse(Some(end), text));
+        }
+        None => {
+            return nothing(
+                reader,
+                refuse(Some(end), "trailer /Info is a stream".into()),
+            );
+        }
     }
+    if end != id {
+        let text = "trailer /Info is not a dictionary: reference".into();
+        reader.remember(None, Defect::Info, refuse(Some(id), text));
+        // gs reads the information behind two references, not behind more.
+        let two = matches!(
+            file.get(id)?.as_deref().map(|parsed| &parsed.body),
+            Some(Body::Object(Object::Ref(next))) if *next == end
+        );
+        if !two {
+            let text = format!(
+                "standard: trailer /Info refers to object {}, whose value is a reference: the \
+                 value is object {} at the chain's end (§7.3.10)",
+                number(id),
+                number(end)
+            );
+            reader.warn(warning(file, read::BY_STANDARD, None, text));
+        }
+    }
+    Ok(Some(Info::At(parsed)))
 }
 
 /// The catalog's `/OutputIntents` is an array (§14.11.5); the items are read by `output_intents`.
-/// Under the gs reading another kind is no output intents, with a `pdf.gs_repair` note.
+/// Another kind and a looping chain are no output intents, with a `pdf.gs_repair` note, in every
+/// reading.
 fn output_intents_kind(reader: &mut Reader<'_>, catalog: &Value) -> Result<(), Error> {
     let file = reader.file();
     let id = Some(catalog.holder());
-    match reader.key(catalog, b"OutputIntents")? {
-        Got::Absent => Ok(()),
-        // Null is the absent key; a missing object — absent with a warning.
-        Got::Found(value) if matches!(value.object(), Some(Object::Null)) => Ok(()),
-        Got::Missing(target) => {
-            reader.warn(warning(
-                file,
-                "pdf.output_intent",
-                id,
-                format!(
-                    "/OutputIntents refers to a missing object {}: null (§7.3.10), the key is absent",
-                    number(target)
-                ),
-            ));
-            Ok(())
+    match intents::array_of(reader, catalog)? {
+        Ok(_) => {}
+        Err(text) => {
+            let error = malformed(file, id, text.clone());
+            reader.remember(id, Defect::OutputIntents, error);
+            let text = format!("{text}: no output intents");
+            reader.warn(warning(file, read::GS_REPAIR, id, text));
         }
-        Got::Found(value) if matches!(value.object(), Some(Object::Array(_))) => Ok(()),
-        // Under the gs reading no output intents, noted once, here.
-        Got::Found(value) if intents::gs_reads(reader) => {
-            reader.warn(warning(
-                file,
-                read::GS_REPAIR,
-                id,
-                format!(
-                    "/OutputIntents is not an array: {}: no output intents",
-                    kind_of(value.object())
-                ),
-            ));
-            Ok(())
-        }
-        Got::Found(value) => Err(malformed(
-            file,
-            id,
-            format!(
-                "/OutputIntents is not an array: {}",
-                kind_of(value.object())
-            ),
-        )),
     }
+    Ok(())
 }

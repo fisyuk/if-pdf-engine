@@ -1,13 +1,13 @@
 //! The page tree (§7.7.3) — everything at open, a depth-first walk in `/Kids` order, without
 //! recursion.
 //!
-//! Stricter than Ghostscript (an interpretation for the tree): the
-//! whole tree is checked at open; a cycle in `/Kids` and a `/Count` of a node that is not equal to
-//! the number of its leaves — a refusal, although Ghostscript is silent on some such files. A page
-//! object that stands in the tree more than once with an inheritable attribute differing on its
-//! paths is read as Ghostscript reads it, in every reading, with a `pdf.gs_repair` note: ISO
-//! 32000-2 Table 31 gives a page one parent and no reading for such a tree. Editing refuses an
-//! occurrence of such an object until [`crate::Document::split_repeated_pages`].
+//! The whole tree is checked at open. The pages are the leaves of `/Kids` (ISO 32000-2 Table 30):
+//! a `/Count` that does not fit, an item that gives no page and a cycle are read past with a
+//! warning, and [`crate::Document::drop_null_kids`] mends them. A page object that stands in the
+//! tree more than once with an inheritable attribute differing on its paths is read as Ghostscript
+//! reads it, in every reading, with a `pdf.gs_repair` note: ISO 32000-2 Table 31 gives a page one
+//! parent and no reading for such a tree. Editing refuses an occurrence of such an object until
+//! [`crate::Document::split_repeated_pages`].
 //!
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -16,8 +16,8 @@ use std::sync::Arc;
 use ifpdf_cos::{Body, Error, Limits, ObjId, Object, Parsed, Store};
 
 use crate::read::{
-    ABSENT, BEYOND_GS, BY_STANDARD, GS_REPAIR, Got, NullItem, Nulls, Reach, Reader, STOP, Unusable,
-    kind_of, limit, malformed, number, shape, warning,
+    ABSENT, BEYOND_GS, BY_STANDARD, Defect, GS_REPAIR, Got, NullItem, Nulls, Odd, Reach, Reader,
+    STOP, Unusable, kind_of, limit, malformed, number, shape, warning,
 };
 use crate::value::{Step, Value};
 
@@ -421,11 +421,32 @@ pub(crate) struct Tree {
     /// skipped items, each with the indices of those items in the array, in every reading.
     ///
     pub(crate) null_kids: Vec<(usize, Vec<usize>)>,
-    /// A view rebuilt after an edit with an item the view before it did not have gives that
-    /// refusal; empty under the gs reading.
+    /// What [`crate::Document::drop_null_kids`] mends beside `null_kids`, by entry number.
     ///
-    ///
-    pub(crate) null_kids_refusals: Vec<(usize, Error)>,
+    pub(crate) mends: BTreeMap<usize, Mend>,
+}
+
+/// What an entry of the tree holds that Ghostscript reads otherwise or ISO 32000-2 Tables 30 and
+/// 31 forbid.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Mend {
+    /// `/Count` does not fit the leaves, or is given by a reference chain.
+    pub(crate) count: bool,
+    /// `/Count` explained by a skipped item at or below the node: mended with it, without a word.
+    pub(crate) surplus: bool,
+    /// A node below the root without a `/Kids` array.
+    pub(crate) kids: bool,
+    /// `/Type` is not that of the node or page the entry is read as.
+    pub(crate) kind: bool,
+    /// The entry is a stream, read by its dictionary.
+    pub(crate) stream: bool,
+}
+
+impl Mend {
+    /// Something other than a surplus, which the skipped item tells of.
+    pub(crate) fn told(&self) -> bool {
+        self.count || self.kids || self.kind || self.stream
+    }
 }
 
 impl Tree {
@@ -654,6 +675,33 @@ struct Given {
 enum Count {
     Int(i64),
     Real(f64),
+    /// No number: the words for the warning.
+    No(&'static str),
+}
+
+/// The items skipped at or below a node.
+#[derive(Clone, Copy, Debug, Default)]
+struct Skips {
+    /// An item of any shape is skipped: the `/Count` may exceed the leaves.
+    any: bool,
+    /// One of them is an item gs stops at (not a number in use with another generation): a
+    /// `/Count` above the leaves is then a hole in the gs numbering (D5).
+    halted: bool,
+    /// One of them refers to a number in use with another generation: gs reads its object as a
+    /// page, so no hole is opened at or above the node.
+    generation: bool,
+    /// One of them is no cycle: under the stop variant only such an item explains a
+    /// surplus.
+    page: bool,
+}
+
+impl Skips {
+    fn join(&mut self, other: Skips) {
+        self.any |= other.any;
+        self.halted |= other.halted;
+        self.generation |= other.generation;
+        self.page |= other.page;
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -665,27 +713,34 @@ enum Kind {
         /// Open — stands on the path from the root.
         open: bool,
         leaves: usize,
-        /// A null `/Kids` item of any shape is skipped in the node's subtree: its `/Count` may
-        /// exceed its leaves.
-        skipped: bool,
-        /// One of those items is an item gs stops at (not a number in use with another
-        /// generation): a `/Count` above the leaves is then a hole in the gs numbering (D5).
-        halted: bool,
-        /// One of those items refers to a number in use with another generation: gs reads its
-        /// object as a page, so no hole is opened at or above the node.
-        generation: bool,
+        skips: Skips,
     },
+}
+
+impl Kind {
+    /// A node before its walk.
+    fn node() -> Kind {
+        Kind::Node {
+            kids: Vec::new(),
+            count: Count::Int(0),
+            open: false,
+            leaves: 0,
+            skips: Skips::default(),
+        }
+    }
 }
 
 /// A node on the walk path.
 struct Frame {
     record: usize,
-    /// The `/Kids` array; `None` — the node has no `/Kids`.
+    /// The `/Kids` array; `None` — the node has none.
     kids: Option<Value>,
     len: usize,
     next: usize,
     /// The null items of the array under the gs reading.
     nulls: Nulls,
+    /// An item that is no cycle is skipped ([`Skips::page`]).
+    page: bool,
 }
 
 struct Builder<'r, 'd> {
@@ -705,8 +760,8 @@ struct Builder<'r, 'd> {
     hole: bool,
     /// The nodes whose `/Kids` holds skipped items, with their indices ([`Tree::null_kids`]).
     null_kids: Vec<(usize, Vec<usize>)>,
-    /// [`Tree::null_kids_refusals`].
-    null_kids_refusals: Vec<(usize, Error)>,
+    /// [`Tree::mends`].
+    mends: BTreeMap<usize, Mend>,
     /// A page was found after a hole: the pages are numbered by the pages found (ISO 32000-2
     /// §7.7.3.1, §7.7.3.2), not as gs numbers them. One note per tree, at the root.
     past_hole: bool,
@@ -720,8 +775,9 @@ pub(crate) fn repeats_bound(limits: &Limits, live: usize) -> usize {
     limits.entries.min(live.max(REPEATS))
 }
 
-/// Read the page tree of the catalog. A tree without pages is a refusal (the gs rule), except
-/// `allow_empty`: a document without an original, `Document::new`.
+/// Read the page tree of the catalog. A tree without pages is read as such where nothing is lost
+/// and with `allow_empty`: a document without an original, `Document::new`.
+///
 pub(crate) fn read(
     reader: &mut Reader<'_>,
     catalog: &Value,
@@ -739,7 +795,7 @@ pub(crate) fn read(
         hole: false,
         past_hole: false,
         null_kids: Vec::new(),
-        null_kids_refusals: Vec::new(),
+        mends: BTreeMap::new(),
     };
     let (root, value) = builder.root(catalog)?;
     builder.walk(root, &value)?;
@@ -754,7 +810,7 @@ pub(crate) fn read(
     };
     let mut null_kids = std::mem::take(&mut builder.null_kids);
     null_kids.sort_by_key(|(record, _)| *record);
-    let null_kids_refusals = std::mem::take(&mut builder.null_kids_refusals);
+    let mends = std::mem::take(&mut builder.mends);
     let kids = builder
         .kinds
         .into_iter()
@@ -773,7 +829,7 @@ pub(crate) fn read(
         no_box,
         gs_reading: builder.reader.gs_reading,
         null_kids,
-        null_kids_refusals,
+        mends,
     };
     // After open the run is all pages in order.
     let count = tree.pages.len();
@@ -958,38 +1014,73 @@ impl Builder<'_, '_> {
         if root.id().is_none() {
             self.note(
                 place,
-                "catalog /Pages is a direct dictionary, not an indirect reference (Table 28)",
+                "catalog /Pages is a direct dictionary, not an indirect reference (Table 29)",
             );
         }
-        // The root is always a node (Table 29).
-        match self.type_of(&root)? {
-            Some(TypeName::Pages) => {}
-            None => self.note(place, "page tree root has no /Type"),
-            Some(TypeName::Page) => self.note(place, "page tree root with /Type /Page"),
-            Some(TypeName::Other) => {
-                return Err(self.refuse(place, "page tree root /Type is not /Pages"));
+        // The root is a node whatever its `/Type` (Table 30): gs says nothing.
+        let record = self.record(&root, true);
+        let absent = !root.dict().is_some_and(|dict| dict.contains_key(b"Type"));
+        let text = match self.type_of(&root)? {
+            TypeName::Pages => None,
+            TypeName::Page => Some("page tree root with /Type /Page"),
+            TypeName::None(_) if absent => Some("page tree root has no /Type"),
+            TypeName::Other | TypeName::None(_) => {
+                let text = "page tree root /Type is not /Pages";
+                let error = self.refuse(place, text);
+                self.reader.remember(place, Defect::Type, error);
+                Some(text)
             }
+        };
+        if let Some(text) = text {
+            self.note(place, text);
+            self.mend(record).kind = true;
         }
         if root.dict().is_some_and(|dict| dict.contains_key(b"Parent")) {
-            self.note(place, "page tree root has /Parent (Table 29)");
+            self.note(place, "page tree root has /Parent (Table 30)");
         }
-        let record = self.record(&root, true);
         Ok((record, root))
     }
 
-    fn type_of(&mut self, value: &Value) -> Result<Option<TypeName>, Error> {
-        match self.reader.key(value, b"Type")? {
-            Got::Absent => Ok(None),
-            Got::Missing(target) => Err(self.refuse(
-                Some(value.holder()),
+    /// What the entry `record` holds to mend.
+    fn mend(&mut self, record: usize) -> &mut Mend {
+        self.mends.entry(record).or_default()
+    }
+
+    /// The `/Type` of a tree dictionary.
+    fn type_of(&mut self, value: &Value) -> Result<TypeName, Error> {
+        let place = Some(value.holder());
+        let got = match self.reader.key_usable(value, b"Type") {
+            Ok(Ok(got)) => got,
+            Ok(Err(unusable)) => {
+                return Ok(TypeName::None(self.refuse(place, unusable.text("/Type"))));
+            }
+            Err(error) => return Ok(TypeName::None(self.reader.unread(error)?)),
+        };
+        Ok(match got {
+            Got::Absent => TypeName::None(self.refuse(place, "/Kids item has no /Type")),
+            Got::Missing(target) => TypeName::None(self.refuse(
+                place,
                 format!("/Type refers to a missing object {}", number(target)),
             )),
-            Got::Found(found) => Ok(Some(match found.object().and_then(Object::as_name) {
+            Got::Found(found) => match found.object().and_then(Object::as_name) {
                 Some(b"Pages") => TypeName::Pages,
                 Some(b"Page") => TypeName::Page,
-                _ => TypeName::Other,
-            })),
-        }
+                Some(_) => TypeName::Other,
+                None => TypeName::None(self.refuse(place, NO_TYPE)),
+            },
+        })
+    }
+
+    /// Whether the `/Kids` of the dictionary is an array.
+    fn has_kids(&mut self, value: &Value) -> Result<bool, Error> {
+        Ok(match self.reader.key_usable(value, b"Kids") {
+            Ok(Ok(Got::Found(found))) => matches!(found.object(), Some(Object::Array(_))),
+            Ok(_) => false,
+            Err(error) => {
+                self.reader.unread(error)?;
+                false
+            }
+        })
     }
 
     /// A tree dictionary entry with its own raw attributes; `node` — a node (the root or `/Type
@@ -1058,65 +1149,107 @@ impl Builder<'_, '_> {
         self.records.get(record).map(|record| record.holder)
     }
 
-    /// A node: `/Count` and `/Kids`. A root without `/Kids` — a refusal; another node without
-    /// `/Kids`, with `null` or a reference to a missing object there (§7.3.7, §7.3.10) —
-    /// `pdf.page_tree` and 0 leaves.
-    fn node(&mut self, record: usize, value: &Value, root: bool) -> Result<Frame, Error> {
+    /// The `/Count` of a node: any value and none are read, since `/Kids` alone determines
+    /// the pages (Table 30).
+    fn count(&mut self, record: usize, value: &Value) -> Result<Count, Error> {
         let place = self.holder(record);
-        let count = match self.reader.key(value, b"Count")? {
-            Got::Absent => return Err(self.refuse(place, "page tree node has no /Count")),
-            Got::Missing(target) => {
-                return Err(self.refuse(
+        let (words, error) = match self.reader.key_usable(value, b"Count") {
+            Ok(Ok(Got::Found(found))) => {
+                // By a reference chain gs reads no page, whatever its end holds.
+                if let Some(Object::Ref(first)) = value.dict().and_then(|dict| dict.get(b"Count"))
+                    && found.id() != Some(*first)
+                {
+                    self.mend(record).count = true;
+                }
+                match found.object() {
+                    Some(Object::Int(count)) => return Ok(Count::Int(*count)),
+                    Some(Object::Real(count)) => return Ok(Count::Real(count.value())),
+                    other => {
+                        let kind = kind_of(other);
+                        let text = format!("node /Count is not a number: {kind}");
+                        (kind, self.refuse(place, text))
+                    }
+                }
+            }
+            Ok(Ok(Got::Absent)) => ("absent", self.refuse(place, "page tree node has no /Count")),
+            Ok(Ok(Got::Missing(target))) => (
+                "a missing object",
+                self.refuse(
                     place,
                     format!("/Count refers to a missing object {}", number(target)),
-                ));
-            }
-            Got::Found(found) => match found.object() {
-                Some(Object::Int(count)) => Count::Int(*count),
-                Some(Object::Real(count)) => Count::Real(count.value()),
-                other => {
-                    return Err(self.refuse(
-                        place,
-                        format!("node /Count is not a number: {}", kind_of(other)),
-                    ));
-                }
-            },
+                ),
+            ),
+            Ok(Err(unusable)) => (
+                match unusable {
+                    Unusable::Member(..) => "a compressed object that is a single reference",
+                    Unusable::Loop(_) => "a looping reference chain",
+                },
+                self.refuse(place, unusable.text("/Count")),
+            ),
+            Err(error) => ("an object that does not read", self.reader.unread(error)?),
         };
+        self.reader.tolerate(place, Defect::Count, error)?;
+        Ok(Count::No(words))
+    }
+
+    /// A node: `/Count` and `/Kids`. A root without a `/Kids` array — a refusal; another node with
+    /// none, with `null` or a reference to a missing object there (§7.3.7, §7.3.10) or a value of
+    /// another kind — `pdf.page_tree` and 0 leaves.
+    fn node(&mut self, record: usize, value: &Value, root: bool) -> Result<Frame, Error> {
+        let place = self.holder(record);
+        let count = self.count(record, value)?;
         if let Some(Kind::Node { count: slot, .. }) = self.kinds.get_mut(record) {
             *slot = count;
         }
-        let kids = match self.reader.key(value, b"Kids")? {
-            Got::Absent if root => {
+        let got = match self.reader.key_usable(value, b"Kids") {
+            Ok(Ok(got)) => Ok(got),
+            Ok(Err(unusable)) => Err(self.refuse(place, unusable.text("/Kids"))),
+            Err(error) if root => return Err(error),
+            Err(error) => Err(self.reader.unread(error)?),
+        };
+        let mut note = String::from("/Pages node has no /Kids (Table 30)");
+        let kids = match got {
+            Err(error) if root => return Err(error),
+            Ok(Got::Absent) if root => {
                 return Err(self.refuse(place, "page tree root has no /Kids"));
             }
-            Got::Missing(target) if root => {
+            Ok(Got::Missing(target)) if root => {
                 return Err(self.refuse(
                     place,
                     format!("/Kids refers to a missing object {}", number(target)),
                 ));
             }
-            Got::Absent => {
-                self.note(place, "/Pages node has no /Kids (Table 29)");
-                None
-            }
-            Got::Missing(target) => {
+            Ok(Got::Absent) => None,
+            Ok(Got::Missing(target)) => {
                 self.reader.missing(place, "/Kids", target, ABSENT);
-                self.note(place, "/Pages node has no /Kids (Table 29)");
                 None
             }
-            Got::Found(found) if !root && matches!(found.object(), Some(Object::Null)) => {
-                self.note(place, "/Pages node has no /Kids (Table 29)");
-                None
+            Ok(Got::Found(found)) if !root && matches!(found.object(), Some(Object::Null)) => None,
+            Ok(Got::Found(found)) if matches!(found.object(), Some(Object::Array(_))) => {
+                Some(found)
             }
-            Got::Found(found) => match found.object() {
-                Some(Object::Array(_)) => Some(found),
-                other => {
-                    return Err(
-                        self.refuse(place, format!("/Kids is not an array: {}", kind_of(other)))
-                    );
+            other => {
+                let error = match other {
+                    Ok(Got::Found(found)) => {
+                        let kind = kind_of(found.object());
+                        self.refuse(place, format!("/Kids is not an array: {kind}"))
+                    }
+                    Err(error) => error,
+                    // The two shapes read above.
+                    Ok(_) => self.refuse(place, "page tree node has no /Kids"),
+                };
+                if root {
+                    return Err(error);
                 }
-            },
+                note = format!("{}: no pages below the node (Table 30)", error.message);
+                self.reader.remember(place, Defect::Kids, error);
+                None
+            }
         };
+        if kids.is_none() {
+            self.note(place, note);
+            self.mend(record).kids = true;
+        }
         // A node's `/Kids` by a reference chain (any node): gs reads no page, below the root
         // no page of this node.
         if let Some(Object::Ref(first)) = value.dict().and_then(|dict| dict.get(b"Kids"))
@@ -1149,20 +1282,13 @@ impl Builder<'_, '_> {
             len,
             next: 0,
             nulls: Nulls::read_past("/Kids"),
+            page: false,
         })
     }
 
     /// A depth-first walk in `/Kids` order: entries, kinds, node leaves and `/Count`.
     fn walk(&mut self, root: usize, value: &Value) -> Result<(), Error> {
-        self.kinds.push(Kind::Node {
-            kids: Vec::new(),
-            count: Count::Int(0),
-            open: false,
-            leaves: 0,
-            skipped: false,
-            halted: false,
-            generation: false,
-        });
+        self.kinds.push(Kind::node());
         let frame = self.node(root, value, true)?;
         let mut stack = vec![frame];
         while let Some(frame) = stack.last_mut() {
@@ -1171,16 +1297,19 @@ impl Builder<'_, '_> {
                     break;
                 };
                 // The notes of the array read: one of each code per node.
-                let own = frame.nulls.first().is_some();
-                let halted = frame.nulls.halts_gs();
-                let generation = frame.nulls.of_generation();
+                let own = Skips {
+                    any: frame.nulls.first().is_some(),
+                    halted: frame.nulls.halts_gs(),
+                    generation: frame.nulls.of_generation(),
+                    page: frame.page,
+                };
                 let mut nulls = frame.nulls;
                 let skipped = nulls.take_skipped();
                 if !skipped.is_empty() {
                     self.null_kids.push((frame.record, skipped));
                 }
                 nulls.finish(self.reader, self.holder(frame.record), None);
-                self.close(frame.record, own, halted, generation)?;
+                self.close(frame.record, own)?;
                 continue;
             }
             let index = frame.next;
@@ -1189,15 +1318,15 @@ impl Builder<'_, '_> {
             let Some(kids) = frame.kids.clone() else {
                 continue;
             };
-            let child = self.kid(parent, &kids, index, &mut frame.nulls)?;
-            if let Some(child) = child {
-                stack.push(child);
+            let last = index + 1 == frame.len;
+            match self.kid(parent, &kids, (index, last), &mut frame.nulls)? {
+                Kid::Read => {}
+                Kid::Skipped { page } => frame.page |= page,
+                Kid::Node(child) => stack.push(*child),
             }
         }
-        let leaves = self.leaves(root);
-        if leaves == 0 && !self.allow_empty {
-            return Err(self.refuse(self.holder(root), "no pages in the page tree"));
-        }
+        self.empty(root)?;
+        self.counts();
         if self.past_hole {
             let warning = warning(
                 self.reader.file(),
@@ -1211,17 +1340,91 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    /// The item `index` of the `/Kids` array of the node `parent`. A new node is a frame for the
-    /// walk. `nulls` — the null items of the array met so far: under the gs reading a null item
-    /// is skipped wherever it stands and every other item is read as in the array without the
-    /// null items; the collector is told of each item read.
+    /// A tree without pages: read as such where nothing is lost, that is, no item was skipped and
+    /// either every node read has a `/Kids` array or the root's `/Count` is 0, so that count and
+    /// tree agree; otherwise a refusal. Under the stop variant a root `/Count` other than 0 refused
+    /// before, by its value.
+    fn empty(&mut self, root: usize) -> Result<(), Error> {
+        if self.leaves(root) > 0 || self.allow_empty {
+            return Ok(());
+        }
+        let (count, skipped) = match self.kinds.get(root) {
+            Some(Kind::Node { count, skips, .. }) => (*count, skips.any),
+            _ => (Count::Int(0), true),
+        };
+        let zero = match count {
+            Count::Int(count) => count == 0,
+            Count::Real(count) => count == 0.0,
+            Count::No(_) => false,
+        };
+        let place = self.holder(root);
+        let refusal = self.refuse(place, "no pages in the page tree");
+        if skipped || !zero && self.mends.values().any(|mend| mend.kids) {
+            return Err(refusal);
+        }
+        self.reader.remember(place, Defect::Empty, refusal);
+        self.note(place, "no pages in the page tree: the document has 0 pages");
+        Ok(())
+    }
+
+    /// The one warning of the nodes whose `/Count` does not fit.
+    fn counts(&mut self) {
+        let mut nodes = self.mends.iter().filter(|(_, mend)| mend.count);
+        let Some((&first, _)) = nodes.next() else {
+            return;
+        };
+        let nodes = match nodes.count() {
+            0 => String::from("the /Count of 1 node does not fit its pages"),
+            more => format!("the /Count of {} nodes does not fit their pages", more + 1),
+        };
+        let shown = match self.kinds.get(first) {
+            Some(Kind::Node { count, .. }) => match count {
+                Count::Int(count) if usize::try_from(*count) == Ok(self.leaves(first)) => {
+                    format!("{count} by a reference chain")
+                }
+                Count::Int(count) => count.to_string(),
+                Count::Real(count) => count.to_string(),
+                Count::No(words) => String::from(*words),
+            },
+            _ => String::new(),
+        };
+        let place = self.holder(first);
+        let text = format!(
+            "page tree: {nodes}, the first node {}: /Count {shown}, leaves {}: the pages are the \
+             leaves of /Kids (ISO 32000-2 Table 30), a reader that goes by /Count finds others",
+            place.map(number).unwrap_or_default(),
+            self.leaves(first)
+        );
+        self.note(place, text);
+    }
+
+    /// The `/Kids` item `index` of the node `parent` is skipped: `error` is the refusal it had.
+    ///
+    fn skip(
+        &mut self,
+        parent: usize,
+        index: usize,
+        nulls: &mut Nulls,
+        item: Odd,
+        error: Error,
+    ) -> Result<Kid, Error> {
+        let at = self.holder(parent);
+        self.reader.tolerate(at, Defect::Item, error)?;
+        nulls.add(index, NullItem::Odd(item));
+        Ok(Kid::Skipped { page: true })
+    }
+
+    /// The item `index` of the `/Kids` array of the node `parent`, with whether it is the last. A
+    /// new node is a frame for the walk. `nulls` — the skipped items of the array met so far: an
+    /// item that gives no page is skipped wherever it stands and every other item is read as in
+    /// the array without it; the collector is told of each item read.
     fn kid(
         &mut self,
         parent: usize,
         kids: &Value,
-        index: usize,
+        (index, last): (usize, bool),
         nulls: &mut Nulls,
-    ) -> Result<Option<Frame>, Error> {
+    ) -> Result<Kid, Error> {
         let at = self.holder(parent);
         // Repeated references are counted equally with the first ones: without repeats, there are
         // no more `/Kids` items than tree dictionaries.
@@ -1242,16 +1445,15 @@ impl Builder<'_, '_> {
         if let Some(id) = raw
             && let Some(&known) = self.by_id.get(&id)
         {
-            nulls.passed();
-            return self.repeat(parent, id, known);
+            return self.repeat(parent, (index, last), nulls, id, known);
         }
         // An object by reference is charged to the build budget after `type_of`, and only for a
         // node: the build parses a leaf object once and does not hold it. An item of a `/Kids`
         // that gs reads as no value (any node), in every reading: skipped as a null item.
         //
-        let got = match self.reader.kids_item_or_unusable(kids, index, false)? {
-            Ok(got) => got,
-            Err(unusable) => {
+        let got = match (self.reader.kids_item_or_unusable(kids, index, false), raw) {
+            (Ok(Ok(got)), _) => got,
+            (Ok(Err(unusable)), _) => {
                 let text = unusable.text("/Kids item");
                 if self.reader.gs_stop {
                     return Err(self.refuse(at, format!("{text}{STOP}")));
@@ -1259,7 +1461,7 @@ impl Builder<'_, '_> {
                 if !self.reader.gs_reading
                     && let Some(error) = self.reader.kids_item_refusal(kids, index)
                 {
-                    self.null_kids_refusals.push((parent, error));
+                    self.reader.remember(at, Defect::Item, error);
                 }
                 let note = warning(
                     self.reader.file(),
@@ -1275,120 +1477,156 @@ impl Builder<'_, '_> {
                         Unusable::Loop(object) => NullItem::Loop(object),
                     },
                 );
-                return Ok(None);
+                return Ok(Kid::Skipped { page: true });
             }
+            (Err(error), Some(id)) => {
+                let error = self.reader.unread(error)?;
+                return self.skip(parent, index, nulls, Odd::Unread(id), error);
+            }
+            (Err(error), None) => return Err(error),
         };
         //
         //
-        let mut tail = "";
         if let Some(item) = self.reader.kids_null_item(&got, raw.is_none()) {
-            if !self.reader.stops(item) {
-                if !self.reader.gs_reading {
-                    let error = match &got {
-                        Got::Missing(target) => self.refuse(
-                            at,
-                            format!("/Kids item refers to a missing object {}", number(*target)),
-                        ),
-                        _ => self.refuse(at, "/Kids item is not a dictionary: null"),
-                    };
-                    self.null_kids_refusals.push((parent, error));
-                }
-                nulls.add(index, item);
-                return Ok(None);
-            }
-            tail = STOP;
-        }
-        nulls.passed();
-        let value = match got {
-            Got::Found(value) => value,
-            Got::Missing(target) => {
-                return Err(self.refuse(
+            let mut error = match &got {
+                Got::Missing(target) => self.refuse(
                     at,
-                    format!(
-                        "/Kids item refers to a missing object {}{tail}",
-                        number(target)
-                    ),
-                ));
+                    format!("/Kids item refers to a missing object {}", number(*target)),
+                ),
+                _ => self.refuse(at, "/Kids item is not a dictionary: null"),
+            };
+            if self.reader.stops(item) {
+                error.message.push_str(STOP);
+                return Err(error);
             }
-            Got::Absent => return Err(self.refuse(at, "no /Kids item")),
-        };
-        // An item of a `/Kids` that refers to a reference chain: gs reads neither it nor the items
-        // after it (any node).
-        if let (Some(first), Some(end)) = (raw, value.id())
-            && first != end
-        {
-            nulls.chained(index, first, end);
+            self.reader.remember(at, Defect::Item, error);
+            nulls.add(index, item);
+            return Ok(Kid::Skipped { page: true });
         }
-        // An item that refers to a reference chain: a repeat is recognized by the object at
-        // its end.
-        if let (Some(_), Some(end)) = (raw, value.id())
-            && raw != Some(end)
+        let Got::Found(value) = got else {
+            return Err(self.refuse(at, "no /Kids item"));
+        };
+        // An item that refers to a reference chain: gs reads neither it nor the items after it
+        // (any node). A repeat is recognized by the object at its end (D1).
+        let chain = match (raw, value.id()) {
+            (Some(first), Some(end)) if first != end => Some((first, end)),
+            _ => None,
+        };
+        if let Some((first, end)) = chain
             && let Some(&known) = self.by_id.get(&end)
         {
-            return self.repeat(parent, end, known);
+            nulls.chained(index, first, end);
+            return self.repeat(parent, (index, last), nulls, end, known);
         }
         let place = Some(value.holder());
-        if value.stream().is_some() {
-            return Err(self.refuse(place, "/Kids item is a stream, not a dictionary"));
-        }
         if value.dict().is_none() {
-            return Err(self.refuse(
-                at,
-                format!(
-                    "/Kids item is not a dictionary: {}{tail}",
-                    kind_of(value.object())
-                ),
-            ));
+            let kind = kind_of(value.object());
+            let error = self.refuse(at, format!("/Kids item is not a dictionary: {kind}"));
+            return self.skip(parent, index, nulls, Odd::Kind(kind), error);
+        }
+        // A stream is judged by its dictionary, as in gs; its data is not read.
+        let stream = (value.stream().is_some())
+            .then(|| self.refuse(place, "/Kids item is a stream, not a dictionary"));
+        let kind = self.type_of(&value)?;
+        let node = match &kind {
+            TypeName::Pages => true,
+            TypeName::Page => false,
+            // Only a node has the key `/Kids`, and it determines the pages (Table 30; D2 (a)).
+            TypeName::Other => self.has_kids(&value)?,
+            TypeName::None(error) => {
+                let what = kind_of(value.object());
+                let error = stream.unwrap_or_else(|| error.clone());
+                return self.skip(parent, index, nulls, Odd::NoType(what), error);
+            }
+        };
+        let is_stream = stream.is_some();
+        if let Some(error) = stream {
+            self.reader.tolerate(place, Defect::Stream, error)?;
+            let note = warning(
+                self.reader.file(),
+                GS_REPAIR,
+                place,
+                "/Kids item is a stream: its dictionary is read, its data is not",
+            );
+            self.reader.warn(note);
+        }
+        let other = matches!(kind, TypeName::Other);
+        if other {
+            let error = self.refuse(place, NO_TYPE);
+            self.reader.tolerate(place, Defect::Type, error)?;
+            if node {
+                self.note(
+                    place,
+                    "/Kids item /Type is neither /Page nor /Pages: read as a node, it has a /Kids \
+                     array (Table 30)",
+                );
+            } else {
+                let note = warning(
+                    self.reader.file(),
+                    GS_REPAIR,
+                    place,
+                    "/Kids item /Type is neither /Page nor /Pages: read as a page",
+                );
+                self.reader.warn(note);
+            }
+        }
+        nulls.passed();
+        if let Some((first, end)) = chain {
+            nulls.chained(index, first, end);
         }
         if value.id().is_none() {
             self.note(
                 place,
-                "direct dictionary in /Kids instead of an indirect reference (Table 29)",
+                "direct dictionary in /Kids instead of an indirect reference (Table 30)",
             );
         }
-        let kind = self.type_of(&value)?;
-        if let (Some(id), Some(TypeName::Pages)) = (value.id(), kind) {
+        if let (Some(id), true) = (value.id(), node) {
             self.reader.settle(id, value.parsed())?;
         }
         self.parent(&value, self.id(parent));
-        let record = self.record(&value, kind == Some(TypeName::Pages));
+        let record = self.record(&value, node);
         self.push_kid(parent, record);
-        match kind {
-            Some(TypeName::Page) => {
-                self.kinds.push(Kind::Leaf);
-                self.after_hole();
-                Ok(None)
-            }
-            Some(TypeName::Pages) => {
-                self.kinds.push(Kind::Node {
-                    kids: Vec::new(),
-                    count: Count::Int(0),
-                    open: false,
-                    leaves: 0,
-                    skipped: false,
-                    halted: false,
-                    generation: false,
-                });
-                let frame = self.node(record, &value, false)?;
-                Ok(Some(frame))
-            }
-            None => Err(self.refuse(place, "/Kids item has no /Type")),
-            Some(TypeName::Other) => {
-                Err(self.refuse(place, "/Kids item /Type is neither /Page nor /Pages"))
-            }
+        if other || is_stream {
+            let mend = self.mend(record);
+            mend.kind = other;
+            mend.stream = is_stream;
+        }
+        if node {
+            self.kinds.push(Kind::node());
+            let frame = self.node(record, &value, false)?;
+            Ok(Kid::Node(Box::new(frame)))
+        } else {
+            self.kinds.push(Kind::Leaf);
+            self.after_hole();
+            Ok(Kid::Read)
         }
     }
 
     /// The item `id` of the node `parent` stands in the tree already as the entry `known`: a node
-    /// on the path is a cycle, otherwise the same pages again.
-    fn repeat(&mut self, parent: usize, id: ObjId, known: usize) -> Result<Option<Frame>, Error> {
+    /// on the path is a cycle, skipped, otherwise the same pages again. Under the stop variant gs
+    /// goes past a cycle only at the last item of a node below the root.
+    fn repeat(
+        &mut self,
+        parent: usize,
+        (index, last): (usize, bool),
+        nulls: &mut Nulls,
+        id: ObjId,
+        known: usize,
+    ) -> Result<Kid, Error> {
         let at = self.holder(parent);
         if matches!(self.kinds.get(known), Some(Kind::Node { open: true, .. })) {
-            return Err(self.refuse(
+            let error = self.refuse(
                 at,
                 format!("cycle in /Kids: node {} stands on its own path", number(id)),
-            ));
+            );
+            // The root is the entry 0.
+            if !(self.reader.gs_stop && last && parent != 0) {
+                self.reader.tolerate(at, Defect::Item, error)?;
+            }
+            nulls.add(index, NullItem::Odd(Odd::Cycle(id)));
+            return Ok(Kid::Skipped { page: false });
         }
+        nulls.passed();
         if self.leaves(known) > 0 {
             self.after_hole();
         }
@@ -1400,7 +1638,7 @@ impl Builder<'_, '_> {
             ),
         );
         self.push_kid(parent, known);
-        Ok(None)
+        Ok(Kid::Read)
     }
 
     /// A page is found at this place: after a hole it has another number in gs, or none
@@ -1409,7 +1647,7 @@ impl Builder<'_, '_> {
         self.past_hole |= self.hole;
     }
 
-    /// A child's `/Parent` is a reference to the parent by `/Kids` (Tables 29, 30); otherwise
+    /// A child's `/Parent` is a reference to the parent by `/Kids` (Tables 30, 31); otherwise
     /// `pdf.page_tree`. Inheritance does not read `/Parent`.
     fn parent(&mut self, value: &Value, parent: Option<ObjId>) {
         let Some(parent) = parent else {
@@ -1444,38 +1682,21 @@ impl Builder<'_, '_> {
     }
 
     /// The node is passed: the number of leaves with repeats and the comparison with `/Count`
-    /// (Table 29). `own` — null items of the node's own `/Kids` array are skipped; `halted` — one
-    /// of them is an item gs stops at; `generation` — one of them refers to a number in use with
-    /// another generation. At and above a node with a skipped item a whole `/Count` at or above
-    /// the leaves found is accepted: the surplus is pages the file counts and does not give.
+    /// (Table 30), which never decides on the pages. `own` — the skipped items of the node's own
+    /// `/Kids` array. At and above a node with a skipped item a whole `/Count` above the leaves
+    /// found is explained by it: the surplus is pages the file counts and does not give.
     ///
-    fn close(
-        &mut self,
-        record: usize,
-        own: bool,
-        halted: bool,
-        generation: bool,
-    ) -> Result<(), Error> {
+    fn close(&mut self, record: usize, own: Skips) -> Result<(), Error> {
         let place = self.holder(record);
         let (kids, count) = match self.kinds.get(record) {
             Some(Kind::Node { kids, count, .. }) => (kids.clone(), *count),
             _ => return Ok(()),
         };
         let mut leaves = 0usize;
-        let mut skipped = own;
-        let mut halted = halted;
-        let mut generation = generation;
+        let mut skips = own;
         for kid in kids {
-            if let Some(Kind::Node {
-                skipped: below,
-                halted: stopped,
-                generation: other,
-                ..
-            }) = self.kinds.get(kid)
-            {
-                skipped |= *below;
-                halted |= *stopped;
-                generation |= *other;
+            if let Some(Kind::Node { skips: below, .. }) = self.kinds.get(kid) {
+                skips.join(*below);
             }
             leaves = leaves.saturating_add(self.leaves(kid));
             if leaves > self.bound {
@@ -1489,59 +1710,54 @@ impl Builder<'_, '_> {
         if let Some(Kind::Node {
             open,
             leaves: slot,
-            skipped: any,
-            halted: stopped,
-            generation: other,
+            skips: any,
             ..
         }) = self.kinds.get_mut(record)
         {
             *open = false;
             *slot = leaves;
-            *any = skipped;
-            *stopped = halted;
-            *other = generation;
+            *any = skips;
         }
-        if skipped && !matches!(count, Count::Real(real) if real.fract() != 0.0) {
-            // The `/Count` as a whole number of pages.
-            let (whole, shown) = match count {
-                Count::Int(count) => (usize::try_from(count).ok(), count.to_string()),
-                Count::Real(count) if count >= 0.0 => (Some(count as usize), count.to_string()),
-                Count::Real(count) => (None, count.to_string()),
-            };
-            if !whole.is_some_and(|whole| whole >= leaves) {
-                return Err(self.refuse(
-                    place,
-                    format!(
-                        "node /Count {shown} is below the number of its leaves {leaves} (a /Kids \
-                         item is skipped at or below the node)"
-                    ),
-                ));
+        // The `/Count` as a whole number of pages.
+        let whole = match count {
+            Count::Int(count) => usize::try_from(count).ok(),
+            Count::Real(count) if count >= 0.0 && count.fract() == 0.0 => Some(count as usize),
+            Count::Real(_) => None,
+            // No number: its refusal was given or remembered when it was read.
+            Count::No(_) => {
+                self.mend(record).count = true;
+                return Ok(());
             }
+        };
+        let explained = skips.any && (skips.page || !self.reader.gs_stop);
+        if whole == Some(leaves) || explained && whole.is_some_and(|whole| whole > leaves) {
             // The surplus is a hole in the gs numbering, unless items of another generation stand
             // in the subtree: gs reads those objects as pages (D5).
-            self.hole |= halted && !generation && whole.is_some_and(|whole| whole > leaves);
+            let surplus = whole != Some(leaves);
+            self.hole |= skips.halted && !skips.generation && surplus;
             if matches!(count, Count::Real(_)) {
-                self.note(place, "node /Count is real, not integer (Table 29)");
+                self.note(place, "node /Count is real, not integer (Table 30)");
+            }
+            if skips.any && (surplus || matches!(count, Count::Real(_))) {
+                self.mend(record).surplus = true;
             }
             return Ok(());
         }
-        match count {
-            Count::Int(count) if i64::try_from(leaves).is_ok_and(|leaves| leaves == count) => {
-                Ok(())
+        let text = match count {
+            _ if whole.is_some() && skips.any => format!(
+                "node /Count {} is below the number of its leaves {leaves} (a /Kids item is \
+                 skipped at or below the node)",
+                whole.unwrap_or_default()
+            ),
+            Count::Int(count) => {
+                format!("node /Count {count} is not equal to the number of its leaves {leaves}")
             }
-            Count::Real(count) if count == leaves as f64 => {
-                self.note(place, "node /Count is real, not integer (Table 29)");
-                Ok(())
-            }
-            Count::Int(count) => Err(self.refuse(
-                place,
-                format!("node /Count {count} is not equal to the number of its leaves {leaves}"),
-            )),
-            Count::Real(_) => Err(self.refuse(
-                place,
-                format!("real node /Count is not equal to the number of its leaves {leaves}"),
-            )),
-        }
+            _ => format!("real node /Count is not equal to the number of its leaves {leaves}"),
+        };
+        let error = self.refuse(place, text);
+        self.reader.tolerate(place, Defect::Count, error)?;
+        self.mend(record).count = true;
+        Ok(())
     }
 
     /// The chains of `record` over the chains `up`: a new link for each key the entry holds. The
@@ -1818,11 +2034,26 @@ impl Builder<'_, '_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The `/Type` of a tree dictionary: one of the two names, another name, or no name with the
+/// refusal it had.
 enum TypeName {
     Pages,
     Page,
     Other,
+    None(Error),
+}
+
+/// The refusal of a `/Kids` item with another `/Type`.
+const NO_TYPE: &str = "/Kids item /Type is neither /Page nor /Pages";
+
+/// What the walk makes of a `/Kids` item.
+enum Kid {
+    /// A page, or an entry the tree holds already.
+    Read,
+    /// Skipped; `page` — it is no cycle ([`Skips::page`]).
+    Skipped { page: bool },
+    /// A new node to walk.
+    Node(Box<Frame>),
 }
 
 #[cfg(test)]

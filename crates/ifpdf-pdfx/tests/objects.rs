@@ -1163,7 +1163,44 @@ fn check_lists_a_tree_with_null_kids_unchecked() {
         tree,
         [(
             Cause::File,
-            "page tree: node 2 0 holds 1 null /Kids items: the rules read the pages found"
+            "page tree: node 2 0 holds 1 skipped /Kids items: the rules read the pages found"
         )]
     );
+}
+
+/// A page tree another reader can read other pages from keeps the claim off with a reason that
+/// names the call that mends it; after the call the same file is claimed.
+#[test]
+fn a_page_tree_to_mend_keeps_the_claim_off() {
+    let target = ifpdf_pdfx::PdfxTarget {
+        mode: ifpdf_pdfx::Mode::X4,
+        policy: ifpdf_pdfx::Policy::Keep,
+        output_intent: None,
+        date: None,
+        title: None,
+        trapped: None,
+        fonts: None,
+        flatten: None,
+    };
+    let mut b = Base::x4();
+    b.pages = b.pages.replace("/Count 1", "/Count 2");
+    let bytes = ifpdf_model::Bytes::from(b.bytes());
+    let open = || {
+        ifpdf_model::Document::open(bytes.clone(), &ifpdf_model::Limits::default()).expect("opens")
+    };
+    let mut doc = open();
+    let converted = ifpdf_pdfx::convert(&mut doc, &target, &Limits::default()).expect("converts");
+    assert!(!converted.claimable);
+    assert!(
+        converted.kept.iter().any(|item| {
+            item.rule == ifpdf_conform::PAGE_TREE_RULE && item.reason.contains("drop_null_kids")
+        }),
+        "{:?}",
+        converted.kept
+    );
+    let mut doc = open();
+    doc.drop_null_kids().expect("mends");
+    let converted = ifpdf_pdfx::convert(&mut doc, &target, &Limits::default()).expect("converts");
+    assert!(converted.claimable, "{:?}", converted.kept);
+    ifpdf_pdfx::write(&mut doc, &converted, &Limits::default()).expect("writes");
 }

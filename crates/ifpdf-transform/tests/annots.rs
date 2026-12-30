@@ -207,7 +207,9 @@ fn flatten() -> ifpdf_flatten::Flatten {
         color: ifpdf_flatten::Color {
             gray: profile("ifpdf-color/profiles/sGrey-v4.icc"),
             rgb: srgb(),
-            output: p(),
+            cmyk: p(),
+            target: ifpdf_flatten::Target::Cmyk,
+            bpc: false,
         },
         annotations: ifpdf_flatten::Annotations::Keep,
         unavailable: Vec::new(),
@@ -915,7 +917,9 @@ mod entries {
             color: ifpdf_flatten::Color {
                 gray: profile(SGREY),
                 rgb: profile(SRGB),
-                output: profile(ISO),
+                cmyk: profile(ISO),
+                target: ifpdf_flatten::Target::Cmyk,
+                bpc: false,
             },
             annotations: ifpdf_flatten::Annotations::Render,
             unavailable: Vec::new(),

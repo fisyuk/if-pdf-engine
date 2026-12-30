@@ -1413,9 +1413,14 @@ fn feed_chunks() {
 /// The planes of a call that takes the raster in groups of bands on 4 threads, and band by band
 /// on 1, are the block averages of the whole raster. The groups hold 5 bands of 7 rows, a height
 /// that k does not divide: preview rows straddle two bands and two groups.
+///
+/// A function beside the mean gets the samples of every block in their order, 0 for one outside
+/// the raster, which is a column and a row short here, and the ink of the plane. Its fold h =
+/// 31·h + s from the first byte of the ink's name (1 without one) is the same fold over the whole
+/// raster by index.
 #[test]
 fn groups_equal_one_thread() {
-    use crate::composite::{Composer, block_average};
+    use crate::composite::{BlockFn, BlockRow, Composer, block_average};
     use crate::plates::PlateStore;
     use ifpdf_render::{Bits, Plane, Plates, Samples};
     let raster = |w: u32, from: u32, to: u32| -> Plates {
@@ -1448,24 +1453,68 @@ fn groups_equal_one_thread() {
     for k in [2u8, 3] {
         let ku = u32::from(k);
         let (out_w, out_h, band) = (11u32, 60u32, 7u32);
-        let (w, h) = (out_w * ku - 1, out_h * ku - 1);
+        // Short on the right at k 2 only: a full row is lent as it is, a short one filled up.
+        let (w, h) = (out_w * ku - u32::from(k == 2), out_h * ku - 1);
         let whole = raster(w, 0, h);
         let planes = whole.planes.iter().map(|p| &p.samples);
         let expected: Vec<Vec<u8>> = planes
             .chain(&whole.shared)
             .map(|plane| block_average(&bytes(plane), w, h, k, out_w, out_h))
             .collect();
+        let fold = |h: u8, s: u8| h.wrapping_mul(31).wrapping_add(s);
+        let lent = |b: &BlockRow<'_>, out: &mut [u8]| {
+            let k = b.rows.len();
+            for (x, out) in out.iter_mut().enumerate() {
+                let block = b.rows.iter().flat_map(|row| &row[k * x..k * (x + 1)]);
+                let start = b.ink.map_or(1, |ink| ink.as_bytes()[0]);
+                *out = block.fold(start, |h, &s| fold(h, s));
+            }
+        };
+        let shift = crate::composite::shift(h, k, out_h);
+        assert_eq!(shift, -1);
+        let planes = whole
+            .planes
+            .iter()
+            .map(|p| (p.name.as_bytes()[0], &p.samples));
+        let folded: Vec<Vec<u8>> = planes
+            .chain(whole.shared.iter().map(|shared| (1, shared)))
+            .map(|(start, plane)| {
+                let plane = bytes(plane);
+                let sample = |x: u32, y: i64| match u32::try_from(y) {
+                    Ok(y) if y < h && x < w => plane[(y * w + x) as usize],
+                    _ => 0,
+                };
+                (0..out_h)
+                    .flat_map(|i| (0..out_w).map(move |x| (i, x)))
+                    .map(|(i, x)| {
+                        (0..ku * ku).fold(start, |h, c| {
+                            let y = i64::from(ku * i + c / ku) + shift;
+                            fold(h, sample(ku * x + c % ku, y))
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
+        let beside: [&BlockFn<'_>; 1] = [&lent];
         for threads in [1, 4] {
-            let out = PlateStore::new(&whole, out_w, out_h);
+            let out = PlateStore::new(&whole, out_w, out_h, 1);
             let mut composer = Composer::with_out(&whole, h, k, out_w, out_h, false, out)
+                .with_beside(&beside)
                 .with_threads(threads, (5 * band * w * 3) as usize);
             for y0 in (0..h).step_by(band as usize) {
                 composer.feed(y0, raster(w, y0, (y0 + band).min(h)));
             }
-            let plates = composer.into_out().0.plates;
-            let planes = plates.planes.iter().map(|p| &p.samples);
-            let got: Vec<Vec<u8>> = planes.chain(&plates.shared).map(bytes).collect();
-            assert_eq!(got, expected, "k {k}, {threads} threads");
+            let store = composer.into_out().0;
+            let all = |plates: &Plates| -> Vec<Vec<u8>> {
+                let planes = plates.planes.iter().map(|p| &p.samples);
+                planes.chain(&plates.shared).map(bytes).collect()
+            };
+            assert_eq!(all(&store.plates), expected, "k {k}, {threads} threads");
+            assert_eq!(
+                all(&store.beside[0]),
+                folded,
+                "k {k}, {threads} threads: lent"
+            );
         }
     }
 }

@@ -52,6 +52,7 @@ pub fn empty() -> Packet {
         namespaces: Vec::new(),
         properties: Vec::new(),
         truncated: false,
+        rdf: Box::default(),
     }
 }
 
@@ -679,6 +680,33 @@ fn same_value(left: &Value, right: &Value) -> bool {
     }
 }
 
+/// The namespace declarations of a description, but those of `rdf` and `x`.
+fn declarations(prefixes: &Prefixes, out: &mut String) {
+    for (prefix, uri) in prefixes.pairs.iter().skip(2) {
+        out.push_str(&format!("\n    xmlns:{prefix}=\""));
+        escape_attribute(uri, out);
+        out.push('"');
+    }
+}
+
+/// One `rdf:Description` of `about` with `properties` and every namespace declaration it needs,
+/// `rdf` too: it stands in any `rdf:RDF`, whatever prefixes the packet uses.
+pub(crate) fn description_of(about: &str, properties: &[Property]) -> Result<String, Error> {
+    let mut model = empty();
+    model.properties = properties.to_vec();
+    let prefixes = Prefixes::of(&model);
+    let mut out = format!("<rdf:Description xmlns:rdf=\"{RDF}\" rdf:about=\"");
+    escape_attribute(about, &mut out);
+    out.push('"');
+    declarations(&prefixes, &mut out);
+    out.push('>');
+    for property in properties {
+        element(property, &prefixes, 1, &mut out)?;
+    }
+    out.push_str("\n</rdf:Description>\n");
+    Ok(out)
+}
+
 /// The packet written anew from its model (T105): UTF-8, one `rdf:Description`, the
 /// properties in model order, no padding. A truncated model, or one whose written packet
 /// does not parse back to its properties — `Unsupported`.
@@ -693,11 +721,7 @@ pub fn write(packet: &Packet) -> Result<Vec<u8>, Error> {
     out.push_str(&format!("<x:xmpmeta xmlns:x=\"{META}\">\n"));
     out.push_str(&format!(" <rdf:RDF xmlns:rdf=\"{RDF}\">\n"));
     out.push_str("  <rdf:Description rdf:about=\"\"");
-    for (prefix, uri) in prefixes.pairs.iter().skip(2) {
-        out.push_str(&format!("\n    xmlns:{prefix}=\""));
-        escape_attribute(uri, &mut out);
-        out.push('"');
-    }
+    declarations(&prefixes, &mut out);
     out.push('>');
     for property in &packet.properties {
         element(property, &prefixes, 3, &mut out)?;

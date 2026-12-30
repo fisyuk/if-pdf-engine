@@ -9,9 +9,12 @@ use crate::object::{Dict, Name, Object};
 
 pub mod content;
 mod save;
+mod spool;
 
-pub(crate) use save::save;
 pub use save::{Dropped, Layout, SaveOptions, Saved, Summary};
+pub use save::{Inherited, Linear, LinearPage, LinearShared};
+pub(crate) use save::{save, save_linear};
+pub use spool::{Spool, Spools};
 
 /// Parts of the write for an update section (§7.5.6): bodies, trailer, `/ID` from the input bytes,
 /// xref stream, output check, store edits. The product's appending (`pdfe-incremental`) writes

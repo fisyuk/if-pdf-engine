@@ -19,9 +19,15 @@
 //! [`colors`]' floor of samples, and its space converts by built links alone (no tint function, no
 //! Lab). There the calling thread waits for a chunk in work. Where the row goes as one command of
 //! the compositor, the worker also makes the ink records of its entries and its index in paint
-//! order. A draw sends tickets of one kind: `Skew` draws walks, the others colours. The paints,
-//! their charges and the commands stay on the calling thread, in content order, for both kinds.
+//! order.
 //!
+//! A `Skew` draw under the compositor whose rows are in memory goes ahead the same way, in blocks
+//! of rows (`crate::image::skew`): a worker makes the walks, the colours, the inks and the marks of
+//! a block, and the calling thread records it as one command. Where the draw's space has no fork,
+//! or its rows are not in memory, it sends the walks instead.
+//!
+//! A draw sends tickets of one kind: walks, row colours or blocks. The charges and the commands
+//! stay on the calling thread, in content order, for each kind.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -83,6 +89,9 @@ pub(crate) struct Params {
     /// Test only: a worker of a draw's row colours panics at this row.
     #[cfg(test)]
     pub(crate) fault: Option<u32>,
+    /// Test only: the most paints of a block of turned rows.
+    #[cfg(test)]
+    pub(crate) bound: Option<usize>,
 }
 
 impl Params {
@@ -96,6 +105,8 @@ impl Params {
         wait: false,
         #[cfg(test)]
         fault: None,
+        #[cfg(test)]
+        bound: None,
     };
     /// The fill list and the targets under a window.
     pub(crate) const NEW: Params = Params {
@@ -107,6 +118,8 @@ impl Params {
         wait: false,
         #[cfg(test)]
         fault: None,
+        #[cfg(test)]
+        bound: None,
     };
     /// G's floor 0, chunks of 2 rows, no wait; only these three are read ([`Params::over`]).
     #[cfg(test)]
@@ -125,6 +138,8 @@ impl Params {
             wait: self.wait,
             #[cfg(test)]
             fault: self.fault,
+            #[cfg(test)]
+            bound: self.bound,
             ..target
         }
     }
@@ -138,7 +153,7 @@ pub(crate) struct Counts {
     pub(crate) sent: [u64; 3],
     /// The rows replayed from a record.
     pub(crate) replayed: u64,
-    /// The rows `SkewComposed` replayed from a record, among `replayed`.
+    /// The rows replayed from a record under the compositor, among `replayed`.
     pub(crate) composed: u64,
     /// The rows the workers met past their chunk's reservation, which walk live.
     pub(crate) past: u64,
@@ -146,6 +161,8 @@ pub(crate) struct Counts {
     pub(crate) over: u64,
     /// The image rows whose colours came from a worker.
     pub(crate) colors: u64,
+    /// The blocks of turned rows the calling thread took from a worker and used.
+    pub(crate) blocks: u64,
     /// The live bytes at the last look for room ([`room`]).
     pub(crate) live: u64,
 }
@@ -158,6 +175,7 @@ impl Counts {
         past: 0,
         over: 0,
         colors: 0,
+        blocks: 0,
         live: 0,
     };
 
@@ -173,6 +191,7 @@ impl Counts {
             past: self.past.saturating_add(other.past),
             over: self.over.max(other.over),
             colors: self.colors.saturating_add(other.colors),
+            blocks: self.blocks.saturating_add(other.blocks),
             live: self.live.max(other.live),
         }
     }
@@ -242,8 +261,7 @@ pub(crate) fn start(
         return None;
     }
     let params = dev.ahead.params(band);
-    let width = u64::try_from(i64::from(held.x1) - i64::from(held.x0)).unwrap_or(0);
-    if u64::from(j1 - j0).saturating_mul(width) < params.floor {
+    if !reaches(params, held, (j0, j1)) {
         return None;
     }
     // The room is the most G holds, the window and one chunk cap a worker.
@@ -272,6 +290,18 @@ pub(crate) fn start(
     Some(Replay::new(draw))
 }
 
+/// Whether a draw's measure, its rows times its held area's width, is at G's floor at least (D4).
+fn reaches(params: Params, held: PixelRect, (j0, j1): (u32, u32)) -> bool {
+    let width = u64::try_from(i64::from(held.x1) - i64::from(held.x0)).unwrap_or(0);
+    u64::from(j1.saturating_sub(j0)).saturating_mul(width) >= params.floor
+}
+
+/// Whether the rows of a turned draw under the compositor may go ahead in blocks: a target with
+/// workers other than the one-band one without a window, a measure at G's floor.
+pub(crate) fn in_blocks(dev: &Device<'_>, held: PixelRect, rows: (u32, u32)) -> bool {
+    dev.ahead_workers() > 0 && !dev.ahead_band() && reaches(dev.ahead.block(), held, rows)
+}
+
 /// Whether `limits.memory` leaves `need` bytes above the live ones: what a draw's workers hold
 /// enters no limit check, so with this room it moves no refusal.
 fn room(dev: &mut Device<'_>, need: u64) -> bool {
@@ -281,7 +311,7 @@ fn room(dev: &mut Device<'_>, need: u64) -> bool {
 }
 
 /// The end of a draw's rows ahead: its records freed, its workers' chunks dropped, its replays
-/// counted, among `composed` too where its rows went through `SkewComposed`.
+/// counted, among `composed` too where its rows went under the compositor.
 pub(crate) fn end(dev: &mut Device<'_>, replay: Option<Replay>, composed: bool) {
     if let Some(replay) = replay {
         let counts = &mut dev.ahead.counts;
@@ -318,6 +348,11 @@ impl Call {
             false => Params::NEW,
         };
         self.over(target)
+    }
+
+    /// The parameters of a draw's blocks of turned rows.
+    pub(crate) fn block(&self) -> Params {
+        self.over(Params::BLOCK)
     }
 
     /// A test's floor, rows and `wait` over `target`'s; `target` in production.
@@ -375,7 +410,8 @@ struct Queue {
     over: AtomicU64,
 }
 
-/// A draw whose rows go ahead: its walks ([`Draw`]) or its row colours ([`colors`]).
+/// A draw whose rows go ahead: its walks ([`Draw`]), its row colours or its blocks of turned rows
+/// ([`colors`]).
 trait Job: Send + Sync {
     /// The chunks of its rows: the most workers it can use.
     fn chunks(&self) -> usize;

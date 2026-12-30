@@ -33,6 +33,11 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
+    /// The number of items at the top level.
+    pub fn tops(&self) -> usize {
+        self.tops.len()
+    }
+
     /// The items from `/Outlines`, by `/First` and `/Next`; an explicit stack, each item once.
     pub fn read(doc: &Document) -> Result<Tree, Error> {
         let mut out = Tree::default();
@@ -132,19 +137,7 @@ impl Output {
             (Some(first), Some(last)) => Some((tree.items[*first].id, tree.items[*last].id)),
             _ => None,
         };
-        let tops: Vec<ObjId> = tree.tops.iter().map(|top| tree.items[*top].id).collect();
-        let root = target.batch(|batch| {
-            let (id, dict) = names::catalog_dict(batch.store(), "Outlines")?;
-            if let Some(id) = id {
-                return Ok(id);
-            }
-            let id = batch.add(Put::Object(Object::Dict(dict)))?;
-            for top in tops {
-                set(batch, top, "Parent", Some(id))?;
-            }
-            names::set_catalog(batch, "Outlines", Some(Object::Ref(id)))?;
-            Ok(id)
-        })?;
+        let root = target.batch(|batch| root_of(batch, &tree))?;
         Ok(Output {
             root,
             ends,
@@ -258,6 +251,108 @@ impl Output {
             (count > 0).then_some(Object::Int(count)),
         )
     }
+}
+
+/// The root object of an outline that is read; without one, or with a root that is no object, a new
+/// one.
+fn root_of(batch: &mut Batch<'_>, tree: &Tree) -> Result<ObjId, Error> {
+    let (id, dict) = names::catalog_dict(batch.store(), "Outlines")?;
+    if let Some(id) = id {
+        return Ok(id);
+    }
+    let id = batch.add(Put::Object(Object::Dict(dict)))?;
+    for top in &tree.tops {
+        set(batch, tree.items[*top].id, "Parent", Some(id))?;
+    }
+    names::set_catalog(batch, "Outlines", Some(Object::Ref(id)))?;
+    Ok(id)
+}
+
+/// An item to add: its dictionary without links, its parent among the new ones, which stands
+/// before it, and whether its children are shown.
+#[derive(Debug)]
+pub(crate) struct New {
+    pub dict: Dict,
+    pub parent: Option<usize>,
+    pub open: bool,
+}
+
+/// Add groups of items at the top level, each before the number of present top-level items it comes
+/// with, counted from the end; the groups in the order of their places.
+pub(crate) fn insert(doc: &mut Document, groups: Vec<(usize, Vec<New>)>) -> Result<(), Error> {
+    let tree = Tree::read(doc)?;
+    if let Some(e) = tree.error {
+        return Err(e);
+    }
+    doc.batch(|batch| {
+        let root = root_of(batch, &tree)?;
+        let mut visible = tree.visible;
+        // The top level: each item, and whether it is new.
+        let mut level: Vec<(ObjId, bool)> = Vec::new();
+        let mut old = tree.tops.iter().map(|top| (tree.items[*top].id, false));
+        for (behind, items) in groups {
+            let at = tree.tops.len().saturating_sub(behind);
+            let present = level.iter().filter(|(_, new)| !new).count();
+            level.extend(old.by_ref().take(at.saturating_sub(present)));
+            let mut ids = Vec::with_capacity(items.len());
+            for _ in &items {
+                ids.push(batch.add(Put::Object(Object::Null))?);
+            }
+            // Shown items below each one while it is open; children come after their parent.
+            let mut below = vec![0usize; items.len()];
+            let mut kids: Vec<Vec<ObjId>> = vec![Vec::new(); items.len()];
+            for (place, item) in items.iter().enumerate().rev() {
+                let shown = 1 + if item.open { below[place] } else { 0 };
+                match item.parent {
+                    Some(parent) => {
+                        below[parent] += shown;
+                        kids[parent].push(ids[place]);
+                    }
+                    None => visible += shown,
+                }
+            }
+            for list in &mut kids {
+                list.reverse();
+            }
+            for (place, item) in items.into_iter().enumerate() {
+                let mut dict = item.dict;
+                let parent = item.parent.map_or(root, |parent| ids[parent]);
+                dict.insert(Name::new("Parent"), Object::Ref(parent));
+                if let (Some(first), Some(last)) = (kids[place].first(), kids[place].last()) {
+                    dict.insert(Name::new("First"), Object::Ref(*first));
+                    dict.insert(Name::new("Last"), Object::Ref(*last));
+                    let count = i64::try_from(below[place]).unwrap_or(i64::MAX);
+                    let count = if item.open { count } else { -count };
+                    dict.insert(Name::new("Count"), Object::Int(count));
+                }
+                batch.put(ids[place], Put::Object(Object::Dict(dict)))?;
+                if item.parent.is_none() {
+                    level.push((ids[place], true));
+                }
+            }
+            for list in &kids {
+                for pair in list.windows(2) {
+                    set(batch, pair[0], "Next", Some(pair[1]))?;
+                    set(batch, pair[1], "Prev", Some(pair[0]))?;
+                }
+            }
+        }
+        level.extend(old);
+        // The seams; links between two present items stay as they are.
+        for pair in level.windows(2).filter(|pair| pair[0].1 || pair[1].1) {
+            set(batch, pair[0].0, "Next", Some(pair[1].0))?;
+            set(batch, pair[1].0, "Prev", Some(pair[0].0))?;
+        }
+        set(batch, root, "First", level.first().map(|(id, _)| *id))?;
+        set(batch, root, "Last", level.last().map(|(id, _)| *id))?;
+        let count = i64::try_from(visible).unwrap_or(i64::MAX);
+        put(
+            batch,
+            root,
+            "Count",
+            (count > 0).then_some(Object::Int(count)),
+        )
+    })
 }
 
 /// The keys of an item that are built anew; `/SE` leads into a structure that is not carried.

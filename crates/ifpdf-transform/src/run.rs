@@ -8,6 +8,7 @@ use ifpdf_color::{Converter, Profiles};
 use ifpdf_conform::Part;
 use ifpdf_content::edit::{self, Rewrite, resolve, resolve_dict};
 use ifpdf_content::{Interpreter, Options};
+use ifpdf_flatten::Target;
 use ifpdf_model::{
     AnnotationChoice, Body, Bytes, Category, Dict, Document, Name, ObjId, Object, Page, PageEdit,
     Put, StreamData,
@@ -415,11 +416,12 @@ impl Prepared {
 /// Executes the plan on the document in one pass (principle 6). A refusal leaves the document
 /// unchanged.
 ///
-/// Order of the steps: the annotations; black paint, inks and colours over all pages, in one
-/// transaction; the flattening of the document they give. With [`Plan::flatten`] and colours,
-/// black paint or inks the outcome is that of two calls, `run` without `flatten` and
-/// [`ifpdf_flatten::flatten`], and a refusal of the second takes back the first. On two refusals
-/// the first is returned.
+/// Order of the steps: the removal of [`Plan::settings`]; the annotations; black paint, inks and
+/// colours over all pages, in one transaction; the flattening of the document they give. With
+/// [`Plan::flatten`] and colours, black paint or inks the outcome is that of two calls, `run`
+/// without `flatten` and [`ifpdf_flatten::flatten`], and a refusal of the second takes back the
+/// first. On two refusals the first is returned.
+///
 ///
 /// # Examples
 ///
@@ -471,6 +473,29 @@ fn run_with(
     if let Some(flatten) = &plan.flatten {
         planned_combinations(plan, flatten)?;
     }
+    // Every step below reads the document without the removed entries.
+    let removal = crate::settings::prepare(doc, &plan.settings);
+    if removal.is_empty() {
+        return steps(doc, plan, limits, gauge, false);
+    }
+    doc.all_or_nothing(|doc| {
+        let states = removal.states;
+        removal.commit(doc)?;
+        let mut report = steps(doc, plan, limits, gauge, true)?;
+        report.states = states;
+        Ok(report)
+    })
+}
+
+/// The steps after the removal of `Plan::settings`; `held`: the caller is in
+/// `all_or_nothing` already, which does not nest.
+fn steps(
+    doc: &mut Document,
+    plan: &Plan,
+    limits: &Limits,
+    gauge: Option<&dyn crate::annots::GlyphGauge>,
+    held: bool,
+) -> Result<Report, Error> {
     let annotations = match &plan.annotations {
         Some(annotations) => Some(crate::annots::prepare(doc, annotations, gauge)?),
         None => None,
@@ -488,7 +513,7 @@ fn run_with(
         return Ok(run_rest(doc, plan, limits, stage, plan.flatten.as_ref())?.0);
     }
     // Several transactions, one result: a refusal of a later step takes the earlier ones back.
-    doc.all_or_nothing(|doc| {
+    let several = |doc: &mut Document| {
         let stage = match annotations {
             Some(step) if first => Some(Stage::Written(
                 doc.edit_pages(|page_edit| step.commit(page_edit))
@@ -509,7 +534,12 @@ fn run_with(
         }
         report.flatten = Some(flattened);
         Ok(report)
-    })
+    };
+    if held {
+        several(doc)
+    } else {
+        doc.all_or_nothing(several)
+    }
 }
 
 fn flatten_limits(flatten: &ifpdf_flatten::Flatten, limits: &Limits) -> ifpdf_flatten::Limits {
@@ -559,24 +589,33 @@ fn planned_combinations(plan: &Plan, flatten: &ifpdf_flatten::Flatten) -> Result
     let Some(target) = &plan.colors else {
         return Ok(());
     };
-    // (2): the flatten raster is CMYK (T4); flatten has no gray or RGB target.
-    if target.model != Model::Cmyk {
-        return Err(Error::new(
-            code::NOT_READY,
-            "flatten with gray or RGB target",
-        ));
-    }
-    // (3): the profiles of the raster and of the conversion are the same (T17).
+    // The raster is in the space the conversion writes and reads the document through the same
+    // profiles (T17): the numbers of the target's own space are those of `destination`.
     let color = &flatten.color;
+    let (same, slot) = match target.model {
+        Model::Cmyk => (color.target == Target::Cmyk, 2),
+        Model::Rgb => (color.target == Target::Rgb, 1),
+        Model::Gray => (color.target == Target::Gray, 0),
+    };
     let mut differ = Vec::new();
-    if color.output[..] != target.destination[..] {
-        differ.push("output");
+    if !same {
+        differ.push("target");
     }
-    if color.gray[..] != target.sources.gray[..] {
-        differ.push("gray");
-    }
-    if color.rgb[..] != target.sources.rgb[..] {
-        differ.push("rgb");
+    let sources = &target.sources;
+    let pairs = [
+        ("gray", &color.gray, &sources.gray),
+        ("rgb", &color.rgb, &sources.rgb),
+        ("cmyk", &color.cmyk, &sources.cmyk),
+    ];
+    for (index, (name, given, source)) in pairs.into_iter().enumerate() {
+        let wanted = if index == slot {
+            &target.destination
+        } else {
+            source
+        };
+        if given[..] != wanted[..] {
+            differ.push(name);
+        }
     }
     if !differ.is_empty() {
         return Err(Error::new(

@@ -408,19 +408,20 @@ fn lab_alternate_follows_lab_link() {
 }
 
 /// ICCBased with `/Range [0 2 …]` (R7, interpretation (2)): a value above 1 is clamped into the
-/// profile range — as 1 — with `pdf.gs_limit`; in [0, 1] — as DeviceRGB, without entries.
+/// profile range — as 1 — with `pdf.gs_limit`; in [0, 1] — as DeviceRGB. The space has the `pdf.content` note of a
+/// `/Range` that is not the profile's.
 #[test]
 fn wide_range_clamps_to_profile() {
     let over = run(&format!("/IRg cs 1.5 0.25 2 sc{F}"));
     let clamped = run(&format!("1 0.25 1 rg{F}"));
     assert_eq!(process(&over), process(&clamped));
-    assert_eq!(over.codes(), ["pdf.gs_limit"]);
+    assert_eq!(over.codes(), ["pdf.content", "pdf.gs_limit"]);
     let inside = run(&format!("/IRg cs 0.5 0.25 1 sc{F}"));
     assert_eq!(
         process(&inside),
         process(&run(&format!("0.5 0.25 1 rg{F}")))
     );
-    assert!(inside.codes().is_empty(), "{:?}", inside.codes());
+    assert_eq!(inside.codes(), ["pdf.content"]);
 }
 
 /// The intent (§4.1, O6): DeviceRGB 0.2 0.5 0.8 — Relative and Perceptual by the measurement; `/RI`

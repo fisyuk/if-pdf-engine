@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use common::{COATED, UNCOATED, flattened, obj, open, params, plates_with, refused, saved, sweep};
 use ifpdf_cos::testing::stream_object;
-use ifpdf_flatten::{Flatten, error};
+use ifpdf_flatten::{Flatten, Target, error};
 use ifpdf_model::{Name, Object};
 
 /// A one-page document: `page` — keys of the page dictionary (without `/Contents`), the content —
@@ -127,6 +127,79 @@ fn zero_spot_plane_is_written() {
     let (objects, flatten) = spots("/SA cs /G gs 0 0 0 1 k 10 10 50 50 re f", 8);
     let (report, _) = flattened(&objects, &flatten);
     assert_eq!(names(&report.pages[0].spots), vec!["SpotA"]);
+}
+
+/// A page with a spot flattened to DeviceRGB and to DeviceGray: additive planes, the spot
+/// through its alternate, no count of colourants. Catches inverted planes, paper written as 0,
+/// the DeviceN image or the `flatten.spots` refusal of a CMYK raster.
+#[test]
+fn additive_targets_write_their_planes() {
+    let (objects, mut flatten) = spots(
+        "0 0 1 rg 0 0 30 30 re f /SA cs 1 scn 0 40 30 30 re f \
+         0 0 1 rg /G gs 40 0 30 30 re f",
+        4,
+    );
+    for (target, space, planes) in [
+        (Target::Rgb, "DeviceRGB", 3),
+        (Target::Gray, "DeviceGray", 1),
+    ] {
+        flatten.color.target = target;
+        let mut doc = open(&objects);
+        let report = ifpdf_flatten::flatten(&mut doc, &flatten, &common::limits()).expect(space);
+        assert!(report.pages[0].spots.is_empty(), "{space}");
+        let (dict, rows) = &common::raster_images(&saved(&doc), &report)[0];
+        let name = Object::Name(Name::new(space));
+        assert_eq!(dict.get(b"ColorSpace"), Some(&name));
+        let Some(Object::Dict(parms)) = dict.get(b"DecodeParms") else {
+            panic!("{space}: /DecodeParms");
+        };
+        assert_eq!(parms.get(b"Colors"), Some(&Object::Int(planes)));
+        // PNG Up (ISO 32000-2, 7.4.4.4): a filter byte, then the difference from the row above.
+        let planes = planes as usize;
+        let mut picture = vec![0u8; 100 * planes];
+        let mut lines = Vec::new();
+        for row in rows.chunks(1 + 100 * planes) {
+            for (sample, up) in picture.iter_mut().zip(&row[1..]) {
+                *sample = sample.wrapping_add(*up);
+            }
+            lines.push(picture.clone());
+        }
+        let at = |x: usize, y: usize| lines[99 - y][x * planes..][..planes].to_vec();
+        assert_eq!(at(90, 90), vec![255; planes], "{space}: paper");
+        let blue = at(15, 15);
+        match target {
+            Target::Rgb => assert_eq!(blue, [0, 0, 255]),
+            _ => assert!((1..128).contains(&blue[0]), "{space}: {blue:?}"),
+        }
+        // Half of the blue over the paper (ISO 32000-2, 11.3.3).
+        for (half, full) in at(55, 15).into_iter().zip(blue) {
+            let want = (255 + i32::from(full)) / 2;
+            assert!(
+                (i32::from(half) - want).abs() <= 1,
+                "{space}: {half} for {want}"
+            );
+        }
+        assert_ne!(at(15, 55), vec![255; planes], "{space}: the spot is drawn");
+    }
+}
+
+/// A gray and an RGB raster follow `Color::bpc` (ISO 18619, black point to black point): with it
+/// the darkest CMYK becomes the darkest of the target, without it lighter. The CMYK raster:
+/// `cmyk_raster_follows_black_point_compensation` of `ifpdf`.
+#[test]
+fn additive_rasters_follow_black_point_compensation() {
+    let (objects, mut flatten) = spots("1 1 1 1 k 0 0 100 100 re f /G gs 0 0 1 1 re f", 4);
+    for target in [Target::Rgb, Target::Gray] {
+        flatten.color.target = target;
+        let [without, with] = [false, true].map(|bpc| {
+            flatten.color.bpc = bpc;
+            let mut doc = open(&objects);
+            let report = ifpdf_flatten::flatten(&mut doc, &flatten, &common::limits()).unwrap();
+            // The first sample of the first row, after its filter byte: Up over nothing.
+            common::raster_images(&saved(&doc), &report)[0].1[1]
+        });
+        assert!(with <= 1 && without > 1, "{target:?}: {with}, {without}");
+    }
 }
 
 #[test]
@@ -323,7 +396,7 @@ fn black_stays_black() {
         ],
     );
     let mut flatten = params();
-    flatten.color.output = Arc::from(UNCOATED);
+    flatten.color.cmyk = Arc::from(UNCOATED);
     let (_, output) = flattened(&objects, &flatten);
     let plates = plates_with(&output, &sweep(&flatten));
     let at = |c: usize, x: usize, y: usize| match &plates[0].planes[c].samples {

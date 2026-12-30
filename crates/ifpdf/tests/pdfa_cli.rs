@@ -191,3 +191,28 @@ fn policy_on_a_hidden_annotation() {
         }
     }
 }
+
+/// Under `-dPDFA=1` a title behind the input reaches Info and XMP, though the input has a title
+/// in its packet, whose value the conversion takes before that of Info.
+#[test]
+fn title_mark_wins_over_the_packet() {
+    let d = dir("s1396-pdfa-title");
+    let xmp = "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\
+        <rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title>\
+        <rdf:Alt><rdf:li xml:lang='x-default'>Old title</rdf:li></rdf:Alt></dc:title>\
+        </rdf:Description></rdf:RDF>";
+    let input = common::raw_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>".into(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Resources << >> >>".into(),
+        common::stream("/Type /Metadata /Subtype /XML", xmp),
+    ]);
+    std::fs::write(d.join("in.pdf"), input).expect("input");
+    let mark = "[ /Title (New title) /DOCINFO pdfmark";
+    let (code, err) = run(&d, &["-dPDFA=1", "-o", "o.pdf", "in.pdf", "-c", mark]);
+    assert_eq!(code, 0, "{err}");
+    let output = d.join("o.pdf");
+    assert!(holds(&output, b"/Title (New title)") || holds(&output, b"/Title(New title)"));
+    assert!(holds(&output, b">New title<"));
+    assert!(!holds(&output, b"Old title"));
+}

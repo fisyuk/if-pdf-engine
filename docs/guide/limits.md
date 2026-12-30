@@ -8,6 +8,12 @@ the limit and what it left unread.
 
 Time is not limited. The engine counts work, not seconds; a caller that needs a deadline
 holds it itself, for example by running the command under a timeout.
+On one core of an Apple M5 Max (2026) the defaults of the interpreter's work, of the
+outline work of fonts and of the function evaluation of a conversion are used up in half a
+minute to a few minutes. The function evaluation of a rendered page, whose default leaves
+room for large images in DeviceN and Separation spaces, lasts about nine minutes at the
+price of usual functions and up to about fifty at that of the dearest. A shorter deadline is
+the caller's, by the cancel flag of the library or a timeout.
 
 ## On the command line
 
@@ -35,6 +41,11 @@ Lowering the PDF version (`-dCompatibilityLevel`, `-dPDFX`) limits the images it
 in one document: 34359738368 (2^35) bytes of decoded samples, counting for each image
 what exceeds 1024 times its stored size. A hit stops the run with `version.lower`; the
 message names the limit `image_work`.
+
+The device `bbox` reads a page under the defaults of `ifpdf_geometry::Limits`, and the box of
+one page may take 2147483648 (2^31) units of `ifpdf_geometry::WORK_PER_MS`, about 20 seconds
+of work. No key changes this. A hit stops the run with `geometry.limit` and exit 1; the
+message names "the work of a page's box".
 
 ## In a library
 
@@ -66,7 +77,7 @@ Colour conversion of a document conversion: the `color` field of `ifpdf_transfor
 | `profile_bytes` | 67108864 (2^26) | bytes of one ICC profile, decoded |
 | `icc_memory` | 268435456 (2^28) | bytes of colour-management memory per profile or transform |
 | `links` | 128 | colour transforms built per page, rebuilt ones included |
-| `function_ops` | 4294967296 (2^32) | function evaluation steps per page |
+| `function_ops` | 17179869184 (2^34) | function evaluation work per page, a unit being about a nanosecond: 16 for a call; 1 for an operator of type 4 (up to 32 for a dear one); of type 2, 1 for each output and 32 for the power at an `/N` other than 1; of type 0, for each interpolation node and output, 4 and 1 for each byte or bit read of the sample; of type 3, its dearest subfunction. The nodes of all sampled shadings of a document are also counted together against this number, each node as 64 and the work of its functions |
 | `function_bytes` | 67108864 (2^26) | decoded bytes of one function or Indexed lookup table |
 | `function_depth` | 32 | nesting depth of type 3 subfunctions and type 4 procedures |
 | `decoded` | 268435456 (2^28) | bytes decoded by colour conversion per page |
@@ -87,6 +98,7 @@ The content-stream interpreter: one run per page, taken by rendering, `info`, se
 | `marks` | 100000 | depth of `BMC` and `BDC` marked content |
 | `operands` | defaults of `ifpdf_model::Limits` | limits of operand values, those of the file reader |
 | `bytes` | 17179869184 (2^34) | bytes through the lexer per run, repeats and inline image data included |
+| `work` | 2147483648 (2^31) | work of the interpreter per run, a unit being about the price of a number: 1 for a token and for each element inside an array or a dictionary, 1 more for a name or a string that is an operand, 3 more for an operator, 32 for an inline image and for a form, a pattern cell, a glyph procedure, an annotation appearance or a soft mask group entered, 4 for a warning; what a failed or a repeated reading of an operand costs counts too |
 | `glyphs` | 268435456 (2^28) | glyphs shown per run, hidden and repeated ones included |
 | `warnings` | 4096 (2^12) | distinct warnings and repairs kept; beyond it, one count per code |
 | `held` | 268435456 (2^28) | bytes the run holds for file data: resources and parsed caches (estimate); also what one content edit call keeps for its pages: plans, resource names, lists of streams |
@@ -151,6 +163,8 @@ The font library (FreeType) behind font loading. A hit refuses the font with a `
 | `program_bytes` | 67108864 (2^26) | bytes of one font program |
 | `call_opcodes` | 10000000 | hinting bytecode instructions per call |
 | `opcodes` | 1000000000 | hinting bytecode instructions per library instance |
+| `call_outline_work` | 536870912 (2^29) | outline work per call |
+| `outline_work` | 4294967296 (2^32) | outline work per library instance: what a TrueType glyph costs beside the number of its instructions. A component of a composite is 16 units, a point 1 and 1 more for every composite around it, a loop, a copy or a skip of the bytecode its length; a glyph that the hinter of FreeType works on adds n²/8 for its n points, n taken as 2000 at most |
 
 ## `ifpdf_geometry::Limits`
 
@@ -236,6 +250,7 @@ The `info` report. A hit is a note `info.limit`, not an error: the report names 
 | `content` | defaults of `ifpdf_content::Limits` | the interpreter run of each page |
 | `ceiling.operators` | 1073741824 (2^30) | operators run, summed over the pages, per call |
 | `ceiling.bytes` | 17179869184 (2^34) | bytes through the lexer, summed over the pages, per call |
+| `ceiling.work` | 8589934592 (2^33) | work of the interpreter, summed over the pages, per call |
 | `ceiling.decoded` | 17179869184 (2^34) | decoded stream bytes, summed over the pages, per call; the data of a JPEG 2000 image without `/ColorSpace`, read once for its colour space, count too |
 | `ceiling.items` | 64000000 | items of objects read, summed over the pages, per call |
 | `ceiling.glyphs` | 1073741824 (2^30) | glyphs shown, summed over the pages, per call |
@@ -337,7 +352,7 @@ Colour conversion inside page rendering. Above 600 ppi, `ifpdf_render::ColorLimi
 | `profile_bytes` | 67108864 (2^26) | bytes of one ICC profile, decoded |
 | `icc_memory` | 268435456 (2^28) | bytes of colour-management memory per profile or transform |
 | `links` | 128 | colour transforms built per page, rebuilt ones included |
-| `function_ops` | 68719476736 (2^36) | function evaluation steps per page |
+| `function_ops` | 549755813888 (2^39) | function evaluation work per page, a unit being about a nanosecond: 16 for a call; 1 for an operator of type 4 (up to 32 for a dear one); of type 2, 1 for each output and 32 for the power at an `/N` other than 1; of type 0, for each interpolation node and output, 4 and 1 for each byte or bit read of the sample; of type 3, its dearest subfunction |
 | `function_bytes` | 67108864 (2^26) | decoded bytes of one function or Indexed lookup table |
 | `function_depth` | 32 | nesting depth of type 3 subfunctions and type 4 procedures |
 | `decoded` | 268435456 (2^28) | bytes decoded by colour conversion per page |
@@ -354,6 +369,8 @@ Font loading inside page rendering. A hit gives `render.limit`.
 | `cache` | 67108864 (2^26) | bytes of the face and glyph caches |
 | `call_opcodes` | 10000000 | hinting bytecode instructions per call |
 | `opcodes` | 1000000000 | hinting bytecode instructions per page |
+| `call_outline_work` | 536870912 (2^29) | outline work per call |
+| `outline_work` | 4294967296 (2^32) | outline work per page: components and points of TrueType glyphs, what the bytecode costs beside the number of its instructions, and the hinter of FreeType (the units of `ifpdf_freetype::Limits::outline_work`) |
 | `loads` | 4194304 (2^22) | glyph requests per page |
 | `sizes` | 65536 (2^16) | changes of the pair (font, character matrix) per page |
 | `programs` | 1073741824 (2^30) | bytes of font work per page, repeats included: font programs prepared, and for each decoding of a font program, a `/ToUnicode` CMap or a `CIDToGIDMap` stream, a failed one too, the data read or the output of all its filters, whichever is larger |
@@ -384,7 +401,7 @@ Page rendering: every raster device, preview and separation. Above 600 ppi, `ifp
 | `plate_samples` | 1099511627776 (2^40) | plate samples of a page, width × height × planes, checked before the pass |
 | `clip_cache` | 67108864 (2^26) | bytes of the clip-area cache |
 | `tiles` | 16777216 (2^24) | tiling-pattern cells drawn per page |
-| `tile_raster` | 8388608 (2^23) | bytes of one cached pattern-cell raster |
+| `tile_raster` | 8388608 (2^23) | bytes a pattern cell would take as a raster, and of its marks under transparency: a larger cell is drawn anew at every tile, no refusal |
 | `cut_page_bytes` | 18446744073709551615 | bytes of a kept page record whose render left an object out or cut a draw to its window; a larger record is dropped as it grows and not kept, no refusal; a window that holds the whole page is not bounded |
 
 ## `ifpdf_separate::Limits`
@@ -398,6 +415,7 @@ Separation into plates (`tiffsep` and the other separation devices). A hit gives
 | `samples` | 1099511627776 (2^40) | plate samples of the requested pages, per call; the command line separates one page per call |
 | `work.operators` | 1073741824 (2^30) | operators run, summed over the pages, per call |
 | `work.bytes` | 68719476736 (2^36) | bytes through the lexer, summed over the pages, per call |
+| `work.work` | 8589934592 (2^33) | work of the interpreter, summed over the pages, per call |
 | `work.decoded` | 1073741824 (2^30) | decoded stream bytes, summed over the pages, per call |
 
 ## `ifpdf_text::Limits`
@@ -413,7 +431,11 @@ The text of a page. A hit of `glyphs`, or of a font limit, gives `text.limit` an
 
 ## `ifpdf_text_paths::Limits`
 
-Turning text into outlines. A hit gives `transform.limit`.
+Turning text into outlines. A hit gives `transform.limit`. Two bounds are fixed and are not
+fields. Comparing the outlines that repeated runs of a content stream need stops at 2^31
+pieces and points per document (`transform.limit`, `comparisons`). Comparing glyph boxes under transparency at
+`/TK true` stops at 2^24 pairs in one text object and 2^30 in a document, and the conversion
+is then refused with `transform.text_not_ready`.
 
 | Field | Default | Meaning |
 |---|---|---|

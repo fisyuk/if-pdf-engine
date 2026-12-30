@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ifpdf_cos::{Body, Error, ErrorKind, ObjId, Object, Parsed, Store, Warning};
+use ifpdf_cos::{
+    Body, Error, ErrorKind, File, ObjId, Object, Parsed, Repair, RepairKind, Store, Warning,
+};
 
 use crate::Read;
 use crate::tree::End;
@@ -169,12 +171,74 @@ pub(crate) enum NullItem {
     /// A reference to a number with an in-use cross-reference entry above `/Size`: missing by ISO
     /// 32000-2 Table 15, where Ghostscript reads the object.
     AboveSize(ObjId),
+    /// An item of a `/Kids` that is no null and gives no page.
+    Odd(Odd),
+}
+
+/// What a skipped `/Kids` item is that is no null: Ghostscript reads neither it nor the items after
+/// it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Odd {
+    /// A value of this kind, neither a dictionary nor a stream.
+    Kind(&'static str),
+    /// A dictionary or a stream (the word) without a `/Type` name.
+    NoType(&'static str),
+    /// An object that does not read, where [`Reader::unread`] lets it go.
+    Unread(ObjId),
+    /// A node that stands on its own path.
+    Cycle(ObjId),
+}
+
+impl Odd {
+    /// The kind for the note of the array.
+    fn text(self) -> String {
+        match self {
+            Odd::Kind(kind) => String::from(kind),
+            Odd::NoType(what) => format!("a {what} without a /Type name"),
+            Odd::Unread(id) => format!("object {}, which does not read", number(id)),
+            Odd::Cycle(id) => format!("a cycle, node {} stands on its own path", number(id)),
+        }
+    }
+}
+
+//
+//
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Defect {
+    /// A skipped `/Kids` item.
+    Item,
+    /// A `/Count` that does not fit.
+    Count,
+    /// A `/Kids` that is no array.
+    Kids,
+    /// The `/Type` of a page tree entry.
+    Type,
+    /// A page or node that is a stream.
+    Stream,
+    /// A tree without pages.
+    Empty,
+    /// The `/Type` of the catalog.
+    Catalog,
+    /// The trailer `/Info`.
+    Info,
+    /// The catalog's `/OutputIntents`.
+    OutputIntents,
+    /// The catalog's `/Version`.
+    Version,
+}
+
+/// A defect the open view went past, with the refusal it had.
+#[derive(Clone, Debug)]
+pub(crate) struct Refusal {
+    pub(crate) object: Option<ObjId>,
+    pub(crate) defect: Defect,
+    pub(crate) error: Error,
 }
 
 impl NullItem {
     fn target(self) -> Option<ObjId> {
         match self {
-            NullItem::Direct | NullItem::Member(..) | NullItem::Loop(_) => None,
+            NullItem::Direct | NullItem::Member(..) | NullItem::Loop(_) | NullItem::Odd(_) => None,
             NullItem::Lost(id)
             | NullItem::Unlisted(id)
             | NullItem::Generation(id)
@@ -237,6 +301,9 @@ pub(crate) struct Nulls {
     beyond: bool,
     /// The items gs reads as no value: skipped, their notes written by the caller.
     unusable: Tally,
+    /// The items of `/Kids` that are no null and give no page, and the first.
+    odd: Tally,
+    odd_first: Option<(usize, Odd)>,
     /// The items that refer to a reference chain: the first one's index, the object it names and
     /// the object at the end.
     chains: Tally,
@@ -265,6 +332,8 @@ impl Nulls {
             beyond: false,
             past: false,
             unusable: Tally::default(),
+            odd: Tally::default(),
+            odd_first: None,
             chains: Tally::default(),
             chain: None,
             skipped: Vec::new(),
@@ -301,6 +370,10 @@ impl Nulls {
         }
         match item {
             NullItem::Member(..) | NullItem::Loop(_) => self.unusable.add(index),
+            NullItem::Odd(odd) => {
+                self.odd_first.get_or_insert((index, odd));
+                self.odd.add(index);
+            }
             // gs reads the object by its number in each of the five arrays.
             NullItem::Generation(_) => self.generation.add(index),
             // gs reads the object above `/Size` and never stops on it.
@@ -344,7 +417,7 @@ impl Nulls {
     /// A null item gs stops at was met: any shape but a number in use with another generation or
     /// above `/Size`.
     pub(crate) fn halts_gs(&self) -> bool {
-        self.as_gs.first.is_some() || self.unusable.first.is_some()
+        self.as_gs.first.is_some() || self.unusable.first.is_some() || self.odd.first.is_some()
     }
 
     /// A null item that refers to a number in use with another generation was met: gs reads its
@@ -464,34 +537,52 @@ impl Nulls {
                 ));
             }
         }
+        // Where an item of the array is no null, the kind of the first is named.
+        let kind = |first: usize| match self.odd_first {
+            Some((index, odd)) if index == first => format!(": {}", odd.text()),
+            Some(_) => String::from(": null"),
+            None => String::new(),
+        };
         let mut halted = self.as_gs;
         halted.join(self.unusable);
+        halted.join(self.odd);
         if self.past
             && let Some(first) = halted.first
         {
-            let items = match (self.unusable.count, halted.count) {
+            let items = match (self.unusable.count + self.odd.count, halted.count) {
                 (0, count) => null_items(count),
-                (_, 1) => String::from("1 item"),
-                (_, count) => format!("{count} items"),
+                (_, count) => items(count),
+            };
+            // An unusable item has its own note.
+            let kind = match self.unusable.first {
+                Some(index) if index == first => String::new(),
+                _ => kind(first),
             };
             reader.warn(warning(
                 file,
                 BEYOND_GS,
                 object,
                 format!(
-                    "{array}: {items} skipped, the first at index {first}; the items after it \
-                     are read"
+                    "{array}: {items} skipped, the first at index {first}{kind}; the items after \
+                     it are read"
                 ),
             ));
             return;
         }
-        if let Some(first) = self.as_gs.first {
-            let count = self.as_gs.count;
-            let text = match gs_text {
-                Some(text) => text(count, first),
-                None => format!(
+        let mut repaired = self.as_gs;
+        repaired.join(self.odd);
+        if let Some(first) = repaired.first {
+            let count = repaired.count;
+            let text = match (gs_text, self.odd.count) {
+                (Some(text), _) => text(count, first),
+                (None, 0) => format!(
                     "{array}: {} skipped, the first at index {first}",
                     null_items(count)
+                ),
+                (None, _) => format!(
+                    "{array}: {} skipped, the first at index {first}{}",
+                    items(count),
+                    kind(first)
                 ),
             };
             reader.warn(warning(file, GS_REPAIR, object, text));
@@ -527,6 +618,14 @@ pub(crate) fn missing_note(
     )
 }
 
+/// "1 item" or "N items".
+fn items(count: usize) -> String {
+    match count {
+        1 => String::from("1 item"),
+        count => format!("{count} items"),
+    }
+}
+
 /// "1 null item" or "N null items".
 pub(crate) fn null_items(count: usize) -> String {
     match count {
@@ -558,6 +657,9 @@ pub(crate) struct Reader<'d> {
     /// The objects of the reference chains this step walked, the ends included: the open view
     /// watches their numbers.
     pub(crate) chained: BTreeSet<ObjId>,
+    //
+    //
+    pub(crate) refusals: Vec<Refusal>,
 }
 
 /// What tells one own warning of a step from another.
@@ -603,6 +705,7 @@ impl<'d> Reader<'d> {
             build: None,
             ends,
             chained: BTreeSet::new(),
+            refusals: Vec::new(),
         }
     }
 
@@ -878,6 +981,48 @@ impl<'d> Reader<'d> {
         )
     }
 
+    //
+    //
+    //
+    pub(crate) fn tolerate(
+        &mut self,
+        object: Option<ObjId>,
+        defect: Defect,
+        mut error: Error,
+    ) -> Result<(), Error> {
+        if self.gs_stop {
+            error.message.push_str(STOP);
+            return Err(error);
+        }
+        self.remember(object, defect, error);
+        Ok(())
+    }
+
+    /// [`Reader::tolerate`] of a defect the stop variant goes past too.
+    pub(crate) fn remember(&mut self, object: Option<ObjId>, defect: Defect, error: Error) {
+        if !self.gs_reading {
+            self.refusals.push(Refusal {
+                object,
+                defect,
+                error,
+            });
+        }
+    }
+
+    /// The error of an object that does not read, where the reading may go on without the object:
+    /// only with the repair kinds `body` or `objstm`, since the loss of an object stays behind
+    /// `--repair`. Otherwise, and for a limit, an encryption or a feature that is not supported,
+    /// the error is given back as the refusal.
+    pub(crate) fn unread(&self, error: Error) -> Result<Error, Error> {
+        let repair = self.file.file().map_or(Repair::off(), File::repair);
+        let lets = repair.contains(RepairKind::Body) || repair.contains(RepairKind::Objstm);
+        if lets && error.kind == ErrorKind::Malformed {
+            Ok(error)
+        } else {
+            Err(error)
+        }
+    }
+
     /// Its own warning; a repeat of the same one — once per step.
     pub(crate) fn warn(&mut self, warning: Warning) {
         if self.own.insert(own_key(&warning)) {
@@ -971,7 +1116,8 @@ impl<'d> Reader<'d> {
                     | NullItem::Generation(_)
                     | NullItem::AboveSize(_)
                     | NullItem::Member(..)
-                    | NullItem::Loop(_) => false,
+                    | NullItem::Loop(_)
+                    | NullItem::Odd(_) => false,
                 },
                 Got::Absent => false,
             }
@@ -1027,6 +1173,18 @@ impl<'d> Reader<'d> {
     ) -> Result<Result<Got, Unusable>, Error> {
         match base.dict().and_then(|dict| dict.get(key)) {
             Some(Object::Ref(id)) if self.gs_reading => self.usable(*id, true),
+            _ => self.key(base, key).map(Ok),
+        }
+    }
+
+    /// [`Reader::key_or_unusable`] in every reading.
+    pub(crate) fn key_usable(
+        &mut self,
+        base: &Value,
+        key: &[u8],
+    ) -> Result<Result<Got, Unusable>, Error> {
+        match base.dict().and_then(|dict| dict.get(key)) {
+            Some(Object::Ref(id)) => self.usable(*id, true),
             _ => self.key(base, key).map(Ok),
         }
     }

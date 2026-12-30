@@ -6,12 +6,14 @@
 //! neutralization of the residual transparency keys of ISO 15930-4 §6.16 on unflattenable pages and
 //! on kept annotations (T2). A flattenable page (transparent by Q or
 //! named in [`Flatten::force`]) is replaced by a raster of the whole page in the page space
-//! (T3): a DeviceCMYK or DeviceN image with spot colourants (T5), the samples are the renderer
-//! plates
-//! by channels at `ppi`, Flate with the PNG Up predictor (T6). `Annotations::Render`
-//! (the drawn annotations of a flattened page go into the raster and out of `/Annots`),
-//! `unavailable`
-//! (spot colourants through the alternate, T14), warnings about layers and structure (T15).
+//! (T3) in the space of the target ([`Target`]). At `Cmyk`: a DeviceCMYK or DeviceN image with spot
+//! colourants (T5), the samples are the renderer plates by channels at `ppi`. At `Rgb` and `Gray`:
+//! a DeviceRGB or DeviceGray image, the samples are the planes of the renderer's additive device,
+//! and spot colourants go through their alternates (ISO 32000-2, 8.6.6.4). All are Flate with the
+//! PNG Up predictor (T6). `Annotations::Render` (the drawn annotations of a flattened page go into
+//! the raster and out of `/Annots`), `unavailable` (spot colourants through the alternate, T14),
+//! warnings about layers and structure (T15).
+//!
 //!
 //! One pass, atomic (T12): preparation ([`prepare`]) does detection on all pages,
 //! decisions and edits on `&Document`; writing ([`Prepared::commit`]) is in one `edit_pages`
@@ -61,21 +63,59 @@ pub struct Flatten {
     /// Annotations on a flattenable page (T10).
     pub annotations: Annotations,
     /// Spot colourants that the plan converts to process: drawn through the alternate (T14; P2).
+    /// No effect with a gray or RGB target, where every spot colourant is.
     pub unavailable: Vec<Name>,
     /// Pages (from 0) that are flattened independently of detection (T19).
     pub force: Vec<u32>,
-    /// Limit of DeviceN components of the raster, 4…32 (T13).
+    /// Limit of DeviceN components of the raster, 4…32 (T13). No effect with a gray or RGB target.
     pub max_channels: u8,
 }
 
-/// Colour target: the gray and RGB profiles of the sources and the output P (CMYK, T4). The CMYK of
-/// the renderer sources
-/// is P itself (T8).
+/// Colour target: the space of the raster and the profiles of the Device spaces of the document
+/// (T4). The output profile P is the profile of the target's own Device space (T8 for each
+/// model), so the numbers of that space go into the raster as they are.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Color {
     pub gray: Arc<[u8]>,
     pub rgb: Arc<[u8]>,
-    pub output: Arc<[u8]>,
+    pub cmyk: Arc<[u8]>,
+    pub target: Target,
+    /// Black point compensation of the raster where the graphics state has no `/UseBlackPtComp`
+    /// `ON` or `OFF` (ISO 32000-2, 8.6.5.9), at every target.
+    pub bpc: bool,
+}
+
+impl Color {
+    /// The output profile P.
+    pub(crate) fn output(&self) -> &Arc<[u8]> {
+        match self.target {
+            Target::Cmyk => &self.cmyk,
+            Target::Rgb => &self.rgb,
+            Target::Gray => &self.gray,
+        }
+    }
+}
+
+/// The Device space of the raster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// DeviceCMYK, DeviceN with spot colourants.
+    Cmyk,
+    /// DeviceRGB.
+    Rgb,
+    /// DeviceGray.
+    Gray,
+}
+
+impl Target {
+    /// The data space of a profile of the space (ICC.1:2010, 7.2.6, bytes 16 to 19).
+    fn data_space(self) -> &'static [u8; 4] {
+        match self {
+            Target::Cmyk => b"CMYK",
+            Target::Rgb => b"RGB ",
+            Target::Gray => b"GRAY",
+        }
+    }
 }
 
 /// Annotations on a flattenable page (T10).
@@ -152,7 +192,7 @@ pub struct PageReport {
     pub height: u32,
     pub ppi: u32,
     /// Spot colourants of the raster: DeviceN channels after the process ones (T5); empty means
-    /// DeviceCMYK.
+    /// the Device space of the target.
     pub spots: Vec<Name>,
     /// Bytes of the compressed raster.
     pub bytes: u64,
@@ -178,7 +218,9 @@ pub struct Report {
     /// `Render` are in
     /// [`PageReport`].
     pub dropped_annotations: Vec<AnnotRef>,
-    /// Images of the flattening raster: the image step does not touch them (T6).
+    /// Images of the flattening raster. The caller decides whether an image step may touch them:
+    /// after a flattening to an output condition (PDF/X, PDF/A) it does not (T6), under the key
+    /// `-dHaveTransparency=false` it does, as in gs.
     pub images: Vec<ObjId>,
     /// Nodes taken out of the form field tree (fields and widget kids) because their
     /// widgets were painted into the raster at `Render`, ascending (P4, D8).
@@ -308,8 +350,15 @@ fn check(doc: &Document, flatten: &Flatten) -> Result<(), Error> {
         return Err(Error::new(error::PPI, "ppi 0"));
     }
     // ICC header (ICC.1 §7.2.6): the data space — bytes 16…20.
-    if flatten.color.output.get(16..20) != Some(&b"CMYK"[..]) {
-        return Err(Error::new(error::TARGET, "output P is not a CMYK profile"));
+    let space = flatten.color.target.data_space();
+    if flatten.color.output().get(16..20) != Some(&space[..]) {
+        return Err(Error::new(
+            error::TARGET,
+            format!(
+                "output P is not a {} profile",
+                String::from_utf8_lossy(space).trim_end()
+            ),
+        ));
     }
     // P2, R5: the process plates of a CMYK target are always there; `All` and `None` are not
     // colourants (ISO 32000-2 §8.6.6.4).

@@ -13,7 +13,7 @@ use ifpdf_cos::{
 use super::dates;
 use super::pages::{EditOptions, Edited, Removed, Shape, argument, edit_warning};
 use super::{Batch, Open};
-use crate::document::Document;
+use crate::document::{Document, info_in};
 use crate::read::{Ends, number, reach_in};
 use crate::resources::Category;
 use crate::tree::{RESOURCES, Tree};
@@ -541,6 +541,8 @@ impl<'a> PageEdit<'a> {
             };
             let value = match navigate(&parsed, &holder.path) {
                 Some(Target::Object(Object::Dict(node))) => node.get(b"Resources"),
+                // A node that is a stream stands for its dictionary.
+                Some(Target::Stream(node)) => node.dict.get(b"Resources"),
                 _ => None,
             };
             if let Some(value) = value
@@ -910,31 +912,13 @@ impl<'a> PageEdit<'a> {
             return Ok(());
         };
         let piece = dict_value(store, ends, Some(piece), root, "/PieceInfo of the catalog")?;
-        // The trailer `/Info` is indirect: the model does not open a direct dictionary.
-        let info = match store.trailer().get(b"Info") {
-            Some(Object::Ref(id)) => Some(*id),
-            None => None,
-            Some(_) => return Err(malformed(Some(root), "trailer /Info is not a reference")),
-        };
-        // `/Info` by a reference chain: the dictionary at its end is written.
-        let (info, before) = match info {
-            Some(id) => {
-                let (end, dict) = dict_at(store, ends, id)?;
-                (Some(end), dict)
-            }
-            None => (None, Dict::default()),
-        };
+        // `/Info` by a reference chain: the dictionary at its end is written; a direct one and a
+        // value that is no information give a new object.
+        let (info, before) = info_in(store, ends)?.unwrap_or_default();
         let (date, coincided) = self.choose(&piece, before.get(b"ModDate"), ticket, options)?;
         let mut dict = before;
         dict.insert(Name::new("ModDate"), Object::Str(date.clone()));
-        match info {
-            Some(id) => self.batch.put(id, Put::Object(Object::Dict(dict)))?,
-            None => {
-                let id = self.batch.add(Put::Object(Object::Dict(dict)))?;
-                self.batch
-                    .set_trailer(Name::new("Info"), Some(Object::Ref(id)))?;
-            }
-        }
+        self.batch.put_info(info, dict)?;
         warnings.push(piece_warning(
             "of the catalog".to_string(),
             Some(root),

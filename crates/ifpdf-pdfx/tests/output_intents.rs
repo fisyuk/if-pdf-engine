@@ -744,16 +744,18 @@ fn check_profile_agrees_with_edit() {
     }
 }
 
-/// A8: a broken set — `pdf.malformed`, as for `info`; an item without `/S` stays.
+/// A8: a broken set — `pdf.malformed`, as for `info`; an item without `/S` stays; a set that is no
+/// array opens, and the edit refuses it.
 #[test]
 fn malformed_set() {
-    // `/OutputIntents` not an array — a refusal already at open (the model, as for `info`).
-    let error = Document::open(
-        Bytes::from(pdf("1.7", "/OutputIntents (x) ", &[])),
-        &Limits::default(),
+    let mut doc = open(&pdf("1.7", "/OutputIntents (x) ", &[]));
+    let error = run(
+        &mut doc,
+        &IntentEdit::Replace(custom("GTS_PDFX", "x", pso())),
     )
     .unwrap_err();
-    assert_eq!(error.code(), "pdf.malformed");
+    assert_eq!(error.message, "/OutputIntents is not an array");
+    assert_eq!(changed(&doc), 0);
     for (extra, objects) in [
         ("/OutputIntents [5] ", vec![]),
         (

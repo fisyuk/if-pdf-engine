@@ -382,9 +382,13 @@ pub enum Kind {
     /// `txtwrite`: as [`Kind::Null`], except the keys of page geometry ([`GEOMETRY_KEYS`]), which
     /// act as on the CMYK devices.
     Text,
+    /// `bbox`: as [`Kind::Text`]; the keys that change which marks there are have rows of their
+    /// own.
+    Bbox,
 }
 
-/// The keys of page geometry: on `txtwrite` they place the text as on the raster devices.
+/// The keys of page geometry: on `txtwrite` and `bbox` they place the page as on the raster
+/// devices.
 pub const GEOMETRY_KEYS: [&str; 14] = [
     "r",
     "g",
@@ -411,9 +415,6 @@ pub enum Cond {
     MaxSpots,
     /// The output profile is the output intent of the file: not CMYK.
     OutputIntent,
-    /// `pdfwrite`, `-dPreserveHalftoneInfo=false`: the `ExtGState` of the selected pages has
-    /// `/HT` (gs removes it).
-    Halftone,
     /// `-dNOCACHE`: a selected page has a font whose Type 0 descendant is `CIDFontType0` (gs draws
     /// its glyphs without the glyph cache in a shape not described yet).
     CidType0,
@@ -898,6 +899,44 @@ pub const ROWS: &[Row] = &[
             "txtwrite formats are 0 to 4",
         ),
         &["txtwrite"],
+    ),
+    // `bbox`: what counts as a mark. The keys that take marks out or recolour them are not
+    // measured there.
+    on(
+        all(
+            &["WhiteIsOpaque"],
+            When::Bool(true),
+            Supported,
+            false,
+            "bbox: white marks count too",
+        ),
+        &["bbox"],
+    ),
+    on(
+        all(
+            &["WhiteIsOpaque"],
+            When::Bool(false),
+            NoAction,
+            false,
+            "bbox: as without the switch (default false)",
+        ),
+        &["bbox"],
+    ),
+    on(
+        all(
+            &[
+                "FILTERIMAGE",
+                "FILTERTEXT",
+                "FILTERVECTOR",
+                "BlackText",
+                "BlackVector",
+            ],
+            When::Bool(true),
+            Refused,
+            false,
+            "they change which marks there are, which is not supported on bbox",
+        ),
+        &["bbox"],
     ),
     // The error diffusion devices sum the N x N blocks (the value is checked in
     // `raster.rs`); the screened devices write full size, as gs (`p5_dev`).
@@ -1676,7 +1715,7 @@ pub const ROWS: &[Row] = &[
             When::Any,
             Supported,
             true,
-            "proof profile (RGB, CMYK or Gray of class mntr, prtr or scnr): object colour goes source → proof → proof → output; DeviceGray and spot plates unchanged; a page with transparency is refused (render.not_ready) unless -dNOTRANSPARENCY; CMYK devices only",
+            "proof profile (RGB, CMYK or Gray of class mntr, prtr or scnr): object colour goes source → proof → proof → output, DeviceGray unchanged; a page with transparency is composed in the proof space and goes proof → output once, DeviceGray included, and is refused (render.not_ready) together with another output profile of an object kind; spot plates unchanged; CMYK devices only",
         ),
         Supported,
         Refused,
@@ -1773,7 +1812,7 @@ pub const OWN_ROWS: &[Row] = &[
             false,
             "not applied on this device",
         ),
-        &["pdfwrite", "nullpage", "txtwrite"],
+        &["pdfwrite", "nullpage", "txtwrite", "bbox"],
     ),
     all(
         &["Draft"],
@@ -1896,15 +1935,16 @@ pub fn classify(switch: &Switch, kind: Kind, device: &str) -> Decision {
             continue;
         }
         let geometry = GEOMETRY_KEYS.contains(&name);
-        if (kind == Kind::Null || (kind == Kind::Text && !geometry)) && row.look {
+        let placed = matches!(kind, Kind::Text | Kind::Bbox);
+        if (kind == Kind::Null || (placed && !geometry)) && row.look {
             return decide(NoAction, row.hint);
         }
         // Own keys on `pdfwrite` follow the CMYK column: there is no colour proof.
         let proof = match kind {
             Kind::Cmyk | Kind::Pdfwrite => row.cmyk,
-            Kind::Text if geometry => row.cmyk,
+            Kind::Text | Kind::Bbox if geometry => row.cmyk,
             Kind::Gray | Kind::GrayDevice => row.gray.unwrap_or(row.rgb),
-            Kind::Rgb | Kind::RgbDevice | Kind::Null | Kind::Text => row.rgb,
+            Kind::Rgb | Kind::RgbDevice | Kind::Null | Kind::Text | Kind::Bbox => row.rgb,
         };
         let additive = matches!(
             kind,

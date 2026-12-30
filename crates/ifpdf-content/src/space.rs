@@ -1711,12 +1711,14 @@ impl DefaultKey {
         }
     }
 
-    /// The key that replaces the Device space `space`.
+    /// The key that replaces the Device space `space`. CalCMYK is one: a reader "shall ignore
+    /// CalCMYK colour space attributes" and take it for DeviceCMYK (ISO 32000-2 8.6.5.1).
+    ///
     fn of_device(space: &ColorSpace) -> Option<DefaultKey> {
         match space {
             ColorSpace::DeviceGray => Some(DefaultKey::Gray),
             ColorSpace::DeviceRGB => Some(DefaultKey::Rgb),
-            ColorSpace::DeviceCMYK => Some(DefaultKey::Cmyk),
+            ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_) => Some(DefaultKey::Cmyk),
             _ => None,
         }
     }

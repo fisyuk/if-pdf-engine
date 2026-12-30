@@ -626,7 +626,9 @@ name = "ifpdf-freetype"
 version = "0.6.0"
 dependencies = [
  "cc",
+ "libc",
  "sha2",
+ "windows-sys",
 ]
 
 [[package]]

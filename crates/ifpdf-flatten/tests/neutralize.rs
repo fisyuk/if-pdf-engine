@@ -97,7 +97,7 @@ fn call_errors_are_refused_before_detection() {
     flatten.ppi = 0;
     assert_eq!(refused(&objects, &flatten).code, error::PPI);
     let mut flatten = params();
-    flatten.color.output = flatten.color.rgb.clone();
+    flatten.color.cmyk = flatten.color.rgb.clone();
     assert_eq!(refused(&objects, &flatten).code, error::TARGET);
     // P2, R5: process colourants, `All` and `None` in `unavailable` are not spot colourants.
     for name in ["Cyan", "Black", "All", "None"] {

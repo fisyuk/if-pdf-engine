@@ -1433,21 +1433,21 @@ fn null_items_under_the_gs_reading() {
         let expected = if tree { vec![2] } else { vec![] };
         assert_eq!(roots, expected, "{name}");
     }
-    for (name, root, refusal) in [
+    for (name, root, expected) in [
+        // The pages are those of `/Kids`, whatever `/Count` says.
         (
             "below",
             "/Kids [3 0 R null 10 0 R] /Count 1",
-            "node /Count 1 is below the number of its leaves 2 (a /Kids item is skipped at or \
-             below the node)",
+            Ok(vec![3, 10]),
         ),
         (
             "kids_n_only",
             "/Kids [null] /Count 1",
-            "no pages in the page tree",
+            Err(String::from("no pages in the page tree")),
         ),
     ] {
         let found = pages_of(tree_doc(root, None, None)).map(|(pages, _)| pages);
-        assert_eq!(found, Err(String::from(refusal)), "{name}");
+        assert_eq!(found, expected, "{name}");
     }
 
     // The default reading keeps its texts.
@@ -3759,9 +3759,9 @@ fn placed_of(
 
 /// The page's own intents and those of the document are two lists. A page's list comes from its own
 /// dictionary alone, an RGB intent (`/N 3`) included; a page without the key has none, whatever the
-/// root of the page tree or the catalog hold. A broken array costs the call, not the page: under
-/// the gs reading it gives the warning here, the default reading refuses here and opens the
-/// document.
+/// root of the page tree or the catalog hold. A broken array costs the call, not the page: it gives
+/// the warning here, in the default reading too.
+///
 #[test]
 fn page_output_intents_are_the_pages_own() {
     let array = |condition: &str, profile: u32| {
@@ -3796,17 +3796,16 @@ fn page_output_intents_are_the_pages_own() {
 
     let broken = || build("", "/OutputIntents 12");
     let note = "/OutputIntents is not an array: integer: no output intents";
-    assert_eq!(
-        placed_page(&open_gs(broken()).expect("opens")),
-        Ok((vec![], vec![("pdf.gs_repair", note.to_string())])),
-        "the gs reading"
-    );
-    let kind = "/OutputIntents is not an array: integer";
-    assert_eq!(
-        placed_page(&open(broken())),
-        Err(kind.to_string()),
-        "default"
-    );
+    for (reading, doc) in [
+        ("gs", open_gs(broken()).expect("opens")),
+        ("default", open(broken())),
+    ] {
+        assert_eq!(
+            placed_page(&doc),
+            Ok((vec![], vec![("pdf.gs_repair", note.to_string())])),
+            "{reading}"
+        );
+    }
 }
 
 //
@@ -3824,10 +3823,14 @@ fn output_intent_parts_read_as_gs() {
         };
         format!("<< /Type /OutputIntent {keys} >>")
     };
-    // O1 (`oi_name`): no output intents, the note once, at open.
+    // O1 (`oi_name`): no output intents, the note once, at open, in every reading.
     let bytes = || intents_catalog("/Foo");
     let note = "/OutputIntents is not an array: name: no output intents";
-    for (reading, doc) in [("gs", open_gs(bytes())), ("stop", open_stop(bytes()))] {
+    for (reading, doc) in [
+        ("gs", open_gs(bytes())),
+        ("stop", open_stop(bytes())),
+        ("default", Ok(open(bytes()))),
+    ] {
         let doc = doc.expect("opens");
         assert_eq!(
             texts(doc.warnings(), "pdf.gs_repair"),
@@ -3836,13 +3839,6 @@ fn output_intent_parts_read_as_gs() {
         );
         assert_eq!(placed(&doc), Ok((vec![], vec![])), "O1, {reading}");
     }
-    let refusal = Document::open(Bytes::from(bytes()), &Limits::default())
-        .expect_err("the default reading refuses at open")
-        .message;
-    assert_eq!(
-        refusal, "/OutputIntents is not an array: name",
-        "O1, default"
-    );
 
     let rows = [
         (

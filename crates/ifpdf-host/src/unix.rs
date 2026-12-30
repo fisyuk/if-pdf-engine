@@ -40,15 +40,7 @@ fn c_path(path: &Path) -> Option<CString> {
 
 #[cfg(target_vendor = "apple")]
 pub(crate) fn free_space(path: &Path) -> Option<u64> {
-    let path = c_path(path)?;
-    let mut stat = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-    // SAFETY: `path` is a zero-terminated C string, `stat` is a buffer for `struct statfs`.
-    let code = unsafe { libc::statfs(path.as_ptr(), stat.as_mut_ptr()) };
-    if code != 0 {
-        return None;
-    }
-    // SAFETY: at code 0 the structure is filled.
-    let stat = unsafe { stat.assume_init() };
+    let stat = filled_statfs(path)?;
     stat.f_bavail.checked_mul(u64::from(stat.f_bsize))
 }
 
@@ -120,6 +112,112 @@ pub(crate) fn real_path(file: &std::fs::File) -> Option<PathBuf> {
     buffer.truncate(length);
     let path = PathBuf::from(std::ffi::OsString::from_vec(buffer));
     path.is_absolute().then_some(path)
+}
+
+// --- Output files ---
+
+/// Whether the volume that holds `path` is known to be local (statfs(2) of macOS: `MNT_LOCAL`).
+#[cfg(target_vendor = "apple")]
+pub(crate) fn local_volume(path: &Path) -> bool {
+    filled_statfs(path).is_some_and(|stat| stat.f_flags & (libc::MNT_LOCAL as u32) != 0)
+}
+
+/// Whether the volume that holds `path` is known to be local: the types of statfs(2) of Linux that
+/// are never a network's. The value of ext4 is that of ext2 and ext3 too.
+#[cfg(target_os = "linux")]
+pub(crate) fn local_volume(path: &Path) -> bool {
+    #[allow(clippy::unnecessary_cast)]
+    let local = [
+        libc::EXT4_SUPER_MAGIC as i64,
+        libc::XFS_SUPER_MAGIC as i64,
+        libc::BTRFS_SUPER_MAGIC as i64,
+        libc::F2FS_SUPER_MAGIC as i64,
+        libc::TMPFS_MAGIC as i64,
+        libc::OVERLAYFS_SUPER_MAGIC as i64,
+    ];
+    #[allow(clippy::unnecessary_cast)]
+    filled_statfs(path).is_some_and(|stat| local.contains(&(stat.f_type as i64)))
+}
+
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+pub(crate) fn local_volume(_path: &Path) -> bool {
+    false
+}
+
+/// `statfs` of the volume that holds `path`.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn filled_statfs(path: &Path) -> Option<libc::statfs> {
+    let path = c_path(path)?;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `path` is a zero-terminated C string, `stat` is a buffer for `struct statfs`.
+    let code = unsafe { libc::statfs(path.as_ptr(), stat.as_mut_ptr()) };
+    // SAFETY: at code 0 the structure is filled.
+    (code == 0).then(|| unsafe { stat.assume_init() })
+}
+
+/// Sends what is written to `file` to its volume and tells the errors that were put off. Not
+/// `File::sync_all`: on macOS that is `F_FULLFSYNC`, which an SMB mount refuses.
+pub(crate) fn sync(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    loop {
+        // SAFETY: the descriptor is open; the call has no pointers.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// The bytes of a file mapped for reading.
+pub(crate) struct Mapping {
+    at: std::ptr::NonNull<libc::c_void>,
+    length: usize,
+}
+
+// SAFETY: the mapping is only read, from any thread, and lives until the drop.
+unsafe impl Send for Mapping {}
+// SAFETY: the same.
+unsafe impl Sync for Mapping {}
+
+impl Mapping {
+    /// The first `length` bytes of `file`, more than none. The mapping outlives the descriptor.
+    pub(crate) fn new(file: &std::fs::File, length: usize) -> std::io::Result<Mapping> {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: a new mapping at an address of the system's choice; the descriptor is open.
+        let at = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if at == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        let at = std::ptr::NonNull::new(at).ok_or_else(|| std::io::Error::other("mmap gave 0"))?;
+        Ok(Mapping { at, length })
+    }
+}
+
+impl AsRef<[u8]> for Mapping {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: `length` bytes are mapped at `at` until the drop, and the process does not write
+        // the file once it is mapped.
+        unsafe { std::slice::from_raw_parts(self.at.as_ptr().cast(), self.length) }
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: the mapping of `new`, unmapped once.
+        unsafe { libc::munmap(self.at.as_ptr(), self.length) };
+    }
 }
 
 // --- Signals ---

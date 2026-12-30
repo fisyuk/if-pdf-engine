@@ -23,8 +23,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use ifpdf_conform::Part;
+pub(crate) use ifpdf_content::edit::states::live;
 use ifpdf_host::Cancel;
-use ifpdf_model::{Body, Chain, Dict, Document, ObjId, Object, Store};
+use ifpdf_model::{Body, Chain, Dict, Document, ObjId, Object};
 
 use crate::X4p;
 use crate::facts::{Beat, named, polled};
@@ -1497,22 +1498,6 @@ fn mask(size: usize, indices: impl IntoIterator<Item = usize>) -> Vec<bool> {
 
 fn at(set: &[bool], index: usize) -> bool {
     set.get(index).copied().unwrap_or(false)
-}
-
-/// Live numbers in ascending order with the generation: the keys of the source and edit index,
-/// filtered by `live_gen`, without `0`. Not `1..next_id`: the number 4·10⁹ is allowed in the xref,
-/// iterating up to it takes hours (check 5b).
-pub(crate) fn live(store: &Store) -> Vec<(u32, u16)> {
-    let mut numbers: BTreeSet<u32> = store
-        .file()
-        .map(|file| file.index().entries.keys().copied().collect())
-        .unwrap_or_default();
-    numbers.extend(store.changes().keys().copied());
-    numbers
-        .into_iter()
-        .filter(|&num| num != 0)
-        .filter_map(|num| store.live_gen(num).map(|r#gen| (num, r#gen)))
-        .collect()
 }
 
 impl Objects {

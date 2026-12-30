@@ -15,7 +15,9 @@ pub struct Error {
 
 /// Kind of failure. `Limit` is only for the [`Limits`] limits and budgets; a file defect is
 /// `Malformed`; an error in the call of an edit (page number out of range, a repeat, NaN, a bad
-/// overlay) is `Argument`: the file is not to blame.
+/// overlay) is `Argument`: the file is not to blame. `Output`: the place a save writes to failed or
+/// stopped it ([`crate::Spool`]); the message is the system's, and the document is not to blame
+/// either.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum ErrorKind {
     Malformed,
@@ -23,6 +25,7 @@ pub enum ErrorKind {
     Limit,
     Encrypted,
     Argument,
+    Output,
 }
 
 impl ErrorKind {
@@ -33,6 +36,7 @@ impl ErrorKind {
             Self::Limit => "pdf.limit",
             Self::Encrypted => "pdf.encrypted",
             Self::Argument => "edit.argument",
+            Self::Output => "output.write",
         }
     }
 }
@@ -308,5 +312,6 @@ mod tests {
         assert_eq!(ErrorKind::Unsupported.code(), "pdf.unsupported");
         assert_eq!(ErrorKind::Limit.code(), "pdf.limit");
         assert_eq!(ErrorKind::Encrypted.code(), "pdf.encrypted");
+        assert_eq!(ErrorKind::Output.code(), "output.write");
     }
 }

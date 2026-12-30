@@ -313,8 +313,8 @@ fn rebuild_stops_reading_after_the_overflow() {
 }
 
 /// The number check before reading keeps the former results: a cycle through a repeat (`[A]`, A →
-/// `[A]`) — the refusal 'cycle in /Kids'; a node repeat — one warning `pdf.page_tree` 'stands in
-/// the tree more than once', the pages — once more.
+/// `[A]`) — an item skipped with no page left, so the refusal 'no pages'; a node repeat — one
+/// warning `pdf.page_tree` 'stands in the tree more than once', the pages — once more.
 #[test]
 fn cycle_and_repeat_after_the_early_check() {
     let cycle = file(&[
@@ -342,7 +342,7 @@ fn cycle_and_repeat_after_the_early_check() {
         let error = open(&cycle, &limits).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Malformed, "{error}");
         assert!(
-            error.message.contains("cycle in /Kids: node 3 0"),
+            error.message.contains("no pages in the page tree"),
             "{error}"
         );
         let doc = open(&repeat, &limits).unwrap();

@@ -1362,3 +1362,51 @@ fn image_constants() {
         assert!(far.is_empty(), "{mode}: {far:#?}");
     }
 }
+
+/// An ICCBased `/Range` that is not the profile's clamps the colours of the space, not the samples of
+/// an image in it, in a converted file as in the render (ISO 32000-2 8.6.5.5, Table 65). Below
+/// `PIXELS` of `images.rs` the calling thread converts the image, from it on the workers.
+#[test]
+fn icc_range_clamps_tints_not_samples() {
+    const HALF: &str = "/N 3 /Range [0 0.5 0 0.5 0 0.5]";
+    for (width, height) in [(16usize, 4usize), (256, 130)] {
+        let data: Vec<u8> = (0..width * height * 3).map(|i| (i * 31) as u8).collect();
+        let dict = format!(
+            "/Width {width} /Height {height} /BitsPerComponent 8 /ColorSpace [/ICCBased 6 0 R]"
+        );
+        let samples = |icc: &str| {
+            let mut d = one(&dict, &data, vec![stream(icc, &profile(WIDE))]);
+            run(&mut d, &plan(), &Limits::default()).expect("run");
+            image(&reopened(&d), 5).1
+        };
+        assert_eq!(samples(HALF), samples("/N 3"), "{width} x {height}");
+    }
+    // The tint function of a Separation over the space: the table with the clamp is that of the
+    // function which stops at 0.5 itself.
+    let table = |icc: &str, code: &[u8]| {
+        let mut d = doc(
+            "/ColorSpace << /S 5 0 R >>",
+            b"/S cs 1 scn 0 0 8 8 re f",
+            vec![
+                b"[/Separation /Spot [/ICCBased 6 0 R] 7 0 R]".to_vec(),
+                stream(icc, &profile(WIDE)),
+                stream("/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]", code),
+            ],
+        );
+        run(&mut d, &plan(), &Limits::default()).expect("run");
+        let after = reopened(&d);
+        let space = after.value(ObjId { num: 5, r#gen: 0 });
+        let space = space.expect("value").expect("the space");
+        let Some(Object::Array(space)) = space.object() else {
+            panic!("the space is no array");
+        };
+        let Object::Ref(function) = space[3] else {
+            panic!("no function by reference");
+        };
+        image(&after, function.num).1
+    };
+    assert_eq!(
+        table(HALF, b"{ dup dup }"),
+        table("/N 3", b"{ dup 0.5 gt { pop 0.5 } if dup dup }")
+    );
+}

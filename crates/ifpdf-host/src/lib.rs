@@ -26,6 +26,9 @@
 //! on Unix the handler of SIGINT and SIGTERM ([`cancel_on_signals`], [`end_by_signal`]).
 //!
 //!
+//! An output file put in the place of its target when it is complete:
+//! [`OutputFile`], [`placement`].
+//!
 //! The priority class of the engine's worker threads: [`ThreadClass`] — each worker a call spawns
 //! takes the calling thread's class (macOS: `qos_class_self()`, `pthread_set_qos_class_self_np`,
 //! the SDK headers `sys/qos.h` and `pthread/qos.h`).
@@ -49,6 +52,7 @@ mod cancel;
 #[cfg(any(target_os = "linux", test))]
 mod cgroup;
 mod class;
+mod file;
 mod name;
 mod output;
 mod resources;
@@ -65,6 +69,7 @@ use windows as sys;
 pub use access::{AccessError, Permit, open_permitted, open_regular, plain_path};
 pub use cancel::{Cancel, Interrupts, cancel_on_signals, end_by_signal};
 pub use class::ThreadClass;
+pub use file::{OutputFile, Placement, placement};
 pub use name::{NAME_MAX_BYTES, check_output_name, is_device_name};
 pub use output::{CommitError, Error, HostFile, MemorySink, OutputSink, SinkKind, commit_all};
 pub use resources::{LIBRARY_MEMORY, MACHINE_SHARE, MAX_THREADS, Resources};

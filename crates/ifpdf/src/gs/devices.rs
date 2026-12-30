@@ -17,6 +17,8 @@ pub enum Family {
     Pdfwrite,
     /// `txtwrite`: text extraction.
     Text,
+    /// `bbox`: the box of the marks of each page, to stderr.
+    Bbox,
 }
 
 /// A row of the table R3.
@@ -40,7 +42,13 @@ pub struct Device {
 const fn dev(name: &'static str, family: Family, landing: &'static str, seekable: bool) -> Device {
     let ready = matches!(
         family,
-        Family::Null | Family::Pdfwrite | Family::Cmyk | Family::Rgb | Family::Gray | Family::Text
+        Family::Null
+            | Family::Pdfwrite
+            | Family::Cmyk
+            | Family::Rgb
+            | Family::Gray
+            | Family::Text
+            | Family::Bbox
     );
     // Proof by key — all RGB and gray devices.
     let proof = matches!(family, Family::Rgb | Family::Gray);
@@ -50,6 +58,8 @@ const fn dev(name: &'static str, family: Family, landing: &'static str, seekable
         b"tiffscaled8" | b"tiffscaled24" | b"tiffscaled32" => 600,
         // `tiffscaled` and `tiffscaled4` as their family.
         b"tiffscaled" | b"tiffscaled4" => 600,
+        // As gs.
+        b"bbox" => 4000,
         _ => 72,
     };
     Device {
@@ -64,7 +74,7 @@ const fn dev(name: &'static str, family: Family, landing: &'static str, seekable
 }
 
 /// The devices of the first version (R3).
-pub const DEVICES: [Device; 29] = [
+pub const DEVICES: [Device; 30] = [
     dev("nullpage", Family::Null, "P1", false),
     dev("pdfwrite", Family::Pdfwrite, "P2", false),
     dev("tiffsep", Family::Cmyk, "P3", true),
@@ -94,11 +104,11 @@ pub const DEVICES: [Device; 29] = [
     dev("pngmono", Family::Gray, "one-bit", false),
     dev("pngmonod", Family::Gray, "one-bit", false),
     dev("tiffscaled", Family::Gray, "one-bit", true),
+    dev("bbox", Family::Bbox, "bbox", false),
 ];
 
 /// Notable gs devices that are absent (R3, the last row).
-pub const NOT_SUPPORTED: [&str; 12] = [
-    "bbox",
+pub const NOT_SUPPORTED: [&str; 11] = [
     "tiff48nc",
     "png48",
     "png256",

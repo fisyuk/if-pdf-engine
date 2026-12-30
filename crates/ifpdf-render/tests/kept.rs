@@ -10,11 +10,13 @@ use std::sync::{Arc, Barrier, mpsc};
 use std::time::{Duration, Instant};
 
 use common::{ISOCOATED, PSO, Pdf, stream};
+use ifpdf_content::{PaintName, PaintNames, Pos, Span, StreamRef};
+use ifpdf_cos::ObjId;
 use ifpdf_host::Cancel;
 use ifpdf_model::{Bytes, Document, Limits, Repair};
 use ifpdf_render::{
-    AnnotationChoice, IccCmyk, KeptDocument, Options, Profiles, Window, render, render_measured,
-    render_rows_measured,
+    AnnotationChoice, IccCmyk, KeptDocument, Options, Profiles, Samples, Window, render,
+    render_measured, render_rows_measured,
 };
 
 type Outcome = Result<ifpdf_render::Rendered, ifpdf_render::Error>;
@@ -156,6 +158,57 @@ fn link_key_holds_colour_options() {
             same(&doc, &kept, options).expect("renders");
         }
         assert!(round == 0 || kept.stats().hits > 0);
+    }
+}
+
+/// An opaque page and a composed one of one document under a proof profile build different links
+/// under the same options (S → R → output, and S → R): through one store, in either order, each
+/// page is as in a fresh render. Both fill in an `ICCBased` space with a profile outside the set,
+/// the only links the store holds, and in a Separation over it: the equivalent of its plate goes S
+/// → output on both pages, on the composed one by a set of its own.
+#[test]
+fn a_composed_page_under_a_proof_shares_no_link_with_an_opaque_one() {
+    let content = "/P cs 0.2 0.4 0.6 scn 0 0 36 36 re f /S cs 1 scn 0 36 18 18 re f \
+                   /G gs 0 0.5 0 0 k 18 18 36 36 re f";
+    let spaces = "/ColorSpace << /P [/ICCBased 5 0 R] /S [/Separation /Spot [/ICCBased 5 0 R] \
+                  << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0.2 0.4 0.6] /N 1 >>] >>";
+    let mut pdf = Pdf::new("0 0 72 72", content);
+    pdf.resources = format!("{spaces} /ExtGState << /G << /ca 0.5 >> >>");
+    // Room for the second page in `/Kids`, so that no offset moves.
+    pdf.pages = " ".repeat(6);
+    pdf.objects = vec![
+        stream("/N 3", ifpdf_color::builtin_romm_rgb_profile()),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << {spaces} \
+             /ExtGState << /G << >> >> >> /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+    ];
+    let mut bytes = pdf.bytes();
+    let (one, two) = (
+        b"/Kids [3 0 R] /Count 1      ",
+        b"/Kids [3 0 R 6 0 R] /Count 2",
+    );
+    let at = (bytes.windows(one.len()))
+        .position(|w| w == one)
+        .expect("the page tree");
+    bytes[at..at + two.len()].copy_from_slice(two);
+    let doc = open(bytes);
+
+    let mut keys = ifpdf_color::Overrides::default();
+    keys.proof = Some(Arc::from(PSO));
+    let mut options = Options::new(72);
+    options.keys.color = Some(Arc::new(keys));
+    for order in [[1, 2], [2, 1]] {
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        for number in order {
+            let page = doc.page(number).unwrap().unwrap();
+            let fresh = render(&doc, &page, &options);
+            fresh.as_ref().expect("renders");
+            let served = render(&doc, &page, &with(&options, &kept));
+            assert_eq!(view(&served), view(&fresh), "{order:?}: page {number}");
+        }
+        assert!(kept.stats().link_misses > 0, "{:?}", kept.stats());
     }
 }
 
@@ -3011,4 +3064,151 @@ fn census_record_across_levels() {
         Document::open_gs_reading_stop(Bytes::from(bytes), &Limits::default(), Repair::off());
     let stats = levels(&Arc::new(stop.expect("the file opens"))).stats();
     assert_eq!(stats.census, 0, "(d) {stats:?}");
+}
+
+/// Paints left out by name, through a store. A knockout group whose topmost element, in a spot
+/// colour nothing else uses, is named; an isolated group whose one element, an image, is named by
+/// its `Do`; an image that stays. A set makes a page record of its own, equal sets one, and the ink
+/// list serves them all. The names count against the store's limit, once for a page record and a
+/// prepared page of one set.
+#[test]
+fn left_out_paints_and_the_store() {
+    const PAGE: &str = "0.2 0 0.4 0 k 0 0 72 72 re f /Kn Do /Is Do q 20 0 0 20 48 48 cm /Im Do Q";
+    let (spot, image) = (
+        "40 0 0 40 10 10 cm 0 0 1 1 re f",
+        "30 0 0 30 36 4 cm /Im Do",
+    );
+    let knockout = |spot: &str| format!("0 0.5 0 0 k 4 4 40 40 re f /S cs 0.7 scn q {spot} Q");
+    let isolated = |image: &str| format!("q {image} Q");
+    let page_of = |spot: &str, image: &str| {
+        let group = |more: &str, content: String| {
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 72 72] /Resources 7 0 R \
+                     /Group << /S /Transparency {more} >>"
+                ),
+                content.as_bytes(),
+            )
+        };
+        let picture = |seed: u8| {
+            stream(
+                "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceCMYK \
+                 /BitsPerComponent 8",
+                &samples(64, seed),
+            )
+        };
+        let mut pdf = Pdf::new("0 0 72 72", PAGE);
+        pdf.resources = "/XObject << /Kn 5 0 R /Is 6 0 R /Im 9 0 R >>".into();
+        pdf.objects = vec![
+            group("/K true", knockout(spot)),
+            group("/I true", isolated(image)),
+            b"<< /ColorSpace << /S [/Separation /Varnish /DeviceCMYK << /FunctionType 2 \
+              /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >> /XObject << /Im 8 0 R >> >>"
+                .to_vec(),
+            picture(3),
+            picture(5),
+        ];
+        open(pdf.bytes())
+    };
+    // The span of `operator`, the last such text of `content`.
+    let span = |stream: StreamRef, content: &str, operator: &str| {
+        let at = content.rfind(operator).expect("the operator") as u64;
+        let pos = |offset| Pos { stream, offset };
+        Span {
+            from: pos(at),
+            to: pos(at + operator.len() as u64),
+        }
+    };
+    let contents = StreamRef::Contents {
+        part: 0,
+        id: ObjId::new(4, 0),
+    };
+    let named = |form: &str, id: u32, content: String, operator: &str| PaintName {
+        annotation: None,
+        within: vec![span(contents, PAGE, form)],
+        operator: span(StreamRef::Object(ObjId::new(id, 0)), &content, operator),
+    };
+    let spot_name = named("/Kn Do", 5, knockout(spot), "f");
+    let image_name = named("/Is Do", 6, isolated(image), "/Im Do");
+    // 10,000 names of an annotation the page lacks.
+    let strangers = |annotation: usize| {
+        (0..10_000).map(move |k| PaintName {
+            annotation: Some(annotation),
+            within: Vec::new(),
+            operator: Span {
+                from: Pos {
+                    stream: contents,
+                    offset: k,
+                },
+                to: Pos {
+                    stream: contents,
+                    offset: k + 1,
+                },
+            },
+        })
+    };
+    let two = || [spot_name.clone(), image_name.clone()];
+    let set = |names: PaintNames| {
+        let mut options = banded(72);
+        options.left_out = names;
+        options
+    };
+
+    let doc = page_of(spot, image);
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    let whole = same(&doc, &kept, &banded(72)).expect("renders");
+    let first = kept.stats();
+    let without = same(&doc, &kept, &set(two().into_iter().collect())).expect("renders");
+    let second = kept.stats();
+    assert_eq!(
+        (
+            second.census_hits - first.census_hits,
+            second.image_misses - first.image_misses,
+            second.page_hits - first.page_hits,
+        ),
+        (1, 0, 0),
+        "{second:?}"
+    );
+    let off = |paint: &str| format!("200 200 9 9 re W n {paint}");
+    let twin = page_of(&off(spot), &off(image));
+    let page = twin.page(1).unwrap().unwrap();
+    let twin = render(&twin, &page, &banded(72)).expect("renders");
+    assert!(without.plates == twin.plates, "not the twin's plates");
+    let ink = |rendered: &ifpdf_render::Rendered| {
+        let planes = &rendered.plates.planes;
+        let plane = planes
+            .iter()
+            .find(|plane| plane.name.as_bytes() == b"Varnish");
+        match &plane.expect("the spot's plate").samples {
+            Samples::U8(samples) => samples.iter().any(|&s| s > 0),
+            Samples::U16(samples) => samples.iter().any(|&s| s > 0),
+        }
+    };
+    assert_eq!((ink(&whole), ink(&without)), (true, false));
+
+    let again = same(&doc, &kept, &banded(72)).expect("renders");
+    assert!(again.plates == whole.plates, "a set is left behind");
+    assert_eq!(kept.stats().page_hits, second.page_hits + 1);
+    let [a, b] = two();
+    let turned = set([b.clone(), a, b].into_iter().collect());
+    same(&doc, &kept, &turned).expect("renders");
+    assert_eq!(kept.stats().page_hits, second.page_hits + 2);
+
+    let bytes = 10_000 * size_of::<PaintName>() as u64;
+    let many = set(two().into_iter().chain(strangers(7)).collect());
+    same(&doc, &kept, &many).expect("renders");
+    let fifth = kept.stats();
+    assert!(fifth.held >= second.held + bytes, "{second:?} {fifth:?}");
+    assert_eq!(fifth.prepared_held, 0, "{fifth:?}");
+    let mut window = set(two().into_iter().chain(strangers(8)).collect());
+    window.window = Some(Window {
+        x: 8,
+        y: 8,
+        width: 48,
+        height: 48,
+    });
+    same(&doc, &kept, &window).expect("renders");
+    let sixth = kept.stats();
+    assert!(sixth.prepared_held >= bytes, "{sixth:?}");
+    assert!(sixth.held < fifth.held + 2 * bytes, "{fifth:?} {sixth:?}");
 }

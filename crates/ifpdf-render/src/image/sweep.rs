@@ -1,6 +1,7 @@
 //! A page whose image rows go by raw values, by shared tables and by runs equals the same page
 //! drawn span by span ([`BY_SPAN`]) on one thread: the result, its counts and its content. One
-//! fixed-seed sweep of small pages, and the refusals by hand.
+//! fixed-seed sweep of small pages, and the refusals by hand. So do the blocks of a turned image's
+//! rows, in a sweep of its own.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -149,6 +150,15 @@ fn check(name: &str, doc: &Document, options: &Options) -> (String, bool) {
     (want, counts[1..] != most[1..])
 }
 
+/// What the pages of a sweep draw.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Draws {
+    Image,
+    Mask,
+    /// An image turned by 8 or 30 degrees under the compositor, on threads.
+    Turned,
+}
+
 /// One page of the sweep.
 struct Case {
     name: String,
@@ -193,7 +203,8 @@ fn samples(rng: &mut Rng, (width, height): (usize, usize), comps: usize, bits: u
     data
 }
 
-fn case(rng: &mut Rng, mask: bool) -> Case {
+fn case(rng: &mut Rng, draws: Draws) -> Case {
+    let mask = draws == Draws::Mask;
     let mut name = String::new();
     // The colour, and with it the depth.
     let color = if mask {
@@ -259,8 +270,15 @@ fn case(rng: &mut Rng, mask: bool) -> Case {
         )
     };
     let (x, y) = at(rng);
-    let turn = rng.below(6);
+    let turn = match draws {
+        Draws::Turned => rng.of(&[8, 30]),
+        _ => rng.below(6),
+    };
     let matrix = match turn {
+        8 | 30 => {
+            let (sin, cos) = (turn as f64).to_radians().sin_cos();
+            [w * cos, w * sin, -h * sin, h * cos, x + h * sin, y]
+        }
         0 => [w, 0.0, 0.0, h, x, y],
         1 => [-w, 0.0, 0.0, h, x + w, y],
         2 => [w, 0.0, 0.0, -h, x, y + h],
@@ -273,7 +291,10 @@ fn case(rng: &mut Rng, mask: bool) -> Case {
         true => rng.of(&["0.1 0.6 0.9 0 k", "/Pattern cs /P scn"]),
         false => "",
     };
-    let target = rng.of(&["gray", "rgb", "cmyk", "alpha", "op", "cal", "screen"]);
+    let target = match draws {
+        Draws::Turned => rng.of(&["alpha", "op", "cal"]),
+        _ => rng.of(&["gray", "rgb", "cmyk", "alpha", "op", "cal", "screen"]),
+    };
     let state = match target {
         "alpha" | "cal" => "/A gs",
         "op" => "/O gs",
@@ -293,7 +314,7 @@ fn case(rng: &mut Rng, mask: bool) -> Case {
         }
         _ => "",
     };
-    let threaded = rng.below(2) == 1;
+    let threaded = draws == Draws::Turned || rng.below(2) == 1;
     let window = rng.below(2) == 1 && target != "screen";
     let mut options = Options::new(72);
     options.process = match target {
@@ -348,7 +369,7 @@ fn pages_by_raw_values_equal_the_spans() {
     let mut rng = Rng(0x5138_3000_0000_0001);
     let (mut drawn, mut fewer) = (0, 0);
     for n in 0..400 {
-        let case = case(&mut rng, false);
+        let case = case(&mut rng, Draws::Image);
         let (text, falls) = check(
             &format!("page {n}, {}", case.name),
             &case.doc,
@@ -359,7 +380,7 @@ fn pages_by_raw_values_equal_the_spans() {
             "page {n}, {}: {text:.300}",
             case.name
         );
-        drawn += u32::from(!text.contains("work: 0"));
+        drawn += u32::from(!text.contains(" work: 0"));
         fewer += u32::from(falls);
     }
     assert!(drawn > 300, "{drawn} pages draw");
@@ -374,7 +395,7 @@ fn pages_by_raw_values_equal_the_spans() {
 fn image_masks_by_runs_equal_the_spans() {
     let mut rng = Rng(0x5138_3000_0000_0002);
     for n in 0..60 {
-        let case = case(&mut rng, true);
+        let case = case(&mut rng, Draws::Mask);
         let (text, _) = check(
             &format!("mask {n}, {}", case.name),
             &case.doc,
@@ -388,23 +409,49 @@ fn image_masks_by_runs_equal_the_spans() {
     }
 }
 
+/// 60 pages of a turned image, its rows in blocks.
+#[test]
+fn turned_blocks_equal_the_spans() {
+    let mut rng = Rng(0x5139_1000_0000_0001);
+    let mut blocks = 0;
+    for n in 0..60 {
+        let case = case(&mut rng, Draws::Turned);
+        let name = format!("turned {n}, {}", case.name);
+        super::skew::BLOCKS.set(0);
+        let (text, _) = check(&name, &case.doc, &case.options);
+        assert!(text.starts_with("(Ok("), "{name}: {text:.300}");
+        blocks += u32::from(super::skew::BLOCKS.get() > 0);
+    }
+    assert!(blocks > 20, "{blocks} pages with a block");
+}
+
 /// D5: a page turned by 90 of more image rows than a block holds, the tint function failing in row
-/// 70, in the middle of the second block, or nowhere.
+/// 70, in the middle of the second block, or nowhere. The same turned by 30, 600 rows in blocks of
+/// 512, every sample of row 550 failing (the row paints three).
 #[test]
 fn blocks_of_turned_rows_equal_the_spans() {
-    for fault in [None, Some(70)] {
-        let data: Vec<u8> = (0..90u32 * 40)
-            .map(|i| match fault {
-                Some(row) if i == row * 40 + 17 => 255,
+    let quarter: &[&str] = &["0 80 -100 0 110 5", "0 -80 100 0 5 90"];
+    let skew: &[&str] = &["38.971 22.5 -22.5 38.971 40 10"];
+    for (height, fault, matrices) in [
+        (90, None, quarter),
+        (90, Some(70 * 40 + 17..70 * 40 + 18), quarter),
+        (600, None, skew),
+        (600, Some(550 * 40..551 * 40), skew),
+    ] {
+        let data: Vec<u8> = (0..height * 40u32)
+            .map(|i| match &fault {
+                Some(fault) if fault.contains(&i) => 255,
                 _ => (i / 40 % 5 * 40 + i % 40 / 9) as u8,
             })
             .collect();
         let image = stream(
-            "/Type /XObject /Subtype /Image /Width 40 /Height 90 /BitsPerComponent 8 \
-             /ColorSpace [/Separation /S /DeviceCMYK 7 0 R]",
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 40 /Height {height} /BitsPerComponent 8 \
+                 /ColorSpace [/Separation /S /DeviceCMYK 7 0 R]"
+            ),
             &data,
         );
-        for matrix in ["0 80 -100 0 110 5", "0 -80 100 0 5 90"] {
+        for matrix in matrices {
             let doc = file(&format!("/A gs {matrix} cm /Im Do"), "", image.clone());
             for band_rows in [100, 7] {
                 let mut options = Options::new(72);
@@ -433,7 +480,11 @@ fn refusals_equal_the_spans() {
          /ColorSpace /DeviceGray",
         &data,
     );
-    for matrix in ["100 0 0 80 5 5", "0 80 -100 0 110 5"] {
+    for matrix in [
+        "100 0 0 80 5 5",
+        "0 80 -100 0 110 5",
+        "60.622 35 -30 51.962 40 5",
+    ] {
         for state in ["", "/A gs"] {
             let content = format!("{state} {matrix} cm /Im Do");
             let doc = file(&content, "", image.clone());

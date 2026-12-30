@@ -310,8 +310,9 @@ const ONE_INPUT: usize = 1024;
 /// Colours of one piece of work of a thread.
 const PIECE: usize = 4096;
 
-/// Operators of a tint function that cost as much as a conversion.
-const OPERATORS_PER_COLOUR: u64 = 64;
+/// The price of a conversion of a colour in the units of [`Function::cost`]: 37 to 77 ns, a unit
+/// being about one.
+pub(crate) const UNITS_PER_COLOUR: u64 = 64;
 
 /// The direct colours of a tint function: the old function (`ifpdf_color::function`, as the
 /// render) → the alternate → the written components.
@@ -500,8 +501,8 @@ pub(crate) fn sampled_parts(
     // The first evaluation of a function takes work of its own: [`Function::cost`] after it.
     let mut values = vec![0f32; outputs];
     let _ = function.eval(&vec![0f32; n], &mut values, Reading::Gs);
-    let weight = 1 + function.cost() / OPERATORS_PER_COLOUR;
-    let fork = colors.fork(&alternate, intent);
+    let weight = 1 + function.cost() / UNITS_PER_COLOUR;
+    let fork = colors.fork(&alternate, intent, false);
     let written = colors.target.model.components();
     let mut direct = Direct {
         colors,

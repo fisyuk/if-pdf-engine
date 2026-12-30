@@ -1,4 +1,5 @@
-//! The PostScript tokens of `-c` without execution.
+//! The PostScript tokens of `-c` without execution, and which `-c` texts are a program of marks.
+//!
 
 use crate::CliError;
 
@@ -159,7 +160,8 @@ const OPERAND: [&str; 5] = ["cvn", "cvx", "cvlit", "cvi", "cvr"];
 /// not in the white list.
 pub fn classify(args: &[String]) -> Result<Vec<[f64; 2]>, CliError> {
     let text = args.join(" ");
-    let tokens = tokens(&text)?;
+    // A `%` comment ends with its argument.
+    let tokens = tokens(&args.join("\n"))?;
     let mut offsets = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -199,15 +201,52 @@ pub fn classify(args: &[String]) -> Result<Vec<[f64; 2]>, CliError> {
                 ),
                 "pdfmark" => (
                     "postscript.pdfmark",
-                    "pdfmark is not supported in -c; give the pdfmarks as a definition file input (/DOCINFO, /OBJ and /PUT, as in a PDF/A definition file)",
+                    "-c takes the pdfmarks /DOCINFO, /PAGES, /PAGE, /OUT, /DOCVIEW, /OBJ and /PUT outside braces, without setpagedevice or setdistillerparams between the same inputs",
                 ),
                 _ => (
                     "postscript.unsupported",
-                    "only PDF input is supported; -c accepts quit, N setvmthreshold and save pop",
+                    "only PDF input is supported; -c accepts quit, N setvmthreshold, save pop and pdfmarks",
                 ),
             };
             return Err(CliError::new(code, format!("-c {text}: {hint}")));
         }
     }
     Ok(offsets)
+}
+
+/// Whether the arguments of the `-c` items between two inputs are a program of marks: outside
+/// braces they have the name `pdfmark` and neither `setpagedevice` nor `setdistillerparams`. Each
+/// argument is scanned on its own, as gs scans it, so one with a string left open or closed only
+/// is `postscript.syntax` in a text that names `pdfmark`.
+pub fn is_program<'a>(args: impl Iterator<Item = &'a String> + Clone) -> Result<bool, CliError> {
+    let (mut mark, mut other, mut broken) = (false, false, None);
+    for arg in args.clone() {
+        let tokens = match tokens(arg) {
+            Ok(tokens) => tokens,
+            Err(e) => {
+                broken.get_or_insert(e);
+                continue;
+            }
+        };
+        let mut depth = 0usize;
+        for token in &tokens {
+            match token {
+                Token::Delim("{") => depth += 1,
+                Token::Delim("}") => depth = depth.saturating_sub(1),
+                Token::Name(name) if depth == 0 => match name.as_str() {
+                    "pdfmark" => mark = true,
+                    "setpagedevice" | "setdistillerparams" => other = true,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+    if other {
+        return Ok(false);
+    }
+    match broken {
+        Some(e) if mark || args.clone().any(|arg| arg.contains("pdfmark")) => Err(e),
+        _ => Ok(mark),
+    }
 }

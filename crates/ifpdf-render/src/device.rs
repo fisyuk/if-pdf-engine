@@ -268,13 +268,8 @@ pub(crate) struct StateA {
     /// [`StateA::within`].
     limit: u64,
     planes: u64,
-    /// The thread count phase A ran for. Two things tie its counters to a count:
-    /// [`StateA::raster`] and [`StateA::bands`].
+    /// The thread count phase A ran for: [`StateA::bands`] may tie its counters to it.
     threads: usize,
-    /// Phase A charged a tile sample raster, once per thread ([`Device::sample_memory`]). Its
-    /// bytes stay live to the end of phase A, so they move every later peak and check: the
-    /// counters hold for [`StateA::threads`] alone.
-    raster: bool,
     /// The DCT images that can decode in bands, drawn by their decode or from a record: the
     /// counters are rebuilt for any count they are known at; the live bytes are above the
     /// planes' memory.
@@ -327,10 +322,10 @@ impl StateA {
     }
 
     /// Whether phase A of a render on `threads` counts by these counters: at the count it ran for,
-    /// and at another where neither the sample raster nor the decodes in bands tie them to it.
+    /// and at another where the decodes in bands do not tie them to it.
     pub(crate) fn serves_threads(&self, threads: usize) -> bool {
         let threads = threads.max(1);
-        threads == self.threads || !self.raster && self.bands.serves(threads, self.codec_memory)
+        threads == self.threads || self.bands.serves(threads, self.codec_memory)
     }
 }
 
@@ -563,8 +558,9 @@ pub(crate) struct Device<'d> {
     /// `ca`, `CA` of the first drawing with a tiling pattern by key (pattern, M on the device) —
     /// for the gs mode rules under the compositor (the gs cache).
     tiling_first: std::collections::HashMap<(Option<ifpdf_model::ObjId>, [u32; 6]), (f64, f64)>,
-    /// The sample raster of the tile acceleration in phase B: the largest page raster × threads
-    /// — in the memory estimate.
+    /// The cell sample of the tile acceleration, with its lattice and a row of a band, once for all
+    /// threads: the largest of the page, in the memory estimate.
+    ///
     pub(crate) sample_memory: u64,
     /// The DCT images of phase A that can decode in bands on the render's threads: their working
     /// memory is here, not in `spent.memory`.
@@ -1295,7 +1291,12 @@ impl<'d> Device<'d> {
         } = shape(g, options, planes, composing, pass);
         // The links of the store, by the colour configuration.
         let table = kept.as_ref().map(|kept| kept.links(options));
-        let converter = Converter::with_table(doc, planes, color, table)?;
+        let mut converter = Converter::with_table(doc, planes, color, table)?;
+        // The page of a CMYK device in the space of the proof profile, and its way back.
+        let proof = match composing {
+            true => converter.compose_under_proof()?,
+            false => None,
+        };
         let frame = Frame::new(g.width, g.height).ok_or(Error::Limit {
             what: "size",
             need: u64::from(g.width.max(g.height)),
@@ -1338,6 +1339,9 @@ impl<'d> Device<'d> {
             } else {
                 // The CMYK page buffer, the glyph raster of its device class.
                 compose.set_glyph_bitmap(options.glyph_bitmap_in_compositor);
+                if let Some(back) = proof {
+                    compose.set_proof(converter.output_space(), back);
+                }
             }
             compose.set_eight(compose_eight(eight, &converter));
             // The screen input reads the option.
@@ -1759,7 +1763,6 @@ impl<'d> Device<'d> {
             limit: self.limits.memory,
             planes: self.planes_memory,
             threads,
-            raster: self.sample_memory > 0,
             bands,
             codec_memory: self.limits.codec_memory,
         }
@@ -1883,6 +1886,8 @@ impl<'d> Device<'d> {
                     decoded: spent.decoded,
                     memory: spent.memory,
                     gray_exact: spent.gray_exact.get(d).copied().unwrap_or(0),
+                    gray_device: spent.gray_device.get(d).copied().unwrap_or(0),
+                    gray_profile: spent.gray_profile.get(d).copied().unwrap_or(0),
                     gray_first: spent.gray_first.get(d).copied().unwrap_or(0),
                     lab_white: spent.lab_white.get(d).copied().unwrap_or(0),
                     cal: spent.cal.get(d).copied().unwrap_or(0),

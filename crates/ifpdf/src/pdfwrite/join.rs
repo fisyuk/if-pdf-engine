@@ -42,6 +42,8 @@ pub(crate) struct Join {
     unknown: Option<Used>,
     /// The names of fields in its actions and locks are taken.
     reserved: bool,
+    /// The top-level bookmarks the last input brought.
+    pub tops: usize,
 }
 
 /// The destination names of the output.
@@ -723,6 +725,7 @@ impl Join {
             );
         }
         let bookmarks = outline::Tree::read(doc)?;
+        self.tops = bookmarks.tops();
         if bookmarks.broken {
             added.line(
                 "pdfwrite.tree",

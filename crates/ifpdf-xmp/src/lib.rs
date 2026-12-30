@@ -34,7 +34,7 @@ use std::ops::Range;
 
 pub use ifpdf_cos::{Error, ErrorKind};
 
-pub use edit::{remove, set_text};
+pub use edit::{edit, holds, insert, remove, set_text};
 pub use shape::{Fault, Shape, Violation, shape};
 pub use write::{empty, property, within_model, write};
 
@@ -138,6 +138,18 @@ pub struct Packet {
     namespaces: Vec<(String, String)>,
     properties: Vec<Property>,
     truncated: bool,
+    /// What [`insert`] needs; boxed, as few packets are edited.
+    rdf: Box<Rdf>,
+}
+
+/// The place and the subject of new properties.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct Rdf {
+    /// Where the last end tag of `rdf:RDF` starts in the bytes of the input; an empty `<rdf:RDF/>`
+    /// has none.
+    end: Option<usize>,
+    /// The first `rdf:about` of the top descriptions; empty when the packet gives none.
+    about: String,
 }
 
 impl Packet {

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ifpdf_cos::testing::{document, stream_object};
-use ifpdf_flatten::{Annotations, Color, Flatten, Limits, Report};
+use ifpdf_flatten::{Annotations, Color, Flatten, Limits, Report, Target};
 use ifpdf_model::{Body, Bytes, Chain, Document, ObjId, Object, SaveOptions};
 
 /// A document from object bodies: the catalog is object 1.
@@ -76,7 +76,9 @@ pub fn params() -> Flatten {
         color: Color {
             gray: Arc::from(GRAY),
             rgb: Arc::from(RGB),
-            output: Arc::from(COATED),
+            cmyk: Arc::from(COATED),
+            target: Target::Cmyk,
+            bpc: false,
         },
         annotations: Annotations::Keep,
         unavailable: Vec::new(),
@@ -328,8 +330,8 @@ pub fn sweep(flatten: &Flatten) -> ifpdf_render::Options {
     options.profiles = ifpdf_render::Profiles::new(
         flatten.color.gray.clone(),
         flatten.color.rgb.clone(),
-        flatten.color.output.clone(),
-        flatten.color.output.clone(),
+        flatten.color.cmyk.clone(),
+        flatten.color.cmyk.clone(),
     );
     options
 }

@@ -1,6 +1,6 @@
 //! A page run: its own stack of regions instead of Rust recursion, tokens, the operand stack,
 //! inline images, entering and leaving regions.
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
 
 use ifpdf_cos::lexer::{
@@ -22,6 +22,7 @@ use crate::events::{
 use crate::font::{Font, Glyph};
 use crate::force::Dropped;
 use crate::inks::Registrar;
+use crate::left_out::LeftOut;
 use crate::matrix::Matrix;
 use crate::memo::{IccRead, Memo, limit};
 use crate::repairs::Cause;
@@ -851,7 +852,9 @@ pub(crate) struct Frame<'d> {
     pub(crate) saved: Vec<GState<'d>>,
     pub(crate) path: PathBuild,
     pub(crate) text: Option<TextObject>,
-    pub(crate) operands: Vec<Object>,
+    /// The operands before the next operator, the last [`OPERANDS`]: a queue, since each one more
+    /// drops the earliest.
+    pub(crate) operands: VecDeque<Object>,
     pub(crate) first: Option<usize>,
     pub(crate) dropped: bool,
     pub(crate) poisoned: bool,
@@ -1011,9 +1014,26 @@ pub(crate) struct NewFrame<'d> {
     pub(crate) key: Option<ScopeKey>,
 }
 
-/// The cancel flag is polled at every `CANCEL_POLL`th counted operator ([`Run::count_operator`]):
-/// about 0.3 ms apart at the speed of the 2^28-operator bomb.
-pub(crate) const CANCEL_POLL: u64 = 1024;
+/// The cancel flag is polled at every `CANCEL_POLL`th unit of work crossed ([`Run::charge`]): about
+/// 0.1 ms apart, at a stream of operators as at one of numbers.
+pub(crate) const CANCEL_POLL: u64 = 4096;
+
+/// The work of an operator beside its token ([`crate::Limits::work`]).
+const OPERATOR_WORK: u64 = 3;
+
+/// The work of a region entered ([`Run::enter`]): the frame, the copies of the state, the events.
+const REGION_WORK: u64 = 32;
+
+/// The work of a note beside the token it is about ([`Run::push_note`]): its text, its place, the
+/// search for the same one. Most shapes that no operator counts pay by it: a closing delimiter with
+/// nothing open, an opening read as a mark.
+const NOTE_WORK: u64 = 4;
+
+/// The work of an inline image beside its operator and its entries: the search for `EI`, the image.
+pub(crate) const INLINE_WORK: u64 = 32;
+
+/// The elements a closing `]` of a mark walks for one unit of work ([`Run::close_mark`]).
+const WALKED: usize = 8;
 
 /// The text of the error a cancelled run stops with.
 pub(crate) const CANCELLED: &str = "the run is cancelled";
@@ -1116,6 +1136,8 @@ pub(crate) struct Run<'i, 'd> {
     /// stack is not allocated anew for every operator. It is not in the memory estimate, as
     /// before: that counts the operands, not the capacity.
     pub(crate) spare: Vec<Object>,
+    /// The work of the notes given since the last [`Run::charge`], which takes it.
+    owed: u64,
     /// The paintings where the space by `/Default*` in gs is different.
     ///
     pub(crate) default_gs_differs: u64,
@@ -1226,6 +1248,9 @@ pub(crate) struct Run<'i, 'd> {
     pub(crate) annotation_oc: u32,
     /// The layer set of the cell being entered ([`crate::ops::Cell::layers`]): its frame takes it.
     pub(crate) cell_oc: u32,
+    /// The paints left out by name ([`crate::Interpreter::set_left_out`]), only with a set that is
+    /// not empty; the counting passes take none.
+    pub(crate) left_out: Option<LeftOut>,
 }
 
 /// The records born inside the cells and glyphs of one outer paint, by inner stream, inner
@@ -1386,6 +1411,7 @@ impl<'i, 'd> Run<'i, 'd> {
             above: None,
             quiet: false,
             spare: Vec::new(),
+            owed: 0,
             default_gs_differs: 0,
             pattern_nested: 0,
             tk_in_text: 0,
@@ -1427,6 +1453,9 @@ impl<'i, 'd> Run<'i, 'd> {
             xobject_oc: 0,
             annotation_oc: 0,
             cell_oc: 0,
+            left_out: (repeats == Repeats::Run)
+                .then(|| LeftOut::new(&it.left_out))
+                .flatten(),
         }
     }
 
@@ -1687,6 +1716,10 @@ impl<'i, 'd> Run<'i, 'd> {
         self.tokens = self.takes_repairs;
         while !self.stopped && !self.frames.is_empty() {
             self.step()?;
+        }
+        if !self.stopped {
+            // The notes of the last step.
+            self.charge(0)?;
         }
         Ok(())
     }
@@ -2243,6 +2276,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 return Ok(false);
             }
         }
+        self.charge(REGION_WORK)?;
         // Neither the annotation region nor its appearance counts as a form nesting level in gs: an
         // appearance with a chain of 511 forms is drawn, with 512 it is not, like a chain in the
         // page content (`z2_forms.py`).
@@ -2294,6 +2328,9 @@ impl<'i, 'd> Run<'i, 'd> {
             let layers = self.memo.layer_union(below, own)?;
             self.frame_layers.push(layers);
         }
+        if let Some(left) = &mut self.left_out {
+            left.enter(&new.scope, new.level);
+        }
         // `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` of the stream are parsed on entry, as gs
         // does (measurement Sh0.9): not for a Type 3 glyph and a pattern cell.
         //
@@ -2323,7 +2360,7 @@ impl<'i, 'd> Run<'i, 'd> {
             saved: Vec::new(),
             path: PathBuild::default(),
             text: None,
-            operands: Vec::new(),
+            operands: VecDeque::new(),
             first: None,
             dropped: false,
             poisoned: false,
@@ -2468,6 +2505,7 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// The entry of [`Run::note`] without the census flag.
     fn push_note(&mut self, code: &'static str, text: String, at: usize) {
+        self.owed = self.owed.saturating_add(NOTE_WORK);
         let (object, offset) = match self.frame() {
             Some(frame) => {
                 let pos = frame.content.pos(at);
@@ -3325,6 +3363,39 @@ impl<'i, 'd> Run<'i, 'd> {
         Ok(())
     }
 
+    /// `units` of [`crate::Limits::work`] more: the count against its limit, and a poll of the
+    /// cancel flag ([`Run::cancel`]) at each multiple of [`CANCEL_POLL`] crossed: once it is set, an
+    /// error of kind `Limit`, which every recovery passes through. The only place that grows
+    /// `spent.work`; the notes since the last charge go into it.
+    pub(crate) fn charge(&mut self, units: u64) -> Result<(), Error> {
+        let units = units.saturating_add(std::mem::take(&mut self.owed));
+        let before = self.memo.spent.work;
+        let work = before.saturating_add(units);
+        self.memo.spent.work = work;
+        if work > self.it.options.limits.work {
+            return Err(self.stopped_work("page work limit exceeded"));
+        }
+        if before / CANCEL_POLL != work / CANCEL_POLL && self.cancel.is_cancelled() {
+            return Err(self.stopped_work(CANCELLED));
+        }
+        Ok(())
+    }
+
+    #[cold]
+    fn stopped_work(&self, message: &'static str) -> Error {
+        let place = self
+            .frame()
+            .map(|frame| frame.content.pos(frame.pos).stream.id());
+        limit(message, place)
+    }
+
+    /// The work of an operand that does not parse: half the `bytes` the parser read, since an
+    /// element takes two at least. The position may move on by less (an opening read as a mark), so
+    /// the same bytes may be read, and are charged, again.
+    pub(crate) fn unparsed_work(&mut self, bytes: usize) -> Result<(), Error> {
+        self.charge(bytes as u64 / 2)
+    }
+
     /// The count of a shown glyph.
     pub(crate) fn glyph(&mut self) -> Result<(), Error> {
         let spent = &mut self.memo.spent;
@@ -3348,7 +3419,14 @@ impl<'i, 'd> Run<'i, 'd> {
         // The start of the step: the white space and the comments before the token are its part.
         let step = frame.pos;
         let mut lexer = Lexer::new(bytes, frame.pos);
-        let token = match lexer.next() {
+        let next = lexer.next();
+        if !matches!(next, Ok(None)) {
+            self.charge(1)?;
+        }
+        let Some(frame) = self.frames.last_mut() else {
+            return Ok(());
+        };
+        let token = match next {
             Ok(Some(token)) => token,
             Ok(None) => {
                 frame.pos = bytes.len();
@@ -3449,8 +3527,7 @@ impl<'i, 'd> Run<'i, 'd> {
                         .frame()
                         .is_some_and(|frame| frame.marks > 0 && frame.compat == 0);
                 if marked {
-                    self.close_mark(name, token.span.start, token.span.end);
-                    return Ok(());
+                    return self.close_mark(name, token.span.start, token.span.end);
                 }
                 // `}` is ignored only with no `{` met before it in its stream (gs then drops the
                 // operands between them). Also inside `BX`…`EX`, where by ISO 32000-2 7.8.2, Table
@@ -3546,27 +3623,28 @@ impl<'i, 'd> Run<'i, 'd> {
     /// array of them in order (`[]` with none), for `>>` with none an empty dictionary, with a
     /// class 2 note. `>>` with operands is not measured: refused, the operands dropped. An array
     /// nested deeper than the depth of operand values (`Options::limits.operands.depth`) is not
-    /// built: refused as an operand not parsed ([`Run::too_deep`]), the operands dropped.
+    /// built: refused as an operand not parsed ([`Run::too_deep`]), the operands dropped. The
+    /// whole value is walked, for its depth and for its weight, at each of the closings around it:
+    /// work by its elements.
     ///
-    ///
-    fn close_mark(&mut self, token: &[u8], from: usize, to: usize) {
+    fn close_mark(&mut self, token: &[u8], from: usize, to: usize) -> Result<(), Error> {
         let depth = self.it.options.limits.operands.depth;
         let Some(frame) = self.frames.last_mut() else {
-            return;
+            return Ok(());
         };
         frame.marks -= 1;
         frame.pos = to;
         if token == b"]" && frame.operands.iter().any(|operand| nested(operand, depth)) {
             frame.clear_operands();
             self.too_deep(from);
-            return;
+            return Ok(());
         }
         let value = if token == b"]" {
-            Object::Array(std::mem::take(&mut frame.operands))
+            Object::Array(std::mem::take(&mut frame.operands).into())
         } else if frame.operands.is_empty() {
             match ifpdf_model::Dict::from_pairs(Vec::new()) {
                 Ok(dict) => Object::Dict(dict),
-                Err(_) => return,
+                Err(_) => return Ok(()),
             }
         } else {
             frame.clear_operands();
@@ -3574,7 +3652,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 "closing delimiter >> after an opening read as a mark, with operands: not measured",
                 from,
             );
-            return;
+            return Ok(());
         };
         let what = if token == b"]" {
             "an array of the operands on the stack"
@@ -3587,7 +3665,7 @@ impl<'i, 'd> Run<'i, 'd> {
         frame.weight = items;
         frame.bytes = bytes;
         frame.first = Some(first);
-        frame.operands.push(value);
+        frame.operands.push_back(value);
         self.content(
             format!(
                 "closing delimiter {} closes the opening read as a mark: {what} \
@@ -3596,6 +3674,7 @@ impl<'i, 'd> Run<'i, 'd> {
             ),
             from,
         );
+        self.charge((items / WALKED) as u64)
     }
 
     /// A mark that would nest an operand value deeper than the reader allows (`[ 0 0 m` repeated,
@@ -3815,7 +3894,8 @@ impl<'i, 'd> Run<'i, 'd> {
         if self.cutting || self.dropping() {
             return Ok(());
         }
-        self.push(number, from, to, None);
+        let size = crate::read::measure(&number);
+        self.push(number, size, from, to, None);
         if rest.is_empty() {
             return Ok(());
         }
@@ -3844,6 +3924,7 @@ impl<'i, 'd> Run<'i, 'd> {
         // next part is read from its first byte; gs does not join the parts (ISO 32000-2
         // 7.7.3.3, Table 31, is violated).
         if self.it.gs_reading && hex && content.crosses(start, token_end) {
+            self.unparsed_work(token_end.saturating_sub(start))?;
             let next = next_part(content, start, token_end);
             if let Some(frame) = self.frames.last_mut() {
                 frame.pos = next;
@@ -3861,6 +3942,20 @@ impl<'i, 'd> Run<'i, 'd> {
             ifpdf_cos::operand(&mut lexer, token, &limits)
         };
         let end = lexer.position();
+        // The elements of the value and its memory, one walk for all that need them.
+        let mut size = (0, 0);
+        match &result {
+            Ok((object, _)) => {
+                size = crate::read::measure(object);
+                match object {
+                    // It takes memory of its own, which a number does not.
+                    Object::Name(_) | Object::Str(_) => self.charge(1)?,
+                    _ if opener => self.charge(size.0.saturating_sub(1) as u64)?,
+                    _ => {}
+                }
+            }
+            Err(_) => self.unparsed_work(end.saturating_sub(start))?,
+        }
         if result.is_err() {
             // A failed parse managed to build part of the value: the elements are not more than the
             // limit and not more than the bytes read.
@@ -3953,7 +4048,7 @@ impl<'i, 'd> Run<'i, 'd> {
                     && content.crosses(start, end)
                 {
                     // The value was built: its bytes go to the memory check as a parsed one.
-                    self.transient = self.transient.max(crate::read::measure(&object).1);
+                    self.transient = self.transient.max(size.1);
                     if let Some(frame) = self.frames.last_mut() {
                         frame.pos = end;
                     }
@@ -4018,7 +4113,7 @@ impl<'i, 'd> Run<'i, 'd> {
                         frame.poisoned_hex = false;
                     }
                 }
-                self.push(object, start, end, nul);
+                self.push(object, size, start, end, nul);
                 Ok(())
             }
             Err(error) if error.kind == ErrorKind::Limit => {
@@ -4181,9 +4276,17 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// The operand `object` that starts at `start` onto the stack of the top frame, read up to
-    /// `end`: the last 128, their weight within one operand and 128 scalars; `nul`: the `#00`
-    /// warning of a dictionary ([`Frame::nul_dict`]).
-    fn push(&mut self, object: Object, start: usize, end: usize, nul: Option<String>) {
+    /// `end`: the last 128, their weight within one operand and 128 scalars; its elements and
+    /// bytes as [`crate::read::measure`] gives them; `nul`: the `#00` warning of a dictionary
+    /// ([`Frame::nul_dict`]).
+    fn push(
+        &mut self,
+        object: Object,
+        (items, bytes): (usize, usize),
+        start: usize,
+        end: usize,
+        nul: Option<String>,
+    ) {
         let limits = self.it.options.limits.operands;
         let Some(frame) = self.frames.last_mut() else {
             return;
@@ -4196,10 +4299,10 @@ impl<'i, 'd> Run<'i, 'd> {
         // The new operand is parsed while the old ones are still on the stack: the largest
         // one before discarding goes to the memory check, even if the operator will not see
         // what was discarded.
-        let (items, bytes) = crate::read::measure(&object);
         let peak = frame.bytes + bytes;
-        if frame.operands.len() >= OPERANDS {
-            let old = frame.operands.remove(0);
+        if frame.operands.len() >= OPERANDS
+            && let Some(old) = frame.operands.pop_front()
+        {
             let (items, bytes) = crate::read::measure(&old);
             frame.weight = frame.weight.saturating_sub(items);
             frame.bytes = frame.bytes.saturating_sub(bytes);
@@ -4210,9 +4313,11 @@ impl<'i, 'd> Run<'i, 'd> {
         // largest allowed array does not reset it (re-check, N8).
         frame.weight += items;
         frame.bytes += bytes;
-        frame.operands.push(object);
+        frame.operands.push_back(object);
         while frame.weight > limits.value_items + OPERANDS && frame.operands.len() > 1 {
-            let old = frame.operands.remove(0);
+            let Some(old) = frame.operands.pop_front() else {
+                break;
+            };
             let (items, bytes) = crate::read::measure(&old);
             frame.weight = frame.weight.saturating_sub(items);
             frame.bytes = frame.bytes.saturating_sub(bytes);
@@ -4222,9 +4327,8 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// One counted operator: the count against the page operator limit (`message`, the place by
-    /// `place`), and at every [`CANCEL_POLL`]th count a poll of the cancel flag
-    /// ([`Run::cancel`]): once it is set, an error of kind `Limit`, which every recovery passes
-    /// through. The only place that grows `spent.operators`.
+    /// `place`), and its work with the poll of the cancel flag ([`Run::charge`]). The only place
+    /// that grows `spent.operators`.
     pub(crate) fn count_operator(
         &mut self,
         message: &'static str,
@@ -4235,10 +4339,7 @@ impl<'i, 'd> Run<'i, 'd> {
         if spent > self.it.options.limits.operators {
             return Err(limit(message, place(self)));
         }
-        if spent.is_multiple_of(CANCEL_POLL) && self.cancel.is_cancelled() {
-            return Err(limit(CANCELLED, place(self)));
-        }
-        Ok(())
+        self.charge(OPERATOR_WORK)
     }
 
     /// An operator: the count, the operands, the execution.
@@ -4249,7 +4350,9 @@ impl<'i, 'd> Run<'i, 'd> {
         let Some(frame) = self.frames.last_mut() else {
             return Ok(());
         };
-        let mut operands = std::mem::replace(&mut frame.operands, std::mem::take(&mut self.spare));
+        // Neither conversion allocates: the queue takes the spare buffer, the operator the filled one.
+        let spare = VecDeque::from(std::mem::take(&mut self.spare));
+        let mut operands = Vec::from(std::mem::replace(&mut frame.operands, spare));
         let operand_bytes = frame.bytes;
         frame.weight = 0;
         frame.bytes = 0;
@@ -4302,7 +4405,9 @@ impl<'i, 'd> Run<'i, 'd> {
         }
         // The operands live while the operator executes: the check after it sees them.
         self.transient = self.transient.max(operand_bytes);
+        self.leave_out(at);
         let result = self.dispatch(name, &mut operands, at);
+        self.left();
         if self.told {
             self.close_repairs(name, from);
         }
@@ -4375,9 +4480,50 @@ impl<'i, 'd> Run<'i, 'd> {
         }
     }
 
-    /// Whether the drop rules of [`crate::Force`] take the operator `what` of the top
-    /// frame. Inside a tiling pattern cell nothing is dropped.
+    /// The operator at `at` of the top frame begins: whether its name is in the set holds until
+    /// [`Run::left`].
+    #[inline]
+    pub(crate) fn leave_out(&mut self, at: At) {
+        if self.left_out.is_none() {
+            return;
+        }
+        let span = self.span(at);
+        if let (Some(left), Some(span)) = (&mut self.left_out, span) {
+            left.ask(&span);
+        }
+    }
+
+    /// The operator of [`Run::leave_out`] ends.
+    #[inline]
+    pub(crate) fn left(&mut self) {
+        if let Some(left) = &mut self.left_out {
+            left.now = false;
+        }
+    }
+
+    /// The form the `Do` at `at` of the top frame enters has the names under that `Do`.
+    pub(crate) fn names_under(&mut self, at: At) {
+        if self.left_out.is_none() {
+            return;
+        }
+        let span = self.span(at);
+        if let (Some(left), Some(span)) = (&mut self.left_out, span) {
+            left.narrow(&span);
+        }
+    }
+
+    /// Whether the operator being run is left out by name ([`crate::Interpreter::set_left_out`]).
+    pub(crate) fn leaving(&self) -> bool {
+        self.left_out.as_ref().is_some_and(|left| left.now)
+    }
+
+    /// Whether the operator `what` of the top frame is left out: by its name, or by the drop rules
+    /// of [`crate::Force`]. Inside a tiling pattern cell nothing is dropped by either. A name takes
+    /// no text clip: that is state, and goes by the rules alone.
     pub(crate) fn drops(&self, what: Dropped) -> bool {
+        if self.leaving() && what != Dropped::TextClip {
+            return true;
+        }
         let force = self.force;
         if !(force.drop_vector || force.drop_image || force.drop_text) {
             return false;
@@ -4404,7 +4550,7 @@ impl<'i, 'd> Run<'i, 'd> {
         }
     }
 
-    /// A drawing event. `false`: the operator is dropped by [`crate::Force`]: it
+    /// A drawing event. `false`: the operator is dropped ([`Run::drops`]): it
     /// paints nothing and no tiling cell runs for it; a dropped path with a clip still
     /// reaches the sink, as a path that paints nothing.
     pub(crate) fn paint(&mut self, kind: PaintKind<'_>, spans: &[Span]) -> bool {
@@ -4663,6 +4809,9 @@ impl<'i, 'd> Run<'i, 'd> {
         };
         if self.layers {
             self.frame_layers.pop();
+        }
+        if let Some(left) = &mut self.left_out {
+            left.leave();
         }
         self.relayer()?;
         if let Some(top) = self.frames.last() {

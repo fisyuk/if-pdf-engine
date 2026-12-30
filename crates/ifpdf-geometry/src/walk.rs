@@ -14,7 +14,7 @@ use crate::clip::{Clips, Node, Shape, meet, rectangle};
 use crate::follow::{self, Outcome};
 use crate::marked::Marks;
 use crate::oc::Oc;
-use crate::paints::{Keep, Paints, Part, Union, pattern_key};
+use crate::paints::{Colour, Keep, Paints, Part, Union, pattern_key};
 use crate::store::{
     Geometry, GlyphOutline, LineState, Placed, Seg, Stored, Stroke, apply, control_box, finite,
     mul, point_count, quad_box, reach, rect_quad, transform,
@@ -46,6 +46,8 @@ pub(crate) struct Walked {
     pub(crate) warnings: Vec<Warning>,
     /// The distinct marked-content levels; empty with `Options::marked` off.
     pub(crate) marked: Vec<crate::Marked>,
+    /// The plain colours of the paints; empty with [`Walk::extent`] off.
+    pub(crate) colours: Vec<Colour>,
     /// The follower's looks and outcomes; `None` for [`crate::PageGeometry::new`].
     pub(crate) follow: Option<follow::Looks>,
 }
@@ -87,6 +89,12 @@ pub(crate) struct Walk<'d, 'l> {
     direct: HashMap<usize, Arc<Font>>,
     /// The fonts already warned about (`geometry.font`).
     refused: BTreeSet<FontKey>,
+    /// The walk of [`crate::PageGeometry::for_extent`].
+    pub(crate) extent: bool,
+    /// The plain colours of the paints under `extent`, and the indices of the paint whose object
+    /// comes next.
+    colours: Vec<Colour>,
+    tones: [Option<u32>; 2],
     /// The follower of `ifpdf-text`: light text, the looks of the paints, the outcomes of
     /// the text paints. `None` for [`crate::PageGeometry::new`].
     pub(crate) follow: Option<Box<follow::State<'d>>>,
@@ -164,6 +172,9 @@ impl<'d, 'l> Walk<'d, 'l> {
             glyphs: HashMap::new(),
             direct: HashMap::new(),
             refused: BTreeSet::new(),
+            extent: false,
+            colours: Vec::new(),
+            tones: [None; 2],
             follow: None,
         }
     }
@@ -221,6 +232,33 @@ impl<'d, 'l> Walk<'d, 'l> {
         self.with_paints(|paints, keep| paints.paint(part, keep))
     }
 
+    /// Keeps the plain colours of the parts of the paint about to be added, under
+    /// `extent`. A colour is compared with the last one kept alone: a search of the list
+    /// would be quadratic on a page of many colours.
+    fn tone(&mut self, parts: [bool; 2], state: &ifpdf_content::GState<'_>) -> Result<(), Error> {
+        self.tones = [None; 2];
+        if !self.extent {
+            return Ok(());
+        }
+        let colors = [&state.fill, &state.stroke];
+        let mut tones = [None; 2];
+        for ((tone, painted), color) in tones.iter_mut().zip(parts).zip(colors) {
+            if !painted {
+                continue;
+            }
+            if !self.colours.last().is_some_and(|last| last.is(color)) {
+                let Some(colour) = Colour::of(color) else {
+                    continue;
+                };
+                self.count(colour.components().len() as u64)?;
+                self.colours.push(colour);
+            }
+            *tone = u32::try_from(self.colours.len() - 1).ok();
+        }
+        self.tones = tones;
+        Ok(())
+    }
+
     /// Adds an object; `own` is an entry the object itself holds (an image's `/OC`).
     fn add(
         &mut self,
@@ -231,6 +269,7 @@ impl<'d, 'l> Walk<'d, 'l> {
         own: Option<u32>,
         clip: Option<&Arc<Clip>>,
     ) -> Result<(), Error> {
+        let tones = std::mem::take(&mut self.tones);
         let clip = match clip {
             Some(clip) => self.clip_id(clip)?,
             None => None,
@@ -308,6 +347,7 @@ impl<'d, 'l> Walk<'d, 'l> {
             stroke,
             clip,
             separation,
+            tones,
         });
         if fixed {
             self.fixed.push(index);
@@ -402,6 +442,7 @@ impl<'d, 'l> Walk<'d, 'l> {
                     segs: Arc::from(page),
                     fill: fill_part.as_ref().and(*fill),
                 };
+                self.tone([fill_part.is_some(), stroke_part.is_some()], state)?;
                 self.add(
                     Kind::Path,
                     [fill_part, stroke_part],
@@ -536,6 +577,7 @@ impl<'d, 'l> Walk<'d, 'l> {
             ctm,
             line,
         });
+        self.tone([fill.is_some(), stroke.is_some()], state)?;
         self.add(
             Kind::Text,
             [fill, stroke],
@@ -897,6 +939,7 @@ impl<'d, 'l> Walk<'d, 'l> {
             outlines: self.outlines,
             warnings,
             marked,
+            colours: self.colours,
             follow,
         })
     }
@@ -1097,6 +1140,9 @@ impl Sink for Walk<'_, '_> {
                     }
                 }
             }
+            // Glyphs of these modes shall not be rendered (ISO 32000-2, 9.3.6); the renderer
+            // skips them too.
+            Scope::Glyph { render: 3 | 7, .. } if self.extent => flow = Flow::Skip,
             Scope::Glyph { .. } => frame.glyph = true,
             Scope::Pattern { pattern, .. } => {
                 let uncoloured = pattern

@@ -948,7 +948,7 @@ fn cmyk_linear_profile() {
 
 /// The type 1 grid evaluates the colour function at 512 × 512 nodes, so nodes × the
 /// function's cost counts against `Limits::work` before the sampling starts. The same
-/// shading passes a work limit with a short program and exceeds it with a program 200
+/// shading passes a work limit with a short program and exceeds it with a program 2,000
 /// operators longer: `pdf.limit`, the document bytes unchanged.
 ///
 #[test]
@@ -971,11 +971,70 @@ fn shading_sampling_is_charged() {
     limits.work = 8_000_000;
     let mut short = make(0);
     run(&mut short, &plan(), &limits).expect("short program");
-    let mut long = make(100);
+    let mut long = make(1_000);
     let before = saved(&long);
     let error = run(&mut long, &plan(), &limits).expect_err("long program");
     assert_eq!(error.code, ifpdf_transform::code::LIMIT, "{error}");
     assert_eq!(saved(&long), before);
+}
+
+/// The nodes of all shadings of a document share `function_ops` of the colour limits, in the units
+/// of the cost of a function. One type 1 grid of a cheap function is 2^18 nodes of about 100 units,
+/// so it passes 40 million and two are `pdf.limit`, the document bytes unchanged.
+#[test]
+fn shadings_share_the_function_limit() {
+    let make = |more: bool| {
+        let shading = "<< /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 1 0 1] \
+                       /Matrix [100 0 0 100 0 0] /Function 5 0 R >>";
+        doc(
+            100,
+            100,
+            &format!(
+                "/Shading << /Sh0 {shading} {} >>",
+                if more {
+                    format!("/Sh1 {shading}")
+                } else {
+                    String::new()
+                }
+            ),
+            if more { b"/Sh0 sh /Sh1 sh" } else { b"/Sh0 sh" },
+            &[stream(
+                "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]",
+                b"{ 2 copy mul }",
+            )],
+        )
+    };
+    let mut limits = Limits::default();
+    limits.color.function_ops = 40_000_000;
+    run(&mut make(false), &plan(), &limits).expect("one shading");
+    let mut two = make(true);
+    let before = saved(&two);
+    let error = run(&mut two, &plan(), &limits).expect_err("two shadings");
+    assert_eq!(error.code, ifpdf_transform::code::LIMIT, "{error}");
+    assert_eq!(saved(&two), before);
+}
+
+/// The nodes of an `/Order 3` table whose `/Decode` is wider than its `/Range` are checked once, at
+/// the first evaluation, so a shading pays the check once and not for each of its 2^18 nodes. A
+/// node costs 256 units and 64 for its colour, 84 million for the grid; the check of 60 by 60
+/// nodes, 54,000, would be 14,000 million if every node paid it.
+#[test]
+fn cubic_node_check_is_charged_once() {
+    let mut doc = doc(
+        100,
+        100,
+        "/Shading << /Sh0 << /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 1 0 1] \
+         /Matrix [100 0 0 100 0 0] /Function 5 0 R >> >>",
+        b"/Sh0 sh",
+        &[stream(
+            "/FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Decode [0 2 0 2 0 2] \
+             /Size [60 60] /BitsPerSample 8 /Order 3",
+            &[64; 60 * 60 * 3],
+        )],
+    );
+    let mut limits = Limits::default();
+    limits.color.function_ops = 100_000_000;
+    run(&mut doc, &plan(), &limits).expect("the check is paid once");
 }
 
 /// A direct entry of an indirect `/Shading` subdictionary is one place whichever resource

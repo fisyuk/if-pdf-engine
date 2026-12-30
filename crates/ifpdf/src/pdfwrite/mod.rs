@@ -11,10 +11,10 @@
 //!
 //! 5. The edits of definition files (`gs::pdfmark`), in command-line order.
 //!
-//! 6. A full write through the claim guard (`guard`) → a file, a file per page (`%d`) or
-//!    stdout. The guard starts on the document of the first part right after opening, before
-//!    the base keys (step 3). With `-dPDFA` `ifpdf_pdfa::convert` and
-//!    `ifpdf_pdfa::write_with` write instead of the guard.
+//! 6. A full write through the claim guard (`guard`) → a file, a file per page (`%d`) or stdout.
+//!    The files take the place of their targets at the end (`files`). The guard starts on the
+//!    document of the first part right after opening, before the base keys (step 3). With `-dPDFA`
+//!    `ifpdf_pdfa::convert` and `ifpdf_pdfa::write_with` write instead of the guard.
 //!
 //! Without keys — a copy of the selected pages (C-3). The unreachable is not written — path (A):
 //! if the output has fewer pages than the input, the output is a merge, or null `/Kids` items were
@@ -23,22 +23,23 @@
 //!
 
 mod dests;
+mod files;
 pub mod guard;
-mod join;
+pub(crate) mod join;
 pub mod keys;
 mod links;
 mod member;
 pub mod plan;
 pub mod preset;
 mod stop;
+mod turn;
 
 use std::collections::BTreeSet;
-use std::io::Write;
-use std::path::PathBuf;
+use std::sync::Arc;
 
 use ifpdf_model::{
-    BoxKind, Bytes, Corners, Document, ExternalFiles, Layout, Limits, ObjId, Rect, SaveOptions,
-    Transfer, Version, Warning,
+    BoxKind, Bytes, Corners, Document, ExternalFiles, Layout, Limits, Name, ObjId, Object, Rect,
+    SaveOptions, Spools, Transfer, Version, Warning,
 };
 
 use ifpdf_content::edit::annots::{Annotations, GsKeys, Types};
@@ -48,8 +49,9 @@ use crate::gs::boxes;
 use crate::gs::exec::{Opened, Report, repair_code, repair_set};
 use crate::gs::output::Output;
 use crate::gs::parse::Switch;
-use crate::gs::pdfmark::{self, Definition};
+use crate::gs::pdfmark::{Definition, marks};
 use crate::gs::plan::{InputKeys, Plan};
+use files::Files;
 use guard::{Starts, Watch};
 use keys::State;
 
@@ -72,6 +74,21 @@ struct Piece<'a> {
     external_files: &'a ExternalFiles,
 }
 
+/// The trailer `/Info` of the output is a reference or absent (ISO 32000-2 Table 15): a direct
+/// dictionary gets an object of its own, a value of another kind goes.
+fn own_info(doc: &mut Document) -> Result<(), ifpdf_model::Error> {
+    if matches!(
+        doc.store().trailer().get(b"Info"),
+        None | Some(Object::Ref(_))
+    ) {
+        return Ok(());
+    }
+    doc.batch(|batch| match batch.info()? {
+        Some((at, info)) => batch.put_info(at, info),
+        None => batch.set_trailer(Name::new("Info"), None),
+    })
+}
+
 fn model(label: &str, e: ifpdf_model::Error) -> CliError {
     CliError::new(e.kind.code(), format!("{label}: {}", e.message))
 }
@@ -86,7 +103,13 @@ fn warn<'w>(report: &mut Report, label: &str, warnings: impl IntoIterator<Item =
 }
 
 /// Execute `pdfwrite` by the plan: the inputs are already opened and checked.
-pub fn run(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), CliError> {
+/// `programs` are the runs of the marks of `-c`, each with its number of inputs before it.
+pub fn run(
+    plan: &Plan,
+    opened: &[Opened],
+    programs: &[(usize, Definition)],
+    report: &mut Report,
+) -> Result<(), CliError> {
     let inputs: Vec<(usize, &InputKeys, &Opened)> = plan
         .inputs
         .iter()
@@ -144,42 +167,71 @@ pub fn run(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cl
     if let Some(warning) = warning {
         report.warnings.push(warning);
     }
-    // Definition files by input number (C5): their edits go into every output document.
-    let definitions: Vec<(usize, &Definition)> = opened
+    // Definition files (C5) and the programs of `-c` by their places on the command line: their
+    // edits go into every output document.
+    let mut list: Vec<(marks::Place, &Definition)> = opened
         .iter()
         .enumerate()
-        .filter_map(|(index, o)| o.definition.as_ref().map(|run| (index, &run.definition)))
+        .filter_map(|(index, o)| {
+            Some((marks::Place::At(index), &o.definition.as_ref()?.definition))
+        })
+        .chain(
+            programs
+                .iter()
+                .map(|(at, run)| (marks::Place::Before(*at), run)),
+        )
         .collect();
+    list.sort_by_key(|(place, _)| place.key());
+    if matches!(output, Output::File(template) if template.number.is_some()) {
+        for (_, definition) in &list {
+            marks::check_file_per_page(definition)?;
+        }
+    }
+    let parts: Vec<(usize, usize)> = pieces.iter().map(|p| (p.index, p.pages.len())).collect();
+    let definitions = Definitions {
+        list: &list,
+        pages: &marks::Pages::of(&parts),
+        before: 0,
+    };
     // `-dPDFSTOPONERROR` before an input: its pages are checked before anything is written.
     //
     stop::check(plan, &inputs)?;
-    let mut written = Vec::new();
-    let result = emit(plan, output, &pieces, &definitions, report, &mut written);
-    if result.is_err() {
-        // R10: files written by this run are deleted.
-        for path in &written {
-            let _ = std::fs::remove_file(path);
-        }
-    }
+    let mut files = Files::new(report);
+    let result =
+        emit(plan, output, &pieces, definitions, report, &mut files).and_then(|()| files.commit());
+    report.received = files.received();
     result
 }
 
-/// Assemble and write the output: one file, a file per page or stdout.
+/// The definitions of the run for one output document.
+#[derive(Clone, Copy)]
+struct Definitions<'a> {
+    list: &'a [(marks::Place, &'a Definition)],
+    pages: &'a marks::Pages,
+    /// The number of pages in the output files before this one.
+    before: usize,
+}
+
+/// Assemble and write the output: one file, a file per page or stdout. The files stand beside
+/// their targets until [`Files::commit`].
 fn emit(
     plan: &Plan,
     output: &Output,
     pieces: &[Piece<'_>],
-    definitions: &[(usize, &Definition)],
+    definitions: Definitions<'_>,
     report: &mut Report,
-    written: &mut Vec<PathBuf>,
+    files: &mut Files,
 ) -> Result<(), CliError> {
     match output {
         Output::Stdout => {
-            report.data = document(plan, pieces, definitions, report, &mut Starts::default())?;
+            let starts = &mut Starts::default();
+            report.document = Some(document(plan, pieces, definitions, report, starts, None)?);
         }
         Output::File(template) if template.number.is_none() => {
-            let bytes = document(plan, pieces, definitions, report, &mut Starts::default())?;
-            put(&template.name(1), &bytes, written)?;
+            files.write(&template.name(1), |spools| {
+                let starts = &mut Starts::default();
+                document(plan, pieces, definitions, report, starts, spools)
+            })?;
         }
         Output::File(template) => {
             // `%d`: a file per page, numbers run through the inputs. The guard checks each input
@@ -194,8 +246,13 @@ fn emit(
                         ..*piece
                     };
                     let one = std::slice::from_ref(&one);
-                    let bytes = document(plan, one, definitions, report, &mut starts)?;
-                    put(&template.name(n), &bytes, written)?;
+                    let definitions = Definitions {
+                        before: n as usize - 1,
+                        ..definitions
+                    };
+                    files.write(&template.name(n), |spools| {
+                        document(plan, one, definitions, report, &mut starts, spools)
+                    })?;
                 }
             }
         }
@@ -203,24 +260,16 @@ fn emit(
     Ok(())
 }
 
-/// Write a file; the created one goes to the list of files written by this run.
-fn put(path: &str, bytes: &[u8], written: &mut Vec<PathBuf>) -> Result<(), CliError> {
-    let fail = |e: std::io::Error| CliError::new("output.write", format!("{path}: {e}"));
-    let mut file = std::fs::File::create(path).map_err(fail)?;
-    written.push(PathBuf::from(path));
-    file.write_all(bytes).map_err(fail)?;
-    Ok(())
-}
-
 /// The output document from the parts: assembly, version, `plan::apply`, font embedding, write
-/// (steps 3–5).
+/// (steps 3–5) into `spools`, or into the memory without them.
 fn document(
     plan: &Plan,
     pieces: &[Piece<'_>],
-    definitions: &[(usize, &Definition)],
+    definitions: Definitions<'_>,
     report: &mut Report,
     starts: &mut Starts,
-) -> Result<Vec<u8>, CliError> {
+    spools: Option<Arc<dyn Spools>>,
+) -> Result<Bytes, CliError> {
     let annotations = annotations(plan, pieces)?;
     // Colour conversion: key refusals and the profile space — before assembly, on a refusal
     // the document is not edited.
@@ -239,7 +288,8 @@ fn document(
     } else {
         Claims::Guard
     };
-    let (mut doc, strip, watch) = build(pieces, keys, claims, report, starts)?;
+    let (mut doc, strip, watch, tops) = build(pieces, keys, claims, report, starts)?;
+    doc.set_spools(spools);
     let label = pieces[0].label;
     let saved = save(
         plan,
@@ -251,6 +301,7 @@ fn document(
             colors,
             definitions,
             first: pieces[0].index,
+            tops: &tops,
         },
         label,
     );
@@ -259,16 +310,18 @@ fn document(
     report
         .repairs
         .push((pieces[0].index, doc.repair_warnings()));
-    let (steps, saved, lines, dropped) = saved?;
+    let (steps, saved, lines, dropped, marked) = saved?;
     // Order of lines: warnings of the `plan::apply` steps, embedding lines, write warnings,
     // `conform.dropped` lines.
     report.warnings.extend(steps);
+    // Lines of the marks, once per run too.
+    once(report, marked);
     // Embedding lines: the same one — once per run (`%d`).
     once(report, lines);
     warn(report, label, &saved.warnings);
     // `conform.dropped` lines last, also once per run.
     once(report, dropped);
-    Ok(saved.bytes.to_vec())
+    Ok(saved.bytes)
 }
 
 /// Lines to the report; the same one once per run.
@@ -292,8 +345,14 @@ enum Claims {
 }
 
 /// Result of `save`: warnings of the `plan::apply` steps, the write, embedding lines, lines
-/// `conform.dropped`.
-type Written = (Vec<String>, ifpdf_model::Saved, Vec<String>, Vec<String>);
+/// `conform.dropped`, lines of the marks.
+type Written = (
+    Vec<String>,
+    ifpdf_model::Saved,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+);
 
 /// What [`save`] does to the assembled document.
 struct Edits<'a> {
@@ -301,9 +360,11 @@ struct Edits<'a> {
     watch: Watch,
     annotations: Option<&'a Annotations>,
     colors: Option<ifpdf_transform::ColorTarget>,
-    definitions: &'a [(usize, &'a Definition)],
+    definitions: Definitions<'a>,
     /// Input number of the first piece: its Info is the output's (C5, applying).
     first: usize,
+    /// The top-level bookmarks of each later input.
+    tops: &'a [(usize, usize)],
 }
 
 /// The version, `plan::apply`, font embedding, the definition edits and the write of the
@@ -323,25 +384,43 @@ fn save(
         colors,
         definitions,
         first,
+        tops,
     } = edits;
     version(doc, &plan.switches)?;
-    // The `-sColorConversionStrategy=CMYK` destination: the last flattening profile (D9).
-    let strategy = colors
-        .as_ref()
-        .filter(|c| c.model == ifpdf_transform::Model::Cmyk)
-        .map(|c| c.destination.clone());
-    let steps = plan::apply(doc, &plan.switches, annotations, colors, label)?;
+    // The conversion gives the profiles of a flattening too (D9).
+    let target = colors.clone();
+    let written = written(&plan.switches, doc.version().max(doc.header()))?;
+    let steps = plan::apply(
+        doc,
+        &plan.switches,
+        annotations,
+        colors,
+        written,
+        plan.strict,
+        label,
+    )?;
     let mut lines = plan::embed(doc, plan, label)?;
     // After `plan::apply`: colour conversion drops output intents (C4).
-    for (index, definition) in definitions {
-        pdfmark::apply(doc, definition, *index > first).map_err(|e| model(label, e))?;
-    }
+    let file = marks::File {
+        pages: definitions.pages,
+        before: definitions.before,
+        first,
+        tops,
+    };
+    let marked = marks::apply(doc, definitions.list, &file).map_err(|e| model(label, e))?;
+    // The writes of PDF/A and PDF/X read it from the document.
+    let linearized = linearized(plan, &mut lines)?;
+    let options = SaveOptions {
+        linearized,
+        ..*doc.save_options()
+    };
+    doc.set_save_options(options);
     if let Some(keys) = plan::pdfx_keys(&plan.switches) {
-        let saved = pdfx(plan, doc, &keys, strategy, label, &mut lines)?;
-        return Ok((steps.warnings, saved, lines, Vec::new()));
+        let saved = pdfx(plan, doc, &keys, target.as_ref(), label, &mut lines)?;
+        return Ok((steps.warnings, saved, lines, Vec::new(), marked));
     }
     // `-dPDFX` off: a level below the document lowers it, under `-dPDFA` too.
-    change_version(doc, plan, strategy, label, &mut lines)?;
+    change_version(doc, plan, target.as_ref(), label, &mut lines)?;
     if let Some(keys) = plan::pdfa_keys(&plan.switches) {
         let saved = pdfa(plan, doc, &keys, label, &mut lines)?;
         // The claims a colour conversion dropped before the edits.
@@ -349,17 +428,18 @@ fn save(
             Watch::Dropped(dropped) => dropped,
             Watch::Plain | Watch::Guarded(_) => Vec::new(),
         };
-        return Ok((steps.warnings, saved, lines, dropped));
+        return Ok((steps.warnings, saved, lines, dropped, marked));
     }
     let options = SaveOptions {
         layout: layout(&plan.switches),
         // Removed and stamped annotations, `/AcroForm` — unreachable.
         strip_unreachable: strip || steps.strip,
+        linearized,
         ..SaveOptions::default()
     };
     // The claims guard sees the document after the annotations step.
     let (saved, dropped) = guard::save(watch, doc, &options, label)?;
-    Ok((steps.warnings, saved, lines, dropped))
+    Ok((steps.warnings, saved, lines, dropped, marked))
 }
 
 /// Conversion to PDF/A and its write: the target by the switches, no output intent or
@@ -375,7 +455,7 @@ fn pdfa(
 ) -> Result<ifpdf_model::Saved, CliError> {
     let part1 = keys.part.name.starts_with("PDF/A-1");
     let flatten = if part1 {
-        plan::pdfa_flatten(doc, plan, label)?
+        plan::pdfa_flatten(doc, label)?
     } else {
         None
     };
@@ -433,7 +513,7 @@ fn pdfx(
     plan: &Plan,
     doc: &mut Document,
     keys: &plan::PdfxKeys,
-    strategy: Option<std::sync::Arc<[u8]>>,
+    colors: Option<&ifpdf_transform::ColorTarget>,
     label: &str,
     lines: &mut Vec<String>,
 ) -> Result<ifpdf_model::Saved, CliError> {
@@ -442,7 +522,7 @@ fn pdfx(
     let flatten = if x4 {
         None
     } else {
-        plan::version_flatten(doc, plan, label, true, strategy)?
+        plan::version_flatten(doc, plan, label, true, colors)?
     };
     // No usable data date (`conform.date`): no edit date, as the guard then does not start
     // (principle 5); under `X4` R1 then withholds a claim that needs the dates.
@@ -483,7 +563,7 @@ fn pdfx(
 fn change_version(
     doc: &mut Document,
     plan: &Plan,
-    strategy: Option<std::sync::Arc<[u8]>>,
+    colors: Option<&ifpdf_transform::ColorTarget>,
     label: &str,
     lines: &mut Vec<String>,
 ) -> Result<(), CliError> {
@@ -495,7 +575,7 @@ fn change_version(
         Change::Lower(wanted) => wanted,
         Change::Keep | Change::Require(_) => return Ok(()),
     };
-    let flatten = plan::version_flatten(doc, plan, label, false, strategy)?;
+    let flatten = plan::version_flatten(doc, plan, label, false, colors)?;
     let ppi = flatten.as_ref().map_or(720, |f| f.ppi);
     let order = ifpdf_version::Lower {
         version: wanted,
@@ -605,7 +685,7 @@ fn build(
     claims: Claims,
     report: &mut Report,
     starts: &mut Starts,
-) -> Result<(Document, bool, Watch), CliError> {
+) -> Result<Built, CliError> {
     let mut state = Assembly {
         annotating,
         strip: pieces.len() > 1,
@@ -676,10 +756,14 @@ fn build(
         return Err(model(pieces[0].label, e));
     }
     match (state.target, state.watch) {
-        (Some(doc), Some(watch)) => Ok((doc, state.strip, watch)),
+        (Some(doc), Some(watch)) => Ok((doc, state.strip, watch, state.tops)),
         _ => Err(CliError::new("pages.none", "no pages selected")),
     }
 }
+
+/// The document of [`build`], whether its write strips, its guard and the top-level bookmarks of each
+/// later input.
+type Built = (Document, bool, Watch, Vec<(usize, usize)>);
 
 /// The output document while [`build`] puts it together.
 #[derive(Default)]
@@ -697,6 +781,8 @@ struct Assembly {
     given: BTreeSet<(usize, String)>,
     /// What the later inputs bring besides pages; begun by the first of them.
     join: Option<join::Join>,
+    /// The top-level bookmarks of each later input, by its number.
+    tops: Vec<(usize, usize)>,
     /// The labels of the output pages, written with [`Assembly::relabel`].
     labels: join::labels::Output,
     /// The labels of the first input, read before its pages leave.
@@ -747,16 +833,17 @@ fn add(
             Claims::Guard => guard::start(doc, &guard::SETS, piece.label, piece.index, starts)?,
         });
     }
-    // The skipped `/Kids` items leave before any edit (the members, the split, `base`,
-    // `remove_pages`), so the output holds none and gs reads in it the pages written; the
-    // warnings come once per input.
+    // The page tree is mended before any edit (the members, the split, `base`, `remove_pages`),
+    // so gs reads in the output the pages written; the warnings come once per input. The objects
+    // the dropped items referred to are no longer reachable: written as on path (A), so a dropped
+    // item's own object that does not read (`os_kid`) is not copied. Another mend throws nothing
+    // out.
+    state.strip |= !doc.null_kids().is_empty();
     let dropped = doc.drop_null_kids().map_err(at)?;
-    // The objects the dropped items referred to are no longer reachable: written as on path
-    // (A), so a dropped item's own object that does not read (`os_kid`) is not copied.
-    state.strip |= !dropped.warnings.is_empty();
     if state.warned.insert((piece.index, "null_kids")) {
         warn(report, piece.label, &dropped.warnings);
     }
+    own_info(doc).map_err(at)?;
     // A single-reference member under a page key as the integer gs reads (D4); a page object
     // repeated with differing values, one page object per occurrence, by the run of the
     // input's whole selection (D3).
@@ -851,6 +938,7 @@ fn add(
             let gone = std::mem::take(&mut state.gone);
             let join = state.join.get_or_insert_with(|| join::Join::new(gone));
             let added = join.add(target, doc, &numbers).map_err(at)?;
+            state.tops.push((piece.index, join.tops));
             for (code, text) in &added.lines {
                 // As the two lines of the first input: the operation removes `/AcroForm` (D8).
                 if state.annotating && *code == "pdfwrite.join_fields" {
@@ -1090,16 +1178,47 @@ fn change(switches: &[Switch], document: Version) -> Result<Change, CliError> {
     })
 }
 
+/// The version the output of a document of version `document` is written in.
+fn written(switches: &[Switch], document: Version) -> Result<Version, CliError> {
+    Ok(match change(switches, document)? {
+        Change::Keep => document,
+        Change::Require(version) | Change::Lower(version) => version,
+        Change::Raise => Version { major: 2, minor: 0 },
+    })
+}
+
+/// The last switch of the name.
+fn last<'a>(switches: &'a [Switch], name: &str) -> Option<&'a Switch> {
+    switches.iter().rev().find(|s| s.name == name)
+}
+
+/// Whether the output is linearized: the last `-dFastWebView`. Its tables are classic, so
+/// `-dWriteObjStms=true` and `-dWriteXRefStm=true` with it are not applied and say so (D12).
+fn linearized(plan: &Plan, lines: &mut Vec<String>) -> Result<bool, CliError> {
+    let linearized =
+        last(&plan.switches, "FastWebView").is_some_and(|s| keys::state(s) == Some(State::Linear));
+    if linearized {
+        for name in ["WriteXRefStm", "WriteObjStms"] {
+            let asked =
+                last(&plan.switches, name).filter(|s| keys::state(s) == Some(State::NoAction));
+            if let Some(switch) = asked {
+                let text = format!("{}: a linearized file has classic xref tables", switch.raw);
+                if plan.strict {
+                    return Err(CliError::new("switch.ignored", text));
+                }
+                lines.push(format!("Warning: switch.ignored: {text}"));
+            }
+        }
+    }
+    Ok(linearized)
+}
+
 /// Write layout: `-dWriteXRefStm=false` or `-dWriteObjStms=false` (the last
 /// value of the key) — an xref table without object streams; otherwise as the input.
 fn layout(switches: &[Switch]) -> Layout {
-    let classic = ["WriteXRefStm", "WriteObjStms"].iter().any(|name| {
-        switches
-            .iter()
-            .rev()
-            .find(|s| s.name == *name)
-            .is_some_and(|s| keys::state(s) == Some(State::Classic))
-    });
+    let classic = ["WriteXRefStm", "WriteObjStms"]
+        .iter()
+        .any(|name| last(switches, name).is_some_and(|s| keys::state(s) == Some(State::Classic)));
     if classic {
         Layout::Classic
     } else {

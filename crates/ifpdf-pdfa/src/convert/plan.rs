@@ -3,7 +3,9 @@
 //!
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use ifpdf_conform::{Error, Finding, Level, Limits, Note, Place, Report, Scope, Strength};
+use ifpdf_conform::{
+    Error, Finding, Level, Limits, Note, PAGE_TREE_RULE, Place, Report, Scope, Strength, Unchecked,
+};
 use ifpdf_cos::{Entry, ObjId, Object};
 use ifpdf_model::Document;
 
@@ -242,7 +244,13 @@ pub(crate) fn signed(doc: &Document) -> Result<(), Error> {
 
 /// Live body of `id` in the newest revision whose span holds `span`; a member of `/ObjStm` is
 /// written anew by the writer anyway.
+///
+/// An object stream or a cross-reference stream of the source is none: the full save never copies
+/// it.
 fn live(doc: &Document, id: ObjId, span: Option<&std::ops::Range<usize>>) -> bool {
+    if doc.store().is_service(id.num) {
+        return false;
+    }
     let Some(file) = doc.store().file() else {
         return false;
     };
@@ -479,7 +487,7 @@ pub(crate) fn plan(
             }
             Class::Fix if !one && super::layers::RULES.contains(&rule) => plan.layers = true,
             Class::Fix if rule == super::lzw::rule(number) => match object {
-                Some(id) if plan.lzw.contains(&id) => {}
+                Some(id) if plan.lzw.contains(&id) || doc.store().is_service(id.num) => {}
                 Some(id) => match super::lzw::fix_for(doc, id, limits, &mut work) {
                     Ok(()) => {
                         plan.lzw.insert(id);
@@ -776,6 +784,7 @@ pub(crate) fn plan(
     }
     for unchecked in &before.unchecked {
         let Some(row) = rows.get(unchecked.rule) else {
+            plan.cannot.extend(page_tree(unchecked));
             continue;
         };
         if row.rule.strength == Strength::Shall
@@ -962,6 +971,19 @@ fn packet_id(number: u8) -> &'static str {
     }
 }
 
+/// The item of a page tree [`Document::drop_null_kids`] would mend, which the table has no row for:
+/// no conversion mends it.
+fn page_tree(unchecked: &Unchecked) -> Option<Item> {
+    (unchecked.rule == PAGE_TREE_RULE).then(|| Item {
+        rule: PAGE_TREE_RULE,
+        object: None,
+        reason: format!(
+            "not checked: {}; mend the page tree first (Document::drop_null_kids)",
+            unchecked.reason
+        ),
+    })
+}
+
 /// What keeps R1 from the claim: an error finding or an `unchecked` `Shall` rule, except rules the
 /// write closes (class `Writer`), the identification rules the claim closes (class `Claim`), and
 /// byte findings on bodies the write does not copy: not live, or rewritten by value.
@@ -982,6 +1004,11 @@ pub(crate) fn blockers(doc: &Document, after: &Report, number: u8) -> Vec<Item> 
         if matches!(row.class, Class::Writer | Class::Claim) {
             continue;
         }
+        // The write copies no structural stream of the source.
+        let object = finding.place.object;
+        if object.is_some_and(|id| doc.store().is_service(id.num)) {
+            continue;
+        }
         if row.rule.scope == Scope::Bytes {
             let fixable = bytes_rules.contains(&local(finding.rule));
             let rewritten = finding.place.object.is_none_or(|id| {
@@ -999,6 +1026,7 @@ pub(crate) fn blockers(doc: &Document, after: &Report, number: u8) -> Vec<Item> 
     }
     for unchecked in &after.unchecked {
         let Some(row) = rows.get(unchecked.rule) else {
+            items.extend(page_tree(unchecked));
             continue;
         };
         if row.rule.strength == Strength::Shall

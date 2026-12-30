@@ -1331,3 +1331,305 @@ fn page_group_composes_by_the_output_of_the_options() {
     assert!(page_group_composes(&doc, &page, space, &pso_options()).unwrap());
     assert!(!page_group_composes(&doc, &page, space, &pso_output).unwrap());
 }
+
+/// The question takes the walk of the painting. An ICCBased page group whose profile does not
+/// decode composes as DeviceRGB by `/N 3`, and does not as DeviceCMYK by `/N 4`, the output's own
+/// space (ISO 32000-2 8.6.5.5, Table 65). CalCMYK is DeviceCMYK (8.6.5.1): it composes beside a
+/// `/DefaultCMYK` only.
+#[test]
+fn page_group_composes_by_the_fallback() {
+    let composes = |n: u8, cs: &str, default: &str| {
+        let mut objects = BTreeMap::new();
+        let broken = stream(
+            &format!("/N {n} /Filter /FlateDecode"),
+            b"not a zlib stream",
+        );
+        objects.insert(10, broken);
+        objects.insert(11, stream("/N 4", &fixture(testing::PSO)));
+        let doc = open(file(
+            b"",
+            &format!("<<{default}>> /Group <</S /Transparency /CS {cs}>>"),
+            &objects,
+        ));
+        let page = doc.page(1).unwrap().unwrap();
+        let interpreter = Interpreter::new(&doc, ifpdf_content::Options::default())
+            .unwrap()
+            .value;
+        let census = interpreter.inks(&page).unwrap();
+        let space = census.page_cs.as_deref();
+        assert!(space.is_some(), "{cs}: the page has no group space");
+        page_group_composes(&doc, &page, space, &Options::default()).unwrap()
+    };
+    assert!(composes(3, "[/ICCBased 10 0 R]", ""));
+    assert!(!composes(4, "[/ICCBased 10 0 R]", ""));
+    let cal = "[/CalCMYK <</WhitePoint [0.9642 1 0.8249]>>]";
+    let default = "/ColorSpace <</DefaultCMYK [/ICCBased 11 0 R]>>";
+    assert!(!composes(3, cal, ""));
+    assert!(composes(3, cal, default));
+}
+
+/// A group over a profile with `B2A1` alone takes a Perceptual object by
+/// RelativeColorimetric, with one note, and builds the missing link once.
+#[test]
+fn group_without_the_table_of_an_intent_takes_relative() {
+    let mut iso = fixture(testing::ISO);
+    let count = u32::from_be_bytes(iso[128..132].try_into().unwrap()) as usize;
+    for entry in iso[132..132 + 12 * count].as_chunks_mut::<12>().0 {
+        if &entry[..4] == b"B2A0" || &entry[..4] == b"B2A2" {
+            // A signature of no tag, each its own: lcms2 takes no profile with one twice.
+            entry[..3].copy_from_slice(b"zzz");
+        }
+    }
+    let objects = BTreeMap::from([(10, stream("/N 4", &iso))]);
+    let resources = "<</ColorSpace <</G [/ICCBased 10 0 R]>>>>";
+    let doc = open(file(b"/G cs 0 0 0 1 scn 0 0 1 1 re f", resources, &objects));
+    let (fills, planes) = run(&doc);
+    let mut converter = Converter::new(&doc, &planes, &Options::default()).unwrap();
+    let group = converter.group_space(&fills[0].space).unwrap().unwrap();
+    converter.set_target(Target::Process(group));
+    let mut paint = |intent| {
+        let mut values = vec![0u16; planes.count()];
+        let rgb = Arc::new(ColorSpace::DeviceRGB);
+        let painted = converter
+            .convert(&rgb, &[0.2, 0.7, 0.1], intent, &mut values)
+            .unwrap();
+        assert!(
+            matches!(painted, crate::Painted::Ink),
+            "{intent:?}: {painted:?}"
+        );
+        (values, converter.spent().links)
+    };
+    let (relative, _) = paint(Intent::RelativeColorimetric);
+    let (perceptual, links) = paint(Intent::Perceptual);
+    assert_eq!(perceptual, relative);
+    assert_eq!(paint(Intent::Perceptual), (relative, links));
+}
+
+// A page composed under a proof profile ---
+
+/// The set sGrey, sRGB, ISOcoated with the output ISOcoated, black point compensation on, the proof
+/// profile `proof` and the black mode `keep`.
+fn proof_options(output: &str, proof: Option<&[u8]>, keep: crate::KeepCmyk) -> Options {
+    let mut options = device_options(&fixture(output));
+    options.bpc = true;
+    options.keep_black.cmyk = keep;
+    options.overrides = proof.map(|proof| {
+        Arc::new(crate::Overrides {
+            proof: Some(Arc::from(proof)),
+            ..crate::Overrides::default()
+        })
+    });
+    options
+}
+
+/// T2, the conversion of the finished page: from a page space P it is the chain
+/// `[P, R, R, output]`, RelativeColorimetric; from DeviceGray with a CMYK proof profile R it is
+/// K = 1 − g (ISO 32000-2 §10.4.2.3) through R → output.
+#[test]
+fn s399_the_page_goes_through_the_proof_profile() {
+    let page = s129();
+    let icc = |bytes: &[u8]| {
+        ifpdf_icc::Profile::from_bytes(bytes, &ifpdf_icc::Limits::default()).unwrap()
+    };
+    let (pso, iso) = (fixture(testing::PSO), fixture(testing::ISO));
+    let (gray, rgb) = (fixture(testing::SGREY), fixture(testing::SRGB));
+    let chain = |profiles: &[&[u8]], model: ifpdf_icc::Model| {
+        let profiles: Vec<_> = profiles.iter().map(|bytes| icc(bytes)).collect();
+        ifpdf_icc::Transform::chain(
+            &profiles.iter().collect::<Vec<_>>(),
+            model,
+            ifpdf_icc::Model::Cmyk,
+            &crate::profiles::icc_options(Intent::RelativeColorimetric, true),
+            &ifpdf_icc::Limits::default(),
+        )
+        .unwrap()
+    };
+    use ifpdf_icc::Model::{Cmyk, Gray, Rgb};
+    // The page space, the proof profile, the chain and the model of its first profile.
+    type Row<'a> = (ColorSpace, &'a [u8], Vec<&'a [u8]>, ifpdf_icc::Model);
+    let rows: [Row<'_>; 4] = [
+        (ColorSpace::DeviceGray, &pso, vec![&pso, &iso], Cmyk),
+        (
+            ColorSpace::DeviceRGB,
+            &pso,
+            vec![&rgb, &pso, &pso, &iso],
+            Rgb,
+        ),
+        (
+            ColorSpace::DeviceCMYK,
+            &pso,
+            vec![&iso, &pso, &pso, &iso],
+            Cmyk,
+        ),
+        (
+            ColorSpace::DeviceGray,
+            WIDE,
+            vec![&gray, WIDE, WIDE, &iso],
+            Gray,
+        ),
+    ];
+    for (space, proof, profiles, model) in rows {
+        let what = format!("{space:?}, {} profiles", profiles.len());
+        let options = proof_options(testing::ISO, Some(proof), crate::KeepCmyk::Off);
+        let mut converter = Converter::new(&page.doc, &page.planes, &options).unwrap();
+        assert!(converter.compose_under_proof().unwrap().is_some());
+        let from = converter.group_space(&space).unwrap().unwrap();
+        let convert = converter.page_convert(&from).unwrap().unwrap();
+        let channels = from.channels();
+        // More pixels than one block of the gray path.
+        let pixels: Vec<u16> = (0..200 * channels)
+            .map(|i| (i * 7919 % 65536) as u16)
+            .collect();
+        let link = chain(&profiles, model);
+        let expected = |input: &[u16]| {
+            let mut inks = vec![0; 200 * 4];
+            link.apply(input, &mut inks).unwrap();
+            inks
+        };
+        let gray_k = (channels, model) == (1, Cmyk);
+        let input: Vec<u16> = if gray_k {
+            (pixels.iter())
+                .flat_map(|&g| {
+                    let k = crate::quant::unit(1.0 - f32::from(g) / 65535.0);
+                    [0, 0, 0, crate::quant::path_k(k)]
+                })
+                .collect()
+        } else {
+            pixels.clone()
+        };
+        let mut ours = vec![0; 200 * 4];
+        convert.convert16(&pixels, &mut ours).unwrap();
+        assert_eq!(ours, expected(&input), "{what}, 16 bits");
+        // An 8-bit page: its finished plates are bytes, K = 255 − g, and they enter the link ×257.
+        let bytes: Vec<u8> = pixels.iter().map(|&v| crate::group::narrow(v)).collect();
+        let plates: Vec<u8> = if gray_k {
+            bytes.iter().flat_map(|&g| [0, 0, 0, 255 - g]).collect()
+        } else {
+            bytes.clone()
+        };
+        let input: Vec<u16> = plates.iter().map(|&v| crate::group::widen(v)).collect();
+        let narrowed: Vec<u8> = (expected(&input).iter())
+            .map(|&v| crate::group::narrow(v))
+            .collect();
+        let mut ours = vec![0; 200 * 4];
+        convert
+            .convert(&bytes, &mut ours, &mut Vec::new(), &mut Vec::new())
+            .unwrap();
+        assert_eq!(ours, narrowed, "{what}, 8 bits");
+    }
+}
+
+/// T2, an object goes to the proof profile as on a device with that output profile: the black mode
+/// acts at Perceptual and not at RelativeColorimetric, where the return leg is one link with no
+/// black mode; AbsoluteColorimetric is the intent of this leg alone.
+#[test]
+fn s399_an_object_goes_to_the_proof_profile_by_its_own_intent() {
+    let page = s129();
+    let k_only = crate::KeepCmyk::LcmsKOnly;
+    let pso = fixture(testing::PSO);
+    let paint = |options: &Options, intent: Intent| {
+        let mut converter = Converter::new(&page.doc, &page.planes, options).unwrap();
+        let back = converter.compose_under_proof().unwrap();
+        assert_eq!(back.is_some(), options.overrides.is_some());
+        let mut values = vec![0u16; page.planes.count()];
+        let black = Arc::new(ColorSpace::DeviceCMYK);
+        converter
+            .convert(&black, &[0.0, 0.0, 0.0, 0.7], intent, &mut values)
+            .unwrap();
+        values
+    };
+    let device = |keep, intent| paint(&proof_options(testing::PSO, None, keep), intent);
+    let off = crate::KeepCmyk::Off;
+    let composed = proof_options(testing::ISO, Some(&pso), k_only);
+    for intent in [Intent::Perceptual, Intent::RelativeColorimetric] {
+        assert_ne!(device(k_only, intent), device(off, intent), "{intent:?}");
+    }
+    let (relative, absolute) = (Intent::RelativeColorimetric, Intent::AbsoluteColorimetric);
+    assert_ne!(device(off, absolute), device(off, relative));
+    assert_eq!(
+        paint(&composed, Intent::Perceptual),
+        device(k_only, Intent::Perceptual)
+    );
+    assert_eq!(paint(&composed, relative), device(off, relative));
+    assert_eq!(paint(&composed, absolute), device(off, absolute));
+}
+
+/// T2, the proof profile equal to the output profile: the page is the page without the proof, with
+/// no conversion after compositing.
+#[test]
+fn s399_a_proof_equal_to_the_output_is_no_proof() {
+    let page = s129();
+    let iso = fixture(testing::ISO);
+    let rgb = Arc::new(ColorSpace::DeviceRGB);
+    let paint = |proof: Option<&[u8]>| {
+        let options = proof_options(testing::ISO, proof, crate::KeepCmyk::Off);
+        let mut converter = Converter::new(&page.doc, &page.planes, &options).unwrap();
+        assert!(converter.compose_under_proof().unwrap().is_none());
+        let output = converter.output_space();
+        assert!(
+            converter
+                .page_convert(&output)
+                .unwrap()
+                .unwrap()
+                .is_identity()
+        );
+        page.paint(&mut converter, &rgb, &[0.1, 0.9, 0.2]).0
+    };
+    assert_eq!(paint(Some(&iso)), paint(None));
+}
+
+/// K = 1 − g of a finished gray page is an event of DeviceGray under a proof profile too, or its
+/// note is lost.
+#[test]
+fn s399_a_gray_page_is_an_event_of_device_gray() {
+    let page = s129();
+    let pso = fixture(testing::PSO);
+    let count = |proof: Option<&[u8]>| {
+        let options = proof_options(testing::ISO, proof, crate::KeepCmyk::Off);
+        let mut converter = Converter::new(&page.doc, &page.planes, &options).unwrap();
+        assert_eq!(
+            converter.compose_under_proof().unwrap().is_some(),
+            proof.is_some()
+        );
+        let gray = converter.group_space(&ColorSpace::DeviceGray);
+        converter
+            .page_convert(&gray.unwrap().unwrap())
+            .unwrap()
+            .unwrap();
+        let spent = converter.spent();
+        (spent.gray_exact, spent.gray_device, spent.gray_profile)
+    };
+    assert_eq!(count(None), ([1, 1], [1, 1], [0, 0]));
+    assert_eq!(count(Some(&pso)), count(None));
+}
+
+/// The space a page group takes for a profile that does not decode is compared with the proof
+/// profile. DeviceRGB by `/N 3` is the page's own space under the sRGB proof and another under a
+/// CMYK one; DeviceCMYK by `/N 4` is the output's own under any proof, as a `/CS` without
+/// `/DefaultCMYK` is.
+#[test]
+fn s399_the_fallback_of_a_page_group_is_compared_with_the_proof() {
+    let composes = |n: u8, proof: &str| {
+        let broken = stream(
+            &format!("/N {n} /Filter /FlateDecode"),
+            b"not a zlib stream",
+        );
+        let doc = open(file(
+            b"",
+            "<<>> /Group <</S /Transparency /CS [/ICCBased 10 0 R]>>",
+            &BTreeMap::from([(10, broken)]),
+        ));
+        let page = doc.page(1).unwrap().unwrap();
+        let interpreter = Interpreter::new(&doc, ifpdf_content::Options::default())
+            .unwrap()
+            .value;
+        let census = interpreter.inks(&page).unwrap();
+        let space = census.page_cs.as_deref();
+        assert!(space.is_some(), "the page has no group space");
+        let options = proof_options(testing::ISO, Some(&fixture(proof)), crate::KeepCmyk::Off);
+        page_group_composes(&doc, &page, space, &options).unwrap()
+    };
+    assert!(!composes(3, testing::SRGB));
+    assert!(composes(3, testing::PSO));
+    assert!(!composes(4, testing::PSO));
+}

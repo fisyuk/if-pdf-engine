@@ -233,14 +233,37 @@ impl GroupSpace {
     }
 }
 
+/// The space [`crate::Converter::group_walk`] takes for a group `/CS`.
+#[derive(Clone, Debug)]
+pub struct GroupTaken {
+    /// The place in the walk: 0 is the `/CS` itself.
+    pub at: usize,
+    /// The space taken.
+    pub space: ifpdf_content::ColorSpace,
+    /// Its group space.
+    pub group: GroupSpace,
+    /// It is the `/Alternate` of the `/CS`, not the Device space by `/N`.
+    pub alternate: bool,
+}
+
+/// The outcome of [`crate::Converter::group_walk`].
+#[derive(Clone, Debug, Default)]
+pub struct GroupWalk {
+    /// The first space with a group space; `None`: no space is left.
+    pub taken: Option<GroupTaken>,
+    /// Why the first space passed over in this walk has none.
+    pub refused: Option<&'static str>,
+}
+
 /// The buffer conversion between spaces (§6.7, §11): the identity for one profile, otherwise a
 /// 16-bit Relative + BPC link: for an 8-bit buffer with ×257 at the input and reduction at the
 /// output, for a 16-bit one as it is.
 #[derive(Clone)]
 pub struct BufferConvert {
     pub(crate) link: Option<Arc<ifpdf_icc::Transform>>,
-    /// A DeviceGray buffer into CMYK (ISO 32000-2 §10.3.2 → §10.4.2.3): C = M = Y = 0, K = 1 − g
-    /// by the sample, without a link.
+    /// A DeviceGray buffer into CMYK (ISO 32000-2 §10.3.2 → §10.4.2.3): C = M = Y = 0, K = 1 − g by
+    /// the sample, then the link, where there is one: that of a page composed under a CMYK proof
+    /// profile ([`crate::Converter::page_convert`]).
     pub(crate) gray_k: bool,
     pub(crate) from: usize,
     pub(crate) to: usize,
@@ -282,10 +305,18 @@ impl BufferConvert {
             if dst.len() != 4 * src.len() {
                 return Err("lengths of the gray and CMYK buffers differ");
             }
-            for (d, &b) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
-                *d = [0, 0, 0, 255 - b];
-            }
-            return Ok(());
+            let Some(link) = &self.link else {
+                for (d, &b) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
+                    *d = [0, 0, 0, 255 - b];
+                }
+                return Ok(());
+            };
+            wide.clear();
+            wide.extend(
+                src.iter()
+                    .flat_map(|&b| [0, 0, 0, crate::group::widen(255 - b)]),
+            );
+            return linked(link, wide, dst, out);
         }
         let Some(link) = &self.link else {
             if src.len() != dst.len() {
@@ -296,14 +327,7 @@ impl BufferConvert {
         };
         wide.clear();
         wide.extend(src.iter().map(|&v| crate::group::widen(v)));
-        out.clear();
-        out.resize(dst.len(), 0);
-        link.apply(wide, out)
-            .map_err(|_| "group buffer link failed")?;
-        for (d, &o) in dst.iter_mut().zip(out.iter()) {
-            *d = crate::group::narrow(o);
-        }
-        Ok(())
+        linked(link, wide, dst, out)
     }
 
     /// Converts the pixels of a 16-bit buffer: the same link by 16-bit formats as they are,
@@ -316,9 +340,24 @@ impl BufferConvert {
             if dst.len() != 4 * src.len() {
                 return Err("lengths of the gray and CMYK buffers differ");
             }
-            for (d, &b) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
+            let k = |b: u16| {
                 let k = crate::quant::unit(1.0 - f32::from(b) / 65535.0);
-                *d = [0, 0, 0, crate::quant::path_k(k)];
+                [0, 0, 0, crate::quant::path_k(k)]
+            };
+            let Some(link) = &self.link else {
+                for (d, &b) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
+                    *d = k(b);
+                }
+                return Ok(());
+            };
+            let mut inks = [[0u16; 4]; 64];
+            for (dst, src) in dst.chunks_mut(4 * inks.len()).zip(src.chunks(inks.len())) {
+                let inks = inks.get_mut(..src.len()).unwrap_or(&mut []);
+                for (ink, &b) in inks.iter_mut().zip(src) {
+                    *ink = k(b);
+                }
+                link.apply(inks.as_flattened(), dst)
+                    .map_err(|_| "group buffer link failed")?;
             }
             return Ok(());
         }
@@ -333,20 +372,40 @@ impl BufferConvert {
     }
 }
 
+/// The 8-bit samples of `wide` through `link`.
+fn linked(
+    link: &ifpdf_icc::Transform,
+    wide: &[u16],
+    dst: &mut [u8],
+    out: &mut Vec<u16>,
+) -> Result<(), &'static str> {
+    out.clear();
+    out.resize(dst.len(), 0);
+    link.apply(wide, out)
+        .map_err(|_| "group buffer link failed")?;
+    for (d, &o) in dst.iter_mut().zip(out.iter()) {
+        *d = crate::group::narrow(o);
+    }
+    Ok(())
+}
+
 /// Whether the page group colour space turns the compositor on by itself (ISO 32000-2 §11.4.7: the
 /// page is a transparency group; Table 145, `CS`: the page group is in effect isolated and its
 /// colour space "shall therefore be honoured"). `space` is the page group colour space
 /// ([`ifpdf_content::Outcome::page_cs`]), `options` the colour options of the output it is compared
-/// with. It composes when it is not the output: DeviceGray, DeviceRGB, CalGray, CalRGB, an ICCBased
-/// Gray, RGB or CMYK space whose group space ([`crate::Converter::group_space`]) is not the output,
-/// DeviceCMYK only with `/DefaultCMYK` in the page resources (Table 145, §8.6.5.6). Spaces outside
-/// Table 145 or without a group model (Lab, Indexed, Separation, DeviceN, Pattern, an ICCBased Lab
-/// profile) and no space do not. Nor does CalCMYK, a group space read as DeviceCMYK: the
-/// `/DefaultCMYK` check of DeviceCMYK is not applied to it (unmeasured). Neither does an ICCBased
-/// that [`crate::Options::icc_cmyk`] reads as DeviceCMYK, nor a DeviceCMYK whose `/DefaultCMYK` it
-/// reads so. A converter that cannot be built decides `false`, as the census check of ICCBased
-/// spaces does. The one decision of the render (`ifpdf-render`) and of the `Blend::Keep` keep-black
-/// correction of `ifpdf-transform`.
+/// with; under a proof profile ([`crate::Overrides::proof`]) of a CMYK device the page is made for
+/// the simulated device, and the proof profile stands for the output. It composes when it is not
+/// the output: DeviceGray, DeviceRGB, CalGray, CalRGB, an ICCBased Gray, RGB or CMYK space whose
+/// group space ([`crate::Converter::group_space`]) is not the output, DeviceCMYK and CalCMYK, which
+/// is read as DeviceCMYK (§8.6.5.1), only with `/DefaultCMYK` in the page resources (Table 145,
+/// §8.6.5.6). An ICCBased space whose profile gives no group space takes its fallback, as the
+/// painting does ([`crate::Converter::group_walk`]; §8.6.5.5, Table 65, `Alternate`): a DeviceCMYK
+/// or CalCMYK taken so is the output's own space, as a `/CS` without `/DefaultCMYK` is. Spaces
+/// outside Table 145 or without a group model (Lab, Indexed, Separation, DeviceN, Pattern) and no
+/// space do not. Neither does an ICCBased that [`crate::Options::icc_cmyk`] reads as DeviceCMYK,
+/// nor a DeviceCMYK whose `/DefaultCMYK` it reads so. A converter that cannot be built decides
+/// `false`, as the census check of ICCBased spaces does. The one decision of the render
+/// (`ifpdf-render`) and of the `Blend::Keep` keep-black correction of `ifpdf-transform`.
 ///
 ///
 pub fn page_group_composes(
@@ -373,7 +432,7 @@ pub fn page_group_dependence(
         return Ok((false, dependence));
     };
     let composes = match space {
-        ColorSpace::DeviceCMYK => {
+        ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_) => {
             dependence.plates = !options.profiles.cmyk_identity();
             let found = page
                 .resources()
@@ -393,10 +452,6 @@ pub fn page_group_dependence(
             dependence.plates |= composes;
             composes
         }
-        ColorSpace::CalCMYK(_) => {
-            dependence.plates = !options.profiles.cmyk_identity();
-            false
-        }
         ColorSpace::DeviceGray
         | ColorSpace::DeviceRGB
         | ColorSpace::IccBased { .. }
@@ -408,11 +463,14 @@ pub fn page_group_dependence(
             };
             converter.mark_group_space(space)?;
             dependence.join(converter.output_dependence());
+            converter.compose_under_proof()?;
             // The device's own space, whatever `/DefaultCMYK` holds (ISO 32000-2 8.6.5.7).
             !converter.cmyk_replaced(space)?
-                && converter
-                    .group_space(space)?
-                    .is_ok_and(|group| !group.is_output())
+                && converter.group_walk(space, 0)?.taken.is_some_and(|taken| {
+                    let cmyk =
+                        matches!(taken.space, ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_));
+                    !cmyk && !converter.is_page_space(&taken.group)
+                })
         }
         _ => false,
     };

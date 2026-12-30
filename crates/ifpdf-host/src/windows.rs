@@ -1,17 +1,24 @@
 //! Windows: `GlobalMemoryStatusEx`, `GetDiskFreeSpaceExW`, `GetProcessMemoryInfo`,
-//! `GetFinalPathNameByHandleW`.
+//! `GetFinalPathNameByHandleW`; the mapping of a file and `GetDriveTypeW`.
 #![allow(unsafe_code)]
 
 use std::os::windows::ffi::{OsStrExt, OsStringExt as _};
 use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
 
+use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_NAME_NORMALIZED, GetDiskFreeSpaceExW, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+    FILE_NAME_NORMALIZED, GetDiskFreeSpaceExW, GetDriveTypeW, GetFinalPathNameByHandleW,
+    GetVolumePathNameW, VOLUME_NAME_DOS,
+};
+use windows_sys::Win32::System::Memory::{
+    CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READONLY,
+    UnmapViewOfFile,
 };
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK};
 
 pub(crate) fn physical_memory() -> Option<u64> {
     let mut status = MEMORYSTATUSEX {
@@ -85,4 +92,83 @@ pub(crate) fn real_path(file: &std::fs::File) -> Option<PathBuf> {
         buffer = vec![0u16; length];
     }
     None
+}
+
+/// Whether the volume that holds `path` is known to be local: `DRIVE_FIXED` or `DRIVE_RAMDISK` of
+/// `GetDriveTypeW` for the root `GetVolumePathNameW` gives.
+pub(crate) fn local_volume(path: &Path) -> bool {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut root = vec![0u16; wide.len() + 2];
+    let Ok(size) = u32::try_from(root.len()) else {
+        return false;
+    };
+    // SAFETY: `wide` is a zero-terminated UTF-16 string, `root` holds `size` UTF-16 units.
+    if unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), size) } == 0 {
+        return false;
+    }
+    // SAFETY: the call has filled `root` with a zero-terminated string.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    kind == DRIVE_FIXED || kind == DRIVE_RAMDISK
+}
+
+/// Sends what is written to `file` to its volume and tells the errors that were put off
+/// (`FlushFileBuffers`).
+pub(crate) fn sync(file: &std::fs::File) -> std::io::Result<()> {
+    file.sync_all()
+}
+
+/// The bytes of a file mapped for reading.
+pub(crate) struct Mapping {
+    at: MEMORY_MAPPED_VIEW_ADDRESS,
+    length: usize,
+}
+
+// SAFETY: the view is only read, from any thread, and lives until the drop.
+unsafe impl Send for Mapping {}
+// SAFETY: the same.
+unsafe impl Sync for Mapping {}
+
+impl Mapping {
+    /// The first `length` bytes of `file`, more than none. The view outlives the handles.
+    pub(crate) fn new(file: &std::fs::File, length: usize) -> std::io::Result<Mapping> {
+        let handle = file.as_raw_handle();
+        // SAFETY: `handle` is open for the lifetime of `file`; no attributes and no name.
+        let mapping = unsafe {
+            CreateFileMappingW(
+                handle,
+                std::ptr::null(),
+                PAGE_READONLY,
+                0,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if mapping.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `mapping` is the open handle of the call above.
+        let at = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, length) };
+        let error = std::io::Error::last_os_error();
+        // SAFETY: the handle is closed once; a view keeps the mapping alive.
+        unsafe { CloseHandle(mapping) };
+        if at.Value.is_null() {
+            return Err(error);
+        }
+        Ok(Mapping { at, length })
+    }
+}
+
+impl AsRef<[u8]> for Mapping {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: `length` bytes are mapped at `at` until the drop, and the process does not write
+        // the file once it is mapped.
+        unsafe { std::slice::from_raw_parts(self.at.Value.cast_const().cast(), self.length) }
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: the view of `new`, unmapped once.
+        unsafe { UnmapViewOfFile(self.at) };
+    }
 }

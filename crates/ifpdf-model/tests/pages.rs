@@ -901,7 +901,7 @@ fn refuses_null_kids(doc: &Document, result: Result<(), ifpdf_model::Error>) {
     assert_eq!(
         error.message,
         format!(
-            "page tree: node {} {} holds {count} null /Kids items: drop them first \
+            "page tree: node {} {} holds {count} skipped /Kids items: drop them first \
              (Document::drop_null_kids)",
             node.num, node.r#gen
         )
@@ -944,6 +944,246 @@ fn null_kids_items_in_the_default_reading() {
         insert_page(&mut doc, at, media).unwrap();
         assert_eq!(doc.page_count(), at, "{name}");
         assert_eq!(doc.page(at).unwrap().unwrap().media_box(), media, "{name}");
+    }
+}
+
+/// `drop_null_kids` mends a tree without a skipped item too: the `/Type` of the root, of a page and
+/// of a node, a `/Count` that does not fit, a `/Kids` that is no array, a page and a node that are
+/// streams, a direct node inside its holder. A stream becomes a new object, and the child of the
+/// stream node names it; the dictionaries of another `/Type` below the root keep their numbers, 31
+/// because its node 30 does. The pages stay, the written file opens with the note of the direct
+/// node alone, and a mended tree is left as it is.
+#[test]
+fn drop_null_kids_mends_the_whole_tree() {
+    let page = |width: u32| sized(2, width, 50);
+    let keys = |width: u32| {
+        format!("/Type /Page /Parent 2 0 R /MediaBox [0 0 {width} 50] /Resources << >>")
+    };
+    let bytes = build(
+        "1.7",
+        &[
+            objects(&[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                (
+                    2,
+                    "<< /Type /Foo /Count 9 /Kids [10 0 R 20 0 R 30 0 R 40 0 R 50 0 R 60 0 R \
+                     << /Type /Pages /Parent 2 0 R /Count 5 /Kids [70 0 R 71 0 R] >>] >>",
+                ),
+                (10, &page(10)),
+                (20, &page(20).replace("/Page ", "/Foo ")),
+                (30, "<< /Type /Foo /Parent 2 0 R /Count 1 /Kids [31 0 R] >>"),
+                (31, &sized(30, 31, 50).replace("/Page ", "/Foo ")),
+                (40, "<< /Type /Pages /Parent 2 0 R /Count 0 /Kids 5 >>"),
+                (61, &sized(60, 61, 50)),
+                (70, &page(70)),
+                (71, &page(71)),
+            ]),
+            vec![
+                (50, stream(&keys(50), "x")),
+                (
+                    60,
+                    stream("/Type /Pages /Parent 2 0 R /Count 1 /Kids [61 0 R]", "x"),
+                ),
+            ],
+        ]
+        .concat(),
+        "",
+        &[],
+    );
+    let widths = |doc: &Document| -> Vec<f64> { sizes(doc).iter().map(|b| b.right).collect() };
+    let mut doc = open(&bytes);
+    let found = [10.0, 20.0, 31.0, 50.0, 61.0, 70.0, 71.0];
+    assert_eq!(widths(&doc), found);
+    assert!(doc.null_kids().is_empty());
+    assert!(doc.mends_page_tree().is_some());
+    let warnings = doc.drop_null_kids().unwrap().warnings;
+    assert!(
+        matches!(warnings.as_slice(), [note] if note.text.contains("the first in object 2 0")
+            && note.text.contains("new objects: 2, the first object 72 0 in place of object 50 0")),
+        "{warnings:?}"
+    );
+    assert_eq!(changed(&doc), set(&[2, 20, 30, 31, 40, 61, 72, 73]));
+    assert_eq!(doc.mends_page_tree(), None);
+    let saved = doc.save(&classic()).unwrap();
+    let mut reopened = open(&saved.bytes);
+    assert_eq!(widths(&reopened), found);
+    let notes: Vec<&str> = reopened
+        .warnings()
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect();
+    assert!(
+        matches!(notes.as_slice(), [note] if note.contains("direct")),
+        "{notes:?}"
+    );
+    assert!(reopened.drop_null_kids().unwrap().warnings.is_empty());
+    assert!(changed(&reopened).is_empty());
+}
+
+/// An object that `/Kids` lists as a page or node and that the document can use as something else
+/// stays as it is: a form page 3 draws, whatever its `/Type`, the catalog, a form field with its
+/// widget. A new object stands in the tree, names its node in `/Parent` and is named by its
+/// children; only a child that stands below two nodes keeps the note of the other one.
+#[test]
+fn drop_null_kids_keeps_an_object_used_elsewhere() {
+    const CATALOG: &str = "/Type /Catalog /Pages 2 0 R";
+    const FORM: &str = "/Type /XObject";
+    let root = |count: u32, kids: &str| {
+        format!("<< /Type /Pages /Count {count} /MediaBox [0 0 20 50] /Kids [{kids}] >>")
+    };
+    let of_form = sized(7, 40, 50);
+    let of_catalog = sized(1, 40, 50);
+    type Shape<'a> = (
+        &'a str,
+        String,
+        &'a str,
+        String,
+        &'a [(u32, &'a str)],
+        &'a [u32],
+        &'a [f64],
+        usize,
+    );
+    let shapes: [Shape<'_>; 9] = [
+        (
+            "leaves, after a skipped item that moves their places",
+            CATALOG.into(),
+            FORM,
+            root(4, "3 0 R null 7 0 R 1 0 R 7 0 R"),
+            &[],
+            &[2, 8, 9],
+            &[30.0, 70.0, 20.0, 70.0],
+            0,
+        ),
+        (
+            "a form as a node",
+            CATALOG.into(),
+            "/Type /XObject /Kids []",
+            root(1, "3 0 R 7 0 R"),
+            &[],
+            &[2, 8],
+            &[30.0],
+            0,
+        ),
+        (
+            "a form typed as a page",
+            CATALOG.into(),
+            "/Type /Page",
+            root(2, "3 0 R 7 0 R"),
+            &[],
+            &[2, 8],
+            &[30.0, 70.0],
+            0,
+        ),
+        (
+            "a form typed as a node, a direct page in its /Kids",
+            CATALOG.into(),
+            "/Type /Pages /Count 2 /Kids [4 0 R \
+             << /Type /Foo /Parent 7 0 R /MediaBox [0 0 50 50] >>]",
+            root(3, "3 0 R 7 0 R"),
+            &[(4, &of_form)],
+            &[2, 4, 8],
+            &[30.0, 40.0, 50.0],
+            0,
+        ),
+        (
+            "the catalog as a node",
+            format!("{CATALOG} /Kids [4 0 R]"),
+            FORM,
+            root(2, "3 0 R 1 0 R"),
+            &[(4, &of_catalog)],
+            &[2, 4, 8],
+            &[30.0, 40.0],
+            0,
+        ),
+        (
+            "the catalog with a node as its /Parent",
+            format!("{CATALOG} /Parent 2 0 R"),
+            FORM,
+            root(2, "3 0 R 1 0 R"),
+            &[],
+            &[2, 8],
+            &[30.0, 20.0],
+            0,
+        ),
+        (
+            "the catalog that holds the root",
+            format!("/Type /Catalog /Pages {}", root(2, "3 0 R 1 0 R")),
+            FORM,
+            "null".into(),
+            &[],
+            &[1, 8],
+            &[30.0, 20.0],
+            0,
+        ),
+        (
+            "a form field, whose widget names it in /Parent",
+            CATALOG.into(),
+            FORM,
+            root(2, "3 0 R 5 0 R"),
+            &[
+                (5, "<< /Type /Annot /FT /Tx /T (a) /Kids [6 0 R] >>"),
+                (
+                    6,
+                    "<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] /Parent 5 0 R >>",
+                ),
+            ],
+            &[2, 8, 9],
+            &[30.0, 20.0],
+            0,
+        ),
+        (
+            "a direct page below two nodes with one array",
+            CATALOG.into(),
+            FORM,
+            root(3, "3 0 R 4 0 R 5 0 R"),
+            &[
+                (4, "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids 6 0 R >>"),
+                (5, "<< /Type /Foo /Count 1 /Kids 6 0 R >>"),
+                (6, "[<< /Type /Foo /Parent 5 0 R /MediaBox [0 0 40 50] >>]"),
+            ],
+            &[2, 6, 8],
+            &[30.0, 40.0, 40.0],
+            1,
+        ),
+    ];
+    for (name, catalog, form, root, more, edited, found, strangers) in shapes {
+        let catalog = format!("<< {catalog} >>");
+        let mut dicts: Vec<(u32, &str)> = vec![
+            (1, &catalog),
+            (2, &root),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 30 50] \
+                 /Resources << /XObject << /X 7 0 R >> >> >>",
+            ),
+        ];
+        dicts.extend(more);
+        let keys = format!("{form} /Subtype /Form /BBox [0 0 70 50] /MediaBox [0 0 70 50]");
+        let form = stream(&keys, "0 0 70 50 re f");
+        let bytes = build("1.7", &[objects(&dicts), vec![(7, form)]].concat(), "", &[]);
+        let widths = |doc: &Document| -> Vec<f64> { sizes(doc).iter().map(|b| b.right).collect() };
+        let mut doc = open(&bytes);
+        assert_eq!(widths(&doc), found, "{name}");
+        let warnings = doc.drop_null_kids().unwrap().warnings;
+        assert_eq!(changed(&doc), set(edited), "{name}");
+        // The mend names an object it wrote, not one it left alone.
+        for note in &warnings {
+            let at = note.object.map(|id| id.num);
+            assert!(
+                at.is_some_and(|num| edited.contains(&num)),
+                "{name}: {note:?}"
+            );
+        }
+        let reopened = open(&doc.save(&classic()).unwrap().bytes);
+        assert_eq!(widths(&reopened), found, "{name}");
+        assert_eq!(reopened.mends_page_tree(), None, "{name}");
+        let notes: Vec<&str> = reopened
+            .warnings()
+            .iter()
+            .map(|w| w.text.as_str())
+            .filter(|text| text.contains("/Parent"))
+            .collect();
+        assert_eq!(notes.len(), strangers, "{name}: {notes:?}");
     }
 }
 
@@ -1276,7 +1516,7 @@ fn page_tree_helpers_pin_their_refusals() {
         null_kids_refusal(&open(&bytes)),
         Err(Error {
             kind: ErrorKind::Unsupported,
-            message: "page tree: node 2 0 holds 1 null /Kids items: drop them first \
+            message: "page tree: node 2 0 holds 1 skipped /Kids items: drop them first \
                       (Document::drop_null_kids)"
                 .to_string(),
             object: Some(id(2)),

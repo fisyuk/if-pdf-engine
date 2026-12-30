@@ -32,6 +32,38 @@ fn mul_add_rounds_once() {
     assert_eq!(a * a - 1.0, 2f32.powi(-11));
 }
 
+/// The segment of type 3 by the search over the running maximum is that of a search from the first
+/// bound, for bounds in order, out of order and equal, and inputs on and between them.
+#[test]
+fn segment_equals_the_linear_search() {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = |below: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 32) % below
+    };
+    let mut unordered = 0;
+    for round in 0..4_000 {
+        let count = next(12);
+        let mut bounds: Vec<f32> = (0..count).map(|_| next(9) as f32).collect();
+        if round % 2 == 0 {
+            bounds.sort_by(f32::total_cmp);
+        }
+        let rising = super::rising(&bounds);
+        unordered += usize::from(rising.is_some());
+        for x in (0..20).map(|k| k as f32 / 2.0 - 0.5) {
+            let linear = (
+                bounds.iter().position(|&b| x <= b).unwrap_or(bounds.len()),
+                bounds.iter().position(|&b| x < b).unwrap_or(bounds.len()),
+            );
+            let found = super::segment(rising.as_deref().unwrap_or(&bounds), x);
+            assert_eq!(found, linear, "{x} in {bounds:?}");
+        }
+    }
+    assert!(unordered > 1_000, "bounds out of order: {unordered}");
+}
+
 mod fault_free {
     use std::collections::BTreeMap;
 

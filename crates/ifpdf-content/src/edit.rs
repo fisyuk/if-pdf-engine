@@ -25,6 +25,7 @@ mod names;
 mod place;
 mod rewrite;
 mod scan;
+pub mod states;
 
 pub use names::taken_names;
 pub use place::{Isolated, LEAD, PREFIX, PagePlan, check_pages, isolate, part, plan_pages, spread};

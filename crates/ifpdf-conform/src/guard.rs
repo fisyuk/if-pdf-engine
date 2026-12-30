@@ -354,6 +354,10 @@ impl Guard {
 /// verdict other than `Conforms` gives [`WRITER`]. The set of a report or part is found among
 /// `sets` by name, otherwise [`PART_RULE`]. With `NoNew` the walks outside `Document`, `Objects`,
 /// `Bytes` go by `doc` (T34: the write does not change the decompressed content).
+///
+/// A linearized write ([`SaveOptions::linearized`]) gives the objects new numbers. A finding that
+/// comes from such a walk of `doc` then names an object by its number in the source, a finding of
+/// the re-read output by its number in the output.
 pub fn write_checked(
     doc: &Document,
     sets: &[&dyn RuleSet],
@@ -586,12 +590,23 @@ fn plain_metadata(batch: &mut Batch<'_>) -> Result<(), ifpdf_model::Error> {
     Ok(())
 }
 
-/// Reference number of the trailer's `/Info`.
-fn info_number(trailer: &Dict) -> Option<u32> {
-    trailer
-        .get(b"Info")
-        .and_then(Object::as_ref_id)
-        .map(|id| id.num)
+/// The numbers of the objects of the trailer's `/Info`: the reference and, past a reference chain,
+/// the dictionary at its end, which an edit writes. `get` reads an object.
+fn info_numbers(
+    trailer: &Dict,
+    get: impl Fn(ObjId) -> Option<std::sync::Arc<ifpdf_model::Parsed>>,
+) -> BTreeSet<u32> {
+    let mut numbers = BTreeSet::new();
+    let mut next = trailer.get(b"Info").and_then(Object::as_ref_id);
+    while let Some(id) = next
+        && numbers.insert(id.num)
+    {
+        next = match get(id).as_deref().map(|parsed| &parsed.body) {
+            Some(Body::Object(Object::Ref(id))) => Some(*id),
+            _ => None,
+        };
+    }
+    numbers
 }
 
 /// Reference number of `/Metadata` of the catalog dictionary `catalog`.
@@ -636,7 +651,8 @@ pub(crate) fn edit_kind(store: &Store) -> Result<Option<Edit>, Error> {
     if !same_except(trailer, source, b"Info") {
         return Ok(Some(Edit::Content));
     }
-    let infos = [info_number(trailer), info_number(source)];
+    let mut infos = info_numbers(trailer, |id| store.get(id).ok().flatten());
+    infos.extend(info_numbers(source, |id| file.get(id).ok().flatten()));
     let root = store.root();
     // The catalog's `/Metadata` streams (of the output and the file) are metadata even without
     // `/Type` (T31).
@@ -646,7 +662,7 @@ pub(crate) fn edit_kind(store: &Store) -> Result<Option<Edit>, Error> {
     ]
     .map(|catalog| metadata_number(catalog.as_deref()));
     for id in store.changed() {
-        if infos.contains(&Some(id.num)) {
+        if infos.contains(&id.num) {
             continue;
         }
         let now = store.get(id)?;

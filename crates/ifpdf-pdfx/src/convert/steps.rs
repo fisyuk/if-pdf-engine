@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ifpdf_conform::Error;
-use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Put, Real};
+pub(super) use ifpdf_content::edit::states::body;
+use ifpdf_content::edit::states::states;
+use ifpdf_cos::{Dict, Name, ObjId, Object, Put, Real};
 use ifpdf_model::{Batch, BoxKind, Document, Page};
 
 use super::{CANNOT_CONFORM, Mode, PdfxIntent};
@@ -164,87 +166,6 @@ fn strip(dict: &mut Dict, old: bool) -> bool {
     changed
 }
 
-/// The `/ExtGState` subdictionaries of `object` (at any depth of direct values): the direct
-/// graphics states are stripped in place, the indirect ones and an indirect `/ExtGState`
-/// dictionary are collected.
-fn walk(
-    object: &mut Object,
-    old: bool,
-    states: &mut BTreeSet<ObjId>,
-    tables: &mut BTreeSet<ObjId>,
-    depth: usize,
-) -> bool {
-    if depth > 64 {
-        return false;
-    }
-    let mut changed = false;
-    match object {
-        Object::Dict(dict) => {
-            let entries: Vec<(Name, Object)> = dict
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect();
-            for (key, mut value) in entries {
-                let edited = if key.as_bytes() == b"ExtGState" {
-                    match &mut value {
-                        Object::Dict(table) => table_strip(table, old, states),
-                        Object::Ref(id) => {
-                            tables.insert(*id);
-                            false
-                        }
-                        _ => false,
-                    }
-                } else {
-                    walk(&mut value, old, states, tables, depth + 1)
-                };
-                if edited {
-                    dict.insert(key, value);
-                    changed = true;
-                }
-            }
-        }
-        Object::Array(items) => {
-            for item in items {
-                changed |= walk(item, old, states, tables, depth + 1);
-            }
-        }
-        _ => {}
-    }
-    changed
-}
-
-/// The graphics states of one `/ExtGState` dictionary.
-fn table_strip(table: &mut Dict, old: bool, states: &mut BTreeSet<ObjId>) -> bool {
-    let mut changed = false;
-    let entries: Vec<(Name, Object)> = table
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    for (key, value) in entries {
-        match value {
-            Object::Dict(mut state) => {
-                if strip(&mut state, old) {
-                    table.insert(key, Object::Dict(state));
-                    changed = true;
-                }
-            }
-            Object::Ref(id) => {
-                states.insert(id);
-            }
-            _ => {}
-        }
-    }
-    changed
-}
-
-/// The body of `id` as an object to edit: a dictionary or a stream dictionary.
-pub(super) fn body(doc: &Document, id: ObjId) -> Option<Object> {
-    match &doc.get(id).ok()??.body {
-        Body::Object(object) => Some(object.clone()),
-        Body::Stream(stream) => Some(Object::Dict(stream.dict.clone())),
-    }
-}
-
 /// Lay the edited dictionary `object` back into `id` (a stream keeps its data).
 pub(super) fn lay(batch: &mut Batch<'_>, id: ObjId, object: Object) -> Result<(), Error> {
     batch.edit(id, move |put| {
@@ -375,34 +296,7 @@ pub(super) fn edit(object: &mut Object, way: &[Hop], f: impl FnOnce(&mut Object)
 /// D7 `pdfx.gs.transfer` over every live object; returns the number of objects changed.
 pub(crate) fn transfer(doc: &mut Document, mode: Mode) -> Result<usize, Error> {
     let old = mode != Mode::X4;
-    let mut edits: Vec<(ObjId, Object)> = Vec::new();
-    let mut states = BTreeSet::new();
-    let mut tables = BTreeSet::new();
-    for (num, r#gen) in crate::walk::live(doc.store()) {
-        let id = ObjId { num, r#gen };
-        let Some(mut object) = body(doc, id) else {
-            continue;
-        };
-        if walk(&mut object, old, &mut states, &mut tables, 0) {
-            edits.push((id, object));
-        }
-    }
-    for id in &tables {
-        if let Some(Object::Dict(mut table)) = body(doc, *id)
-            && table_strip(&mut table, old, &mut states)
-        {
-            edits.retain(|(edited, _)| edited != id);
-            edits.push((*id, Object::Dict(table)));
-        }
-    }
-    for id in &states {
-        if let Some(Object::Dict(mut state)) = body(doc, *id)
-            && strip(&mut state, old)
-        {
-            edits.retain(|(edited, _)| edited != id);
-            edits.push((*id, Object::Dict(state)));
-        }
-    }
+    let edits = states(doc, |state| strip(state, old));
     if edits.is_empty() {
         return Ok(0);
     }

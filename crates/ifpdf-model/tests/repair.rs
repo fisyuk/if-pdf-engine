@@ -12,23 +12,20 @@ use ifpdf_model::{
 
 /// A model refusal by the page tree under any set (R9): the tree is not repaired.
 const M: &[&str] = &[
-    "kids_cycle",
     "catalog_no_pages",
     "catalog_no_pages_shift",
     "cut_mid_obj3",
-    "cut_mid_obj4",
     "root_page_cat_notype",
-    "count_more",
-    "count_less",
-    "page_no_type",
-    // Page 2 is an unreadable body (`body`), a `/Kids` item to it (R9).
-    "unterm_string",
 ];
 
 /// A model refusal by the tree only under `off()`: the file opens, while the catalog is a page
 /// (`root_not_catalog`) or a tree leaf is unreadable without `xref_zero` (`dupok_zero3`, R9: a
 /// `/Kids` item to an unreadable object).
 const M_OFF: &[&str] = &["root_not_catalog", "dupok_zero3"];
+
+/// A model refusal by the tree under every set without `body`: page 2 does not read, and only
+/// `--repair` may lose it.
+const M_NO_BODY: &[&str] = &["unterm_string", "cut_mid_obj4"];
 
 /// The kind codes of a body repair (R5).
 const BODY: [RepairKind; 5] = [
@@ -130,7 +127,10 @@ fn model_opens_like_file() {
     for (name, data) in cases::all() {
         for (set, repair) in sets {
             let (f, d) = (file(&data, repair), doc(&data, repair));
-            if M.contains(&name) || (set == "off" && M_OFF.contains(&name)) {
+            if M.contains(&name)
+                || (set == "off" && M_OFF.contains(&name))
+                || (set != "gs" && M_NO_BODY.contains(&name))
+            {
                 if d.is_ok() {
                     failures.push(format!("{name} {set}: the model opened case M"));
                 }
@@ -139,10 +139,10 @@ fn model_opens_like_file() {
             match (f, d) {
                 (Ok(f), Ok(d)) => {
                     let (mut left, right) = (file_inks(&f), model_inks(&d));
-                    if keeps_null_kids(name) {
+                    if let Some(item) = skipped_kid(name) {
                         // The model skips the `/Kids` item the file walk lists.
                         let all = left.len();
-                        left.retain(|ink| ink != "no object");
+                        left.retain(|ink| ink != item);
                         let skipped: usize = d.null_kids().iter().map(|(_, count)| count).sum();
                         if skipped == 0 || all - left.len() != skipped {
                             failures.push(format!("{name} {set}: skipped /Kids items {skipped}"));
@@ -165,6 +165,41 @@ fn model_opens_like_file() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A catalog without `/Type` opens by `/Root` without a rebuild (D7), and a page in an object
+/// stream whose data breaks before it still refuses (D2 (c): the loss of an object stays behind
+/// `--repair`).
+#[test]
+fn the_default_kinds_lose_nothing() {
+    let mut data = case("ok");
+    let at = data
+        .windows(14)
+        .position(|part| part == b"/Type /Catalog")
+        .expect("the catalog");
+    data[at..at + 5].copy_from_slice(b"/Tipe");
+    let document = doc(&data, no_choice()).expect("opens");
+    assert_eq!(document.page_count(), 2);
+    assert!(!document.repaired(), "{:?}", document.repair_warnings());
+    let numbers: Vec<String> = (0..2000u32).map(|n| (n * n % 9973).to_string()).collect();
+    let filler = format!("[{}]", numbers.join(" "));
+    let broken = cases::structural(
+        &[
+            (9, filler.as_bytes()),
+            (4, &ifpdf_cos::testing::broken::page(6)),
+        ],
+        &[],
+        &|raw| {
+            let (mut data, tail) = cases::FLATE_OBJSTM(raw);
+            data.truncate(data.len() / 2);
+            (data, tail)
+        },
+        cases::FLATE_XREF,
+        b"",
+    );
+    assert!(doc(&broken, no_choice()).is_err());
+    let repaired = doc(&broken, Repair::gs()).expect("opens with --repair");
+    assert_eq!(repaired.page_count(), 1);
 }
 
 fn save(doc: &Document, layout: Layout, strip: bool) -> Result<Saved, Error> {
@@ -288,7 +323,8 @@ fn check_output(name: &str, input: &File, before: &[String], saved: &Saved) -> V
 fn expected_refusal(name: &str, repair: Repair, strip: bool) -> Option<&'static str> {
     match name {
         "unterm_then_dup6_shift" if !strip => Some(REPAIRED),
-        "unterm_ref7" | "gen_refs_both" => Some(REPAIRED),
+        // The last two: the skipped `/Kids` item still refers to the unreadable page 2.
+        "unterm_ref7" | "gen_refs_both" | "unterm_string" | "cut_mid_obj4" => Some(REPAIRED),
         "gen_refs_dead" if !strip => Some(REPAIRED),
         "xref_zero_nobody" => Some(DEFECTIVE),
         "zero_dup6" if !repair.contains(RepairKind::Duplicate) => Some(DEFECTIVE),
@@ -297,10 +333,18 @@ fn expected_refusal(name: &str, repair: Repair, strip: bool) -> Option<&'static 
 }
 
 /// A case whose `/Kids` item the model skips and the save keeps byte for byte (engine principle
-/// 1): the file-level ink walk of the output is the input file's, with the item as "no object",
-/// where the model's has no such page.
-fn keeps_null_kids(name: &str) -> bool {
-    name == "kids_missing_ref"
+/// 1): what the file-level ink walk, which knows neither `/Type` nor a cycle, says of the item.
+/// That walk of the output is the input file's, where the model's has no such page.
+///
+fn skipped_kid(name: &str) -> Option<&'static str> {
+    match name {
+        "kids_missing_ref" => Some("no object"),
+        //
+        "unterm_string" | "cut_mid_obj4" => Some("ошибка"),
+        "kids_cycle" => Some("пусто"),
+        "page_no_type" => Some("M"),
+        _ => None,
+    }
 }
 
 /// Check (b): the write of every case that the model opens under `gs()` and under `gs()` without
@@ -324,7 +368,7 @@ fn repaired_documents_save() {
                             "{label}: expected the refusal '{text}', result {:?}",
                             result.as_ref().err().map(|e| &e.message)
                         )),
-                        (None, Ok(saved)) if keeps_null_kids(name) => {
+                        (None, Ok(saved)) if skipped_kid(name).is_some() => {
                             // The one difference: the output file's walk is the input file's.
                             let kept = format!(
                                 "{label}: colourants of the output file {:?}",

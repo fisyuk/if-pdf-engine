@@ -60,8 +60,8 @@ impl<'d> Composes<'d> {
     }
 
     /// [`Composes::page`] that a flag stops: the caller keeps a clone of `cancel` and sets it from
-    /// any thread. The run of the page content polls it at every 1,024 operators and between the
-    /// colour spaces it reads ahead of them. A flag set by the time the call returns gives
+    /// any thread. The run of the page content polls it at every 4,096 units of the
+    /// interpreter's work and between the colour spaces it reads ahead of the operators. A flag set by the time the call returns gives
     /// [`Error::Cancelled`] (`render.cancelled`), whatever the run found.
     ///
     /// Not polled: the decoding of one content stream and the walk over the page's resources that

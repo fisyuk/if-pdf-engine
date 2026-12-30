@@ -471,3 +471,200 @@ pub fn probe(store: &mut Store) -> Result<ObjId, Error> {
     })?;
     Ok(stream)
 }
+
+/// Compare a linearized output with its source: both are walked together from their trailers.
+/// The pairs of numbers must be one to one and the values equal, but for the attributes a page
+/// inherits in the source and has itself in the output, `/T` of a bead, the attributes a node
+/// had directly, the `/Length` of streams and references to no object, which are `null`. The
+/// pairs, source to output.
+pub fn renumbered(source: &Store, output: &File) -> Result<BTreeMap<u32, u32>, String> {
+    let mut walk = Renumbered {
+        source,
+        output,
+        there: BTreeMap::new(),
+        back: BTreeMap::new(),
+        queue: Vec::new(),
+    };
+    // The keys of the file itself; the second row belongs to a cross-reference stream.
+    let skipped: [&[u8]; 9] = [
+        b"Size",
+        b"Prev",
+        b"ID", //
+        b"Type",
+        b"W",
+        b"Index",
+        b"Length",
+        b"Filter",
+        b"DecodeParms",
+    ];
+    let keys = |dict: &Dict| -> BTreeSet<Vec<u8>> {
+        let names = dict.iter().map(|(key, _)| key.as_bytes().to_vec());
+        names
+            .filter(|key| !skipped.contains(&key.as_slice()))
+            .collect()
+    };
+    let trailer = output.trailer();
+    if keys(source.trailer()) != keys(trailer) {
+        return Err(format!("the trailer has the keys {:?}", keys(trailer)));
+    }
+    for (key, value) in source.trailer().iter() {
+        if !skipped.contains(&key.as_bytes()) {
+            walk.same(
+                value,
+                trailer.get(key.as_bytes()).unwrap_or(&Object::Null),
+                "trailer",
+            )?;
+        }
+    }
+    while let Some((from, to)) = walk.queue.pop() {
+        walk.pair(from, to)?;
+    }
+    Ok(walk.there)
+}
+
+/// The attributes a page inherits (7.7.3.4).
+const ATTRIBUTES: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
+
+struct Renumbered<'a> {
+    source: &'a Store,
+    output: &'a File,
+    there: BTreeMap<u32, u32>,
+    back: BTreeMap<u32, u32>,
+    queue: Vec<(ObjId, ObjId)>,
+}
+
+impl Renumbered<'_> {
+    fn pair(&mut self, from: ObjId, to: ObjId) -> Result<(), String> {
+        let read = |parsed: Result<Option<std::sync::Arc<crate::object::Parsed>>, Error>| {
+            parsed
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("no object {from:?}"))
+        };
+        let (left, right) = (read(self.source.get(from))?, read(self.output.get(to))?);
+        let place = format!("object {} as {}", from.num, to.num);
+        match (&left.body, &right.body) {
+            (Body::Object(Object::Dict(left)), Body::Object(Object::Dict(right))) => {
+                self.dicts(left, right, &place)
+            }
+            (Body::Object(left), Body::Object(right)) => self.same(left, right, &place),
+            (Body::Stream(left), Body::Stream(right)) => {
+                if *left.data != *right.data {
+                    return Err(format!("{place}: other data"));
+                }
+                let mut dicts = [left.dict.clone(), right.dict.clone()];
+                for dict in &mut dicts {
+                    dict.remove(b"Length");
+                }
+                self.dicts(&dicts[0], &dicts[1], &place)
+            }
+            _ => Err(format!("{place}: a stream and a value")),
+        }
+    }
+
+    fn dicts(&mut self, left: &Dict, right: &Dict, place: &str) -> Result<(), String> {
+        for (key, value) in left.iter() {
+            let key = key.as_bytes();
+            let place = format!("{place} /{}", String::from_utf8_lossy(key));
+            let other = right.get(key).ok_or_else(|| format!("{place} is gone"))?;
+            match (value, other) {
+                // An attribute of a node: now an object of its own.
+                (value, Object::Ref(id))
+                    if value.as_ref_id().is_none() && ATTRIBUTES.contains(&key) =>
+                {
+                    let parsed = self.output.get(*id).map_err(|error| error.to_string())?;
+                    match parsed.as_ref().map(|parsed| &parsed.body) {
+                        Some(Body::Object(other)) => self.same(value, other, &place)?,
+                        _ => return Err(format!("{place}: no value")),
+                    }
+                }
+                _ => self.same(value, other, &place)?,
+            }
+        }
+        for (key, value) in right
+            .iter()
+            .filter(|(key, _)| !left.contains_key(key.as_bytes()))
+        {
+            let key = key.as_bytes();
+            let place = format!("{place} new /{}", String::from_utf8_lossy(key));
+            match key {
+                b"T" if left.contains_key(b"N") && left.contains_key(b"V") => {
+                    let thread = value.as_ref_id().and_then(|id| self.back.get(&id.num));
+                    let thread =
+                        thread.and_then(|number| self.source.get(ObjId::new(*number, 0)).ok()?);
+                    let is_thread = thread.is_some_and(|parsed| match &parsed.body {
+                        Body::Object(Object::Dict(dict)) => dict.contains_key(b"F"),
+                        _ => false,
+                    });
+                    if !is_thread {
+                        return Err(format!("{place}: no thread"));
+                    }
+                }
+                key if ATTRIBUTES.contains(&key) => {
+                    let given = self
+                        .inherited(left, key)
+                        .ok_or_else(|| format!("{place} is not inherited"))?;
+                    let pair = [given, value.clone()]
+                        .map(|value| Dict::from_pairs(vec![(crate::Name::new(key), value)]));
+                    let [Ok(given), Ok(value)] = pair else {
+                        return Err(place);
+                    };
+                    self.dicts(&given, &value, &place)?;
+                }
+                _ => return Err(place),
+            }
+        }
+        Ok(())
+    }
+
+    /// The value a page takes from the nodes above it.
+    fn inherited(&self, page: &Dict, key: &[u8]) -> Option<Object> {
+        let mut dict = page.clone();
+        for _ in 0..64 {
+            let parent = self.source.get(dict.get(b"Parent")?.as_ref_id()?).ok()??;
+            let Body::Object(Object::Dict(node)) = &parent.body else {
+                return None;
+            };
+            if let Some(value) = node.get(key) {
+                return Some(value.clone());
+            }
+            dict = node.clone();
+        }
+        None
+    }
+
+    fn same(&mut self, left: &Object, right: &Object, place: &str) -> Result<(), String> {
+        match (left, right) {
+            (Object::Ref(from), Object::Ref(to)) => {
+                let known = (
+                    self.there.get(&from.num).copied(),
+                    self.back.get(&to.num).copied(),
+                );
+                match known {
+                    (None, None) => {
+                        self.there.insert(from.num, to.num);
+                        self.back.insert(to.num, from.num);
+                        self.queue.push((*from, *to));
+                        Ok(())
+                    }
+                    (Some(there), Some(back)) if there == to.num && back == from.num => Ok(()),
+                    _ => Err(format!(
+                        "{place}: {from:?} is {to:?} here and {known:?} elsewhere"
+                    )),
+                }
+            }
+            (Object::Ref(from), Object::Null) => match self.source.get(*from) {
+                Ok(None) => Ok(()),
+                _ => Err(format!("{place}: {from:?} became null")),
+            },
+            (Object::Array(left), Object::Array(right)) if left.len() == right.len() => {
+                for (left, right) in left.iter().zip(right) {
+                    self.same(left, right, place)?;
+                }
+                Ok(())
+            }
+            (Object::Dict(left), Object::Dict(right)) => self.dicts(left, right, place),
+            _ if left == right => Ok(()),
+            _ => Err(format!("{place}: {left:?} became {right:?}")),
+        }
+    }
+}

@@ -253,7 +253,7 @@ pub struct Limits {
     pub ceiling: Work,
 }
 
-/// The interpreter work per call: the sum of the census [`Spent`] over pages for five quantities.
+/// The interpreter work per call: the sum of the census [`Spent`] over pages for six quantities.
 /// The ceiling of a quantity is K × P, where P is the default page limit of this quantity (R12):
 /// the worst call by the known measurements is about 35 min.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -262,6 +262,8 @@ pub struct Work {
     pub operators: u64,
     /// Bytes through the lexer, with repeats: 1 × 2^34 (about 20 MB/s on numbers).
     pub bytes: u64,
+    /// The interpreter's work (`ifpdf_content::Limits::work`), with repeats: 4 × 2^31 = 2^33.
+    pub work: u64,
     /// Bytes of decompressed streams: 64 × 256 MiB = 16 GiB.
     pub decoded: u64,
     /// Elements of the objects read: 16 × 4 000 000.
@@ -278,12 +280,13 @@ impl Default for Work {
 }
 
 impl Work {
-    /// The R12 ceilings from the limits of page `page`: operators and glyphs 4 × P, lexer bytes 1 ×
-    /// P, decompression 64 × P, elements 16 × P.
+    /// The R12 ceilings from the limits of page `page`: operators, work and glyphs 4 × P, lexer
+    /// bytes 1 × P, decompression 64 × P, elements 16 × P.
     pub fn scaled(page: &ifpdf_content::Limits) -> Work {
         Work {
             operators: page.operators.saturating_mul(4),
             bytes: page.bytes,
+            work: page.work.saturating_mul(4),
             decoded: (page.decoded as u64).saturating_mul(64),
             items: (page.items as u64).saturating_mul(16),
             glyphs: page.glyphs.saturating_mul(4),
@@ -293,6 +296,7 @@ impl Work {
     pub(crate) const ZERO: Work = Work {
         operators: 0,
         bytes: 0,
+        work: 0,
         decoded: 0,
         items: 0,
         glyphs: 0,
@@ -302,6 +306,7 @@ impl Work {
         Work {
             operators: spent.operators,
             bytes: spent.bytes,
+            work: spent.work,
             decoded: spent.decoded as u64,
             items: spent.items as u64,
             glyphs: spent.glyphs,
@@ -312,6 +317,7 @@ impl Work {
         Work {
             operators: self.operators.saturating_add(other.operators),
             bytes: self.bytes.saturating_add(other.bytes),
+            work: self.work.saturating_add(other.work),
             decoded: self.decoded.saturating_add(other.decoded),
             items: self.items.saturating_add(other.items),
             glyphs: self.glyphs.saturating_add(other.glyphs),
@@ -323,6 +329,7 @@ impl Work {
         [
             ("operators", self.operators, ceiling.operators),
             ("lexer bytes", self.bytes, ceiling.bytes),
+            ("work", self.work, ceiling.work),
             ("decompression bytes", self.decoded, ceiling.decoded),
             ("object items", self.items, ceiling.items),
             ("glyphs", self.glyphs, ceiling.glyphs),
@@ -431,10 +438,11 @@ pub fn info_with(
 }
 
 /// [`info_with`] that stops when `cancel` is set: it polls the flag before each MiB of the file it
-/// hashes, between pages, inside each page's census (every 1024th counted operator), before each
-/// read of an output-intent profile and before each read of a profile of drawing. The rule "cancel
-/// wins": a flag set when the call returns gives [`Error::Cancelled`] (`info.cancelled`), whatever
-/// the work gave. An unset flag gives the result of [`info_with`].
+/// hashes, between pages, inside each page's census (every 4,096th unit of the interpreter's
+/// work), before each read of an output-intent profile and before each read of a profile of
+/// drawing. The rule "cancel wins": a flag set when the call returns gives [`Error::Cancelled`]
+/// (`info.cancelled`), whatever the work gave. An unset flag gives the result of [`info_with`].
+///
 ///
 /// # Examples
 ///

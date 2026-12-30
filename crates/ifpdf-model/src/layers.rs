@@ -1679,8 +1679,9 @@ impl<'a> Layers<'a> {
     /// the value: an OCG names itself ([`DIRECT`] for a direct one); an OCMD with a visibility
     /// expression names the groups of the expression, in the order of their first appearance, each
     /// once, whatever their states and intents; any other OCMD names the members of its `/OCGs` (a
-    /// dictionary, an array, a reference chain to either; null items and references to null or to
-    /// missing objects skipped; a repeat once), whatever its `/P`. Any other value or type names
+    /// dictionary, an array, a reference chain to either; an item that is no dictionary, null or a
+    /// reference to a missing object skipped; a dictionary of another `/Type` named as a group; a
+    /// repeat once), whatever its `/P`. Any other value or type names
     /// none. The states of the layers play no part, so the reading without `/OCProperties` names
     /// the same groups. No warnings: the caller has read the value with [`Layers::visible`] and has
     /// its notes.
@@ -1713,7 +1714,7 @@ impl<'a> Layers<'a> {
                     return Ok(groups);
                 }
                 let mut held = None;
-                let (_, members) = ocgs_members(&mut reader, meter, id, dict, &mut held)?;
+                let (_, members, _) = ocgs_members(&mut reader, meter, id, dict, &mut held)?;
                 Ok(members.iter().map(|member| member.id).collect())
             }
             _ => Ok(Vec::new()),
@@ -1786,7 +1787,7 @@ impl<'a> Layers<'a> {
         group: &Dict,
         why: &mut Why,
     ) -> Result<Option<bool>, Error> {
-        if self.has_effect(reader, id, group)? {
+        if self.has_effect(reader, id, group, true)? {
             return Ok(Some(self.is_on(id)));
         }
         why.intent = true;
@@ -1796,10 +1797,18 @@ impl<'a> Layers<'a> {
 
     /// Whether the OCG `id`, named by an OCMD, affects visibility (§8.11.2.3), with the notes of an
     /// OCG outside `/OCGs` and of an intent that is not read.
-    fn has_effect(&self, reader: &mut Reader<'_>, id: ObjId, group: &Dict) -> Result<bool, Error> {
+    /// `ocg`: `false` for a dictionary read as a group whose `/Type` is another, which the note of
+    /// the OCMD names.
+    fn has_effect(
+        &self,
+        reader: &mut Reader<'_>,
+        id: ObjId,
+        group: &Dict,
+        ocg: bool,
+    ) -> Result<bool, Error> {
         let file = reader.file();
         let object = Some(id).filter(|id| *id != DIRECT);
-        if !self.listed.contains(&id) && self.declared {
+        if ocg && !self.listed.contains(&id) && self.declared {
             reader.warn(warning(
                 file,
                 "pdf.oc",
@@ -1870,15 +1879,19 @@ impl<'a> Layers<'a> {
             }
         }
         let mut held = None;
-        let (shape, members) = ocgs_members(reader, meter, id, dict, &mut held)?;
+        let (shape, members, skipped) = ocgs_members(reader, meter, id, dict, &mut held)?;
         let mut groups = Vec::with_capacity(members.len());
         let mut kept = Vec::with_capacity(members.len());
+        let mut others = Wrong::default();
         for member in &members {
             let Some(group) = member.holder.dict() else {
                 continue;
             };
-            member_type(reader, id, member.id, group)?;
-            if self.has_effect(reader, member.id, group)? {
+            let ocg = is_ocg(reader, member.id, group)?;
+            if !ocg {
+                others.add(member.index, "/Type is not /OCG");
+            }
+            if self.has_effect(reader, member.id, group, ocg)? {
                 kept.push(member.id);
             }
             groups.push((
@@ -1886,6 +1899,7 @@ impl<'a> Layers<'a> {
                 member_usage(reader, shape, member.id, group, self.event)?,
             ));
         }
+        odd_groups(reader, id, shape, &skipped, &others);
         let policy = policy_of(reader, dict.get(b"P"), id)?;
         let gs = self.gs_visible(shape, &groups, &policy);
         let policy = match policy {
@@ -1933,6 +1947,9 @@ impl<'a> Layers<'a> {
                     why.ocgs = true;
                     true
                 }
+                // Something other than null was skipped and no group is left: Table 97 gives "no
+                // effect" only for null and deleted items, so `/BaseState` as in gs.
+                (_, []) if skipped.count > 0 => self.d.base != Base::Off,
                 // An empty array, or one of null items only, in gs by `/BaseState` too.
                 //
                 (_, []) => {
@@ -2053,13 +2070,12 @@ impl<'a> Layers<'a> {
         dict: &Dict,
     ) -> Result<bool, Error> {
         let mut held = None;
-        let (shape, members) = ocgs_members(reader, meter, id, dict, &mut held)?;
+        let (shape, members, _) = ocgs_members(reader, meter, id, dict, &mut held)?;
         let mut groups = Vec::with_capacity(members.len());
         for member in &members {
             let Some(group) = member.holder.dict() else {
                 continue;
             };
-            member_type(reader, id, member.id, group)?;
             groups.push((
                 member.id,
                 member_usage(reader, shape, member.id, group, self.event)?,
@@ -2474,24 +2490,47 @@ fn oc_type(
     name_of(reader, raw, id, what, &[b"OCG", b"OCMD"])
 }
 
-/// Refuses the member `member` of the `/OCGs` of the OCMD `id` whose dictionary `group` is no OCG.
-fn member_type(
+/// Whether the dictionary `group`, the member `member` of the `/OCGs` of an OCMD, is an OCG by its
+/// `/Type`. gs takes any dictionary there as a group.
+fn is_ocg(reader: &mut Reader<'_>, member: ObjId, group: &Dict) -> Result<bool, Error> {
+    let raw = group.get(b"Type");
+    Ok(name_of(reader, raw, Some(member), "/Type OCG", &[b"OCG"])?.is_some())
+}
+
+/// The one `pdf.oc` note of the OCMD `id` on its `/OCGs`: the values `skipped`, and the
+/// dictionaries `others` read as groups without being OCGs.
+fn odd_groups(
     reader: &mut Reader<'_>,
     id: Option<ObjId>,
-    member: ObjId,
-    group: &Dict,
-) -> Result<(), Error> {
-    let raw = group.get(b"Type");
-    match name_of(reader, raw, Some(member), "/Type OCG", &[b"OCG"])? {
-        Some(_) => Ok(()),
-        None => Err(malformed(
-            reader.file(),
-            id,
-            format!(
-                "/OCGs item of the OCMD dictionary {} is not an OCG",
-                number(member)
-            ),
-        )),
+    shape: Shape,
+    skipped: &Wrong<usize>,
+    others: &Wrong<usize>,
+) {
+    let mut parts = Vec::new();
+    if let Some((_, kind)) = skipped.first.filter(|_| shape == Shape::Odd) {
+        parts.push(format!(
+            "neither a dictionary nor an array ({kind}): no group"
+        ));
+    } else {
+        parts.extend(skipped.text(
+            "items are not dictionaries",
+            "item is not a dictionary",
+            at_index,
+            |part, _| format!("{part}: skipped"),
+        ));
+    }
+    parts.extend(others.text(
+        "dictionaries are not OCGs",
+        "dictionary is not an OCG",
+        at_index,
+        |part, _| format!("{part}: read as a group"),
+    ));
+    if !parts.is_empty() {
+        let text = format!(
+            "/OCGs of the OCMD dictionary (Table 97): {}",
+            parts.join("; ")
+        );
+        note(reader, id, text);
     }
 }
 
@@ -2596,32 +2635,36 @@ enum Shape {
     /// `null`, or a reference to a null or a missing object: the absent key (§7.3.7, §7.3.10,
     /// Table 97); in gs — by `/BaseState`.
     Null,
+    /// Neither a dictionary, nor an array, nor null: no group, by `/BaseState` as in gs.
+    ///
+    Odd,
 }
 
 /// An OCG from the `/OCGs` of an OCMD.
 struct Member<'o> {
     id: ObjId,
+    /// Its place in the `/OCGs` array; 0 for a dictionary.
+    index: usize,
     holder: Holder<'o>,
 }
 
 /// The members of the `/OCGs` of the OCMD `dict` (object `id`; ISO 32000-2 Table 97), as both the
 /// visibility of an OCMD ([`Layers::visible`]) and the groups it names ([`Layers::members`]) read
 /// them: a dictionary, an array, a reference chain to either; null items and references to null or
-/// to missing objects skipped (Table 97); a repeat once. The array is charged to `meter` by its
-/// length before its items are read. `held` keeps the object `/OCGs` refers to.
+/// to missing objects skipped (Table 97); a repeat once. Any other value that is no dictionary is
+/// skipped too and counted in the third part, a stream whatever its `/Type` included, as in gs.
+/// The array is charged to `meter` by its length before its items are read. `held` keeps the
+/// object `/OCGs` refers to.
 fn ocgs_members<'o>(
     reader: &mut Reader<'_>,
     meter: &mut Meter<'_>,
     id: Option<ObjId>,
     dict: &'o Dict,
     held: &'o mut Option<Arc<Parsed>>,
-) -> Result<(Shape, Vec<Member<'o>>), Error> {
-    let file = reader.file();
+) -> Result<(Shape, Vec<Member<'o>>, Wrong<usize>), Error> {
     // Without a copy: an OCG by number; a direct dictionary is object 0, as in gs (measurement
     // Z1 `on_direct_base_off`).
-    //
-    //
-    //
+    let mut skipped = Wrong::default();
     let mut members: Vec<Member<'_>> = Vec::new();
     let mut shape = Shape::Absent;
     // A reference to a missing object at `/OCGs` is its null (§7.3.10), and a null `/OCGs` is
@@ -2641,17 +2684,16 @@ fn ocgs_members<'o>(
                         shape = Shape::Single;
                         members.push(Member {
                             id: target,
+                            index: 0,
                             holder: Holder::Parsed(ocgs_ref.clone()),
                         });
                         None
                     }
                     Body::Object(object) => Some(object),
                     Body::Stream(_) => {
-                        return Err(malformed(
-                            file,
-                            id,
-                            "/OCGs of the OCMD dictionary is a stream",
-                        ));
+                        shape = Shape::Odd;
+                        skipped.add(0, "stream");
+                        None
                     }
                 }
             }
@@ -2664,6 +2706,7 @@ fn ocgs_members<'o>(
             shape = Shape::Single;
             members.push(Member {
                 id: DIRECT,
+                index: 0,
                 holder: Holder::Direct(direct),
             });
         }
@@ -2674,11 +2717,12 @@ fn ocgs_members<'o>(
             // An array member by reference — once: a repeat would be removed by the `retain`
             // below anyway.
             let mut taken = BTreeSet::new();
-            for item in items {
+            for (index, item) in items.iter().enumerate() {
                 match item {
                     Object::Null => {}
                     Object::Dict(direct) => members.push(Member {
                         id: DIRECT,
+                        index,
                         holder: Holder::Direct(direct),
                     }),
                     Object::Ref(target) if taken.contains(target) => {}
@@ -2692,49 +2736,30 @@ fn ocgs_members<'o>(
                             reader.missing(id, what, end, SKIPPED);
                             continue;
                         };
-                        if matches!(parsed.body, Body::Object(Object::Null)) {
-                            continue;
+                        match &parsed.body {
+                            Body::Object(Object::Null) => {}
+                            Body::Object(Object::Dict(_)) => members.push(Member {
+                                id: end,
+                                index,
+                                holder: Holder::Parsed(parsed),
+                            }),
+                            Body::Object(other) => skipped.add(index, kind_of(Some(other))),
+                            Body::Stream(_) => skipped.add(index, "stream"),
                         }
-                        if !matches!(parsed.body, Body::Object(Object::Dict(_))) {
-                            return Err(malformed(
-                                file,
-                                id,
-                                format!(
-                                    "/OCGs item of the OCMD dictionary {} is not an OCG",
-                                    number(end)
-                                ),
-                            ));
-                        }
-                        members.push(Member {
-                            id: end,
-                            holder: Holder::Parsed(parsed),
-                        });
                     }
-                    other => {
-                        return Err(malformed(
-                            file,
-                            id,
-                            format!(
-                                "/OCGs item of the OCMD dictionary is not a reference: {}",
-                                kind_of(Some(other))
-                            ),
-                        ));
-                    }
+                    other => skipped.add(index, kind_of(Some(other))),
                 }
             }
         }
         Some(other) => {
-            return Err(malformed(
-                file,
-                id,
-                format!("/OCGs of the OCMD dictionary: {}", kind_of(Some(other))),
-            ));
+            shape = Shape::Odd;
+            skipped.add(0, kind_of(Some(other)));
         }
     }
     // A repeat of an OCG in the `/OCGs` of an OCMD changes nothing: the state is computed once.
     let mut seen_ids = BTreeSet::new();
     members.retain(|member| seen_ids.insert(member.id));
-    Ok((shape, members))
+    Ok((shape, members, skipped))
 }
 
 /// `/P` OCMD.
@@ -3404,6 +3429,31 @@ mod tests {
                 *name == "base_state_off",
                 "{name}: {notes:?}"
             );
+        }
+    }
+
+    /// An `/OCGs` item that is no dictionary is skipped, and with no group left the
+    /// `/BaseState` decides; a dictionary that is no OCG counts as a group in that state.
+    #[test]
+    fn odd_items_of_a_membership_dictionary() {
+        let rows = [
+            ("/BaseState /OFF", "/OCGs [5]", false),
+            ("/BaseState /OFF /ON [6 0 R]", "/OCGs [5 6 0 R]", true),
+            (
+                "/OFF [6 0 R]",
+                "/OCGs [<< /Type /Foo >> 6 0 R] /P /AllOff",
+                false,
+            ),
+        ];
+        for (d, member, visible) in rows {
+            let case = Case(member, d, "", member, [visible, visible], false);
+            let (seen, notes) = read(&case, &LayerChoice::Document);
+            assert_eq!(seen, visible, "{member}: {notes:?}");
+            let odd = notes
+                .iter()
+                .filter(|note| note.text.starts_with("/OCGs of the OCMD"))
+                .count();
+            assert_eq!(odd, 1, "{member}: {notes:?}");
         }
     }
 }

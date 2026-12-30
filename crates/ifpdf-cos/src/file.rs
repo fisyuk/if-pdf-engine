@@ -2737,7 +2737,8 @@ impl<'l> Opener<'l> {
             return Err(self.tag(error, Cause::RootMissing));
         }
         // Reason 6 (R3): `/Root` is not a catalog. Checked only if a rebuild is possible: without
-        // the kind `xref` the open result is the former one.
+        // the kind `xref` the open result is the former one. A dictionary with `/Pages` is one
+        // whatever its `/Type`: `/Root` says so (ISO 32000-2 Table 15).
         if self.repair.contains(RepairKind::Xref) {
             let mut items = self.limits.value_items;
             let parsed = match entries.get(&root.num) {
@@ -2766,7 +2767,11 @@ impl<'l> Opener<'l> {
                         )
                     }),
             };
-            if !parsed.is_some_and(|parsed| parsed.is_ok_and(|parsed| is_catalog(&parsed.body))) {
+            let catalog = |body: &Body| {
+                is_catalog(body)
+                    || matches!(body, Body::Object(Object::Dict(dict)) if dict.contains_key(b"Pages"))
+            };
+            if !parsed.is_some_and(|parsed| parsed.is_ok_and(|parsed| catalog(&parsed.body))) {
                 let error = malformed("/Root does not point to a catalog").offset(at);
                 return Err(self.tag(error, Cause::RootNotCatalog));
             }

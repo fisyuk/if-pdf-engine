@@ -4,8 +4,8 @@
 //! process RGB target. The cells that do not yet meet their expectation are the rows of
 //! `standard/open-P3{b,…,i}.tsv`, one per piece. Expectations: `marks` and `none`, each optionally
 //! `:<code>`; `object:<clause>`, the object not drawn with its `pdf.content` note;
-//! `eq:<twin>[:<code>]`; a second one after ` process=` for the RGB target. A note of a forbidden
-//! row names the row's clause.
+//! `eq:<twin>[:<code>[:!<text>]]`, no note with the text; a second one after ` process=` for the
+//! RGB target. A note of a forbidden row names the row's clause.
 //!
 //!
 //!
@@ -344,12 +344,22 @@ fn meets(
             .iter()
             .any(|(c, t)| *c == code && text.is_none_or(|text| t.contains(text)))
     };
-    let noted = |code: &Option<String>| match code {
-        Some(code) if !warned(code, clause) => Err(match clause {
-            Some(clause) => format!("no {code} warning naming {clause}"),
-            None => format!("no {code} warning"),
-        }),
-        _ => Ok(()),
+    let noted = |code: &Option<String>| {
+        let Some(code) = code else { return Ok(()) };
+        let (code, absent) = match code.split_once(":!") {
+            Some((code, absent)) => (code, Some(absent)),
+            None => (code.as_str(), None),
+        };
+        if !warned(code, clause) {
+            return Err(match clause {
+                Some(clause) => format!("no {code} warning naming {clause}"),
+                None => format!("no {code} warning"),
+            });
+        }
+        match absent.filter(|absent| out.warnings.iter().any(|(_, t)| t.contains(absent))) {
+            Some(absent) => Err(format!("a warning naming {absent}")),
+            None => Ok(()),
+        }
     };
     let drawn = match expect {
         Expect::Marks(_) if is_blank(out, blank) => Err("blank, marks expected".into()),

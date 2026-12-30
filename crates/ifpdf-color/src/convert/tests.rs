@@ -530,6 +530,132 @@ mod tint_safe {
         assert!(!c.tint_safe(&spaces[1]).unwrap());
     }
 
+    /// The values and the drawn planes of the components `tints` of `space`, its process part.
+    fn painted(c: &mut Converter<'_>, space: &Arc<ColorSpace>, tints: &[f32]) -> [u16; 4] {
+        let mut out = Ink::new(c.planes());
+        let mut prepared = c.prepare(space).unwrap();
+        let painted = c.evaluate(
+            &mut prepared,
+            tints,
+            Mode::Normal,
+            Intent::RelativeColorimetric,
+            false,
+            0,
+            &mut out,
+        );
+        assert_eq!(painted.unwrap(), Painted::Ink);
+        std::array::from_fn(|plane| out.values[plane])
+    }
+
+    /// An NChannel ink off the device goes through the alternate of its own `/Colorants` entry
+    /// (ISO 32000-2 8.6.6.5): alone it is its Separation; with a process component the
+    /// contributions multiply, in inks on the plates and in light in an RGB group of the same
+    /// device; one entry with a function that does not fit gives the whole alternate.
+    #[test]
+    fn nchannel_ink_through_its_own_alternate() {
+        const RGB: &str =
+            "/DeviceRGB << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 1 1] /C1 [0 0 1] >>";
+        const LAB: &str = "[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-128 127 -128 127] >>] \
+                           << /FunctionType 2 /Domain [0 1] /N 1 /C0 [100 0 0] /C1 [40 60 -50] >>";
+        const BAD: &str = "/DeviceRGB << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 1] /C1 [0 0] >>";
+        const CYAN: &str = "/Process << /ColorSpace /DeviceCMYK /Components [/Cyan /Magenta /Yellow \
+                            /Black] >>";
+        let lone = |entry: &str| {
+            format!(
+                "[/DeviceN [/Spot1] /DeviceCMYK 10 0 R << /Subtype /NChannel /Colorants << /Spot1 \
+                 [/Separation /Spot1 {entry}] >> >>]"
+            )
+        };
+        let two = |entry: &str| {
+            format!(
+                "[/DeviceN [/Cyan /Spot1] /DeviceCMYK 11 0 R << /Subtype /NChannel {CYAN} \
+                 /Colorants << /Spot1 [/Separation /Spot1 {entry}] >> >>]"
+            )
+        };
+        let spaces = [
+            lone(RGB),
+            format!("[/Separation /Spot1 {RGB}]"),
+            lone(LAB),
+            format!("[/Separation /Spot1 {LAB}]"),
+            two(RGB),
+            two(BAD),
+            "/DeviceCMYK".to_owned(),
+            format!(
+                "[/DeviceN [/Spot1 /Spot2] /DeviceCMYK 11 0 R << /Subtype /NChannel /Colorants << \
+                 /Spot1 [/Separation /Spot1 {RGB}] /Spot2 [/Separation /Spot2 {LAB}] >> >>]"
+            ),
+        ];
+        let resources: String = (spaces.iter().enumerate())
+            .map(|(k, space)| format!("/S{k} {space} "))
+            .collect();
+        let tints = ["1", "1", "1", "1", "1 1", "1 1", "0 0 0 1", "1 1"];
+        let content: String = (tints.iter().enumerate())
+            .map(|(k, tint)| format!("/S{k} cs {tint} scn 0 0 1 1 re f "))
+            .collect();
+        let yellow = |inputs: usize, pops: &str| {
+            stream(
+                &format!(
+                    "/FunctionType 4 /Domain [{}] /Range [0 1 0 1 0 1 0 1]",
+                    "0 1 ".repeat(inputs)
+                ),
+                format!("{{ {pops} 0 0 1 0 }}").as_bytes(),
+            )
+        };
+        let pdf = pdf_with_spaces(
+            &resources,
+            &[(10, yellow(1, "pop")), (11, yellow(2, "pop pop"))],
+            content.as_bytes(),
+        );
+        let (doc, inks, s) = setup(pdf);
+        let planes = planes_device(
+            &inks,
+            &Limits::default(),
+            &[b"Spot1".to_vec(), b"Spot2".to_vec()],
+        )
+        .unwrap();
+        let group = Target::Process(crate::targets::GroupSpace::of(
+            crate::targets::SpaceKind::Rgb,
+        ));
+        for (target, additive) in [(Target::Planes, false), (group, true)] {
+            let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+            c.set_target(target);
+            for (ink, separation) in [(0, 1), (2, 3)] {
+                assert_eq!(
+                    painted(&mut c, &s[ink], &[0.6]),
+                    painted(&mut c, &s[separation], &[0.6]),
+                    "space {ink}, additive {additive}"
+                );
+            }
+            let light = |v: u16| f64::from(if additive { v } else { 65535 - v }) / 65535.0;
+            let product = |both: [u16; 4], one: [u16; 4], other: [u16; 4]| {
+                for k in 0..if additive { 3 } else { 4 } {
+                    let want = light(one[k]) * light(other[k]);
+                    assert!(
+                        (light(both[k]) - want).abs() < 2.0 / 65535.0,
+                        "channel {k}, additive {additive}: {both:?} of {one:?} and {other:?}"
+                    );
+                }
+                assert!(one != other && both != one && both != other);
+            };
+            let both = painted(&mut c, &s[7], &[0.6, 0.4]);
+            let one = painted(&mut c, &s[1], &[0.6]);
+            product(both, one, painted(&mut c, &s[3], &[0.4]));
+            // In a group of its own space a process component takes the whole alternate.
+            if additive {
+                continue;
+            }
+            // The process component with the ink; white, the ink at 0, leaves it as it is.
+            let both = painted(&mut c, &s[4], &[0.5, 0.6]);
+            let cyan = painted(&mut c, &s[4], &[0.5, 0.0]);
+            product(both, one, cyan);
+            // The entry whose function has two outputs for three: the alternate of the whole space.
+            assert_eq!(
+                painted(&mut c, &s[5], &[1.0, 1.0]),
+                painted(&mut c, &s[6], &[0.0, 0.0, 1.0, 0.0])
+            );
+        }
+    }
+
     #[test]
     fn indexed_and_short_table_fallback() {
         let pdf = pdf_with_spaces(
@@ -601,5 +727,66 @@ mod tint_safe {
             profile: held_profile(b"not an icc profile"),
         });
         assert!(c.tint_safe(&dropped).unwrap());
+    }
+
+    /// The Lab `/Alternate` of a profile that is not processed takes the numbers clamped to the
+    /// range of the ICCBased space in all three components, L* too (ISO 32000-2 8.6.5.5, Table 65):
+    /// its `/Range`; without one, the Lab range where the header names Lab data, whether the link
+    /// does not build (no tags), the version or the class is not processed, or the profile does not
+    /// open (a tag count over its size). The twin is the Lab space with the operands clamped by
+    /// hand.
+    #[test]
+    fn lab_alternate_takes_the_iccbased_range_with_lightness() {
+        const LAB: &str = "[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-128 127 -128 127] >>]";
+        let mut tagless = vec![0u8; 132];
+        tagless[..4].copy_from_slice(&132u32.to_be_bytes());
+        tagless[8..12].copy_from_slice(&0x0440_0000u32.to_be_bytes());
+        tagless[12..24].copy_from_slice(b"spacLab XYZ ");
+        tagless[36..40].copy_from_slice(b"acsp");
+        let changed = |at: usize, bytes: &[u8]| {
+            let mut profile = tagless.clone();
+            profile[at..at + bytes.len()].copy_from_slice(bytes);
+            stream(&format!("/N 3 /Alternate {LAB}"), &profile)
+        };
+        let pdf = pdf_with_spaces(
+            &format!(
+                "/L0 [/ICCBased 10 0 R] /L1 [/ICCBased 11 0 R] /L2 {LAB} /L3 [/ICCBased 12 0 R] \
+                 /L4 [/ICCBased 13 0 R] /L5 [/ICCBased 14 0 R]"
+            ),
+            &[
+                (
+                    10,
+                    stream(
+                        &format!("/N 3 /Range [0 50 -20 20 -20 20] /Alternate {LAB}"),
+                        b"badicc",
+                    ),
+                ),
+                (11, changed(0, &[])),
+                (12, changed(8, &[5, 0])),
+                (13, changed(12, b"abst")),
+                (14, changed(128, &[0xff; 4])),
+            ],
+            b"/L0 cs 0 0 0 scn 0 0 1 1 re f /L1 cs 0 0 0 scn 0 0 1 1 re f \
+              /L2 cs 0 0 0 scn 0 0 1 1 re f /L3 cs 0 0 0 scn 0 0 1 1 re f \
+              /L4 cs 0 0 0 scn 0 0 1 1 re f /L5 cs 0 0 0 scn 0 0 1 1 re f",
+        );
+        let (doc, _inks, s) = setup(pdf);
+        let planes = crate::planes(&Inks::default(), &Limits::default()).unwrap();
+        let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+        for (space, operands, clamped) in [
+            (0, [80.0, 40.0, -40.0], [50.0, 20.0, -20.0]),
+            (0, [30.0, -10.0, 10.0], [30.0, -10.0, 10.0]),
+            (1, [80.0, 40.0, -40.0], [80.0, 40.0, -40.0]),
+            (1, [30.0, -10.0, 10.0], [30.0, -10.0, 10.0]),
+            (3, [80.0, 40.0, -40.0], [80.0, 40.0, -40.0]),
+            (4, [80.0, 40.0, -40.0], [80.0, 40.0, -40.0]),
+            (5, [80.0, 40.0, -40.0], [80.0, 40.0, -40.0]),
+        ] {
+            assert_eq!(
+                painted(&mut c, &s[space], &operands),
+                painted(&mut c, &s[2], &clamped),
+                "space {space}, {operands:?}"
+            );
+        }
     }
 }

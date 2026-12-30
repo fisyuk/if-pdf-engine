@@ -135,7 +135,7 @@ fn glyphs(data: &[u8]) -> (Vec<Vec<u8>>, Tables) {
 }
 
 /// An sfnt with new glyphs: `glyf`, `loca` (long format), `head`, `maxp.numGlyphs`.
-fn with_glyphs(all: Vec<([u8; 4], Vec<u8>)>, glyphs: &[Vec<u8>]) -> Vec<u8> {
+pub fn with_glyphs(all: Vec<([u8; 4], Vec<u8>)>, glyphs: &[Vec<u8>]) -> Vec<u8> {
     let mut glyf = Vec::new();
     let mut loca = Vec::new();
     for g in glyphs {

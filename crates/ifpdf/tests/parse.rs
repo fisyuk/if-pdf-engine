@@ -1096,8 +1096,116 @@ fn check_order() {
     );
     assert_eq!(
         code("-sDEVICE=nullpage -c pdfmark -dPDFINFO"),
-        "postscript.pdfmark"
+        "switch.unsupported"
     );
+}
+
+/// The `-c` items between two inputs are one program of marks, tied to the input that follows; what
+/// `-c` took before keeps its place. Catches the crop line of the most copied guide (one mark over
+/// two `-c`) refused, a program at the wrong input, `/PageOffset` lost, a mark for every page
+/// (`/EndPage`) taken for one mark.
+#[test]
+fn marks_in_dash_c() {
+    let marks = |args: &[&str]| {
+        let mut line = vec!["-sDEVICE=png16m", "-o", "o%d.png"];
+        line.extend(args);
+        let line: Vec<String> = line.into_iter().map(str::to_owned).collect();
+        let items = parse::parse(&line, &mut |p| Err(format!("{p}: no @-files"))).expect("parses");
+        plan::plan(&items, None)
+    };
+    let (crop, pages) = ("[/CropBox [24 72 559 794]", " /PAGES pdfmark");
+    let title = "[ /Title (T) /DOCINFO pdfmark";
+    let offset = "<</PageOffset [10 0]>> setpagedevice";
+    // The line; the programs as (inputs before, arguments).
+    type Programs<'a> = &'a [(usize, &'a [&'a str])];
+    let taken: &[(&[&str], Programs<'_>)] = &[
+        (
+            &["-c", crop, "-c", pages, "-f", "a.pdf"],
+            &[(0, &[crop, pages])],
+        ),
+        (&["a.pdf", "-c", title], &[(1, &[title])]),
+        (
+            &[
+                "-c", title, "-f", "a.pdf", "-c", crop, pages, "-f", "b.pdf", "-c", title,
+            ],
+            &[(0, &[title]), (1, &[crop, pages]), (2, &[title])],
+        ),
+        (
+            &[
+                "-c", crop, "-c", "save pop", "-c", offset, "-c", pages, "-f", "a.pdf",
+            ],
+            &[(0, &[crop, pages])],
+        ),
+        (
+            &["a.pdf", "-c", "/pdfmark { cleartomark } def", title],
+            &[(1, &["/pdfmark { cleartomark } def", title])],
+        ),
+        // A comment ends with its argument.
+        (
+            &["a.pdf", "-c", "[ /Title (T) % a title", "/DOCINFO pdfmark"],
+            &[(1, &["[ /Title (T) % a title", "/DOCINFO pdfmark"])],
+        ),
+        (&["-c", offset, "-f", "a.pdf", "-c", "quit"], &[]),
+    ];
+    for (line, want) in taken {
+        let plan = marks(line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
+        let got: Vec<(usize, Vec<&str>)> = plan
+            .programs
+            .iter()
+            .map(|p| (p.at, p.args.iter().map(String::as_str).collect()))
+            .collect();
+        let want: Vec<(usize, Vec<&str>)> =
+            want.iter().map(|(at, args)| (*at, args.to_vec())).collect();
+        assert_eq!(got, want, "{line:?}");
+        let moved = line.contains(&offset).then_some([10.0, 0.0]);
+        assert_eq!(plan.translate, moved, "{line:?}");
+    }
+    let refused: &[(&[&str], &str)] = &[
+        (
+            &[
+                "-c",
+                "<< /EndPage { [ /CropBox [0 0 9 9] /PAGE pdfmark } >> setpagedevice",
+                "-f",
+                "a.pdf",
+            ],
+            "postscript.pdfmark",
+        ),
+        // A mark in a procedure nobody runs would be lost.
+        (
+            &[
+                "-c",
+                "/p { [ /Title (T) /DOCINFO pdfmark } def",
+                "-f",
+                "a.pdf",
+            ],
+            "postscript.pdfmark",
+        ),
+        (
+            &["-c", "/pdfmark { x } def", "-f", "a.pdf"],
+            "postscript.unsupported",
+        ),
+        (
+            &["a.pdf", "-c", "[ /Title (New", "T) /DOCINFO pdfmark"],
+            "postscript.syntax",
+        ),
+        (
+            &["-c", "<< /A 1 >> setdistillerparams", title, "-f", "a.pdf"],
+            "postscript.setdistillerparams",
+        ),
+        (
+            &["-c", title, "-dPDFINFO", "-f", "a.pdf"],
+            "switch.unsupported",
+        ),
+        // The mark stands behind the input: no program before it.
+        (
+            &["-c", "1 pop", "-f", "a.pdf", "-c", title],
+            "postscript.unsupported",
+        ),
+    ];
+    for (line, want) in refused {
+        let got = marks(line).err().map_or("ok", |e| e.code);
+        assert_eq!(got, *want, "{line:?}");
+    }
 }
 
 /// `-dDownScaleFactor` by device. `jpegcmyk`: 2…8 is refused by the device row; 1 and other values
@@ -1152,6 +1260,27 @@ fn draft_by_device() {
     }
 }
 
+/// `bbox`: what changes which marks there are is refused and not passed over as a key of the look;
+/// `-dWhiteIsOpaque` is known on `bbox` alone.
+#[test]
+fn bbox_classes() {
+    for key in [
+        "FILTERIMAGE",
+        "FILTERTEXT",
+        "FILTERVECTOR",
+        "BlackText",
+        "BlackVector",
+    ] {
+        let line = format!("-sDEVICE=bbox -d{key} a.pdf");
+        assert_eq!(code(&line), "switch.unsupported", "{line}");
+    }
+    let line = "-sDEVICE=bbox -dNOTRANSPARENCY -o x a.pdf";
+    assert_eq!(code(line), "ok", "{line}");
+    let on = |kind, device| classify(&switch("-dWhiteIsOpaque"), kind, device).class;
+    assert_eq!(on(Kind::Bbox, "bbox"), Class::Supported);
+    assert_eq!(on(Kind::Rgb, "png16m"), Class::Ignored);
+}
+
 /// A colour key after the first input that would have acted or been refused before it is
 /// named, one with no meaning there is silent. Catches a late key dropped in silence and a
 /// false warning, with `-difPDFStrict` a false exit 1.
@@ -1172,6 +1301,12 @@ fn late_colour_keys() {
         ("-dBlackText", "-dRenderIntent=0", false),
         ("-dPDFSETTINGS=/prepress", "-dRenderIntent=1", false),
         ("", "-dRenderIntent=1", false),
+        // `-r` where pages are flattened at it.
+        ("-dHaveTransparency=false", "-r72", true),
+        ("-r72 -dHaveTransparency=false", "-r72x36", true),
+        ("-dCompatibilityLevel=1.3", "-r72", true),
+        ("-dPDFX=3 -dCompatibilityLevel=1.3", "-r72", false),
+        ("", "-r72", false),
     ];
     for (before, late, warned) in cases {
         let line = format!("-sDEVICE=pdfwrite -o o.pdf {before} a.pdf {late}");
@@ -1202,6 +1337,7 @@ fn devices_by_row() {
                 | "P5a"
                 | "P5b"
                 | "text"
+                | "bbox"
         ) {
             "ok"
         } else {
@@ -1243,6 +1379,7 @@ fn devices_by_row() {
         ("pbmraw", 72),
         ("pngmono", 72),
         ("pngmonod", 72),
+        ("bbox", 4000),
     ] {
         assert_eq!(devices::find(name).unwrap().ppi, ppi, "{name}");
     }

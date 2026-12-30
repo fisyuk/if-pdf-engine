@@ -1112,20 +1112,14 @@ fn interpreter_work_of_render_is_checked_by_fact() {
         )
         .unwrap()
         .value;
-        let census = interpreter.inks(&page).unwrap().spent.operators;
         (
-            census,
-            render(&doc, &page, &options).unwrap().content.operators,
+            interpreter.inks(&page).unwrap().spent,
+            render(&doc, &page, &options).unwrap().content,
         )
     };
-    eprintln!("census {census} operators, render {rendered}");
-    assert!(rendered > 3 * census, "census {census}, render {rendered}");
-    let at = |operators: u64| {
+    let at = |work: ifpdf_separate::Work| {
         let engine = engine_with(ifpdf_separate::Limits {
-            work: ifpdf_separate::Work {
-                operators,
-                ..Default::default()
-            },
+            work,
             ..Default::default()
         });
         run(
@@ -1138,18 +1132,37 @@ fn interpreter_work_of_render_is_checked_by_fact() {
         )
     };
     // The census and two render passes, each not more than `Rendered::content`.
-    let fits = at(census + 2 * rendered);
-    assert_eq!(error_code(&fits), None, "{}", error_text(&fits));
-    let over = at(census + 2 * rendered - 1);
-    assert_eq!(error_code(&over).as_deref(), Some("separate.limit"));
-    let text = error_text(&over);
-    assert!(
-        text.starts_with(&format!(
-            "page 1, render: interpreter work per call: operators {} ",
-            census + 2 * rendered
-        )),
-        "{text}"
-    );
+    type Row = (&'static str, u64, u64, fn(u64) -> ifpdf_separate::Work);
+    let rows: [Row; 2] = [
+        ("operators", census.operators, rendered.operators, |n| {
+            ifpdf_separate::Work {
+                operators: n,
+                ..Default::default()
+            }
+        }),
+        ("work", census.work, rendered.work, |n| {
+            ifpdf_separate::Work {
+                work: n,
+                ..Default::default()
+            }
+        }),
+    ];
+    for (name, census, rendered, limit) in rows {
+        eprintln!("{name}: census {census}, render {rendered}");
+        assert!(rendered > 3 * census, "census {census}, render {rendered}");
+        let fits = at(limit(census + 2 * rendered));
+        assert_eq!(error_code(&fits), None, "{}", error_text(&fits));
+        let over = at(limit(census + 2 * rendered - 1));
+        assert_eq!(error_code(&over).as_deref(), Some("separate.limit"));
+        let text = error_text(&over);
+        assert!(
+            text.starts_with(&format!(
+                "page 1, render: interpreter work per call: {name} {} ",
+                census + 2 * rendered
+            )),
+            "{text}"
+        );
+    }
 }
 
 /// JPEG — the worst estimate before the render against 'limit − sum'.

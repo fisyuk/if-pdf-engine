@@ -633,55 +633,50 @@ fn ca_page(state: &str) -> Pdf {
         &[
             "q /GS1 gs 0 0 1 0 k 4 15 20 70 re f Q",
             "1 0 0 0 k 74 15 60 70 re f",
+            "0 g 154 15 20 70 re f",
         ],
         &[],
     )
 }
 
-/// The compositor under `opaque` is decided as for the twin. The probe is a run with a proof
-/// profile, which the render refuses on a compositor page (item 6): without the keys the page with
-/// `/ca` is `render.not_ready` with the item of the proof alone; under `opaque` it renders and
-/// gives the plates of its twin without the `/ca`, under the same proof.
+/// The compositor under `opaque` is decided as for the twin. The probe is DeviceGray under a
+/// proof profile: K alone on a page that is not composed, an ink of the proof profile and so four inks
+/// on a composed one. Without the keys the page with `/ca` has the four; under `opaque` it has K
+/// alone and the plates of its twin without the `/ca`, under the same proof.
 #[test]
 fn k3_opaque_page_is_not_composed() {
     let page = ca_page("/ca 0.5");
     let twin = ca_page("");
-    let try_with = |pdf: &Pdf, force: Force, bits: Bits| {
-        let doc = open(&pdf.bytes());
-        let page = doc.page(1).unwrap().unwrap();
-        let mut options = gs_options(72);
-        options.bits = bits;
-        options.keys = Keys {
-            force,
-            ..proof(PSO)
-        };
-        ifpdf_render::render(&doc, &page, &options).map(|rendered| rendered.plates)
+    let run = |pdf: &Pdf, force: Force, bits: Bits| {
+        render_with(pdf, bits, |o| {
+            o.keys = Keys {
+                force,
+                ..proof(PSO)
+            };
+        })
     };
     for bits in [Bits::Eight, Bits::Sixteen] {
-        let plain = try_with(&page, PLAIN, bits);
-        let proof_alone = match &plain {
-            Err(Error::NotReady(missing)) => {
-                !missing.is_empty()
-                    && missing.iter().all(|m| {
-                        m.task == ifpdf_render::PROOF_TASK
-                            && m.kinds == [ifpdf_render::PROOF_WITH_TRANSPARENCY]
-                    })
-            }
-            _ => false,
-        };
-        assert!(
-            proof_alone,
-            "{bits:?}: the page with /ca under a proof without the keys: {:?}",
-            plain.map(|_| ())
+        assert_eq!(
+            gray_inks(&run(&page, PLAIN, bits), 164),
+            [true; 4],
+            "{bits:?}: the page with /ca is not composed — nothing is checked"
         );
-        let opaque = try_with(&page, OPAQUE, bits).expect("the page under opaque");
-        let expected = try_with(&twin, PLAIN, bits).expect("the twin");
+        let opaque = run(&page, OPAQUE, bits);
+        assert_eq!(gray_inks(&opaque, 164), K_ALONE, "{bits:?}");
         assert!(
-            opaque == expected,
+            opaque == run(&twin, PLAIN, bits),
             "{bits:?}: the page under opaque ≠ its twin, both under the proof"
         );
     }
 }
+
+/// Which process plates have ink in the column `x`.
+fn gray_inks(plates: &Plates, x: usize) -> [bool; 4] {
+    let columns = columns(plates, x, x + 1);
+    std::array::from_fn(|plate| columns[plate].iter().any(|&v| v != 0))
+}
+
+const K_ALONE: [bool; 4] = [false, false, false, true];
 
 // ---------------------------------------------------------------- K4, K5: colour keys
 
@@ -1363,31 +1358,278 @@ fn k6_overprint_under_a_proof_tests_the_source_components() {
     }
 }
 
-/// K6, the refusal: a page that goes to the compositor in a run with a proof profile is
-/// `render.not_ready` with the item of the proof; under `opaque` it is rendered and equals its twin
-/// without the transparency keys, rendered with the proof.
+// ---------------------------------------------------------------- K6 on a composed page
+
+/// Opaque RGB and CMYK fills, a CMYK fill at `/ca` 0.5, a Multiply, a luminosity mask, a Separation
+/// fill at `/ca` 0.5 with a plate of its own. `group` is the page's `/Group` (empty: none), `first`
+/// the first line of the content, `profile` object 6.
+fn composed_page(group: &str, first: &str, profile: Vec<u8>) -> Pdf {
+    let mut pdf = page(
+        &format!(
+            "{SPOT} /ExtGState << /GS1 << /ca 0.5 >> /GS2 << /BM /Multiply >> /GS3 << /SMask << \
+             /Type /Mask /S /Luminosity /G 5 0 R >> >> >>"
+        ),
+        &[
+            first,
+            "0.1 0.9 0.2 rg 4 15 20 70 re f",
+            "0.2 0.7 0.1 0.3 k 34 15 20 70 re f",
+            "0.6 0.1 0 0 k 60 15 120 30 re f",
+            "q /GS1 gs 0 0.8 0.3 0 k 64 15 20 70 re f Q",
+            "q /GS2 gs 0.1 0.2 0.9 0 k 94 15 20 70 re f Q",
+            "q /GS3 gs 0.2 0.9 0.4 rg 124 15 20 70 re f Q",
+            "q /GS1 gs /CS0 cs 1 scn 154 15 20 70 re f Q",
+        ],
+        &[
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 240 100] /Group << /S /Transparency \
+                 /CS /DeviceGray >>",
+                b"0.3 g 0 0 240 100 re f",
+            ),
+            profile,
+        ],
+    );
+    pdf.page.push_str(group);
+    pdf
+}
+
+const ICC_GROUP: &str = " /Group << /S /Transparency /CS [/ICCBased 6 0 R] >>";
+
+/// `profiles` of the engine with the output (and, where given, the DeviceCMYK) profile replaced.
+fn with_output(output: &[u8], cmyk: Option<&[u8]>) -> ifpdf_render::Profiles {
+    let builtin = ifpdf_render::Profiles::default();
+    let b = builtin.bytes();
+    ifpdf_render::Profiles::new(
+        Arc::from(b.gray),
+        Arc::from(b.rgb),
+        Arc::from(cmyk.unwrap_or(b.cmyk)),
+        Arc::from(output),
+    )
+}
+
+/// The values of four process plates through the link PSO → ISO, RelativeColorimetric with black
+/// point compensation; 8 bits by the lcms formats (×257, ⌊(v·65281 + 2²³) / 2²⁴⌋).
+fn pso_to_iso(plates: [Vec<u16>; 4], bits: Bits) -> [Vec<u16>; 4] {
+    let space = |bytes: &[u8]| ifpdf_color::Space::from_bytes(Arc::from(bytes)).unwrap();
+    let link = ifpdf_color::Link::new(
+        &space(PSO),
+        &space(common::ISOCOATED),
+        Intent::RelativeColorimetric,
+    )
+    .unwrap();
+    let eight = bits == Bits::Eight;
+    let input: Vec<u16> = (0..plates[0].len())
+        .flat_map(|i| plates.each_ref().map(|plate| plate[i]))
+        .map(|v| if eight { v * 257 } else { v })
+        .collect();
+    let mut output = vec![0; input.len()];
+    link.apply(&input, &mut output).unwrap();
+    let narrow = |v: u16| match eight {
+        true => ((u32::from(v) * 65281 + (1 << 23)) >> 24) as u16,
+        false => v,
+    };
+    std::array::from_fn(|c| {
+        (output.iter().skip(c).step_by(4))
+            .map(|&v| narrow(v))
+            .collect()
+    })
+}
+
+/// T1, a CMYK proof profile (ISO 32000-2 §11.4.7, NOTE 1): a composed page under the proof PSO is the
+/// page of a device with the output profile PSO, its finished process channels taken through the link
+/// PSO → ISO; the spot plate is as it is, paper stays paper. The equivalent of the spot plate is that
+/// of the run without the proof.
 #[test]
-fn k6_a_proof_on_a_compositor_page_is_refused() {
-    let try_with = |pdf: &Pdf, force: Force| {
+fn k6_a_composed_page_is_the_page_of_the_proof_device() {
+    let pdf = composed_page("", "", Vec::new());
+    for bits in [Bits::Eight, Bits::Sixteen] {
+        let all = |plates: &Plates| columns(plates, 0, 240);
+        let proofed = render_with(&pdf, bits, |o| o.keys = proof(PSO));
+        let device = render_with(&pdf, bits, |o| o.profiles = pso_output());
+        let (ours, device) = (all(&proofed), all(&device));
+        assert_eq!((ours.len(), device.len()), (5, 5), "{bits:?}: the plates");
+        let expected = pso_to_iso(std::array::from_fn(|c| device[c].clone()), bits);
+        for (plate, expected) in expected.iter().enumerate() {
+            assert!(ours[plate] == *expected, "{bits:?}: process plate {plate}");
+        }
+        assert!(ours[4] == device[4], "{bits:?}: the spot plate");
+        assert!(ours[4].iter().any(|&v| v != 0), "{bits:?}: no spot ink");
+        assert!(ours.iter().all(|plate| plate[0] == 0), "{bits:?}: paper");
+        if bits == Bits::Eight {
+            let plain = render_with(&pdf, bits, |_| {});
+            let of = |plates: &Plates| plates.planes[4].equivalent;
+            assert!(of(&plain).is_some());
+            assert_eq!(of(&proofed), of(&plain), "the equivalent of the spot plate");
+        }
+    }
+}
+
+/// T1, an RGB proof profile: the page without a `/Group` under the proof sRGB is the page whose
+/// `/Group /CS` is that profile, without a proof. The intent by kind acts in the page space
+/// (`/Perceptual ri` on the other side: the keys do not act in a group space).
+#[test]
+fn k6_a_composed_page_under_an_rgb_proof_is_a_page_of_that_group_space() {
+    let srgb = stream("/N 3", common::SRGB);
+    let pdf = composed_page("", "", Vec::new());
+    let of = |ri: &str| composed_page(ICC_GROUP, ri, srgb.clone());
+    for bits in [Bits::Eight, Bits::Sixteen] {
+        let proofed = render_with(&pdf, bits, |o| {
+            o.keys = color(|ov| {
+                ov.proof = Some(Arc::from(common::SRGB));
+                ov.kind_mut(Kind::Vector).intent = Some(Intent::Perceptual);
+            });
+        });
+        let perceptual = render_with(&of("/Perceptual ri"), bits, |_| {});
+        assert!(
+            perceptual != render_with(&of(""), bits, |_| {}),
+            "{bits:?}: the intent changes nothing — nothing is checked"
+        );
+        assert!(proofed == perceptual, "{bits:?}");
+    }
+}
+
+/// T4: OPM 1 on a composed page under the proof PSO acts when the profile of the source is the output
+/// profile (ISO: S = D) and when it is the proof profile (S = R), ISO 32000-2 §8.6.7. The backdrop
+/// `0 0.6 0 0 k` keeps the components the overprinting `0.5 0 0 0 k` leaves at 0; the sum goes
+/// PSO → ISO. The operands of the sum are pages of a device with the output PSO.
+#[test]
+fn k6_overprint_on_a_composed_page() {
+    let (back, top) = (
+        "0 0.6 0 0 k 30 15 30 70 re f",
+        "/GS0 gs 0.5 0 0 0 k 34 15 20 70 re f",
+    );
+    let run = |lines: [&str; 2], cmyk: &[u8], output: &[u8], keys: Keys| {
+        let states = "/ExtGState << /GS0 << /OP true /op true /OPM 1 >> /GS1 << /ca 0.5 >> >>";
+        let glass = "q /GS1 gs 0 0 1 0 k 94 15 20 70 re f Q";
+        let pdf = page(states, &[glass, lines[0], lines[1]], &[]);
+        let plates = render_with(&pdf, Bits::Eight, |o| {
+            o.profiles = with_output(output, Some(cmyk));
+            o.keys = keys.clone();
+        });
+        probe(&plates, 44)
+    };
+    let plain = Keys::default;
+    let returned = |ink: [u8; 4]| {
+        pso_to_iso(ink.map(|v| vec![u16::from(v)]), Bits::Eight).map(|plate| plate[0] as u8)
+    };
+    let iso = common::ISOCOATED;
+
+    let under = run([back, ""], iso, PSO, plain());
+    let over = run(["", top], iso, PSO, plain());
+    let sum = returned([over[0], under[1], under[2], under[3]]);
+    assert_ne!(sum, returned(over), "S = D: no test");
+    assert_eq!(run([back, top], iso, iso, proof(PSO)), sum, "S = D");
+
+    let both = run(["", "0.5 0.6 0 0 k 34 15 20 70 re f"], PSO, PSO, plain());
+    let knocked = run(["", top], PSO, PSO, plain());
+    assert_ne!(returned(both), returned(knocked), "S = R: no test");
+    assert_eq!(
+        run([back, top], PSO, iso, proof(PSO)),
+        returned(both),
+        "S = R"
+    );
+}
+
+/// T5: under a proof the page `/Group /CS` is compared with the proof profile. An opaque page whose
+/// `/CS` is that profile is not composed (DeviceGray stays K alone, the plates are those of the page
+/// without a `/Group`); one whose `/CS` is the output profile is. A `/Group` without a `/CS` changes
+/// nothing on a composed page.
+#[test]
+fn k6_the_page_group_is_compared_with_the_proof() {
+    let opaque = |cs: Option<&[u8]>| {
+        let mut pdf = page(
+            "",
+            &["0 g 4 15 20 70 re f", "0.2 0.7 0.1 0.3 k 34 15 20 70 re f"],
+            &[],
+        );
+        if let Some(profile) = cs {
+            pdf.objects = vec![stream("/N 4", profile)];
+            pdf.page
+                .push_str(" /Group << /S /Transparency /CS [/ICCBased 5 0 R] >>");
+        }
+        render_with(&pdf, Bits::Eight, |o| o.keys = proof(PSO))
+    };
+    let plain = opaque(None);
+    assert_eq!(gray_inks(&plain, 14), K_ALONE);
+    assert!(opaque(Some(PSO)) == plain, "/CS equal to the proof profile");
+    let composed = opaque(Some(common::ISOCOATED));
+    assert_eq!(gray_inks(&composed, 14), [true; 4], "/CS of the output");
+
+    let shared = |group: &str| {
+        let pdf = composed_page(group, "", Vec::new());
+        render_with(&pdf, Bits::Eight, |o| o.keys = proof(PSO))
+    };
+    assert!(
+        shared(" /Group << /S /Transparency >>") == shared(""),
+        "a /Group without /CS"
+    );
+}
+
+/// T6, what a proof does not render: a composed page together with an output profile of an object
+/// kind, and any page of an RGB device, are `render.not_ready`, each with its own text. The opaque
+/// twin of the first renders. In draft the first is drawn without the output profile of the kind and
+/// the item is named in `skipped`. Under `opaque` the page equals its twin without the transparency
+/// keys, both with the proof.
+#[test]
+fn k6_what_a_proof_refuses_on_a_compositor_page() {
+    // A third profile by its bytes: the output profile with another creation date (ICC.1:2022,
+    // 7.2.8), so that its colours are neither those of the proof nor an equality with the output.
+    let mut kind = common::ISOCOATED.to_vec();
+    kind[25] ^= 1;
+    let kind: Arc<[u8]> = Arc::from(kind);
+    let with_kind = || {
+        color(|ov| {
+            ov.proof = Some(Arc::from(PSO));
+            ov.kind_mut(Kind::Vector).output = Some(kind.clone());
+        })
+    };
+    let try_with = |pdf: &Pdf, set: &dyn Fn(&mut Options)| {
         let doc = open(&pdf.bytes());
         let page = doc.page(1).unwrap().unwrap();
         let mut options = gs_options(72);
-        options.keys = Keys {
-            force,
-            ..proof(PSO)
-        };
-        ifpdf_render::render(&doc, &page, &options).map(|rendered| rendered.plates)
+        set(&mut options);
+        ifpdf_render::render(&doc, &page, &options)
     };
-    match try_with(&transp(true), PLAIN) {
+    let refused = |outcome: Result<ifpdf_render::Rendered, Error>, text: &str| match outcome {
         Err(Error::NotReady(missing)) => {
             let item = missing.iter().find(|m| m.task == ifpdf_render::PROOF_TASK);
-            let item = item.expect("the item of the proof");
-            assert_eq!(item.kinds, [ifpdf_render::PROOF_WITH_TRANSPARENCY]);
+            assert_eq!(item.expect("the item of the proof").kinds, [text]);
         }
-        other => panic!("a compositor page with a proof: {:?}", other.map(|_| ())),
-    }
-    let opaque = try_with(&transp(true), OPAQUE).expect("the page under opaque");
-    let twin = try_with(&transp(false), PLAIN).expect("the twin");
+        other => panic!("{text}: {:?}", other.map(|_| ())),
+    };
+    let text = ifpdf_render::PROOF_WITH_TRANSPARENCY;
+    refused(try_with(&transp(true), &|o| o.keys = with_kind()), text);
+    try_with(&transp(false), &|o| o.keys = with_kind()).expect("the opaque twin");
+    let draft = try_with(&transp(true), &|o| {
+        o.keys = with_kind();
+        o.draft = true;
+    })
+    .expect("the draft");
+    assert!(
+        draft.plates == render_with(&transp(true), Bits::Eight, |o| o.keys = proof(PSO)),
+        "the draft ≠ the run without the output profile of the kind"
+    );
+    let named = |m: &ifpdf_render::Missing| m.task == ifpdf_render::PROOF_TASK && m.kinds == [text];
+    assert!(draft.skipped.iter().any(named), "{:?}", draft.skipped);
+
+    refused(
+        try_with(&transp(true), &|o| {
+            o.process = ifpdf_render::Process::Rgb;
+            o.profiles = with_output(common::SRGB, None);
+            o.keys = proof(PSO);
+        }),
+        ifpdf_render::PROOF_ON_DEVICE,
+    );
+
+    let force = |force: Force| {
+        move |o: &mut Options| {
+            o.keys = Keys {
+                force,
+                ..proof(PSO)
+            }
+        }
+    };
+    let opaque = render_with(&transp(true), Bits::Eight, force(OPAQUE));
+    let twin = render_with(&transp(false), Bits::Eight, force(PLAIN));
     assert!(
         opaque == twin,
         "opaque with a proof ≠ the twin with the proof"

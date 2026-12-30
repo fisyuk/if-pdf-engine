@@ -4,7 +4,7 @@
 //! A codec delivers the whole image, within R13. The output of any codec is a byte stream that the
 //! image cuts into its own rows (M2).
 
-use ifpdf_content::{ColorSpace, Flow, Image, Src};
+use ifpdf_content::{ColorSpace, Flow, IccNumbers, Image, Src};
 use ifpdf_cos::filter::{self, Filter, FlateIndex, Params, Predictor, Work};
 use ifpdf_model::{Dict, Document, ErrorKind, Name, Object, RepairKind, Warning};
 
@@ -100,6 +100,8 @@ pub struct Opened<'a> {
     answer: Option<bool>,
     /// The profile stream of that header.
     profile: Option<ifpdf_model::Value>,
+    /// The default pairs waiting for [`Opened::answer_numbers`].
+    ranged: Option<Ranged>,
 }
 
 /// The opacity channel of a JPX image ([`crate::opacity`]).
@@ -130,6 +132,56 @@ impl Room {
 /// the profile stream, and the depth and rules its pairs are built with.
 struct Pending {
     profile: ifpdf_model::Value,
+    bits: u8,
+    rules: Rules,
+}
+
+/// The default `/Decode` pairs of a space ([`crate::default_decode`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefaultDecode {
+    pairs: Vec<(f32, f32)>,
+    /// The `/Range` of an ICCBased space, other than [0 1] per component, that `pairs` does not
+    /// follow: it is the pairs only where the space's numbers are those of its `/Alternate`.
+    range: Option<Vec<(f32, f32)>>,
+}
+
+impl DefaultDecode {
+    /// The pairs: before [`DefaultDecode::answer`], [0 1] per component where it is awaited.
+    pub fn pairs(&self) -> &[(f32, f32)] {
+        &self.pairs
+    }
+
+    /// Whether the pairs wait for [`DefaultDecode::answer`]: the space has a `/Range` other than
+    /// [0 1] per component and no header named Lab data.
+    pub fn asks(&self) -> bool {
+        self.range.is_some()
+    }
+
+    /// Sets the pairs by the answer of the colour conversion
+    /// (`ifpdf_color::Converter::image_numbers`). No effect where none is awaited.
+    pub fn answer(&mut self, numbers: IccNumbers) {
+        let Some(range) = self.range.take() else {
+            return;
+        };
+        match numbers {
+            IccNumbers::Unit => {}
+            IccNumbers::Lab => lab_pairs(&mut self.pairs),
+            IccNumbers::Range => self.pairs = range,
+        }
+    }
+}
+
+/// The Lab range of a profile into the first three of `pairs`.
+fn lab_pairs(pairs: &mut [(f32, f32)]) {
+    for (pair, lab) in pairs.iter_mut().zip(ifpdf_content::LAB_RANGE) {
+        *pair = lab;
+    }
+}
+
+/// The default pairs of an opened image that wait for the answer of the colour conversion, with the
+/// depth and rules its [`Decode`] is built with.
+struct Ranged {
+    default: DefaultDecode,
     bits: u8,
     rules: Rules,
 }
@@ -864,9 +916,15 @@ fn open_info<'a>(
     let written = dict::get_end(doc, dict, dict::is_inline(image.src), b"Decode", b"D")?
         .filter(|_| !jpx_decode);
     let defaults = written.is_none();
+    let mut ranged = None;
     let mut pairs = match space {
         Some(ColorSpace::Indexed { .. }) => vec![(0.0, (n - 1) as f32); components],
-        Some(space) => default_pairs(doc, space, components, None)?,
+        Some(space) => {
+            let default = default_pairs(doc, space, components, None)?;
+            let pairs = default.pairs.clone();
+            ranged = Some(default).filter(|default| defaults && default.asks());
+            pairs
+        }
         None => match &jpx_color {
             Some(JpxColor::Lab(range)) => {
                 let [a0, a1, b0, b1] = range.get();
@@ -932,6 +990,11 @@ fn open_info<'a>(
         }),
         _ => None,
     };
+    let ranged = ranged.map(|default| Ranged {
+        default,
+        bits,
+        rules,
+    });
 
     // The colour key (§5.3), past a reference chain.
     let mut key = None;
@@ -1101,6 +1164,7 @@ fn open_info<'a>(
         pending,
         answer: None,
         profile: None,
+        ranged,
         doc,
         src: image.src,
         raw: names.is_empty(),
@@ -1368,6 +1432,7 @@ impl Opened<'_> {
         if lab {
             let pairs: Vec<(f32, f32)> = ifpdf_content::LAB_RANGE.to_vec();
             self.decode = Decode::new(&pairs, pending.bits, pending.rules);
+            self.ranged = None;
         }
         self.answer = Some(lab);
         self.profile = Some(pending.profile);
@@ -1378,8 +1443,28 @@ impl Opened<'_> {
         self.pending.is_some()
     }
 
+    /// Whether the default `/Decode`, once settled ([`Opened::settle`]), waits for
+    /// [`Opened::answer_numbers`]: the ICCBased space has a `/Range` other than [0 1] per component
+    /// and its header, where one was read, does not name Lab data. Until then, and without an
+    /// answer, the pairs are [0 1].
+    pub fn asks_numbers(&self) -> bool {
+        self.ranged.is_some()
+    }
+
+    /// Sets the default `/Decode` by the answer of the colour conversion
+    /// (`ifpdf_color::Converter::image_numbers`), which alone knows whether the profile is
+    /// processed. No effect where [`Opened::asks_numbers`] is false.
+    pub fn answer_numbers(&mut self, numbers: IccNumbers) {
+        if let Some(mut ranged) = self.ranged.take()
+            && numbers != IccNumbers::Unit
+        {
+            ranged.default.answer(numbers);
+            self.decode = Decode::new(ranged.default.pairs(), ranged.bits, ranged.rules);
+        }
+    }
+
     /// The header's answer of [`Opened::settle`]: `Some(true)` where the pairs took the Lab
-    /// range, `Some(false)` where they kept the `/Range`; `None` where nothing waited for a
+    /// range, `Some(false)` where the header does not name Lab data or was not read; `None` where nothing waited for a
     /// header, or not settled yet.
     pub fn header_answer(&self) -> Option<bool> {
         self.answer
@@ -1755,14 +1840,14 @@ impl Opened<'_> {
 }
 
 /// The decoded bytes an ICCBased profile stream may take for reading its header in
-/// [`default_pairs`] (`ifpdf-image`'s own cap). Past it the header is unknown and the `/Range`
-/// reads as written.
+/// [`default_pairs`] (`ifpdf-image`'s own cap). Past it the header is unknown and the pairs are
+/// the colour conversion's to answer.
 const ICC_HEADER_BYTES: usize = 4 << 20;
 
 /// Whether an ICCBased space of `/N` `n` has a profile whose header names the `Lab ` data colour
 /// space: read for `/N 3` only (the count of Lab), within [`ICC_HEADER_BYTES`] and the remainder of
 /// the page's decompression counter `work`, which is charged with the bytes decoded (on a fault
-/// too). A spent counter or cap leaves the header unknown: the `/Range` reads as written.
+/// too). A spent counter or cap leaves the header unknown, as one of another data space.
 fn lab_profile(doc: &Document, n: u8, profile: &Src, work: &mut Work) -> bool {
     match profile {
         Src::Value(value) if n == 3 => lab_header(doc, value, work),
@@ -1779,20 +1864,23 @@ fn lab_header(doc: &Document, value: &ifpdf_model::Value, work: &mut Work) -> bo
     header.lab()
 }
 
-/// The default `/Decode` pairs of Lab and ICCBased (PDF 32000-1, Table 90): Lab — L [0 100] and a,
-/// b by `/Range` (none — [−100 100]), ICCBased — the stream's `/Range` (none — [0 1]). With
-/// `header`, the page's decompression counter ([`lab_profile`]), an ICCBased `/N 3` space whose
-/// profile header names the `Lab ` data colour space takes
-/// the Lab range of the profile ([`ifpdf_content::LAB_RANGE`]), whatever `/Range` (ISO 32000-2
-/// §8.6.5.5, Table 65: the `/Range` 'shall match' the profile); the `pdf.content` note of a
-/// `/Range` that differs is the colour conversion's.
+/// The default `/Decode` pairs of Lab and ICCBased (ISO 32000-2 Table 88): Lab — L [0 100] and a, b
+/// by `/Range` (none — [−100 100]), ICCBased — [0 1] per component. With `header`, the page's
+/// decompression counter ([`lab_profile`]), an ICCBased `/N 3` space whose profile header names the
+/// `Lab ` data colour space takes the Lab range of the profile ([`ifpdf_content::LAB_RANGE`]),
+/// whatever `/Range` (8.6.5.5, Table 65: the `/Range` "shall match" the profile). Else a `/Range`
+/// other than [0 1] per component is kept for the answer of the colour conversion
+/// ([`DefaultDecode::asks`]): the values are its own only where the `/Alternate` stands in for the
+/// profile. Fewer than 2·N numbers, or not numbers, read as absent. The notes of a `/Range` that
+/// does not match are the colour conversion's.
 pub(crate) fn default_pairs(
     doc: &Document,
     space: &ColorSpace,
     components: usize,
     header: Option<&mut Work>,
-) -> Result<Vec<(f32, f32)>, Error> {
+) -> Result<DefaultDecode, Error> {
     let mut pairs = vec![(0.0f32, 1.0f32); components];
+    let mut kept = None;
     let range = |src: &Src| -> Result<Option<Vec<f64>>, Error> {
         // A Lab dictionary or an ICCBased profile stream's dictionary.
         let Some(dict) = dict::of(src) else {
@@ -1816,22 +1904,20 @@ pub(crate) fn default_pairs(
         ColorSpace::IccBased { n, profile, .. }
             if header.is_some_and(|work| lab_profile(doc, *n, profile, work)) =>
         {
-            for (pair, (lo, hi)) in pairs.iter_mut().zip(ifpdf_content::LAB_RANGE) {
-                *pair = (lo, hi);
-            }
+            lab_pairs(&mut pairs);
         }
         ColorSpace::IccBased { profile, .. } => {
-            if let Some(list) = range(profile)?
-                && list.len() >= 2 * components
-            {
-                for (pair, [lo, hi]) in pairs.iter_mut().zip(list.as_chunks::<2>().0) {
-                    *pair = (*lo as f32, *hi as f32);
-                }
-            }
+            kept = range(profile)?
+                .filter(|list| list.len() >= 2 * components)
+                .map(|list| {
+                    let list = list.as_chunks::<2>().0.iter().take(components);
+                    list.map(|&[lo, hi]| (lo as f32, hi as f32)).collect()
+                })
+                .filter(|list| *list != pairs);
         }
         _ => {}
     }
-    Ok(pairs)
+    Ok(DefaultDecode { pairs, range: kept })
 }
 
 #[cfg(test)]

@@ -781,6 +781,47 @@ int pdfe_icc_profile_info(const uint8_t *bytes, size_t len, int builtin,
   return PDFE_ICC_OK;
 }
 
+/* Whether the profile has the "from CIE" side: *has is 1 when Lab D50 -> profile
+   builds at relative colorimetric, with the bypass intent and NOOPTIMIZE as in
+   t_apply. A tag that is there but does not read gives 0. The code and text of the
+   lcms2 refusal are not an error of the call. */
+int pdfe_icc_profile_from_lab(const uint8_t *bytes, size_t len, int builtin,
+                              size_t budget, int *has, pdfe_icc_error *err) {
+  pdfe_icc_state st;
+  cmsContext ctx;
+  cmsHPROFILE profile, lab;
+  cmsHTRANSFORM xf;
+  double scale;
+  cmsUInt32Number format;
+  int opened = 0;
+
+  *has = 0;
+  state_init(&st, budget);
+  ctx = context_new(&st);
+  if (ctx == NULL) return failure(&st, err);
+  profile = open_profile(ctx, bytes, len, builtin);
+  lab = cmsCreateLab4ProfileTHR(ctx, NULL);
+  if (profile != NULL && lab != NULL) {
+    opened = 1;
+    format = dbl_format(profile, &scale);
+    if (format != 0 && cmsPluginTHR(ctx, &bypass_p)) {
+      xf = cmsCreateTransformTHR(ctx, lab, TYPE_Lab_DBL, profile, format,
+                                 PDFE_ICC_BYPASS + INTENT_RELATIVE_COLORIMETRIC,
+                                 cmsFLAGS_NOOPTIMIZE | cmsFLAGS_NOCACHE);
+      if (xf != NULL) {
+        *has = 1;
+        cmsDeleteTransform(xf);
+      }
+    }
+  }
+  if (lab != NULL) cmsCloseProfile(lab);
+  if (profile != NULL) cmsCloseProfile(profile);
+  cmsDeleteContext(ctx);
+  if (atomic_load_flag(&st.limit) || !opened) return failure(&st, err);
+  memset(err, 0, sizeof *err);
+  return PDFE_ICC_OK;
+}
+
 /* Precalculation code of the facade (`Precalc` in src/lib.rs) -> lcms2 flags:
    0 - default grid, 1 - cmsFLAGS_HIGHRESPRECALC, 2 - cmsFLAGS_NOOPTIMIZE (the
    pipeline of the profiles is applied as it is, no precalculated table). */

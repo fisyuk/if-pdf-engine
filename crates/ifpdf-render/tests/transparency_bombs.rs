@@ -1268,7 +1268,7 @@ fn ten_spots_two_groups_ok() {
 }
 
 /// 20 masks, each with a `/TR` of type 4 of 10⁶ operators, 72 ppi: `Limit` `function_ops`. The limit
-/// is set to 2³² explicitly: the page needs about 5·10⁹ steps, which the default of 2³⁶ passes.
+/// is set to 2³² explicitly: the page needs about 5·10⁹ steps, which the default of 2³⁹ passes.
 ///
 #[test]
 #[ignore]

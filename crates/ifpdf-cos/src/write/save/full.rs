@@ -4,16 +4,19 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use sha2::Digest as _;
+
 use crate::error::{Error, STRUCTURAL_BASE, Warning, limit, malformed, unsupported};
 use crate::file::{Entry, File, SectionKind, ZeroFound};
 use crate::ledger::{self, Ledger};
 use crate::object::{Body, Dict, Name, ObjId, Object, Parsed, Version};
 use crate::store::{Change, Store};
+use crate::write::Spools;
 
 use super::verify::{self, Expect, Kind};
 use super::{
-    Dropped, Expected, Layout, Output, SaveOptions, Saved, Summary, effective_version, file_id,
-    internal, output_version, pack, trailer, with_length, write_value,
+    Dropped, Expected, Layout, Output, SaveOptions, Saved, Summary, effective_version, file_id_of,
+    first16, internal, output_version, pack, trailer, with_length, write_value,
 };
 
 /// What is written under a number.
@@ -102,34 +105,34 @@ const MISSING: usize = 100_000;
 /// field 2 up to 8 bytes, field 3 up to 2 bytes, the predictor byte).
 const XREF_ROW: usize = 12;
 
-pub(super) fn save(store: &Store, options: &SaveOptions) -> Result<Saved, Error> {
-    save_from(store, options, STRUCTURAL_BASE)
+pub(super) fn save(
+    store: &Store,
+    options: &SaveOptions,
+    spools: Option<&dyn Spools>,
+) -> Result<Saved, Error> {
+    save_from(store, options, spools, STRUCTURAL_BASE)
 }
 
 /// The save with the structural decompression `base` that a file of any length has.
-fn save_from(store: &Store, options: &SaveOptions, base: usize) -> Result<Saved, Error> {
+fn save_from(
+    store: &Store,
+    options: &SaveOptions,
+    spools: Option<&dyn Spools>,
+    base: usize,
+) -> Result<Saved, Error> {
     // With `Limits::by_length` what the reader allows follows the length of the output, known only
     // when it is written; without it, it is `structural` (`structural_of` reads the field). First
     // the ceiling, on a miss the part every output is allowed.
     let most = store.limits.structural;
-    if let Some(saved) = attempt(store, options, base, most)? {
+    if let Some(saved) = attempt(store, options, spools, base, most)? {
         return Ok(saved);
     }
-    attempt(store, options, base, most.min(base))?
+    attempt(store, options, spools, base, most.min(base))?
         .ok_or_else(|| limit("xref stream and /ObjStm exceed the structural decompression limit"))
 }
 
-/// The save with new `/ObjStm` of at most `budget` decoded bytes. `None`: the structural streams
-/// are above what the reader allows a file of this length.
-fn attempt(
-    store: &Store,
-    options: &SaveOptions,
-    base_structural: usize,
-    budget: usize,
-) -> Result<Option<Saved>, Error> {
-    // The cap of `Store::set_header`: a requirement above it and a layout that needs a later
-    // version refuse, never raise the header.
-    let capped = store.cap().filter(|cap| *cap < pack::STREAMS);
+/// The cap of `Store::set_header` holds what the document requires.
+pub(super) fn required_fits(store: &Store) -> Result<(), Error> {
     if let (Some(cap), Some(required)) = (store.cap(), store.required())
         && required > cap
     {
@@ -139,6 +142,22 @@ fn attempt(
             dotted(cap)
         )));
     }
+    Ok(())
+}
+
+/// The save with new `/ObjStm` of at most `budget` decoded bytes. `None`: the structural streams
+/// are above what the reader allows a file of this length.
+fn attempt(
+    store: &Store,
+    options: &SaveOptions,
+    spools: Option<&dyn Spools>,
+    base_structural: usize,
+    budget: usize,
+) -> Result<Option<Saved>, Error> {
+    // The cap of `Store::set_header`: a requirement above it and a layout that needs a later
+    // version refuse, never raise the header.
+    let capped = store.cap().filter(|cap| *cap < pack::STREAMS);
+    required_fits(store)?;
     let layout = match options.layout {
         Layout::Classic => Layout::Classic,
         Layout::Compact => match capped {
@@ -167,25 +186,9 @@ fn attempt(
     let effective = effective_version(store, version);
     let compress = options.compress && effective >= pack::FLATE;
     let mut warnings = Vec::new();
-    let mut plan = Plan::new(store);
-    let mut referrers = plan.linearization(&mut warnings)?;
-    plan.zeros(&mut referrers)?;
-    plan.choose_generations(&referrers, options.strip_unreachable)?;
-    if options.strip_unreachable {
-        plan.strip()?;
-    }
-    plan.after_strip(&referrers)?;
-    // R8 — after `strip_unreachable`: a reference from an unreachable object is not written.
-    plan.defective_references(&referrers)?;
+    let mut plan = Plan::prepared(store, options.strip_unreachable, &mut warnings)?;
     let lengths = plan.relength();
-    let root = store
-        .root()
-        .filter(|root| {
-            plan.items
-                .get(&root.num)
-                .is_some_and(|item| item.r#gen() == root.r#gen)
-        })
-        .ok_or_else(|| malformed("output /Root is not an in-use object"))?;
+    let root = plan.root()?;
     let largest = plan.items.keys().next_back().map_or(0, |number| number + 1);
     let source_size = plan.file.map_or(0, |file| file.index().size);
     let mut size = [source_size, largest, store.next]
@@ -247,7 +250,7 @@ fn attempt(
         members.extend(slots.map(|(index, (number, ..))| (*number, (container.number, index))));
     }
 
-    let mut out = Output::new(store.limits.file_bytes);
+    let mut out = Output::of(store.limits.file_bytes, spools)?;
     out.header(version);
     // By ascending number: the objects of the plan, then the containers, numbered after them.
     let mut offsets: Vec<(u32, (u16, usize))> = Vec::new();
@@ -359,7 +362,7 @@ fn attempt(
             }
         };
         offsets.push((number, (id.r#gen, at)));
-        out.check()?;
+        out.settle()?;
     }
     let object_streams = containers.len();
     let mut structural = 0;
@@ -380,7 +383,7 @@ fn attempt(
         for (member, _, parsed) in container.members {
             composed.push((ObjId::new(member, 0), Expected::Object(parsed)));
         }
-        out.check()?;
+        out.settle()?;
     }
 
     // Compact with many numbers without an object: only 0 and the numbers with one are listed.
@@ -399,8 +402,14 @@ fn attempt(
     };
     let mut chain = free.iter().map(|&(number, _)| number).chain([0]);
     let head = chain.next().unwrap_or(0);
-    let xref = out.bytes.len();
+    let xref = out.length();
     let mut dict = trailer(store, size)?;
+    // `/ID` (R6): the digest of the output up to the section and of the trailer without `/ID`.
+    let mut digest = out.digest();
+    let mut without_id = Vec::new();
+    crate::write::dict(&mut without_id, &dict)?;
+    digest.update(&without_id);
+    let id = file_id_of(store, None, effective, first16(digest), &mut warnings);
     if compact {
         // The xref stream as the last body (§7.5.8): the entry about itself is type 1.
         let mut rows = vec![pack::Row {
@@ -444,20 +453,10 @@ fn attempt(
             keys,
         } = pack::xref_stream(&rows, compress)?;
         // The xref stream itself and the tail only add to the length.
-        let allowed = store.limits.structural_of(base_structural, out.bytes.len());
+        let allowed = store.limits.structural_of(base_structural, xref);
         if structural + decoded > allowed {
             return Ok(None);
         }
-        let mut without_id = Vec::new();
-        crate::write::dict(&mut without_id, &dict)?;
-        let id = file_id(
-            store,
-            None,
-            effective,
-            out.bytes.get(..xref).unwrap_or_default(),
-            &without_id,
-            &mut warnings,
-        );
         let mut pairs = vec![
             (Name::new("Type"), Object::Name(Name::new("XRef"))),
             (Name::new("Size"), Object::Int(i64::from(size))),
@@ -507,19 +506,9 @@ fn attempt(
                 }
             };
             out.bytes.extend_from_slice(row.as_bytes());
+            out.settle_rows()?;
         }
         out.check()?;
-        // The trailer and `/ID` (R6).
-        let mut without_id = Vec::new();
-        crate::write::dict(&mut without_id, &dict)?;
-        let id = file_id(
-            store,
-            None,
-            effective,
-            out.bytes.get(..xref).unwrap_or_default(),
-            &without_id,
-            &mut warnings,
-        );
         dict.insert(Name::new("ID"), id);
         out.bytes.extend_from_slice(b"trailer\n");
         crate::write::dict(&mut out.bytes, &dict)?;
@@ -531,31 +520,14 @@ fn attempt(
     let rows = sparse
         .as_ref()
         .map_or(size as usize, |sparse| sparse.numbers.len() + 1);
-    let ledger = Ledger::new(&store.limits, out.bytes.len());
+    let ledger = Ledger::new(&store.limits, out.length());
     ledger.charge(ledger::ROW, rows, xref)?;
     ledger.charge(ledger::BODY, offsets.len(), xref)?;
     ledger.charge(ledger::MEMBER, members.len(), xref)?;
     ledger.charge(ledger::CONTAINER, object_streams, xref)?;
     ledger.charge(ledger::LENGTH, lengths, xref)?;
 
-    let added = store
-        .changes
-        .iter()
-        .filter(|(number, change)| {
-            matches!(change, Change::Value(_))
-                && plan.file.is_none_or(|file| {
-                    !matches!(
-                        file.index().entries.get(number),
-                        Some(Entry::Direct { .. } | Entry::Packed { .. })
-                    )
-                })
-        })
-        .count();
-    let freed = store
-        .changes
-        .values()
-        .filter(|change| matches!(change, Change::Freed { .. }))
-        .count();
+    let (added, freed) = plan.added_and_freed();
     let summary = Summary {
         layout,
         version: effective,
@@ -566,7 +538,7 @@ fn attempt(
         dropped: plan.dropped,
         object_streams,
     };
-    let bytes = crate::bytes::Bytes::from(out.bytes);
+    let bytes = out.finish()?;
     // The check opens the output: the plan and the drafts before it are freed (memory peak, A8).
     drop(plan.items);
     drop(free);
@@ -785,6 +757,85 @@ impl<'a> Plan<'a> {
         plan
     }
 
+    /// The plan with what the save drops gone from it (R4, R8, T10).
+    pub(super) fn prepared(
+        store: &'a Store,
+        strip: bool,
+        warnings: &mut Vec<Warning>,
+    ) -> Result<Self, Error> {
+        let mut plan = Plan::new(store);
+        let mut referrers = plan.linearization(warnings)?;
+        plan.zeros(&mut referrers)?;
+        plan.choose_generations(&referrers, strip)?;
+        if strip {
+            plan.strip()?;
+        }
+        plan.after_strip(&referrers)?;
+        // R8 — after `strip_unreachable`: a reference from an unreachable object is not written.
+        plan.defective_references(&referrers)?;
+        Ok(plan)
+    }
+
+    /// The catalog, an object of the output.
+    pub(super) fn root(&self) -> Result<ObjId, Error> {
+        self.store
+            .root()
+            .filter(|root| self.id(root.num) == Some(*root))
+            .ok_or_else(|| malformed("output /Root is not an in-use object"))
+    }
+
+    /// The numbers of the output, ascending.
+    pub(super) fn numbers(&self) -> impl Iterator<Item = u32> + '_ {
+        self.items.keys().copied()
+    }
+
+    /// The value of an object of the output as the source or an edit has it.
+    pub(super) fn parsed(&self, number: u32) -> Result<Arc<Parsed>, Error> {
+        let id = match self.items.get(&number) {
+            Some(Item::Value(_)) => {
+                return match self.store.changes.get(&number) {
+                    Some(Change::Value(value)) => Ok(value.parsed.clone()),
+                    _ => Err(internal(format!("no edit {number}"))),
+                };
+            }
+            Some(Item::Repaired(..)) => self.source_id(number)?,
+            Some(item) => ObjId::new(number, item.r#gen()),
+            None => return Err(internal(format!("no object {number} in the plan"))),
+        };
+        self.source()?
+            .get(id)?
+            .ok_or_else(|| internal(format!("no object body {number}")))
+    }
+
+    /// What the save dropped.
+    pub(super) fn into_dropped(self) -> Dropped {
+        self.dropped
+    }
+
+    /// The objects the edits added, and those they freed.
+    pub(super) fn added_and_freed(&self) -> (usize, usize) {
+        let (store, plan) = (self.store, self);
+        let added = store
+            .changes
+            .iter()
+            .filter(|(number, change)| {
+                matches!(change, Change::Value(_))
+                    && plan.file.is_none_or(|file| {
+                        !matches!(
+                            file.index().entries.get(number),
+                            Some(Entry::Direct { .. } | Entry::Packed { .. })
+                        )
+                    })
+            })
+            .count();
+        let freed = store
+            .changes
+            .values()
+            .filter(|change| matches!(change, Change::Freed { .. }))
+            .count();
+        (added, freed)
+    }
+
     fn source(&self) -> Result<&'a File, Error> {
         self.file.ok_or_else(|| internal("no source"))
     }
@@ -968,7 +1019,7 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
-    fn id(&self, number: u32) -> Option<ObjId> {
+    pub(super) fn id(&self, number: u32) -> Option<ObjId> {
         self.items
             .get(&number)
             .map(|item| ObjId::new(number, item.r#gen()))
@@ -1533,7 +1584,7 @@ mod tests {
         };
         let packed = |base: usize, by_length: bool| {
             let source = file_again(&file, by_length);
-            let saved = save_from(&Store::from_file(source), &options, base).unwrap();
+            let saved = save_from(&Store::from_file(source), &options, None, base).unwrap();
             let output = File::open(saved.bytes, &Limits::default()).unwrap();
             let entries = output.index().entries.range(5..200);
             entries

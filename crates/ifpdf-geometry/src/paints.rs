@@ -208,6 +208,14 @@ impl Colour {
         })
     }
 
+    pub(crate) fn space(&self) -> &Arc<ColorSpace> {
+        &self.space
+    }
+
+    pub(crate) fn components(&self) -> &[f64] {
+        &self.components
+    }
+
     /// `color` is the same colour: no pattern, equal components in the same space.
     pub fn is(&self, color: &Color<'_>) -> bool {
         // `g`, `rg` and `k` make a new space each time.

@@ -731,10 +731,25 @@ mod matte {
     /// Table 66 allows Lab data for `/N` 3), drawn on the RGB process as `png16m`, against the same samples in a
     /// `/Lab` space with the profile's white point and the default range of such a space
     /// (`ifpdf_image::default_decode`): within 1 at every pixel (P2's `matte` tests draw this space on
-    /// CMYK only).
+    /// CMYK only). So is one whose profile is not processed, an RGB header without tags, with a Lab
+    /// `/Alternate` and its `/Range` (Table 65): the numbers are those of the alternate, though the
+    /// header names RGB data. And so is one with a Lab header, a Lab `/Alternate` and no `/Range`, of a
+    /// version or a class not processed, or that does not open: the space clamps to the Lab range the
+    /// default `/Decode` takes from that header (D5).
     #[test]
     fn icc_lab_data_image_on_rgb_is_its_lab_twin() {
-        let profile = lab_profile();
+        const LAB: &str = "[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-128 127 -128 127] >>]";
+        let mut tagless = lab_profile();
+        tagless.truncate(132);
+        tagless[0..4].copy_from_slice(&132u32.to_be_bytes());
+        tagless[12..24].copy_from_slice(b"mntrRGB XYZ ");
+        tagless[128..132].fill(0);
+        let alternate = format!("/N 3 /Range [0 100 -128 127 -128 127] /Alternate {LAB}");
+        let refused = |at: usize, bytes: &[u8]| {
+            let mut profile = lab_profile();
+            profile[at..at + bytes.len()].copy_from_slice(bytes);
+            stream(&format!("/N 3 /Alternate {LAB}"), &profile)
+        };
         let ranges = [(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)];
         let colors: [[f64; 3]; 4] = [
             [60.0, 30.0, -40.0],
@@ -787,23 +802,80 @@ mod matte {
             }
             out
         };
-        let icc = rgb(&page("[/ICCBased 7 0 R]", Some(stream("/N 3", &profile))));
-        let lab = rgb(&page(
-            "[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-128 127 -128 127] >>]",
-            None,
-        ));
-        assert_eq!(icc.len(), lab.len());
+        let lab = rgb(&page(LAB, None));
         assert!(
             lab.iter().any(|&s| s != lab[0]),
             "the Lab twin draws no picture"
         );
-        if let Some((k, (a, b))) = icc
-            .iter()
-            .zip(&lab)
-            .enumerate()
-            .find(|(_, (a, b))| a.abs_diff(**b) > 1)
-        {
-            panic!("sample {k}: ICCBased Lab data {a} against /Lab {b}");
+        for (what, icc) in [
+            ("Lab data", stream("/N 3", &lab_profile())),
+            ("a Lab /Alternate", stream(&alternate, &tagless)),
+            ("version 5", refused(8, &[5, 0])),
+            ("class abst", refused(12, b"abst")),
+            ("a profile that does not open", refused(128, &[0xff; 4])),
+        ] {
+            let icc = rgb(&page("[/ICCBased 7 0 R]", Some(icc)));
+            assert_eq!(icc.len(), lab.len());
+            if let Some((k, (a, b))) = icc
+                .iter()
+                .zip(&lab)
+                .enumerate()
+                .find(|(_, (a, b))| a.abs_diff(**b) > 1)
+            {
+                panic!("sample {k}: ICCBased, {what}: {a} against /Lab {b}");
+            }
+        }
+    }
+
+    /// An image over an ICCBased space with Lab data in a luminosity soft mask on a 16-bit stack is
+    /// its Lab twin there, within 1 of 255: the mask value of an RGB image does not take its
+    /// numbers.
+    #[test]
+    fn icc_lab_data_image_in_a_16_bit_mask_is_its_lab_twin() {
+        let page = |space: &str| -> Vec<u8> {
+            let mut pdf = Pdf::new("0 0 16 16", "q /M gs 0 0 0 1 k 0 0 16 16 re f Q");
+            pdf.resources = "/ExtGState << /M 5 0 R >>".into();
+            pdf.objects.push(
+                b"<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 6 0 R >> >>".to_vec(),
+            );
+            pdf.objects.push(stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 16 16] /Group << /S /Transparency \
+                 /CS /DeviceRGB >> /Resources << /XObject << /Im 7 0 R >> >>",
+                DRAW.as_bytes(),
+            ));
+            pdf.objects.push(stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 3 /Height 1 /BitsPerComponent 8 \
+                     /ColorSpace {space}"
+                ),
+                &[204, 168, 88, 77, 118, 138, 128, 128, 128],
+            ));
+            pdf.objects.push(stream("/N 3", &lab_profile()));
+            pdf.bytes()
+        };
+        let render16 = |space: &str| -> Vec<Vec<u16>> {
+            let doc = open(&page(space));
+            let page = doc.page(1).unwrap().unwrap();
+            let mut options = Options::new(72);
+            options.bits = ifpdf_render::Bits::Sixteen;
+            let rendered = render(&doc, &page, &options).expect("the page renders");
+            let planes = rendered.plates.planes.iter();
+            planes
+                .map(|plane| match &plane.samples {
+                    Samples::U8(_) => panic!("8-bit samples"),
+                    Samples::U16(v) => v.clone(),
+                })
+                .collect()
+        };
+        let icc = render16("[/ICCBased 8 0 R]");
+        let lab = render16("[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-128 127 -128 127] >>]");
+        assert_eq!(icc.len(), lab.len());
+        assert!(
+            lab.iter().any(|p| p.iter().any(|s| *s != p[0])),
+            "the twin draws no picture"
+        );
+        for (a, b) in icc.iter().flatten().zip(lab.iter().flatten()) {
+            assert!(a.abs_diff(*b) <= 257, "{a} against {b}");
         }
     }
 

@@ -40,6 +40,18 @@ pub struct Source {
     pub keys: InputKeys,
 }
 
+/// A program of marks: the `-c` texts between two inputs that [`ps::is_program`] takes.
+///
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    /// The arguments of its `-c` items, in line order.
+    pub args: Vec<String>,
+    /// The number of inputs before it: it runs right before input number `at` opens, or after all.
+    pub at: usize,
+    /// The switches before its last item, as `Plan::before` for an input.
+    pub switches: Vec<Switch>,
+}
+
 /// The condition on a file and the key that set it; `from` is the first input it applies
 /// to.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +72,8 @@ pub struct Plan {
     /// By input: the switches before it, in command-line order; a definition file reads
     /// its `systemdict` defines from them, every input its permitted paths.
     pub before: Vec<Vec<Switch>>,
+    /// The programs of marks of `-c`, in line order, at most one per place between inputs.
+    pub programs: Vec<Program>,
     /// `-dSAFER` with any value but `false` stands anywhere on the line: no input reads its
     /// own folder.
     pub safer: bool,
@@ -138,6 +152,7 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
         Family::Null => Kind::Null,
         Family::Pdfwrite => Kind::Pdfwrite,
         Family::Text => Kind::Text,
+        Family::Bbox => Kind::Bbox,
     };
     let own = |name: &str| {
         items.iter().any(|i| {
@@ -151,6 +166,7 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
         output: None,
         inputs: Vec::new(),
         before: Vec::new(),
+        programs: Vec::new(),
         safer: items
             .iter()
             .any(|i| matches!(i, Item::Switch(s) if is_safer(s))),
@@ -216,7 +232,7 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
         })
         .collect();
     let mut seen: Vec<Switch> = Vec::new();
-    for item in items {
+    for (place, item) in items.iter().enumerate() {
         let switch = match item {
             Item::Input(input) => {
                 // `-dPDFSETTINGS`: what the set stands for is weaker than every explicit switch,
@@ -234,7 +250,33 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
                 continue;
             }
             Item::PostScript(tokens) => {
-                ps::classify(tokens)?;
+                // A text without action keeps its place and is no part of a program.
+                //
+                let Err(refusal) = ps::classify(tokens) else {
+                    continue;
+                };
+                let at = plan.inputs.len();
+                if let Some(program) = plan.programs.last_mut().filter(|p| p.at == at) {
+                    program.args.extend(tokens.iter().cloned());
+                    program.switches = seen.clone();
+                    continue;
+                }
+                let program = items[place..]
+                    .iter()
+                    .take_while(|item| !matches!(item, Item::Input(_)))
+                    .filter_map(|item| match item {
+                        Item::PostScript(tokens) if ps::classify(tokens).is_err() => Some(tokens),
+                        _ => None,
+                    })
+                    .flatten();
+                if !ps::is_program(program)? {
+                    return Err(refusal);
+                }
+                plan.programs.push(Program {
+                    args: tokens.clone(),
+                    at,
+                    switches: seen.clone(),
+                });
                 continue;
             }
             Item::Switch(switch) => switch,
@@ -371,7 +413,7 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
             // (R10).
             ("OutputFile", v) => {
                 raw_output = v.text().map(str::to_owned);
-                if kind != Kind::Null
+                if !matches!(kind, Kind::Null | Kind::Bbox)
                     && let Some(raw) = &raw_output
                 {
                     output_of(raw, device, kind, safer)?;
@@ -405,10 +447,16 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
     }
     let axes = plan.resolution.unwrap_or([f64::from(plan.ppi); 2]);
     plan.start = canvas.size(axes);
-    // The canvas on CMYK, `txtwrite`, and RGB and gray.
+    // The canvas on CMYK, `txtwrite`, `bbox`, and RGB and gray.
     if matches!(
         kind,
-        Kind::Cmyk | Kind::Text | Kind::Rgb | Kind::Gray | Kind::RgbDevice | Kind::GrayDevice
+        Kind::Cmyk
+            | Kind::Text
+            | Kind::Bbox
+            | Kind::Rgb
+            | Kind::Gray
+            | Kind::RgbDevice
+            | Kind::GrayDevice
     ) {
         plan.media = canvas.media(axes);
     }
@@ -417,7 +465,8 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
     if !offsets.is_empty() {
         plan.translate = Some(page_offset(&offsets, first_input, &plan, &canvas)?);
     }
-    if kind != Kind::Null {
+    // `bbox` makes no file: an output name is taken and not used, as in gs.
+    if !matches!(kind, Kind::Null | Kind::Bbox) {
         let raw = raw_output.ok_or_else(|| {
             CliError::new(
                 "output.none",

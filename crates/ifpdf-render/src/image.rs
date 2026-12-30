@@ -19,7 +19,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use ifpdf_color::{Converter, ImageFork, Ink, Intent, Painted, indexed_index, intent_of};
-use ifpdf_content::{ColorSpace, Flow, GState, Image, Paint, Src};
+use ifpdf_content::{ColorSpace, Flow, GState, IccNumbers, Image, Paint, Src};
 use ifpdf_image::Opacity;
 use ifpdf_image::smask::{self, Soft};
 use ifpdf_image::{Decode, Layout, Opened};
@@ -574,6 +574,11 @@ impl<'a> std::ops::Deref for Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// [`Opened::answer_numbers`]: the pairs are no part of a kept record.
+    fn answer_numbers(&mut self, numbers: IccNumbers) {
+        self.opened.answer_numbers(numbers);
+    }
+
     /// The room of the next decode: the live bytes with this image's output held and the memory
     /// limit; kept for [`Reader::spent`].
     fn room(&mut self, dev: &Device<'_>) {
@@ -2117,6 +2122,14 @@ const SMASK_OVER_MASK: &str = "image: by the standard (ISO 32000-1, Table 89, SM
 
 const OPACITY_OVER_MASK: &str = "image: by the standard (ISO 32000-2, 11.6.4.3): the opacity channel of the JPX data (/SMaskInData) cancels the /Mask of the image";
 
+/// What the samples of an image in `space` stand for ([`Converter::image_numbers`]).
+fn icc_numbers(dev: &mut Device<'_>, space: &ColorSpace) -> Result<IccNumbers, Error> {
+    Ok(match (space, dev.converter.as_mut()) {
+        (ColorSpace::IccBased { .. }, Some(converter)) => converter.image_numbers(space)?,
+        _ => IccNumbers::Unit,
+    })
+}
+
 /// The matte of a JPX image with `/SMaskInData 2` over Indexed: "the colour table (not the index
 /// values themselves)" is multiplied (ISO 32000-2, 11.6.5.2), so the matte is what its byte 0 stands
 /// for, the low ends of the default `/Decode` of the base; gs draws so. `None` for another image,
@@ -2133,7 +2146,13 @@ fn table_matte(
         return Ok(None);
     }
     match ifpdf_image::default_decode(dev.doc, base, work) {
-        Ok(pairs) => Ok(Some(pairs.iter().map(|&(low, _)| f64::from(low)).collect())),
+        Ok(mut default) => {
+            if default.asks() {
+                default.answer(icc_numbers(dev, base)?);
+            }
+            let lows = default.pairs().iter().map(|&(low, _)| f64::from(low));
+            Ok(Some(lows.collect()))
+        }
         Err(ifpdf_image::Error::Limit { what, need, limit }) => {
             Err(Error::Limit { what, need, limit })
         }
@@ -2238,10 +2257,14 @@ fn dematted(
         }
         other => (other.clone(), None),
     };
-    let pairs = match ifpdf_image::default_decode(doc, &target, work) {
-        Ok(pairs) => pairs,
+    let mut default = match ifpdf_image::default_decode(doc, &target, work) {
+        Ok(default) => default,
         Err(error) => return refused(dev, error).map(|()| None),
     };
+    if default.asks() {
+        default.answer(icc_numbers(dev, &target)?);
+    }
+    let pairs = default.pairs();
     let n = pairs.len();
     if n == 0 || matte.len() != n {
         return Ok(None);
@@ -2295,6 +2318,10 @@ fn dematted(
     let mut samples = vec![0u8; pixels.saturating_mul(n).saturating_mul(2)];
     let read = match ifpdf_image::open(doc, &declared, image.inline_data(), &limits, work) {
         Ok(mut opened) => {
+            // The default pairs are those of `pairs`.
+            if opened.asks_numbers() {
+                opened.answer_numbers(icc_numbers(dev, &target)?);
+            }
             let codec = hold_jpx(dev, &mut opened)?;
             let decode = opened.decode().clone();
             let mut numbers = vec![0f32; usize::from(opened.layout().components).max(1)];
@@ -2966,17 +2993,20 @@ fn draw_opened(
     // The default `/Decode` of an ICCBased `/N 3` image, from the record that serves the draw,
     // else by the profile header (the choices below read it).
     opened.settle(kept.as_ref().and_then(|kept| kept.answer), work);
+    // A `/Range` other than [0 1] is the pairs only where the colour conversion takes the
+    // space's `/Alternate`, not a Device space, for the profile.
+    if opened.asks_numbers() {
+        opened.answer_numbers(icc_numbers(dev, &space)?);
+    }
     // The sampled image reads each decoded number as the plain 8-bit sample ⌊f·255⌋ (the
-    // `/Interpolate` filter keeps its input). An ICCBased `/N 3` space whose profile has Lab
-    // data (ISO 32000-2 Table 66) holds Lab numbers, not RGB ones: rule B is measured on RGB
-    // samples and does not take them. The profile is loaded only where rule B would act.
+    // `/Interpolate` filter keeps its input). Rule B is measured on Gray, RGB and CMYK samples.
+    // It does not take the numbers of an ICCBased space with a Lab profile (ISO 32000-2 Table 66)
+    // or with an `/Alternate`, not a Device space, for the profile. The profile is loaded only
+    // where rule B would act.
     //
     let floors = interp.is_none()
         && floors(dev, &space, &layout, opened.decode())
-        && !match (&*space, dev.converter.as_mut()) {
-            (ColorSpace::IccBased { n: 3, .. }, Some(converter)) => converter.lab_based(&space)?,
-            _ => false,
-        };
+        && icc_numbers(dev, &space)? == IccNumbers::Unit;
     // The image gives the screen input the value of its depth and space.
     //
     let screen = screen_value(dev, &layout, &space, floors);
@@ -3217,15 +3247,19 @@ fn draw_opened(
     };
     opened.room(dev);
     let before = work.left();
-    // Under the compositor with the fill list, a warm `Skew` row goes to the bands as one command;
-    // not with a `/Mask` stream or while a tiling region is collected.
+    // Under the compositor with the fill list, the `Skew` rows go to the bands in blocks, one
+    // command each; not with a `/Mask` stream or while a tiling region is collected.
+    //
     let mut skew = if placement.orientation == Orientation::Skew
         && dev.composing()
         && !dev.tiling_collecting()
         && open.is_none()
+        && !by_span(dev)
     {
-        dev.compose_row_frame()
-            .map(|frame| SkewComposed::new(&placement, held, area, frame, planes))
+        dev.compose_row_frame().and_then(|frame| {
+            let held = (held, (j0, j1));
+            SkewComposed::new(dev, &placement, held, area, frame, planes)
+        })
     } else {
         None
     };
@@ -3255,13 +3289,16 @@ fn draw_opened(
     let mut raw = (raw && order.is_some())
         .then(|| raw::ByValue::new(layout.bits, &raw_place, planes, composed.is_some()));
     let ahead_ok = rows.is_none() && composed.is_none() && opened.index.is_none();
-    let mut ahead = ahead_ok
-        .then(|| crate::ahead::start(dev, &placement, held, (j0, j1)))
-        .flatten();
     // The record whose rows the workers read, taken where the row colours of this draw may go
-    // ahead.
-    let mut record = (upright && raw.is_none() && dev.ahead_workers() > 0 && !dev.ahead_band())
+    // ahead, or its blocks of turned rows.
+    let colors_ahead = upright && raw.is_none() && dev.ahead_workers() > 0 && !dev.ahead_band();
+    let blocks_ahead = skew.is_some() && crate::ahead::in_blocks(dev, held, (j0, j1));
+    let mut record = (colors_ahead || blocks_ahead)
         .then(|| opened.replay(work))
+        .flatten();
+    // A turned draw with a record may go in blocks: its walks wait for that answer.
+    let mut ahead = (ahead_ok && !(blocks_ahead && record.is_some()))
+        .then(|| crate::ahead::start(dev, &placement, held, (j0, j1)))
         .flatten();
     let mut painted: Option<crate::ahead::colors::Ahead<RowColors>> = None;
     let notes = opened.rows_wanted(work, wanted, |j, row| {
@@ -3294,16 +3331,23 @@ fn draw_opened(
         if colors.plain.is_some()
             && let Some(kept) = record.take()
         {
-            let form = composed.as_ref().and_then(|_| dev.compose_entry_form());
-            painted = RowColors::start(
-                dev,
-                &colors,
-                &sampler,
-                kept,
-                (order.clone().unwrap_or_default(), len),
-                form,
-                (&placement, &vis, (j, j1)),
-            );
+            if let Some(skew) = skew.as_mut() {
+                // The blocks, or where they do not go the walks of the same rows.
+                if !skew.start(dev, (&colors, &sampler), kept, (j, j1)) && ahead_ok {
+                    ahead = crate::ahead::start(dev, &placement, held, (j, j1));
+                }
+            } else {
+                let form = composed.as_ref().and_then(|_| dev.compose_entry_form());
+                painted = RowColors::start(
+                    dev,
+                    &colors,
+                    &sampler,
+                    kept,
+                    (order.clone().unwrap_or_default(), len),
+                    form,
+                    (&placement, &vis, (j, j1)),
+                );
+            }
         }
         let left = dev.limits.work.saturating_sub(dev.spent.work);
         // A row that paints, of a draw by raw values.
@@ -3383,12 +3427,18 @@ fn draw_opened(
             }
             return Flow::Continue;
         }
-        // A `Skew` row under the compositor's fill list: its paints buffered, its samples
-        // evaluated in their order, one command.
+        // A `Skew` row under the compositor's fill list, from a worker's block or into the open
+        // one.
         if let Some(skew) = skew.as_mut() {
-            // Its walk from its record where it is ready.
-            let rec = ahead.as_mut().and_then(|ahead| ahead.take(j, left));
-            if let Err(error) = skew.row(dev, &mut colors, &mut sampler, j, row, &vis, left, rec) {
+            let result = match skew.taken(dev, &mut sampler, (j, left)) {
+                Ok(false) => {
+                    // Its walk from its record where it is ready.
+                    let rec = ahead.as_mut().and_then(|ahead| ahead.take(j, left));
+                    skew.row(dev, (&mut colors, &mut sampler), (row, j), left, rec)
+                }
+                taken => taken.map(drop),
+            };
+            if let Err(error) = result {
                 failure = Some(error);
                 return Flow::Stop;
             }
@@ -3437,6 +3487,9 @@ fn draw_opened(
     // The block still open, also after an error or a cancel.
     if let (Some(raw), Some(composed)) = (raw.as_mut(), composed.as_mut()) {
         raw.close(dev, composed);
+    }
+    if let Some(skew) = skew.as_mut() {
+        skew.end(dev);
     }
     crate::ahead::end(dev, ahead, skew.is_some());
     crate::ahead::colors::end(dev, painted);
@@ -3678,9 +3731,11 @@ fn wanted_rows(
 
 mod edges;
 mod raw;
+mod skew;
 
 pub(crate) use edges::Edges;
 pub(crate) use raw::Table;
+use skew::SkewComposed;
 
 /// The draw takes the per-span path, by the test switch
 /// (`crate::device::BY_SPAN`); phase A alone asks.
@@ -4483,304 +4538,20 @@ enum RowMarks {
     /// Rows of a turned draw by raw values: the values of the places of each, one row after
     /// another in either order of the columns, and the device columns of each.
     Block(Box<[u8]>, Box<[(i32, i32)]>, Arc<Table<EntryInks>>),
-    /// A `Skew` row: the paints of [`Placement::row_spans`] in its order whose object marks,
-    /// each with its entry.
+    /// A block of `Skew` rows: the paints of [`Placement::row_spans`] of each row, one row after
+    /// another, whose object marks, each with its entry.
+    ///
     Paints(Box<[SkewPaint]>),
 }
 
 /// A paint of a `Skew` image row: device row `y`, columns `[x0, x1)` and `k`, the sample in phase
-/// A's buffer, then its palette entry, then its command's entry. 16 bytes (D4).
+/// A's buffer, then its colour, then its command's entry. 16 bytes (D4).
 #[derive(Clone, Copy)]
 pub(crate) struct SkewPaint {
     y: i32,
     x0: i32,
     x1: i32,
     k: u32,
-}
-
-/// The state of a `Skew` draw under the compositor's fill list: the draw shared by its commands,
-/// the compositor's frame, the commands' entries, and the buffers phase A reuses across rows.
-///
-struct SkewComposed {
-    draw: Arc<ImageDraw>,
-    frame: RowFrame,
-    inks: EntryBuilder,
-    /// A command of the draw is in the list (the clip runs are counted with the first one).
-    sent: bool,
-    /// The row's paints.
-    paints: Vec<SkewPaint>,
-    /// The row's palette: `planes` values and drawn flags per entry.
-    values: Vec<u16>,
-    mask: Vec<bool>,
-    /// The command's entry of each palette entry.
-    kept: Vec<u32>,
-    /// The planes of an entry.
-    planes: usize,
-}
-
-impl SkewComposed {
-    /// The state of a draw over the held area `held`.
-    fn new(
-        placement: &Placement,
-        held: PixelRect,
-        area: &Arc<Area>,
-        frame: RowFrame,
-        planes: usize,
-    ) -> SkewComposed {
-        SkewComposed {
-            draw: Arc::new(ImageDraw {
-                placement: placement.clone(),
-                vis: held,
-                area: Arc::clone(area),
-                window: frame.window,
-                edges: Edges::none(),
-            }),
-            frame,
-            inks: EntryBuilder::default(),
-            sent: false,
-            paints: Vec::new(),
-            values: Vec::new(),
-            mask: Vec::new(),
-            kept: Vec::new(),
-            planes,
-        }
-    }
-
-    /// Image row `j` over `vis`: the paints of [`Placement::row_spans`] into the buffer, replayed
-    /// from `rec` where it is given ([`crate::ahead::spans`]); on its error, the per-span path over
-    /// the buffer; else the outcome of each paint's sample in the buffer's order, as the per-span
-    /// path asks it (a repeat of the sample before is the sampler's memo, no evaluation), and on an
-    /// error the paints before it from their entries; then one command, or the paints from their
-    /// entries where the row cannot go as one.
-    ///
-    #[allow(clippy::too_many_arguments)]
-    fn row(
-        &mut self,
-        dev: &mut Device<'_>,
-        colors: &mut Colors,
-        sampler: &mut Sampler<'_>,
-        j: u32,
-        row: &[u8],
-        vis: &PixelRect,
-        left: u64,
-        rec: Option<&crate::ahead::Rec>,
-    ) -> Result<(), Error> {
-        let draw = Arc::clone(&self.draw);
-        let area = &*draw.area;
-        // 1. The paints, by sample, nothing evaluated.
-        self.paints.clear();
-        let paints = &mut self.paints;
-        let spans = crate::ahead::spans(&draw.placement, rec, j, vis, left, |y, x0, x1, k| {
-            paints.push(SkewPaint { y, x0, x1, k });
-        });
-        // 2. A walk error: the per-span body on the buffer, then the error.
-        let done = match spans {
-            Ok(done) => done,
-            Err(error) => {
-                for p in &self.paints {
-                    if let (Outcome::Slot(k), _) = sampler.outcome(dev, colors, row, p.k, j)? {
-                        let (values, mask) = colors.slot(k);
-                        span(dev, area, p.y, p.x0, p.x1, values, mask, None, None)?;
-                    }
-                }
-                return Err(dev.raster_error(error));
-            }
-        };
-        // 3. The palette, each paint's entry in place of its sample.
-        let planes = self.planes;
-        self.values.clear();
-        self.mask.clear();
-        let mut entries = 0u32;
-        let mut memo_entry: Option<u32> = None;
-        let mut failed: Option<(usize, Error)> = None;
-        // The converter holds the space's record over the loop, as over [`Palette::build`]'s.
-        if let Some(converter) = dev.converter.as_mut() {
-            converter.image_row_begin();
-        }
-        for (at, p) in self.paints.iter_mut().enumerate() {
-            match sampler.outcome(dev, colors, row, p.k, j) {
-                Ok((Outcome::Slot(slot), hit)) => {
-                    let entry = match memo_entry {
-                        Some(entry) if hit => entry,
-                        _ => {
-                            let (v, m) = colors.slot(slot);
-                            // A sample of fewer than 8 bits has no memo: an entry equal to the one
-                            // before is shared.
-                            let last = entries.checked_sub(1).filter(|&last| {
-                                let from = last as usize * planes;
-                                self.values.get(from..) == Some(v)
-                                    && self.mask.get(from..) == Some(m)
-                            });
-                            match last {
-                                Some(last) => last,
-                                None => {
-                                    self.values.extend_from_slice(v);
-                                    self.mask.extend_from_slice(m);
-                                    entries += 1;
-                                    entries - 1
-                                }
-                            }
-                        }
-                    };
-                    memo_entry = Some(entry);
-                    p.k = entry;
-                }
-                Ok((_, hit)) => {
-                    if !hit {
-                        memo_entry = None;
-                    }
-                    p.k = NO_ENTRY;
-                }
-                Err(error) => {
-                    failed = Some((at, error));
-                    break;
-                }
-            }
-        }
-        if let Some(converter) = dev.converter.as_mut() {
-            converter.image_row_end();
-        }
-        if let Some((at, error)) = failed {
-            self.paint(dev, at)?;
-            return Err(error);
-        }
-        // 5. The command.
-        let entries = entries as usize;
-        fn drawn(mask: &[bool], k: usize, planes: usize) -> Option<&[bool]> {
-            mask.get(k * planes..(k + 1) * planes)
-        }
-        if self.frame.image_op
-            && (1..entries).any(|k| drawn(&self.mask, k, planes) != drawn(&self.mask, 0, planes))
-        {
-            self.paint(dev, self.paints.len())?;
-            return charge(dev, done);
-        }
-        self.kept.clear();
-        for k in 0..entries {
-            let entry = self
-                .values
-                .get(k * planes..(k + 1) * planes)
-                .zip(self.mask.get(k * planes..(k + 1) * planes))
-                .map(|(values, mask)| dev.compose_entry(values, mask, &mut self.inks));
-            match entry {
-                Some(Some(entry)) => self.kept.push(entry.unwrap_or(NO_ENTRY)),
-                _ => {
-                    self.inks.abandon();
-                    self.paint(dev, self.paints.len())?;
-                    return charge(dev, done);
-                }
-            }
-        }
-        // The paints that mark, with the command's entries; the recorder's state over them, in
-        // no reliance on their order: whether a piece lies inside the object's window, and the
-        // frame of the pieces inside the top level's frame (the 16-bit `bbox`, the base level's
-        // first event).
-        let kept = &self.kept;
-        let mut marking = Vec::new();
-        for p in &self.paints {
-            let k = kept.get(p.k as usize).copied().unwrap_or(NO_ENTRY);
-            if k != NO_ENTRY {
-                marking.push(SkewPaint { k, ..*p });
-            }
-        }
-        let top = self.frame.top;
-        let mut any = false;
-        let mut inside: Option<PixelRect> = None;
-        let mut rows: Option<(i32, i32)> = None;
-        for p in &marking {
-            rows = Some(match rows {
-                None => (p.y, p.y + 1),
-                Some((r0, r1)) => (r0.min(p.y), r1.max(p.y + 1)),
-            });
-            let Some((lo, hi)) = draw.window.of(p.y) else {
-                continue;
-            };
-            if p.y >= top.y0 && p.y < top.y1 {
-                let (a, b) = (p.x0.max(lo).max(top.x0), p.x1.min(hi).min(top.x1));
-                if a < b
-                    && let Some((first, _)) = edge_clip(area, p.y, a, b, false)
-                    && let Some((_, last)) = edge_clip(area, p.y, a, b, true)
-                {
-                    inside = Some(match inside {
-                        None => PixelRect {
-                            x0: first,
-                            y0: p.y,
-                            x1: last,
-                            y1: p.y + 1,
-                        },
-                        Some(r) => PixelRect {
-                            x0: r.x0.min(first),
-                            y0: r.y0.min(p.y),
-                            x1: r.x1.max(last),
-                            y1: r.y1.max(p.y + 1),
-                        },
-                    });
-                    any = true;
-                    continue;
-                }
-            }
-            let (a, b) = (p.x0.max(lo), p.x1.min(hi));
-            if !any && a < b && edge_clip(area, p.y, a, b, false).is_some() {
-                any = true;
-            }
-        }
-        if let Err(error) = charge(dev, done) {
-            self.inks.abandon();
-            return Err(error);
-        }
-        let Some(rows) = rows.filter(|_| any) else {
-            self.inks.abandon();
-            return Ok(());
-        };
-        // The draw's own data (the clip runs) counted with its first command.
-        let first = match (self.sent, area) {
-            (true, _) | (false, Area::Rect(_)) => 0,
-            (false, Area::Runs(runs) | Area::Cut { runs, .. }) => runs.memory() as usize,
-        };
-        let (inks, kept, fresh) = self.inks.take();
-        let bytes = (std::mem::size_of::<ImageRow>()
-            + marking.len() * std::mem::size_of::<SkewPaint>())
-        .saturating_add(kept)
-        .saturating_add(first);
-        // The allocator's blocks of the draw's own data with its first command, its clip area
-        // apart, and of the templates the row made.
-        let blocks = fresh
-            + match self.sent {
-                true => 0,
-                false => crate::kept::arc_block::<ImageDraw>() + draw.edges.block(),
-            };
-        let shared = self
-            .frame
-            .image_op
-            .then(|| drawn(&self.mask, 0, planes).unwrap_or_default());
-        let row = ImageRow {
-            draw: Arc::clone(&draw),
-            rows,
-            cols: (0, 0),
-            marks: RowMarks::Paints(crate::kept::boxed(marking)),
-            inks,
-        };
-        dev.compose_image_row(row, inside, shared, bytes, blocks, !self.sent);
-        self.sent = true;
-        Ok(())
-    }
-
-    /// The buffer's first `count` paints from their palette entries through [`span`], as
-    /// [`Palette::paint`] makes them; the first error stops.
-    fn paint(&self, dev: &mut Device<'_>, count: usize) -> Result<(), Error> {
-        let area = &*self.draw.area;
-        for p in self.paints.get(..count).unwrap_or_default() {
-            if p.k == NO_ENTRY {
-                continue;
-            }
-            let at = (p.k as usize).saturating_mul(self.planes);
-            let end = at.saturating_add(self.planes);
-            if let (Some(values), Some(mask)) = (self.values.get(at..end), self.mask.get(at..end)) {
-                span(dev, area, p.y, p.x0, p.x1, values, mask, None, None)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 impl ImageRow {
@@ -4824,7 +4595,7 @@ pub(crate) fn image_row_marks(
         RowMarks::Block(bytes, cols, table) => {
             block_pieces(row, (r0, r1), (bytes, cols, table), (channels, ink), mark)
         }
-        // A `Skew` row's paints on the band's rows, in their order, each cut to the object's
+        // The paints of `Skew` rows on the band's rows, in their order, each cut to the object's
         // window and through the clip pieces.
         RowMarks::Paints(paints) => {
             let rows = i64::from(r0)..i64::from(r1);
@@ -5836,6 +5607,15 @@ impl Colors {
         let comps = comps.max(1);
         let planes = dev.ink_planes();
         let ink = dev.ink.clone();
+        // Only the mask's gray (in a mask group with `/CS` — the channels of its space, the rule of
+        // the colour conversion).
+        let mask16 = compose_sixteen(dev)
+            && dev
+                .converter
+                .as_ref()
+                .is_some_and(|c| matches!(c.target(), ifpdf_color::Target::MaskGray))
+            // Lab numbers and those of an `/Alternate` have no such value.
+            && icc_numbers(dev, &space)? == IccNumbers::Unit;
         Ok(Colors {
             space,
             intent,
@@ -5848,14 +5628,7 @@ impl Colors {
             masks: vec![false; slots * planes],
             state: vec![EMPTY; slots],
             scratch: vec![0.0; comps],
-            // Only the mask's gray (in a mask group with `/CS` — the channels of its space, the
-            // rule of the colour conversion).
-            mask16: (compose_sixteen(dev)
-                && dev
-                    .converter
-                    .as_ref()
-                    .is_some_and(|c| matches!(c.target(), ifpdf_color::Target::MaskGray)))
-            .then_some(layout.bits),
+            mask16: mask16.then_some(layout.bits),
             padded: false,
             // Set by the caller: [`screen_value`] of the image.
             screen: ScreenValue::Solid,
@@ -6148,7 +5921,7 @@ struct RowColors {
 struct RowPalette {
     palette: Palette,
     /// [`ImageFork::take_marks`].
-    marks: u8,
+    marks: u16,
     /// [`Sampler::differs`].
     differs: bool,
 }
@@ -6172,7 +5945,7 @@ impl RowColors {
         debug_assert!(sampler.log.is_none(), "a logged reading paints");
         let samples = order.len() as u64;
         let measure = crate::ahead::colors::Measure {
-            samples,
+            samples: Some(samples),
             // The palette; the inks of its entries, their numbers and the command's index.
             row: (len as u64)
                 .saturating_mul(4)
@@ -6193,6 +5966,7 @@ impl RowColors {
                 0,
                 colors.padded,
                 colors.exact,
+                true,
             )?;
             Some(RowColors {
                 kept,

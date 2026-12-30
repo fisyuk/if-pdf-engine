@@ -77,8 +77,8 @@ pub mod wide;
 
 pub use convert::fork::{Event, ImageFork};
 pub use convert::{
-    Converter, Equivalent, Linearity, LinkKey, LinkStore, LinkTable, Op, Options, Painted,
-    SHORT_TABLE, ShadeSpace, SharedLink, Spent, SpotNodes, blend_process, held_profile,
+    Converter, Equivalent, IccRanges, Linearity, LinkKey, LinkStore, LinkTable, Op, Options,
+    Painted, SHORT_TABLE, ShadeSpace, SharedLink, Spent, SpotNodes, blend_process, held_profile,
     indexed_index, intent_of,
 };
 pub use dependence::{CmykSource, OutputDependence};
@@ -96,7 +96,10 @@ pub use profiles::{
     builtin_romm_rgb_profile,
 };
 pub use quant::Intent;
-pub use targets::{BufferConvert, GroupSpace, Target, page_group_composes, page_group_dependence};
+pub use targets::{
+    BufferConvert, GroupSpace, GroupTaken, GroupWalk, Target, page_group_composes,
+    page_group_dependence,
+};
 
 /// The profile data equal the default output profile of the renderer (an ICCBased alternate N = 4
 /// equal to the output one is converted to DeviceCMYK).
@@ -145,7 +148,7 @@ impl Default for Limits {
             profile_bytes: 64 << 20,
             icc_memory: 256 << 20,
             links: 128,
-            function_ops: 1 << 32,
+            function_ops: 1 << 34,
             function_bytes: 64 << 20,
             function_depth: 32,
             decoded: 256 << 20,

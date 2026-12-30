@@ -71,6 +71,7 @@ pub use claim::{PDFAID, drop_unknown_claim, unknown_claim};
 pub use convert::{
     CANNOT_CONFORM, Converted, DeviceDefaults, FIELD, FIXED, Item, KEPT, LEVEL_CHANGED, NO_CLAIM,
     PART_CHANGED, PdfaIntent, PdfaTarget, Policy, REMOVED, SIGNED, Step, TARGET, VERSION, convert,
+    info_into_packet, packet_keys,
 };
 pub use parts::{A1A, A1B, A2A, A2B, A2U, A3A, A3B, A3U, A4, A4E, A4F};
 pub use rules::{Class, Entry, Field, NOT_CHECKED_LINKS, entry};

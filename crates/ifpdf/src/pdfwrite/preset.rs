@@ -1,15 +1,14 @@
 //! The `-dPDFSETTINGS` sets: the one table of what each asks for against `/default`,
 //! and what of it reaches the pipeline.
 //!
-//! The values are measured on gs 10.08.0. No set and `/default` are the same. Two values enter
-//! as switches weaker than every explicit one ([`weaker`]); images and embedding read the set
-//! ([`of`]). What a set asks for and the engine does not do is named in a `switch.ignored`
-//! note.
+//! The values are measured on gs 10.08.0. No set and `/default` are the same. Colour, version,
+//! device settings and page rotation enter as switches weaker than every explicit one ([`weaker`]);
+//! images and embedding read the set ([`of`]). What a set asks for and the engine does not do is
+//! named in a `switch.ignored` note.
 
 use ifpdf_downsample::{Dct, Kind, Recompress, Reencode, Subsampling};
 
-use super::plan::pdfa_keys;
-use crate::gs::cond::Setting;
+use super::plan::{one_resolution, pdfa_keys};
 use crate::gs::parse::{Form, Switch, Value};
 use crate::{CliError, PREFIX};
 
@@ -43,11 +42,11 @@ pub struct Preset {
     pub reencode: Reencode,
     /// No font is left unembedded for its name.
     pub embed: bool,
-    /// Note N1: gs turns all pages by the majority of the text.
+    /// All pages turn by the majority of the text (`AutoRotatePages=/All`).
     turns: bool,
     /// Note N2: gs tags Device colour with ICC profiles.
     tags: bool,
-    /// Notes N3, N4: gs removes overprint, black generation and undercolour removal.
+    /// Overprint, black generation and undercolour removal leave the graphics states.
     removes: bool,
 }
 
@@ -141,9 +140,15 @@ pub fn weaker(switches: &[Switch]) -> Vec<Switch> {
         .level
         .filter(|_| pdfa_keys(switches).is_none())
         .map(|level| ("CompatibilityLevel", Value::Real(level)));
+    let overprint = ("PreserveOverprintSettings", Value::Bool(false));
+    let black = ("UCRandBGInfo", Value::Name("Remove".to_owned()));
+    let turn = ("AutoRotatePages", Value::Name("All".to_owned()));
     strategy
         .into_iter()
         .chain(level)
+        .chain(set.removes.then_some(overprint))
+        .chain(set.removes.then_some(black))
+        .chain(set.turns.then_some(turn))
         .map(|(name, value)| Switch {
             raw: asked.raw.clone(),
             name: name.to_owned(),
@@ -163,17 +168,9 @@ pub fn level(switches: &[Switch]) -> Option<&Switch> {
     (!acts.raw.contains(&acts.name)).then_some(acts)
 }
 
-/// Note N1, `/ebook`.
-const TURNS: &str = "pages are not turned to the direction of their text; the set asks to turn them; \
-     -dAutoRotatePages=/None asks for none";
 /// Note N2, `/printer`.
 const TAGS: &str = "colours stay in their own spaces; the set asks to tag them with ICC profiles; \
      -sColorConversionStrategy=LeaveColorUnchanged asks for that";
-/// Note N3, `/screen` and `/ebook`.
-const OVERPRINT: &str = "overprint stays; the set asks to turn it off";
-/// Note N4, `/screen` and `/ebook`.
-const BLACK_GENERATION: &str =
-    "black generation and undercolour removal stay; the set asks to remove them";
 
 /// A line about a part of the set `switch` names that is left out; an error with
 /// `-d<PREFIX>Strict`.
@@ -187,38 +184,17 @@ pub fn note(switch: &Switch, text: &str, strict: bool) -> Result<String, CliErro
     Ok(format!("Warning: switch.ignored: {}: {text}", switch.raw))
 }
 
-fn named(switches: &[Switch], name: &str) -> bool {
-    switches.iter().any(|s| s.name == name)
-}
-
-/// Notes N1 and N2: the switches alone decide them, an explicit key for the part silences its note.
+/// What the switches alone decide before an input is read: the refusal of a key beside another
+/// ([`one_resolution`]) and note N2, which an explicit key for the part silences.
 pub fn notes(switches: &[Switch], strict: bool) -> Result<Vec<String>, CliError> {
-    let (Some(asked), set) = (asked(switches), of(switches)) else {
-        return Ok(Vec::new());
-    };
-    [
-        (set.turns, "AutoRotatePages", TURNS),
-        (set.tags, "ColorConversionStrategy", TAGS),
-    ]
-    .into_iter()
-    .filter(|(lacks, key, _)| *lacks && !named(switches, key))
-    .map(|(_, _, text)| note(asked, text, strict))
-    .collect()
-}
-
-/// Notes N3 and N4: the settings to look for in the selected pages, with the text of each; an
-/// explicit key for the part silences its note.
-pub fn settings(switches: &[Switch]) -> Option<(&Switch, Vec<(Setting, &'static str)>)> {
-    let asked = asked(switches).filter(|_| of(switches).removes)?;
-    let asks: Vec<_> = [
-        (Setting::Overprint, "PreserveOverprintSettings", OVERPRINT),
-        (Setting::BlackGeneration, "UCRandBGInfo", BLACK_GENERATION),
-    ]
-    .into_iter()
-    .filter(|(_, key, _)| !named(switches, key))
-    .map(|(setting, _, text)| (setting, text))
-    .collect();
-    (!asks.is_empty()).then_some((asked, asks))
+    one_resolution(switches)?;
+    let named = |name: &str| switches.iter().any(|s| s.name == name);
+    match asked(switches) {
+        Some(asked) if of(switches).tags && !named("ColorConversionStrategy") => {
+            Ok(vec![note(asked, TAGS, strict)?])
+        }
+        _ => Ok(Vec::new()),
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +325,32 @@ mod tests {
             assert_eq!((strategy(line), version(line)), (None, None), "{line}");
             assert!(images::plan(&given).is_none(), "{line}");
             assert!(!of(&given).embed, "{line}");
+        }
+        // What leaves the graphics states and the turn of the pages, beside a part of PDF/A and
+        // PDF/X too.
+        for (name, removes, turns) in [
+            ("screen", true, false),
+            ("ebook", true, true),
+            ("printer", false, false),
+            ("prepress", false, false),
+        ] {
+            for part in ["", "-dPDFA=2", "-dPDFX=4"] {
+                let given = switches(&format!("-dPDFSETTINGS=/{name} {part}"));
+                let name_of = |key: &str| last(&given, key).and_then(Value::text);
+                assert_eq!(
+                    (
+                        last(&given, "PreserveOverprintSettings"),
+                        name_of("UCRandBGInfo"),
+                        name_of("AutoRotatePages"),
+                    ),
+                    (
+                        removes.then_some(&Value::Bool(false)),
+                        removes.then_some("Remove"),
+                        turns.then_some("All"),
+                    ),
+                    "{name} {part}"
+                );
+            }
         }
         assert_eq!(version("-dPDFSETTINGS=/ebook -dPDFA=2"), None);
         assert_eq!(version("-dPDFSETTINGS=/ebook -dPDFA=0"), V15);

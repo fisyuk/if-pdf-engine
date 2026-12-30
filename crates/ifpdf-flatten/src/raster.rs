@@ -1,7 +1,8 @@
 //! Raster of a page to flatten (T3, T5, T6, T8, T13, T16, T18).
 //!
 //! Preparation — on `&Document`: the colourant census of the page with the same annotations as the
-//! render (a spot colourant beyond the capacity — `flatten.spots` before the render, T13), the
+//! render (at a CMYK target a spot colourant beyond the capacity — `flatten.spots` before the
+//! render, T13), the
 //! `render_rows` render in page space (`Options::page_space`, T3), samples row by row from top to
 //! bottom with the PNG Up predictor and Flate by bands (T6). The page raster is not held whole in
 //! memory: in memory is the render pass and the compressed stream.
@@ -15,7 +16,7 @@ use ifpdf_model::{AnnotationChoice, Bytes, Dict, Document, Name, Object, Page, P
 use ifpdf_render::{Bits, Plates, Samples};
 
 use crate::error::{Error, LIMIT, RENDER, SPOTS};
-use crate::{Flatten, Limits};
+use crate::{Flatten, Limits, Target};
 
 /// The share of the render's `limits.memory` for the raster of one pass: the render's memory peak
 /// with one pass ≈ 2.4 × the pass raster (b2-05, 22,485 × 12,519 × 9 at 300 ppi — raster 2.53 GB,
@@ -26,17 +27,30 @@ const PASS_SHARE: u64 = 4;
 /// Names and CMYK equivalents of the raster channels.
 type Head = (Vec<Name>, Vec<[u16; 4]>);
 
-/// Rows per render pass: the largest number at which the pass raster (W × `max_channels` bytes
-/// per row) is at most `memory / PASS_SHARE`, but at least 1.
+/// Rows per render pass: the largest number at which the pass raster (W × `max_channels` bytes per
+/// row, at a gray or RGB target W × planes) is at most `memory / PASS_SHARE`, but at least 1.
 ///
 fn per_pass(memory: u64, width: u32, flatten: &Flatten) -> u32 {
-    let row = u64::from(width).saturating_mul(u64::from(flatten.max_channels));
+    let channels = match flatten.color.target {
+        Target::Cmyk => u64::from(flatten.max_channels),
+        target => process(target).len() as u64,
+    };
+    let row = u64::from(width).saturating_mul(channels);
     let rows = (memory / PASS_SHARE) / row.max(1);
     u32::try_from(rows.max(1)).unwrap_or(u32::MAX)
 }
 
-/// Process colourants of the raster (reserved DeviceN names, ISO 32000-2 §8.6.6.5).
+/// Process colourants of a CMYK raster (reserved DeviceN names, ISO 32000-2 §8.6.6.5).
 const PROCESS: [&str; 4] = ["Cyan", "Magenta", "Yellow", "Black"];
+
+/// The planes the render gives first: all planes at a gray or RGB target.
+fn process(target: Target) -> &'static [&'static str] {
+    match target {
+        Target::Cmyk => &PROCESS,
+        Target::Rgb => &["Red", "Green", "Blue"],
+        Target::Gray => &["Gray"],
+    }
+}
 
 /// The compressed page raster and everything the write needs.
 pub(crate) struct Raster {
@@ -44,9 +58,13 @@ pub(crate) struct Raster {
     pub(crate) page: u32,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    /// Channels: Cyan, Magenta, Yellow, Black, spot colourants in order of registration (T5).
+    /// The space of the raster.
+    pub(crate) target: Target,
+    /// Channels: Cyan, Magenta, Yellow, Black, spot colourants in order of registration (T5); the
+    /// additive planes at a gray or RGB target.
     pub(crate) names: Vec<Name>,
-    /// CMYK equivalents of the channels in frac 0…32760 (in the same order).
+    /// CMYK equivalents of the channels in frac 0…32760 (in the same order); empty at a gray or RGB
+    /// target.
     pub(crate) equivalents: Vec<[u16; 4]>,
     /// A Flate stream with the PNG Up predictor.
     pub(crate) data: Vec<u8>,
@@ -62,11 +80,15 @@ impl Raster {
         self.names.iter().skip(PROCESS.len()).cloned().collect()
     }
 
-    /// Image space: DeviceCMYK without spot colourants, otherwise DeviceN with alternate DeviceCMYK
+    /// Image space: the target's Device space without spot colourants, otherwise DeviceN with alternate DeviceCMYK
     /// through the function `function` (T5); there is no attributes dictionary.
     pub(crate) fn space(&self, function: Option<ifpdf_model::ObjId>) -> Object {
         match function {
-            None => Object::Name(Name::new("DeviceCMYK")),
+            None => Object::Name(Name::new(match self.target {
+                Target::Cmyk => "DeviceCMYK",
+                Target::Rgb => "DeviceRGB",
+                Target::Gray => "DeviceGray",
+            })),
             Some(function) => Object::Array(vec![
                 Object::Name(Name::new("DeviceN")),
                 Object::Array(self.names.iter().cloned().map(Object::Name).collect()),
@@ -207,14 +229,27 @@ fn render_in_passes(
     } else {
         AnnotationChoice::None
     };
-    // P2, R5: the plan's spot colourants — through the alternate.
-    options.unavailable = crate::unavailable(flatten);
-    // T8: the sources' CMYK is P itself, DeviceCMYK goes into the plates without conversion.
+    let target = flatten.color.target;
+    options.process = match target {
+        Target::Cmyk => ifpdf_render::Process::Cmyk,
+        Target::Rgb => ifpdf_render::Process::Rgb,
+        Target::Gray => ifpdf_render::Process::Gray,
+    };
+    // An additive device has no plate for a spot colourant: all go through their alternates (ISO
+    // 32000-2, 8.6.6.4), so nothing about their number or their planes is asked of the page.
+    let plates = target == Target::Cmyk;
+    options.bpc = flatten.color.bpc;
+    if plates {
+        // P2, R5: the plan's spot colourants — through the alternate.
+        options.unavailable = crate::unavailable(flatten);
+    }
+    // T8: the source of the target's space is P itself, its numbers go into the raster without
+    // conversion.
     options.profiles = ifpdf_render::Profiles::new(
         flatten.color.gray.clone(),
         flatten.color.rgb.clone(),
-        flatten.color.output.clone(),
-        flatten.color.output.clone(),
+        flatten.color.cmyk.clone(),
+        flatten.color.output().clone(),
     );
     let geometry = ifpdf_render::geometry(page, &options)
         .map_err(|error| fail(error.to_string()))?
@@ -249,7 +284,7 @@ fn render_in_passes(
     // The views the engine draws, as in the render.
     interpreter.set_viewer_appearances(annotated);
     let census = interpreter.inks(page)?;
-    if census.features.contains(&Feature::InkDrop) {
+    if plates && census.features.contains(&Feature::InkDrop) {
         return Err(Error::new(
             SPOTS,
             format!(
@@ -268,7 +303,7 @@ fn render_in_passes(
         .cloned()
         .partition(|name| options.unavailable.iter().any(|u| u == name.as_bytes()));
     let channels = PROCESS.len().saturating_add(spots.len());
-    if channels > usize::from(flatten.max_channels) {
+    if plates && channels > usize::from(flatten.max_channels) {
         return Err(spots_over(&spots, channels, flatten).on_page(number));
     }
     let unavailable: Vec<Name> = unavailable
@@ -339,6 +374,7 @@ fn render_in_passes(
         page: number,
         width,
         height,
+        target,
         names,
         equivalents,
         data,
@@ -413,9 +449,25 @@ fn pass(
 }
 
 /// Names and equivalents of the channels (step 3): all planes, zero ones too; beyond `max_channels`
-/// — `flatten.spots`; no equivalent — `flatten.render`.
+/// — `flatten.spots`; no equivalent — `flatten.render`. At a gray or RGB target: exactly the
+/// planes of the device, without equivalents.
 fn heads(plates: &Plates, flatten: &Flatten) -> Result<Head, Error> {
     let names: Vec<Name> = plates.planes.iter().map(|p| p.name.clone()).collect();
+    let target = flatten.color.target;
+    if target != Target::Cmyk {
+        let wanted = process(target).iter().map(|name| name.as_bytes());
+        if !names.iter().map(Name::as_bytes).eq(wanted) {
+            return Err(Error::new(
+                RENDER,
+                format!(
+                    "render planes are not {}: {}",
+                    process(target).join(", "),
+                    self::names(&names)
+                ),
+            ));
+        }
+        return Ok((names, Vec::new()));
+    }
     if names.len() > usize::from(flatten.max_channels) {
         let spots: Vec<Name> = names.iter().skip(PROCESS.len()).cloned().collect();
         return Err(spots_over(&spots, names.len(), flatten));
@@ -496,9 +548,11 @@ mod tests {
             color: Color {
                 gray: Arc::from(&include_bytes!("../../ifpdf-color/profiles/sGrey-v4.icc")[..]),
                 rgb: Arc::from(&include_bytes!("../../ifpdf-color/profiles/sRGB.icc")[..]),
-                output: Arc::from(
+                cmyk: Arc::from(
                     &include_bytes!("../../ifpdf-color/profiles/ISOcoated_v2_bas.ICC")[..],
                 ),
+                target: Target::Cmyk,
+                bpc: false,
             },
             annotations: Annotations::Keep,
             unavailable: Vec::new(),

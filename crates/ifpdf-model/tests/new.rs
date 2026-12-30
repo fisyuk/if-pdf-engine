@@ -142,11 +142,21 @@ fn first_page_then_save_and_open() {
     assert_eq!(back.header(), V14);
 }
 
+/// An empty tree that loses nothing opens with 0 pages; one that lost its only item still
+/// refuses.
 #[test]
-fn open_stays_strict_on_empty_tree() {
+fn an_empty_tree_opens_when_nothing_is_lost() {
     let bytes = pdf(&[
         (1, "<< /Type /Catalog /Pages 2 0 R >>"),
         (2, "<< /Type /Pages /Kids [] /Count 0 >>"),
+    ]);
+    let doc = Document::open(Bytes::from(bytes), &Limits::default()).unwrap();
+    assert_eq!(doc.page_count(), 0);
+    let codes: Vec<&str> = doc.warnings().iter().map(|warning| warning.code).collect();
+    assert_eq!(codes, ["pdf.page_tree"]);
+    let bytes = pdf(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, "<< /Type /Pages /Kids [null] /Count 0 >>"),
     ]);
     let error = Document::open(Bytes::from(bytes), &Limits::default()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Malformed);

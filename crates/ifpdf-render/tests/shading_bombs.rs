@@ -139,7 +139,7 @@ fn page(media: &str, content: &str, shading: &str, objects: Vec<Vec<u8>>) -> Vec
 }
 
 /// A type 4 function of 10^4 operators, A0 at 300 ppi, `/SM 0`: `Limit` `function_ops`. The limit
-/// is set to 2³² explicitly: under the default of 2³⁶ the trip takes 16 times longer.
+/// is set to 2³² explicitly: under the default of 2³⁹ the trip takes 128 times longer.
 ///
 #[test]
 #[ignore]
@@ -924,9 +924,9 @@ fn f3_lattice_bomb() {
 
 /// F3 with `Decode` wider than `Range`: `Order 3`, `Size [4096 4096]`, n = 32, 1 bit, `Decode [0 2
 /// …]`, `Range [0 1 …]`, zeros (all nodes inside: the `ORDER3_DECODE` check enumerates all 2²⁴·32
-/// samples). The normal mode on a small page: the work of the check is in `function_ops` before
-/// the enumeration, exactly 2²⁴ nodes × 32 outputs × 1 read more than for the same table at
-/// `Decode` = `Range` (the evaluations are the same: the nodes are zeros).
+/// samples). The normal mode on a small page: the work of the check is in `function_ops` before the
+/// enumeration, exactly 2²⁴ nodes × 32 outputs × 5 (a node and its read) more than for the same
+/// table at `Decode` = `Range` (the evaluations are the same: the nodes are zeros).
 ///
 #[test]
 #[ignore]
@@ -978,7 +978,7 @@ fn f3_decode_scan_bomb() {
     );
     assert_eq!(
         a.spent.color.function_ops - b.spent.color.function_ops,
-        (1u64 << 24) * 32,
+        (1u64 << 24) * 32 * 5,
         "the work of the node check is not in function_ops"
     );
 }

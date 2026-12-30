@@ -47,6 +47,7 @@ mod font;
 mod force;
 mod image;
 mod inks;
+mod left_out;
 mod matrix;
 mod memo;
 mod ops;
@@ -115,7 +116,8 @@ pub fn stops_after_cut(annotation: &Annotation) -> bool {
 
 pub use census::Feature;
 pub use cie::{
-    CalFault, CalPoints, ICC_LAB_RANGE_NOTE, IccHeader, LAB_RANGE, cal_check, icc_header,
+    CalFault, CalPoints, ICC_LAB_RANGE_NOTE, ICC_RANGE_NOTE, ICC_RANGE_SHORT_NOTE, IccHeader,
+    IccNumbers, LAB_RANGE, cal_check, icc_header,
 };
 pub use color::{
     Color, ColorOwned, ColorSpace, Derived, PROCESS_NAMES, PatternOwned, PatternRef, Src,
@@ -143,8 +145,11 @@ pub fn clause_of(text: &str) -> Option<&'static str> {
 }
 pub use image::{Image, Masks};
 pub use inks::{First, Further, colorant_entries};
+pub use left_out::{PaintName, PaintNames};
 pub use matrix::Matrix;
-pub use ops::{BLACK_POINT_UNKNOWN, INTENT_UNKNOWN, black_point_read, intent_read};
+pub use ops::{
+    BLACK_POINT_UNKNOWN, INTENT_UNKNOWN, black_point_read, blend_effective, intent_read,
+};
 pub use own_text::{MARK_PPI, MARK_SIZE, marking_glyphs, own_number};
 pub use run::{DEFAULT_RGB_BY_STANDARD, ScopeKey};
 pub use space::DefaultKey;
@@ -153,7 +158,7 @@ pub use state::{
     Overprint, Path, Segment, SoftMask, TextGs, TextState,
 };
 pub use substitute::Substitute;
-pub use text::{CLIP_NO_GLYPHS, CMAP_CODE_TEXT, cid_gx};
+pub use text::{CLIP_NO_GLYPHS, CMAP_CODE_TEXT, cid_gx, keeps_text};
 
 /// The limits of a page run. All are inclusive: the limit value is `Ok`, one more is
 /// `ErrorKind::Limit`.
@@ -189,6 +194,14 @@ pub struct Limits {
     /// size. 2^34: the corpus has up to 7.3 MB (`prod-1`), a margin of 2 300×, as for the
     /// operators.
     pub bytes: u64,
+    /// The work of the interpreter, a unit being about the price of a number: 1 for a token and for
+    /// each element inside an array or a dictionary, 1 more for a name or a string that is an
+    /// operand, 3 more for an operator, 32 more for an inline image, 32 for a region entered (a
+    /// form, a cell, a glyph procedure, an appearance, the group of a soft mask), half the bytes
+    /// read for an operand that does not parse, an eighth of the elements for a `]` that closes an
+    /// opening read as a mark, 4 for a note: 2^31. The cancel flag is polled by it
+    /// ([`Interpreter::set_cancel`]).
+    pub work: u64,
     /// The glyphs shown, including hidden ones and those in repeats: 2^28; the corpus has up to 102
     /// 034, a margin of 2 600×.
     pub glyphs: u64,
@@ -222,6 +235,7 @@ impl Default for Limits {
             marks: 100_000,
             operands: ifpdf_model::Limits::default(),
             bytes: 1 << 34,
+            work: 1 << 31,
             glyphs: 1 << 28,
             tiles: 1 << 24,
             warnings: 4096,
@@ -276,6 +290,8 @@ pub struct Spent {
     pub segments: usize,
     /// The bytes through the lexer, with repeats.
     pub bytes: u64,
+    /// The work of the interpreter, with repeats, see [`Limits::work`].
+    pub work: u64,
     /// The glyphs shown, with repeats.
     pub glyphs: u64,
     /// The bytes held (an estimate), see [`Limits::held`].
@@ -504,6 +520,8 @@ pub struct Interpreter<'d> {
     pub(crate) patterns_never_stop: bool,
     /// Forced painting rules ([`Interpreter::set_force`]); the default changes nothing.
     pub(crate) force: Force,
+    /// The paints left out by name ([`Interpreter::set_left_out`]); empty by default.
+    pub(crate) left_out: PaintNames,
     /// The target media of the print ([`Interpreter::set_target_media`]).
     pub(crate) target_media: Option<TargetMedia>,
     /// The cancel flag polled by the runs ([`Interpreter::set_cancel`]), but for one that brings
@@ -630,6 +648,7 @@ impl<'d> Interpreter<'d> {
             link_border_only: false,
             patterns_never_stop: false,
             force: Force::default(),
+            left_out: PaintNames::default(),
             target_media: None,
             cancel: ifpdf_host::Cancel::new(),
             tint_check: None,
@@ -697,8 +716,8 @@ impl<'d> Interpreter<'d> {
         self.target_media = media;
     }
 
-    /// The cancel flag of the runs, a new unset one by default. A run polls it at every 1024th
-    /// counted operator (the count of [`Limits::operators`]) and stops with an error of kind
+    /// The cancel flag of the runs, a new unset one by default. A run polls it at every 4,096th
+    /// unit of its work (the count of [`Limits::work`]) and stops with an error of kind
     /// [`ErrorKind::Limit`], `the run is cancelled`, once it is set; every recovery of the
     /// interpreter passes a `Limit` error through. The caller maps the error by the flag, not by
     /// the text. An unset flag changes nothing.
@@ -786,6 +805,20 @@ impl<'d> Interpreter<'d> {
     /// fields.
     pub fn set_force(&mut self, force: Force) {
         self.force = force;
+    }
+
+    /// The paints every later run of this interpreter leaves out, by name ([`PaintName`]): the
+    /// caller's explicit choice, empty by default. What is left out reaches the sink as no paint,
+    /// and with it go the cells and the glyph procedures it would run and its records of omissions
+    /// and repairs; a `Do` takes all it draws. What is not a paint goes on (ISO 32000-2 8.11.3.1
+    /// gives the same rule for content that optional content hides): a path with `W` still clips
+    /// and comes as a path that paints nothing, a text still moves the pen and in the modes 4 to 7
+    /// still clips. A name that names no paint does nothing.
+    ///
+    /// `inks` and `census` ignore the set, as they do the `drop_*` fields of [`Force`]. The names
+    /// are of one page: set others before the run of another one.
+    pub fn set_left_out(&mut self, names: PaintNames) {
+        self.left_out = names;
     }
 
     /// The tint check of the target of every later run of this interpreter: `census`, `inks` and

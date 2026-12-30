@@ -23,7 +23,8 @@ output as well. The other devices write the pages one after another into the sam
 or to standard output. TIFF devices cannot write to standard output (`output.stdout`):
 the file is finished by going back to its header.
 
-When a run fails, the files it has written are removed.
+When a run fails, the files it has written are removed; the targets of a `pdfwrite` run are
+then [as they were](#how-the-files-reach-their-names).
 
 On Unix, a raster run interrupted by SIGINT or SIGTERM stops within a fraction of a
 second, removes the files it has written and ends by the same signal, with no message,
@@ -456,7 +457,14 @@ Every other 8-bit image goes as above.
   that sets a colour in it is left out: an alpha mask ignores colour.
 - `-dCompatibilityLevel` sets the version of the output, from 1.3 to 1.7, or 2. A
   version below that of the input is reached by changing the document:
-  - below 1.4 transparency is flattened, to a CMYK output profile. In a file with no
+  - below 1.4 transparency is flattened. Under `-dPDFX` and `-dPDFA` the raster of a
+    flattened page is DeviceCMYK of the output condition, at 720 ppi, without black point
+    compensation. Without them it has the colour of
+    [`-dHaveTransparency=false`](#-dhavetransparencyfalse) (with
+    `-sColorConversionStrategy=CMYK` a CMYK output intent, of a definition file for
+    example, comes first), at the resolution of `-r` (the first value of `-r<x>x<y>`), 720
+    without it; `-dBlackPtComp` acts on it, on without it, and the image keys leave it as it
+    is. In a file with no
     transparent page the keys of transparency are removed where a page, a kept
     annotation or the default resources of the form (`/DR`) reach them. An annotation
     that is not printed and has a transparent appearance keeps them, except a form field
@@ -499,6 +507,12 @@ Every other 8-bit image goes as above.
   `version.lower`.
 - With `-dWriteObjStms=false` and `-dWriteXRefStm=false` the file has a cross-reference
   table and no object streams; without them the layout of the input is kept.
+- With `-dFastWebView` the file is linearized (ISO 32000-2, Annex F): a viewer can show its
+  first page before the whole file has arrived. Each file of `%d` is, and a PDF/A or PDF/X file
+  too. The objects get new numbers; their values stay. Such a file has cross-reference
+  tables and no object streams, so `-dWriteObjStms=true` and `-dWriteXRefStm=true` with it give
+  the warning `switch.ignored`. A document that cannot be linearized is written as an ordinary
+  file with the warning `pdf.linearization`. In the Rust API: `SaveOptions::linearized`.
 - Numbers without an object are free. When there are more than 100000 of them, a
   cross-reference stream lists only object 0 and the numbers in use, unless the numbers in
   use form too many separate ranges (250000 at the default limits): then it lists the free
@@ -507,9 +521,9 @@ Every other 8-bit image goes as above.
 - `-dPDFX=1` and `=3` write PDF 1.3 with transparency flattened, `=4` writes PDF 1.6. A
   page without a TrimBox gets one equal to its visible area (the CropBox within the
   MediaBox), and under `=3` and `=4` a BleedBox too; transfer functions are removed. The
-  output intent comes from a pdfmark definition file given as an input. `=4` writes the
+  output intent comes from pdfmarks, in a definition file given as an input or in `-c`. `=4` writes the
   PDF/X-4 claim when the written file passes the PDF/X-4 check; `=1` and `=3` write only
-  the claim of the definition file's `/DOCINFO`. Under every policy a TrimBox, ArtBox or
+  the claim of a `/DOCINFO` mark. Under every policy a TrimBox, ArtBox or
   BleedBox that is not an array, an array with an item that refers to a reference chain
   that loops, or a reference chain that ends at an object-stream member whose value is a
   single reference, which the engine and Ghostscript read as absent, is removed, or
@@ -517,7 +531,7 @@ Every other 8-bit image goes as above.
   written file.
 - `-dPDFX=4` removes `/HalftoneName` from a halftone that defines its screen without it,
   and `/TransferFunction /Identity` where ISO 15930-7, 6.13 forbids it; the other entries
-  of the halftones stay. `=1` and `=3` do so only when the input or the definition file
+  of the halftones stay. `=1` and `=3` do so only when the input or a `/DOCINFO` mark
   states a PDF/X claim the engine can check; without one the halftones stay as they are,
   with no warning. Every `-dPDFX` mode drops the PDF/A identification of the input, which
   this conversion does not check.
@@ -534,6 +548,9 @@ Every other 8-bit image goes as above.
   ```postscript
   [ /Trapped /False /CreationDate (D:20261226120000Z) /DOCINFO pdfmark
   ```
+
+  Without a file: `in.pdf -c "[ /Trapped /False … /DOCINFO pdfmark"`, the mark behind the
+  input (see [Marks in `-c`](cli.md#marks-in--c)).
 - With a number in the output name, each page is its own PDF; `-` writes to standard
   output.
 - Several inputs are joined in their order, with the bookmarks, page labels, named
@@ -570,6 +587,127 @@ Every other 8-bit image goes as above.
 ifpdf -q -sDEVICE=pdfwrite -o copy.pdf input.pdf
 ```
 
+#### How the files reach their names
+
+- `pdfwrite` writes each file beside its target, as `.ifpdf-<process>-<number>.part` in the same
+  folder, checks it there and renames it to the target when the whole run has succeeded. A full
+  disk, any other error, SIGINT or SIGTERM leaves an old file at the target with its old bytes, and
+  the new file is removed.
+- The folder must therefore allow a new file, and the target must allow being replaced. A folder
+  that allows no new file, or a target that cannot be renamed over (a file bind-mounted into a
+  container), is an `output.write` error; there is no fallback to writing in place.
+- With a page number in the name every file is finished before the first is renamed, in page order:
+  a program that waits for the files sees none of them until the end, and the disk holds the old
+  files and the new ones together for that time. If a rename fails midway, the files renamed before
+  it stay and the rest are removed.
+- The new file has the permission bits of the file it replaces. The owner, access lists, extended
+  attributes and hard links of the old file are not kept. A symbolic link stays a link: the file it
+  leads to is replaced.
+- A target that is not a regular file (`/dev/null`, a named pipe), or whose path names a descriptor
+  of the process (`/dev/stdout`, `/dev/fd/3`, anything under `/proc/`), is written directly, once
+  the output is complete.
+- On a local disk the output goes to the file as it is written, and the memory of the run does not
+  hold a second copy of it. On a volume not known to be local, and for standard output, it is
+  complete in memory first. On such a volume the engine also waits until the system has sent the
+  file there, since a full disk or a quota may be told only then.
+- On Unix the first SIGINT or SIGTERM after the first new file is created stops the run at the next
+  piece written, or before the next page, and the run ends by the same signal without a message.
+  A second one ends the process at once and leaves the hidden `.part` files of the finished pages
+  and of the one being written. So do SIGKILL and a power cut, and on Windows every end of the
+  process from outside, Ctrl-C included. The targets are unchanged in every case, and the engine
+  removes no `.part` file of an earlier run, since another run may be writing it.
+
+#### Removing device settings
+
+Four keys take settings of the output device out of every graphics state dictionary
+(`/ExtGState`, ISO 32000-2, 8.4.5) of the document, whatever their value:
+
+| Key | Entries removed |
+|---|---|
+| `-dPreserveOverprintSettings=false` | `/OP`, `/op` (`/OPM` stays) |
+| `-dUCRandBGInfo=/Remove` | `/BG`, `/BG2`, `/UCR`, `/UCR2` |
+| `-dTransferFunctionInfo=/Remove` | `/TR`, `/TR2` |
+| `-dPreserveHalftoneInfo=false` | `/HT` |
+
+- The `gs` operators, the dictionaries and their other entries stay. Without a key or a
+  `-dPDFSETTINGS` set all these entries stay; Ghostscript removes `/HT` without a key too.
+- The removal comes first: black paint, colour conversion and flattening see a document
+  that never had the entries. A page with `/TR` is flattened without the key too: the
+  transfer function is ignored (ISO 32000-2, 10.5) and is not in the image.
+- `/TR` of a soft mask dictionary stays: it is the function of the mask (ISO 32000-2,
+  11.6.5.1), not a device setting. Ghostscript removes it under `/Remove`, though not
+  under `-dPDFX=4` and `-dPDFA=2`, and the masked page changes (measured).
+- A graphics state reached through a reference to another reference keeps its entries.
+- `-dTransferFunctionInfo=/Apply` is refused with `switch.unsupported`.
+
+#### `-dHaveTransparency=false`
+
+Each transparent page becomes one image of the whole page; opaque pages stay as they are.
+
+- The resolution is that of `-r`, 720 ppi without it. Two different values (`-r300x150`)
+  are refused with `switch.unsupported`.
+- The colour of the image is the first of these that applies:
+  1. the space of `-sColorConversionStrategy=CMYK`, `Gray` or `RGB`;
+  2. DeviceCMYK through the CMYK profile of an output intent of the file (Ghostscript
+     writes DeviceRGB here);
+  3. DeviceRGB, through `-sOutputICCProfile` when it is an RGB profile, else
+     `-sDefaultRGBProfile`, else the engine's RGB profile.
+- A CMYK image keeps the spot inks as plates of their own, in a `/DeviceN` image
+  (Ghostscript writes DeviceCMYK). In a gray or RGB image a spot ink is painted through
+  its alternate space.
+- `-dBlackPtComp` acts on the image, on without it, where the graphics state has no
+  `/UseBlackPtComp` `ON` or `OFF` (ISO 32000-2, 8.6.5.9). Under `-dPDFX` and `-dPDFA` a CMYK
+  image has no black point compensation.
+- The image keys and `-dPDFSETTINGS` act on the image as on any other.
+- The annotations that print are drawn into the image and leave `/Annots`. A link whose
+  border prints is one of them and loses its action; a link of border width 0 stays.
+  Ghostscript draws annotations that do not print too and drops `/Annots`. Form fields
+  whose widgets are drawn into the image leave the form (`flatten.form`).
+- A flattened page has no layers and no structure tags left: its visible content is in the
+  image, with the warnings `flatten.layers` and `flatten.structure`.
+- A page that cannot be flattened stops the run (`flatten.not_ready`, `flatten.render`), and
+  so do more spot inks than a CMYK image can hold (`flatten.spots`): four in a PDF below 1.5.
+- Under `-dPDFX=1`, `=3` and `-dPDFA=1` the key changes nothing: these flatten to their
+  output condition. Under `-dPDFX=4`, `-dPDFA=2` and `=3` the rules above hold.
+- The output intent of a definition file or of `-c` is not yet known when the image is made,
+  so rule 2 does not see it: give `-sColorConversionStrategy` for its colour space, or the
+  image is DeviceRGB beside a CMYK condition and the file can lose its claim. The flattening
+  of `-dCompatibilityLevel` below 1.4 comes later and does see it.
+
+```sh
+# every transparent page as one image at 150 ppi
+ifpdf -q -sDEVICE=pdfwrite -dHaveTransparency=false -r150 -o flat.pdf input.pdf
+```
+
+#### `-dAutoRotatePages`
+
+`/PageByPage` turns each page by its own text, `/All` turns all pages by one angle, found
+from the text of all of them; `/None`, the default, keeps `/Rotate`. Only `/Rotate`
+changes: page boxes and content stay as they are.
+
+- The new `/Rotate` is the one at which most of the text reads upright. The direction of
+  the text is taken to the nearest quarter turn; text on an exact diagonal does not count.
+  On a tie, text already upright on the shown page wins, else the direction with the
+  smallest counter-clockwise angle there.
+- Each character counts by the bytes of its code, whatever its size, spaces and invisible
+  text included. Text in forms, tiling patterns (once for each pattern of a page), Type 3
+  glyphs, hidden layers and soft mask groups counts.
+- A character outside the crop box or outside the bounds of the clipping path does not
+  count, and of the annotations only those that print. The crop box is that of the input:
+  a crop by a pdfmark comes after the turn, as in Ghostscript (measured). Ghostscript counts a string that
+  leaves the page or the clip whole, and hidden annotations too (measured).
+- A page without counted text keeps its `/Rotate` under `/PageByPage` and turns with the
+  others under `/All`; a document without text stays as it is.
+- A page whose content ends in an error neither counts nor turns, with a
+  `switch.ignored` warning that names it.
+- With `-dNoOutputFonts` no page is turned, as in Ghostscript. A page flattened by
+  `-dHaveTransparency=false` has no text left.
+
+```sh
+# turn each page to the direction of its text
+ifpdf -q -sDEVICE=pdfwrite -dAutoRotatePages=/PageByPage -o upright.pdf input.pdf
+```
+
 #### `-dPDFSETTINGS`
 
 `-dPDFSETTINGS=/screen`, `/ebook`, `/printer` and `/prepress` apply what the set changes
@@ -588,6 +726,11 @@ against `/default`. `/default` is accepted and changes nothing.
   images with a mask or a colour key are encoded again. To keep photographs lossless, give
   `-dAutoFilterColorImages=false -dColorImageFilter=/FlateEncode` and the same pair for
   `Gray`.
+- `/screen` and `/ebook` take overprint, black generation and undercolour removal out of
+  the graphics states, as `-dPreserveOverprintSettings=false` and `-dUCRandBGInfo=/Remove`
+  do ([above](#removing-device-settings)); `/ebook` also turns the pages, as
+  [`-dAutoRotatePages=/All`](#-dautorotatepages). `-dPreserveOverprintSettings=true`,
+  `-dUCRandBGInfo=/Preserve` and `-dAutoRotatePages=/None` keep them.
 - An explicit switch wins over the set, in any order. Of two sets the last one acts.
 - The colour conversion of `/screen` and `/ebook` is that of
   `-sColorConversionStrategy=RGB`: it refuses what that switch refuses, and
@@ -608,10 +751,7 @@ run; with `-difPDFStrict` it is an error.
 
 | What is left out | Set | Warned | No warning with |
 |---|---|---|---|
-| Pages are not turned to the direction of their text | `/ebook` | on every run | `-dAutoRotatePages=/None` |
 | Colours are not tagged with ICC profiles | `/printer` | on every run | `-sColorConversionStrategy=LeaveColorUnchanged` |
-| Overprint stays on | `/screen`, `/ebook` | when a selected page, its forms, patterns, soft masks or annotations have it | `-dPreserveOverprintSettings=true` |
-| Black generation and undercolour removal stay | `/screen`, `/ebook` | when a selected page, its forms, patterns, soft masks or annotations have them | `-dUCRandBGInfo=/Preserve` |
 | The PDF version is kept | `/screen`, `/ebook` | when the file cannot be lowered to 1.5 | |
 
 ```sh
@@ -637,6 +777,33 @@ ifpdf -q -sDEVICE=pdfwrite -dPDFSETTINGS=/screen -o small.pdf input.pdf
 ```sh
 # the text of every page as UTF-8 plain text
 ifpdf -q -sDEVICE=txtwrite -o text.txt input.pdf
+```
+
+## Page boxes
+
+### `bbox`
+
+- For each selected page two lines on standard error with the box of its marks, in points
+  from the lower left corner of the page as printed: `%%BoundingBox:` in whole points and
+  `%%HiResBoundingBox:` with six decimals. No file is made, also with `-o`, and `-q` does
+  not hide the lines.
+- The box holds the pixels the marks touch at the resolution of the run, 4000 ppi without
+  `-r`. No page is rendered, so a high resolution costs no memory.
+- A page without marks gives `0 0 0 0` and four times `0.000000`.
+- White does not count: fills, strokes and text in a colour that the 8-bit RGB devices give
+  as 255 255 255. With `-dWhiteIsOpaque` it counts. Images, patterns and shadings count
+  whole, whatever their colour; a fully transparent mark counts too.
+- Marks are cut to the part of the page the raster devices show (without a page box switch,
+  the `/MediaBox` cut to the `/CropBox`) and to the sheet of `-g`. The page box switches,
+  `/Rotate`, `/UserUnit`, `-dShowAnnots` and `-dPrinted` act as on the raster devices.
+- `-dFILTERIMAGE`, `-dFILTERTEXT`, `-dFILTERVECTOR`, `-dBlackText` and `-dBlackVector` are
+  refused.
+- With `-dPDFSTOPONERROR` before the input the run stops at the first broken page, after
+  the lines of the pages before it.
+
+```sh
+# the box of the marks of every page, on standard error
+ifpdf -q -sDEVICE=bbox input.pdf
 ```
 
 ## No output

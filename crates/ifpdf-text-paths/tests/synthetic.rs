@@ -198,8 +198,7 @@ fn broken_cmap_is_translated_like_render() {
 /// EMC`.
 #[test]
 fn hidden_marked_text_is_translated_in_place() {
-    let (mut src, mut out, report) = translate("hidden-bdc");
-    assert_eq!(report.hidden_glyphs, 2);
+    let (mut src, mut out, _) = translate("hidden-bdc");
     let page = dict(&out, out.page(1).unwrap().unwrap().id().unwrap());
     let contents = page.get(b"Contents").unwrap().as_ref_id().unwrap();
     let names = ops(&out, contents);
@@ -555,23 +554,13 @@ fn refused(name: &str, plan: &TextPaths) -> ifpdf_text_paths::Error {
     e
 }
 
-/// Refusals of P1: stroke, a hidden form with text, invisible and unembedded without a choice, text
-/// knockout (R12).
+/// Refusals of P1: one stream in two contexts, invisible and unembedded without a choice.
 #[test]
 fn refusals_keep_document() {
-    let e = refused("hidden-form", &plan());
-    assert_eq!(e.code, codes::NOT_READY, "{e}");
-    assert!(e.text.contains("hidden"), "{e}");
+    let e = refused("tr-ctx", &plan());
+    assert_eq!(e.code, codes::CONTEXT, "{e}");
     let e = refused("invisible", &TextPaths::default());
     assert_eq!(e.code, codes::INVISIBLE);
-    let e = refused("alpha-tk", &plan());
-    assert_eq!(e.code, codes::NOT_READY, "{e}");
-    assert!(e.text.contains("knockout"), "{e}");
-    // `/AF gs` (`TK false`) inside BT is ignored (ISO 32000-2 §9.3.8): `TK` at BT is true,
-    // the glyphs overlap: the knockout refusal (R12).
-    let e = refused("alpha-notk", &plan());
-    assert_eq!(e.code, codes::NOT_READY, "{e}");
-    assert!(e.text.contains("knockout"), "{e}");
     let bytes = std::fs::read(support::fixture("unembedded.pdf")).unwrap();
     let mut doc = open(&bytes);
     let e = run(&mut doc, &TextPaths::default(), &Limits::default()).unwrap_err();
@@ -594,16 +583,16 @@ fn tk_inside_text_object_is_ignored() {
     let w = worst(&src, &out);
     assert!(w.0 <= E72 && w.1 <= E300, "(a) {w:?}");
     // (b) The inner `TK false` does not act after ET: the second object is a knockout
-    // group with overlapping glyphs, refused.
+    // group with overlapping glyphs.
     let b = [a, second].concat();
-    let e = refused_content("alpha-notk", &b, |_| {});
-    assert_eq!(e.code, codes::NOT_READY, "(b) {e}");
-    assert!(e.text.contains("knockout"), "(b) {e}");
+    let (_, report) = translated_content("alpha-notk", &b);
+    assert_eq!(report.knockout_groups, 1, "(b)");
     // (c) `/AF gs` before the first BT: `TK` false at both BT, translated.
     let c = [b"/AF gs ".as_slice(), &b].concat();
     let mut doc = only("cases.pdf", "alpha-notk");
     set_content(&mut doc, &c);
-    run(&mut doc, &plan(), &Limits::default()).expect("(c) translated");
+    let report = run(&mut doc, &plan(), &Limits::default()).expect("(c) translated");
+    assert_eq!(report.knockout_groups, 0, "(c)");
 }
 
 /// Edit of the object `id` in one transaction.
@@ -1500,24 +1489,9 @@ fn p2_context() {
     }
 }
 
-/// Page resources: `/ExtGState /CA5 << /CA 0.5 >>`.
-fn add_ca(doc: &mut Document) {
-    let page = doc.page(1).unwrap().unwrap().id().unwrap();
-    edit(doc, page, |d| {
-        let Some(Object::Dict(res)) = d.get(b"Resources") else {
-            panic!()
-        };
-        let mut res = res.clone();
-        let mut ca = ifpdf_model::Dict::default();
-        ca.insert(
-            Name::new("CA"),
-            Object::Real(ifpdf_model::Real::new(0.5).unwrap()),
-        );
-        let mut gs = ifpdf_model::Dict::default();
-        gs.insert(Name::new("CA5"), Object::Dict(ca));
-        res.insert(Name::new("ExtGState"), Object::Dict(gs));
-        d.insert(Name::new("Resources"), Object::Dict(res));
-    });
+/// Page resources: `/ExtGState /CA5 << /CA 0.5 /ca `ca` >>`.
+fn add_ca(doc: &mut Document, ca: f64) {
+    state(doc, "CA5", &[("CA", real(0.5)), ("ca", real(ca))]);
 }
 
 /// Refusal of the content `content` on a page of the case `name`: the document stays as it was.
@@ -1547,17 +1521,11 @@ fn p2_refusals() {
         assert!(!e.places.is_empty(), "{text}: no place: {e}");
     };
     let none = |_: &mut Document| {};
-    // T17: a change 7 → 0 without a shown glyph; with a hidden glyph.
+    // T17: a change 7 → 0 without a shown glyph.
     let t17 = "inside a text object without a shown glyph";
     not_ready(
         "fill",
         b"BT /F1 24 Tf 10 100 Td 7 Tr 0 Tr (A) Tj ET",
-        &none,
-        t17,
-    );
-    not_ready(
-        "hidden-clip7",
-        b"BT /F1 24 Tf 10 100 Td /OC /L1 BDC 7 Tr (A) Tj EMC 0 Tr (B) Tj ET",
         &none,
         t17,
     );
@@ -1568,23 +1536,42 @@ fn p2_refusals() {
         &none,
         "all clipping glyphs have a degenerate matrix",
     );
-    // Stroke with a tiling pattern.
-    not_ready(
-        "pattern",
-        b"BT /F1 60 Tf 1 Tr /Pattern CS /P SCN 10 100 Td (AB) Tj ET",
-        &none,
-        "tiling pattern",
-    );
-    // Points in mode 2 with transparency.
-    not_ready(
-        "fill",
-        b"/CA5 gs BT /F1 24 Tf 2 Tr 10 100 Td (A) Tj ET",
-        &|d| {
+    // R12 and T19 with `CA` 0.5 alone: a group has one alpha for its fills and strokes. With `ca` the
+    // same they are one group each: the source, the output and the output of the opaque show, which
+    // has no group.
+    let grouped = |content: &[u8], prepare: &dyn Fn(&mut Document, f64)| {
+        let e = refused_content("fill", content, |d| prepare(d, 1.0));
+        let text = String::from_utf8_lossy(content);
+        assert_eq!(e.code, codes::NOT_READY, "{text}: {e}");
+        assert!(e.text.contains("a stroke with ca unlike CA"), "{text}: {e}");
+        assert!(!e.places.is_empty(), "{text}: no place: {e}");
+        let convert = |alpha: f64, groups: u64| {
+            let mut doc = only("cases.pdf", "fill");
+            prepare(&mut doc, 0.5);
+            state(&mut doc, "CA5", &[("CA", real(alpha)), ("ca", real(alpha))]);
+            set_content(&mut doc, content);
+            let src = open(&saved(&doc));
+            let (out, report) = translated(doc);
+            assert_eq!(report.knockout_groups, groups, "{text}, ca {alpha}");
+            (src, out)
+        };
+        let ((src, out), (_, opaque)) = (convert(0.5, 1), convert(1.0, 0));
+        (src, out, opaque)
+    };
+    // Drawn as the source. Round joins: at a miter the renderer draws stroked text unlike the path of
+    // its outline, in an opaque show too.
+    let as_source = |(src, out, _): (Document, Document, Document)| {
+        let w = worst(&src, &out);
+        assert!(w.0 <= E72 && w.1 <= E300, "{w:?}");
+    };
+    // Points in mode 2 with transparency; round caps make them marks.
+    as_source(grouped(
+        b"/CA5 gs 2 w 1 J BT /F1 24 Tf 2 Tr 10 100 Td (A) Tj ET",
+        &|d, ca| {
             dots_font(d);
-            add_ca(d);
+            add_ca(d, ca);
         },
-        "glyph points under transparency",
-    );
+    ));
     // `Q` inside `BT`: CTM(ET) ≠ the CTM of the clip glyph.
     not_ready(
         "fill",
@@ -1592,43 +1579,62 @@ fn p2_refusals() {
         &none,
         "Q inside BT",
     );
-    // R12: TK, `ca` 1, `CA` 0.5, mode 1; the boxes of the outlines do not intersect, those of the
-    // strokes do.
-    let knockout = "text knockout";
-    not_ready(
-        "fill",
-        b"/CA5 gs BT /F1 24 Tf 1 Tr 20 w 8 Tc 10 100 Td (AB) Tj ET",
+    // R12: TK, `CA` 0.5, mode 1; the boxes of the outlines do not intersect, those of the strokes do.
+    as_source(grouped(
+        b"/CA5 gs BT /F1 24 Tf 1 Tr 20 w 1 j 8 Tc 10 100 Td (AB) Tj ET",
         &add_ca,
-        knockout,
-    );
+    ));
     // R12 and a degenerate stroke (det(M) = 0, a path in place): its stroke overlaps the stroke of
-    // the first glyph: the same refusal.
-    not_ready(
-        "fill",
-        b"/CA5 gs BT /F1 24 Tf 1 Tr 20 w 10 100 Td (A) Tj 1 0 0 0 10 100 Tm (A) Tj ET",
+    // the first glyph and goes beyond it. The renderer draws no such stroke in text, so the marks are
+    // compared with those of the opaque output. `1 M`: at the default miter limit the margin of the
+    // first glyph's form would cover the whole stroke, and a group without a margin would pass.
+    let (_, out, opaque) = grouped(
+        b"/CA5 gs BT /F1 24 Tf 1 Tr 20 w 1 M 1 j 10 100 Td (A) Tj 1 0 0 0 30 100 Tm (A) Tj ET",
         &add_ca,
-        knockout,
     );
+    for (ppi, limit) in [(72, E72), (300, E300)] {
+        for (a, b) in support::plates(&out, 1, ppi)
+            .iter()
+            .zip(&support::plates(&opaque, 1, ppi))
+        {
+            let marks = |s: &[u8]| s.iter().map(|v| u8::from(*v != 0)).collect::<Vec<_>>();
+            let (_, far) = support::shift(&marks(&a.1), &marks(&b.1), a.2, a.3);
+            assert!(
+                far <= limit,
+                "a degenerate stroke in a group, {ppi} ppi: {far}"
+            );
+        }
+    }
     // T17 after a shown glyph is an interpreter repair.
     let e = refused_content("fill", b"BT /F1 24 Tf 10 100 Td 7 Tr (A) Tj 0 Tr ET", none);
+    assert_eq!(e.code, codes::REPAIR, "{e}");
+    // A glyph of a hidden layer counts as shown.
+    let e = refused_content(
+        "hidden-clip7",
+        b"BT /F1 24 Tf 10 100 Td /OC /L1 BDC 7 Tr (A) Tj EMC 0 Tr (B) Tj ET",
+        none,
+    );
     assert_eq!(e.code, codes::REPAIR, "{e}");
 }
 
 /// R12 only when the strokes overlap: at `CA` 0.5 and `1 j` (r = w/2) a string spread by 40 pt is
-/// translated, and the same at `8 Tc` is a refusal 'text knockout'.
+/// translated glyph by glyph, and the same at `8 Tc` is one group.
 #[test]
 fn p2_knockout_needs_overlap() {
     let row = |tc: &str| {
         format!("/CA5 gs BT /F1 24 Tf 1 Tr 20 w 1 j {tc} Tc 10 100 Td (AB) Tj ET").into_bytes()
     };
-    let mut doc = only("cases.pdf", "fill");
-    add_ca(&mut doc);
-    set_content(&mut doc, &row("40"));
-    let (_, report) = translated(doc);
-    assert_eq!(report.forms, 2);
-    let e = refused_content("fill", &row("8"), add_ca);
-    assert_eq!(e.code, codes::NOT_READY, "{e}");
-    assert!(e.text.contains("text knockout"), "{e}");
+    for (tc, groups) in [("40", 0), ("8", 1)] {
+        let mut doc = only("cases.pdf", "fill");
+        add_ca(&mut doc, 0.5);
+        set_content(&mut doc, &row(tc));
+        let src = open(&saved(&doc));
+        let (out, report) = translated(doc);
+        let w = worst(&src, &out);
+        assert!(w.0 <= E72 && w.1 <= E300, "{tc} Tc: {w:?}");
+        assert_eq!(report.knockout_groups, groups, "{tc} Tc");
+        assert_eq!(report.forms, 2 + groups, "{tc} Tc");
+    }
 }
 
 /// Glyph points (T19): colourant only on the object `1 Tr 1 J`: the output `dots` draws the same as
@@ -2190,23 +2196,7 @@ fn p3_refusals() {
     };
     let empty = || Some(ifpdf_model::Dict::default());
     let nr = codes::NOT_READY;
-    // d1 with a stroke, with /G0 gs, with a Do of a form.
-    let d1 = "d1: operator gs or a stroke";
-    let e = t3_refused(
-        glyph(b"1000 0 0 0 1000 1000 d1 0 0 m 500 500 l S", empty()),
-        show,
-    );
-    check(e, nr, d1, "d1 S");
-    let mut g0 = ifpdf_model::Dict::default();
-    g0.insert(Name::new("LW"), Object::Int(3));
-    let e = t3_refused(
-        glyph(
-            b"1000 0 0 0 1000 1000 d1 /G0 gs 0 0 500 500 re f",
-            Some(res_with("ExtGState", "G0", Object::Dict(g0))),
-        ),
-        show,
-    );
-    check(e, nr, d1, "d1 gs");
+    // d1 with a Do of a form.
     let e = t3_refused(
         |d: &mut Document| {
             let form = d
@@ -2242,12 +2232,6 @@ fn p3_refusals() {
         show,
     );
     check(e, nr, "d1: Do of a form", "d1 Do of a form");
-    // Hidden show (t3-hidden).
-    let mut doc = only("cases.pdf", "t3-hidden");
-    let before = saved(&doc);
-    let e = run(&mut doc, &plan(), &Limits::default()).unwrap_err();
-    assert_eq!(saved(&doc), before, "t3-hidden: the document is as it was");
-    check(e, nr, "visible = false", "t3-hidden");
     // The first operator is not d0/d1.
     let e = t3_refused(glyph(b"1 0 0 rg 500 0 d0", empty()), show);
     check(e, nr, "first operator", "1 0 0 rg 500 0 d0");
@@ -2338,36 +2322,23 @@ fn p3_refusals() {
         show,
     );
     check(e, nr, "not the first", "repeated d1");
-    // TK true (the default) and /ca 0.5; with a glyph `BT` it is also R12: the refusal of the place
-    // of the show comes before the refusal of the glyph.
-    for proc in [&b"1000 0 d0 0 0 500 500 re f"[..], b"1000 0 d0 BT ET"] {
-        let e = t3_refused(
-            |d: &mut Document| {
-                glyph(proc, empty())(d);
-                let page = d.page(1).unwrap().unwrap().id().unwrap();
-                edit(d, page, |p| {
-                    let Some(Object::Dict(res)) = p.get(b"Resources") else {
-                        panic!()
-                    };
-                    let mut res = res.clone();
-                    let mut ca = ifpdf_model::Dict::default();
-                    ca.insert(
-                        Name::new("ca"),
-                        Object::Real(ifpdf_model::Real::new(0.5).unwrap()),
-                    );
-                    let mut gs = match res.get(b"ExtGState") {
-                        Some(Object::Dict(g)) => g.clone(),
-                        _ => ifpdf_model::Dict::default(),
-                    };
-                    gs.insert(Name::new("ca5"), Object::Dict(ca));
-                    res.insert(Name::new("ExtGState"), Object::Dict(gs));
-                    p.insert(Name::new("Resources"), Object::Dict(res));
-                });
-            },
-            b"/ca5 gs BT /T9 40 Tf 10 100 Td (a) Tj ET",
-        );
-        check(e, nr, "text knockout (TK)", &String::from_utf8_lossy(proc));
-    }
+    // TK true (the default) and /ca 0.5: a glyph of one paint keeps its plain form; an empty `BT ET`
+    // in it is the refusal of the glyph.
+    let faded = b"/CA5 gs BT /T9 40 Tf 10 100 Td (a) Tj ET";
+    let e = t3_refused(
+        |d: &mut Document| {
+            glyph(b"1000 0 d0 BT ET", empty())(d);
+            add_ca(d, 0.5);
+        },
+        faded,
+    );
+    check(e, nr, text, "BT ET under ca");
+    let mut doc = only("cases.pdf", "t3");
+    glyph(b"1000 0 d0 0 0 500 500 re f", empty())(&mut doc);
+    add_ca(&mut doc, 0.5);
+    set_content(&mut doc, faded);
+    let (out, _) = translated(doc);
+    assert_eq!(form_groups(&out), [None], "one fill under ca");
     // Fill pattern: mode 0 and mode 1.
     for content in [
         &b"/Pattern cs /P scn BT /T9 40 Tf 10 100 Td (a) Tj ET"[..],
@@ -2634,4 +2605,575 @@ fn p3_forms_limit() {
     assert_eq!(e.code, codes::LIMIT, "{e}");
     assert!(e.text.contains("forms"), "{e}");
     assert_eq!(saved(&doc), before);
+}
+
+/// A dictionary with the entries `pairs`.
+fn dict_of(pairs: &[(&str, Object)]) -> ifpdf_model::Dict {
+    let mut d = ifpdf_model::Dict::default();
+    for (k, v) in pairs {
+        d.insert(Name::new(*k), v.clone());
+    }
+    d
+}
+
+fn real(v: f64) -> Object {
+    Object::Real(ifpdf_model::Real::new(v).unwrap())
+}
+
+/// Entry `cat` → `key` → `value` of the direct resources of page 1.
+fn page_res(doc: &mut Document, cat: &str, key: &str, value: Object) {
+    let page = doc.page(1).unwrap().unwrap().id().unwrap();
+    edit(doc, page, |p| {
+        let Some(Object::Dict(res)) = p.get(b"Resources") else {
+            panic!()
+        };
+        let mut res = res.clone();
+        let mut inner = match res.get(cat.as_bytes()) {
+            Some(Object::Dict(d)) => d.clone(),
+            _ => ifpdf_model::Dict::default(),
+        };
+        inner.insert(Name::new(key), value);
+        res.insert(Name::new(cat), Object::Dict(inner));
+        p.insert(Name::new("Resources"), Object::Dict(res));
+    });
+}
+
+/// ExtGState `key` of page 1.
+fn state(doc: &mut Document, key: &str, pairs: &[(&str, Object)]) {
+    page_res(doc, "ExtGState", key, Object::Dict(dict_of(pairs)));
+}
+
+/// A form of the box 0 0 `side` `side`.
+fn put_form(doc: &mut Document, side: i64, res: ifpdf_model::Dict, content: &[u8]) -> ObjId {
+    let mut d = dict_of(&[
+        ("Type", name("XObject")),
+        ("Subtype", name("Form")),
+        (
+            "BBox",
+            Object::Array([0, 0, side, side].map(Object::Int).to_vec()),
+        ),
+    ]);
+    d.insert(Name::new("Resources"), Object::Dict(res));
+    let data = StreamData::Plain(ifpdf_model::Bytes::from(content.to_vec()));
+    doc.batch(|b| b.add(Put::Stream { dict: d, data })).unwrap()
+}
+
+/// The form `/X1` of page 1 with the content `content` and the resources the page has now; the
+/// page shows `calls`.
+fn in_form(doc: &mut Document, content: &[u8], calls: &[u8]) {
+    let page = dict(doc, doc.page(1).unwrap().unwrap().id().unwrap());
+    let Some(Object::Dict(res)) = page.get(b"Resources") else {
+        panic!()
+    };
+    let form = put_form(doc, 200, res.clone(), content);
+    page_res(doc, "XObject", "X1", Object::Ref(form));
+    set_content(doc, calls);
+}
+
+/// Translation of `doc` with every sample of every plate at 72 ppi as in the source.
+fn equal(doc: Document, what: &str) -> (Document, Report) {
+    let src = open(&saved(&doc));
+    let (out, report) = translated(doc);
+    assert!(support::ink(&src, 1, 72) > 0, "{what}: an empty page");
+    assert_eq!(edge(&src, 1, &out, 1, 72), (0, 0), "{what}: plates");
+    assert_eq!(font_objects(&out), 0, "{what}: fonts");
+    (out, report)
+}
+
+/// A refusal of `doc`: the code, a part of the reason; the document stays as it was.
+fn refuses(mut doc: Document, code: &str, why: &str, what: &str) {
+    let before = saved(&doc);
+    match run(&mut doc, &plan(), &Limits::default()) {
+        Ok(r) => panic!("{what}: translated: {r:?}"),
+        Err(e) => {
+            assert_eq!(e.code, code, "{what}: {e}");
+            assert!(e.text.contains(why), "{what}: expected '{why}': {e}");
+            assert_eq!(saved(&doc), before, "{what}: the document is as it was");
+        }
+    }
+}
+
+/// Page `t3` with the glyphs `procs` (codes from `a`) and the content `content`.
+fn t3_page(procs: &[&[u8]], res: ifpdf_model::Dict, content: &[u8]) -> Document {
+    let mut doc = only("cases.pdf", "t3");
+    let names = ["a", "b", "c"];
+    let named: Vec<(&str, &[u8])> = names.into_iter().zip(procs.iter().copied()).collect();
+    t3_font(&mut doc, &named, &names[..procs.len()], FM, Some(res));
+    set_content(&mut doc, content);
+    doc
+}
+
+/// The group dictionaries of the forms of page 1.
+fn form_groups(doc: &Document) -> Vec<Option<Object>> {
+    page_forms(doc)
+        .iter()
+        .map(|(_, id)| dict(doc, *id).get(b"Group").cloned())
+        .collect()
+}
+
+/// A tiling pattern on the stroke of text. The path stands in the same stream, so the pattern keeps
+/// the space of its parent content stream (8.7.3.1), under a `cm` too. The plates are those of the
+/// outlines of the same text with a solid stroke, put by hand under the pattern: the renderer draws
+/// stroked text unlike the path of its outline.
+#[test]
+fn tiled_stroke_is_a_path_in_place() {
+    for (cm, show) in [
+        ("", "BT /F1 60 Tf 1 Tr 10 100 Td (AB) Tj ET"),
+        (
+            "1.5 0 0 1.5 7 3 cm ",
+            "BT /F1 50 Tf 1 Tr 10 60 Td (AB) Tj ET",
+        ),
+    ] {
+        let tiled = format!("{cm}3 w /Pattern CS /P SCN {show}");
+        let (out, _) = translated_content("pattern", tiled.as_bytes());
+        assert!(page_forms(&out).is_empty(), "{tiled}");
+        assert_eq!(font_objects(&out), 0, "{tiled}");
+        let (solid, _) = translated_content("pattern", format!("{cm}3 w {show}").as_bytes());
+        let mut paths = page_data(&solid, 1);
+        for (n, id) in page_forms(&solid) {
+            let call = [b"/", &n[..], b" Do"].concat();
+            while let Some(at) = paths.windows(call.len()).position(|w| w == call) {
+                paths.splice(at..at + call.len(), data(&solid, id));
+            }
+        }
+        let mut hand = only("cases.pdf", "pattern");
+        set_content(&mut hand, &[b"/Pattern CS /P SCN ", &paths[..]].concat());
+        let hand = open(&saved(&hand));
+        assert!(support::ink(&hand, 1, 72) > 0, "{tiled}: an empty page");
+        for ppi in [72, 300] {
+            assert_eq!(edge(&hand, 1, &out, 1, ppi), (0, 0), "{tiled}: {ppi} ppi");
+        }
+    }
+    for fill in ["1 0 0 rg", "/Pattern cs /P scn"] {
+        let content =
+            format!("3 w BT /F1 60 Tf 2 Tr {fill} /Pattern CS /P SCN 10 100 Td (A) Tj ET");
+        let (out, _) = translated_content("pattern", content.as_bytes());
+        assert!(page_forms(&out).is_empty(), "{fill}");
+        let drawn = ops(&out, page_stream(&out));
+        assert_eq!(drawn.iter().filter(|o| *o == b"B").count(), 1, "{fill}");
+    }
+}
+
+/// After `d1` a glyph gives a shape only (Table 111), so its stroke takes the
+/// nonstroking colour of the show: in the call, not in the form.
+#[test]
+fn d1_stroke_takes_the_fill_colour() {
+    let both: &[u8] = b"1000 0 0 0 1000 1000 d1 80 w 200 200 500 500 re B";
+    let line: &[u8] = b"1000 0 0 0 1000 1000 d1 80 w 200 200 500 500 re S";
+    let page = |content: &[u8]| t3_page(&[both, line], Default::default(), content);
+    equal(
+        page(b"1 0 0 rg 0 0 1 RG BT /T9 40 Tf 10 100 Td (ab) Tj ET"),
+        "B and S",
+    );
+    let (out, _) = equal(
+        page(
+            b"0 0 1 RG BT /T9 40 Tf 1 0 0 rg 10 100 Td (b) Tj 0 1 0 rg (b) Tj 0.1 0.2 0.3 0.4 k (b) \
+              Tj ET",
+        ),
+        "three colours",
+    );
+    assert_eq!(page_forms(&out).len(), 1, "one form for every colour");
+    let (out, _) = equal(
+        page(b"1 0 0 rg 1 0 0 RG BT /T9 40 Tf 10 100 Td (b) Tj ET"),
+        "equal colours",
+    );
+    let text = page_data(&out, 1);
+    assert_eq!(count(&text, b"RG"), 1, "{}", String::from_utf8_lossy(&text));
+    // A stroke along the declared box keeps its outer half.
+    let edge: &[u8] = b"1000 0 0 0 1000 1000 d1 60 w 0 0 1000 1000 re S";
+    let show = b"BT /T9 40 Tf 10 100 Td (a) Tj ET";
+    let (out, _) = translated(t3_page(&[edge], Default::default(), show));
+    let Some(Object::Array(b)) = dict(&out, page_forms(&out)[0].1).get(b"BBox").cloned() else {
+        panic!("/BBox")
+    };
+    let b: Vec<f64> = b
+        .iter()
+        .map(|o| match o {
+            Object::Int(i) => *i as f64,
+            Object::Real(r) => r.value(),
+            _ => f64::NAN,
+        })
+        .collect();
+    assert!(
+        b[0] <= -30.0 && b[1] <= -30.0 && b[2] >= 1030.0 && b[3] >= 1030.0,
+        "{b:?}"
+    );
+    // One stream under two fill colours: the call would be right for one of them only.
+    let mut doc = page(b"");
+    in_form(
+        &mut doc,
+        b"BT /T9 40 Tf 10 100 Td (b) Tj ET",
+        b"1 0 0 rg /X1 Do 0 1 0 rg /X1 Do",
+    );
+    refuses(doc, codes::CONTEXT, "different contexts", "two colours");
+}
+
+/// `gs` after `d1`. The keys of colour and transparency have no effect there (8.6.8, Table 111)
+/// and are cut, those of the line stay, a mixed dictionary and the keys 8.6.8 does not name
+/// refuse.
+#[test]
+fn gs_in_a_d1_glyph() {
+    let page = |pairs: &[(&str, Object)]| {
+        t3_page(
+            &[b"1000 0 0 0 1000 1000 d1 /G0 gs 200 200 500 500 re S"],
+            res_with("ExtGState", "G0", Object::Dict(dict_of(pairs))),
+            b"BT /T9 40 Tf 10 100 Td (a) Tj ET",
+        )
+    };
+    let glyph = |doc: &Document| data(doc, page_forms(doc)[0].1);
+    let (out, _) = equal(page(&[("LW", Object::Int(90))]), "/LW");
+    assert_eq!(count(&glyph(&out), b"/G0 gs"), 1, "/LW stays");
+    let (out, _) = translated(page(&[("ca", real(0.5))]));
+    assert_eq!(count(&glyph(&out), b"gs"), 0, "/ca is cut");
+    let mixed = page(&[("LW", Object::Int(90)), ("ca", real(0.5))]);
+    refuses(mixed, codes::NOT_READY, "/LW beside /ca", "mixed");
+    let op = page(&[("op", Object::Bool(true))]);
+    refuses(op, codes::NOT_READY, "/op", "/op");
+}
+
+/// A Type 3 glyph of several paints is one object (11.7.4.4, 9.3.8): in a transparent show its
+/// form is a knockout group; elsewhere the form is the plain one.
+#[test]
+fn type3_glyph_of_two_paints_is_one_object() {
+    let d1: &[u8] = b"1000 0 0 0 1000 1000 d1 0 0 600 600 re f 300 300 600 600 re f";
+    let d0: &[u8] = b"1000 0 d0 1 0 0 rg 0 0 600 600 re f 0 1 0 rg 300 300 600 600 re f";
+    let inks: &[u8] = b"1000 0 d0 0 1 0 0 k 0 0 600 600 re f 1 0 0 0 k 300 300 600 600 re f";
+    let half = || [("ca", real(0.5)), ("CA", real(0.5))];
+    let yes = || Object::Bool(true);
+    let show: &[u8] = b"/G gs BT /T9 40 Tf 10 100 Td (a) Tj ET";
+    let page = |proc: &[u8], pairs: &[(&str, Object)], content: &[u8]| {
+        let mut doc = t3_page(&[proc], Default::default(), content);
+        state(&mut doc, "G", pairs);
+        doc
+    };
+    let grouped = |doc: Document, what: &str| {
+        let (out, _) = equal(doc, what);
+        let group = Object::Dict(dict_of(&[("S", name("Transparency")), ("K", yes())]));
+        assert_eq!(form_groups(&out), [Some(group)], "{what}");
+    };
+    grouped(page(d1, &half(), show), "d1, TK true");
+    let [ca, stroke] = half();
+    let off = [ca, stroke, ("TK", Object::Bool(false))];
+    grouped(page(d0, &off, show), "d0, TK false");
+    // `Tr` does not choose the alpha of a Type 3 glyph.
+    grouped(
+        page(
+            d1,
+            &[("ca", real(0.5)), ("CA", real(1.0))],
+            b"/G gs BT /T9 40 Tf 1 Tr 10 100 Td (a) Tj ET",
+        ),
+        "d1 at 1 Tr",
+    );
+    grouped(
+        page(
+            b"1000 0 0 0 1000 1000 d1 80 w 200 200 500 500 re S",
+            &[("ca", real(1.0)), ("CA", real(0.5))],
+            show,
+        ),
+        "d1 S at CA 0.5",
+    );
+    let over = [
+        ("ca", real(0.5)),
+        ("CA", real(0.5)),
+        ("op", yes()),
+        ("OPM", Object::Int(1)),
+    ];
+    grouped(page(inks, &over, show), "two inks under op");
+    // One `Do` of a form with two paints is two paints.
+    let mut doc = only("cases.pdf", "t3");
+    let two = b"0 0 600 600 re f 300 300 600 600 re f";
+    let form = put_form(&mut doc, 1000, Default::default(), two);
+    let res = res_with("XObject", "Fm", Object::Ref(form));
+    t3_font(
+        &mut doc,
+        &[("a", b"1000 0 d0 /Fm Do")],
+        &["a"],
+        FM,
+        Some(res),
+    );
+    set_content(&mut doc, show);
+    state(&mut doc, "G", &half());
+    grouped(doc, "Do of two fills");
+
+    // One stream called opaque and transparent: the form with the group serves both.
+    let shown: &[u8] = b"BT /T9 40 Tf 10 100 Td (a) Tj ET";
+    let moved = b"/X1 Do 1 0 0 1 60 0 cm /G gs /X1 Do";
+    let mut doc = page(d0, &half(), b"");
+    in_form(&mut doc, shown, moved);
+    equal(doc, "opaque, then ca 0.5");
+    // Two opaque calls, one under `op`: the plain form, no difference between them.
+    let only_op = [("op", yes()), ("OPM", Object::Int(1))];
+    let mut doc = page(inks, &only_op, b"");
+    in_form(&mut doc, shown, moved);
+    equal(doc, "opaque, then under op");
+    // All three: the group would knock out inks of the last call.
+    let mut doc = page(inks, &half(), b"");
+    state(&mut doc, "O", &only_op);
+    in_form(
+        &mut doc,
+        shown,
+        b"/X1 Do q 1 0 0 1 60 0 cm /G gs /X1 Do Q 1 0 0 1 120 0 cm /O gs /X1 Do",
+    );
+    refuses(doc, codes::CONTEXT, "different contexts", "three states");
+
+    // One paint: the plain form with the own `ca` of the glyph, and one `B` too.
+    let own = |proc: &[u8], ca: f64| {
+        let res = res_with("ExtGState", "O", Object::Dict(dict_of(&[("ca", real(ca))])));
+        let mut doc = t3_page(&[proc], res, show);
+        state(&mut doc, "G", &half());
+        doc
+    };
+    let plain = |doc: Document, what: &str| {
+        let (out, _) = equal(doc, what);
+        assert_eq!(form_groups(&out), [None], "{what}");
+    };
+    let one = own(b"1000 0 d0 /O gs 0 0 600 600 re f", 0.25);
+    plain(one, "one fill with its own ca");
+    let one = b"1000 0 0 0 1000 1000 d1 80 w 200 200 500 500 re B";
+    plain(page(one, &half(), show), "one B");
+    // An opaque show beside a transparent one keeps the plain form.
+    let (out, _) = equal(
+        page(
+            d1,
+            &half(),
+            b"BT /T9 40 Tf 10 20 Td (a) Tj ET /G gs BT /T9 40 Tf 10 100 Td (a) Tj ET",
+        ),
+        "opaque beside transparent",
+    );
+    let mut groups: Vec<bool> = form_groups(&out).iter().map(Option::is_some).collect();
+    groups.sort_unstable();
+    assert_eq!(groups, [false, true], "two forms");
+
+    // The own `ca` is applied inside and at the call, equal to that of the show or not.
+    let twice = b"1000 0 d0 /O gs 0 0 600 600 re f 300 300 600 600 re f";
+    let sets = "sets a transparency parameter";
+    refuses(own(twice, 0.5), codes::NOT_READY, sets, "the own ca");
+    // A fill and a `B` under `op` and `OP`, of the show and of the glyph.
+    let fill_b = b"1000 0 d0 80 w 0 0 600 600 re f 300 300 600 600 re B";
+    let both = [
+        ("ca", real(0.5)),
+        ("CA", real(0.5)),
+        ("op", yes()),
+        ("OP", yes()),
+    ];
+    let why = "op and OP true";
+    refuses(page(fill_b, &both, show), codes::NOT_READY, why, "f B");
+    let res = Object::Dict(dict_of(&[("op", yes()), ("OP", yes())]));
+    let mut doc = t3_page(
+        &[b"1000 0 d0 /O gs 80 w 0 0 600 600 re f 300 300 600 600 re B"],
+        res_with("ExtGState", "O", res),
+        show,
+    );
+    state(&mut doc, "G", &half());
+    refuses(doc, codes::NOT_READY, why, "f B, own op");
+}
+
+/// Glyphs of a text object that overlap under `TK` and transparency are one knockout group
+/// (9.3.8), when they share their state.
+#[test]
+fn overlapping_glyphs_are_one_group() {
+    let square: &[u8] = b"1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f";
+    let magenta: &[u8] = b"1000 0 d0 0 1 0 0 k 0 0 1000 1000 re f";
+    let cyan: &[u8] = b"1000 0 d0 1 0 0 0 k 0 0 1000 1000 re f";
+    let half = || vec![("ca", real(0.5)), ("CA", real(0.5))];
+    let yes = || Object::Bool(true);
+    let page = |procs: &[&[u8]], pairs: &[(&str, Object)], content: &[u8]| {
+        let mut doc = t3_page(procs, Default::default(), content);
+        state(&mut doc, "G", pairs);
+        doc
+    };
+    let squares: &[u8] = b"/G gs 0.6 g BT /T9 40 Tf -20 Tc 10 100 Td (aa) Tj ET";
+    let (_, report) = equal(page(&[square], &half(), squares), "squares");
+    assert_eq!(report.knockout_groups, 1, "squares");
+    let mut over = half();
+    over.extend([("op", yes()), ("OPM", Object::Int(1))]);
+    let inks: &[u8] = b"/G gs BT /T9 40 Tf -20 Tc 10 100 Td (ab) Tj ET";
+    let (_, report) = equal(page(&[magenta, cyan], &over, inks), "two inks");
+    assert_eq!(report.knockout_groups, 1, "two inks");
+    // The first known name of an array of blend modes counts (Table 51).
+    let blend = |mode: &str| [("BM", Object::Array(vec![name("Foo"), name(mode)]))];
+    let (_, report) = equal(page(&[square], &blend("Multiply"), squares), "Multiply");
+    assert_eq!(report.knockout_groups, 1, "Multiply");
+    let (_, report) = equal(page(&[square], &blend("Normal"), squares), "Normal");
+    assert_eq!(report.knockout_groups, 0, "Normal");
+    // The drawn marks count, not the declared box.
+    let wide: &[u8] = b"1000 0 0 0 300 300 d1 0 0 900 300 re f";
+    let (_, report) = translated(page(&[wide], &half(), squares));
+    assert_eq!(report.knockout_groups, 1, "marks beyond the d1 box");
+    // The state of `"` stays in the place of its show.
+    let quote = b"/G gs 0.6 g BT /T9 40 Tf 20 TL 10 100 Td (a) Tj 3 -20 (aa) \" ET";
+    let doc = page(&[square], &half(), quote);
+    let before = last_text_state(&doc);
+    let (out, report) = equal(doc, "quote");
+    assert_eq!(report.knockout_groups, 1, "quote");
+    assert_eq!(last_text_state(&out)[0], before[0], "Tw, Tc, TL");
+    // Outline points in mode 2: the two operators of one glyph, at `TK` false too.
+    let mut doc = only("cases.pdf", "fill");
+    dots_font(&mut doc);
+    let mut off = half();
+    off.push(("TK", Object::Bool(false)));
+    state(&mut doc, "G", &off);
+    set_content(&mut doc, b"/G gs BT /F1 24 Tf 2 Tr 10 100 Td (A) Tj ET");
+    let (_, report) = translated(doc);
+    assert_eq!(report.knockout_groups, 1, "points");
+
+    let refuse = |doc: Document, why: &str, what: &str| {
+        refuses(doc, codes::NOT_READY, why, what);
+    };
+    let two = b"/G gs 1 0 0 rg BT /T9 40 Tf -20 Tc 10 100 Td (a) Tj 0 1 0 rg (a) Tj ET";
+    refuse(
+        page(&[square], &half(), two),
+        "differ in state",
+        "rg between",
+    );
+    let own = |ca: f64| {
+        let res = res_with("ExtGState", "O", Object::Dict(dict_of(&[("ca", real(ca))])));
+        let mut doc = t3_page(&[b"1000 0 d0 /O gs 0 0 1000 1000 re f"], res, squares);
+        state(&mut doc, "G", &half());
+        doc
+    };
+    refuse(own(0.5), "sets a transparency parameter", "the own ca");
+    let outline = |case: &str, pairs: &[(&str, Object)], content: &[u8]| {
+        let mut doc = only("cases.pdf", case);
+        state(&mut doc, "G", pairs);
+        set_content(&mut doc, content);
+        doc
+    };
+    let tiled = b"/G gs BT /F1 60 Tf -20 Tc /Pattern cs /P scn 10 100 Td (AB) Tj ET";
+    refuse(outline("pattern", &half(), tiled), "pattern", "a pattern");
+    let mut both = half();
+    both.extend([("op", yes()), ("OP", yes())]);
+    let stroked = b"/G gs BT /F1 60 Tf -20 Tc 2 Tr 10 100 Td (AB) Tj ET";
+    refuse(outline("fill", &both, stroked), "op and OP true", "2 Tr");
+}
+
+/// A text object that ends without `ET`, at the end of the page or of a form or at a second `BT`,
+/// is written as with it: its shows wait for `ET` under transparency.
+#[test]
+fn text_object_without_et_is_written() {
+    let first = "BT /F1 60 Tf -20 Tc 10 100 Td (AB) Tj";
+    let second = "BT /F1 60 Tf -20 Tc 10 20 Td (AB) Tj";
+    let two = (
+        format!("{first} {second}"),
+        format!("{first} ET {second} ET"),
+    );
+    for (open_end, closed) in [(first.to_owned(), format!("{first} ET")), two] {
+        for form in [false, true] {
+            let convert = |text: &str| {
+                let mut doc = only("cases.pdf", "fill");
+                state(&mut doc, "G", &[("ca", real(0.5)), ("CA", real(0.5))]);
+                if form {
+                    in_form(&mut doc, text.as_bytes(), b"/G gs /X1 Do");
+                } else {
+                    set_content(&mut doc, format!("/G gs {text}").as_bytes());
+                }
+                translated(doc)
+            };
+            let what = format!("form {form}: {open_end}");
+            let ((out, report), (whole, expected)) = (convert(&open_end), convert(&closed));
+            assert!(support::ink(&whole, 1, 72) > 0, "{what}: an empty page");
+            assert_eq!(edge(&whole, 1, &out, 1, 72), (0, 0), "{what}");
+            assert_eq!(report.knockout_groups, expected.knockout_groups, "{what}");
+            for id in content_streams(&out) {
+                let names = ops(&out, id);
+                assert!(!names.iter().any(|n| n == b"Tj"), "{what}: {names:?}");
+            }
+        }
+    }
+}
+
+/// Text of a hidden form and a hidden Type 3 show are converted in place, the layer goes on
+/// hiding them.
+#[test]
+fn hidden_text_is_translated() {
+    for (name, limits) in [("hidden-form", (E72, E300)), ("t3-hidden", (0, E300))] {
+        let (mut src, mut out, _) = translate(name);
+        assert_eq!(font_objects(&out), 0, "{name}: fonts");
+        assert_eq!(edge(&src, 1, &out, 1, 72), (0, 0), "{name}: the layer off");
+        layer_on(&mut src);
+        layer_on(&mut out);
+        assert!(support::ink(&out, 1, 72) > 0, "{name}: the layer on");
+        let w = worst(&src, &out);
+        assert!(w.0 <= limits.0 && w.1 <= limits.1, "{name}: {w:?}");
+    }
+}
+
+/// A `Tf` whose name the resources do not hold is shown in Helvetica, and so converted: as the
+/// page whose resources hold Helvetica without a program.
+#[test]
+fn unknown_font_name_becomes_helvetica() {
+    let show = b"2 w BT /Nope 60 Tf 1 Tr 10 100 Td (AB) Tj ET";
+    let (out, report) = translated_content("fill", show);
+    let mut doc = only("cases.pdf", "fill");
+    let font = dict_of(&[
+        ("Type", name("Font")),
+        ("Subtype", name("Type1")),
+        ("BaseFont", name("Helvetica")),
+        ("Encoding", name("WinAnsiEncoding")),
+    ]);
+    page_res(&mut doc, "Font", "Nope", Object::Dict(font));
+    set_content(&mut doc, show);
+    let (named, _) = translated(doc);
+    assert!(support::ink(&named, 1, 72) > 0, "an empty page");
+    assert_eq!(edge(&named, 1, &out, 1, 72), (0, 0), "plates");
+    assert_eq!(font_objects(&out), 0, "fonts");
+    let mut subs = report
+        .warnings
+        .iter()
+        .filter(|w| w.code == codes::SUBSTITUTED);
+    let first = subs.next().expect("a warning");
+    assert!(first.text.contains("Helvetica"), "{}", first.text);
+    assert_eq!(first.object, None, "{}", first.text);
+    assert!(subs.next().is_none(), "one warning");
+    assert!(!ops(&out, page_stream(&out)).iter().any(|o| o == b"Tf"));
+}
+
+/// A repair note that changes no text operator lets the page convert: an annotation `/Rect` of
+/// zero width, a font program with an unknown filter.
+#[test]
+fn notes_beside_the_text_do_not_refuse() {
+    let mut flat = only("cases.pdf", "annot");
+    let page = dict(&flat, flat.page(1).unwrap().unwrap().id().unwrap());
+    let Some(Object::Array(annots)) = page.get(b"Annots") else {
+        panic!("/Annots")
+    };
+    let annot = annots[0].as_ref_id().unwrap();
+    edit(&mut flat, annot, |d| {
+        let rect = [10, 10, 10, 100].map(Object::Int).to_vec();
+        d.insert(Name::new("Rect"), Object::Array(rect));
+    });
+    let mut filter = only("cases.pdf", "fill");
+    let page = dict(&filter, filter.page(1).unwrap().unwrap().id().unwrap());
+    let Some(Object::Dict(res)) = page.get(b"Resources") else {
+        panic!()
+    };
+    let Some(Object::Dict(fonts)) = res.get(b"Font") else {
+        panic!()
+    };
+    let font = dict(
+        &filter,
+        fonts.get(b"F1").and_then(Object::as_ref_id).unwrap(),
+    );
+    let descriptor = font.get(b"FontDescriptor").and_then(Object::as_ref_id);
+    let program = dict(&filter, descriptor.unwrap())
+        .get(b"FontFile2")
+        .and_then(Object::as_ref_id)
+        .unwrap();
+    let raw = ifpdf_model::Bytes::from(data(&filter, program));
+    let mut encoded = dict(&filter, program);
+    encoded.remove(b"DecodeParms");
+    encoded.insert(Name::new("Filter"), name("XXXDecode"));
+    let put = Put::Stream {
+        dict: encoded,
+        data: StreamData::Encoded(raw.slice(0..raw.len())),
+    };
+    filter.batch(|b| b.put(program, put)).unwrap();
+    for (what, doc) in [("/Rect", flat), ("/Filter", filter)] {
+        let src = open(&saved(&doc));
+        let (out, _) = translated(doc);
+        let w = worst(&src, &out);
+        assert!(support::ink(&src, 1, 72) > 0, "{what}: an empty page");
+        assert!(w.0 <= E72 && w.1 <= E300, "{what}: {w:?}");
+        assert_eq!(font_objects(&out), 0, "{what}");
+    }
 }

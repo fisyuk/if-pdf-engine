@@ -9,6 +9,11 @@ pub use ifpdf_color::Intent;
 #[non_exhaustive]
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
+    /// Device settings removed from every graphics state: the first step. The annotations, the
+    /// black paint, the inks, the colours and the flattening see a document in which the entries
+    /// never were, so the outcome is that of two calls of `run`; a refusal of a later step takes
+    /// the removal back too.
+    pub settings: Settings,
     /// Conversion of colour to the CMYK of the output condition.
     pub colors: Option<ColorTarget>,
     /// Black text and vector: a `run` step before the conversion (T12). Black and white are
@@ -37,13 +42,14 @@ pub struct Plan {
     /// - [`crate::Report`] counts the conversion of pages the raster then replaced.
     ///
     /// To make the raster from the source colours, call [`ifpdf_flatten::flatten`] first, then
-    /// `run`. With one of those three fields `run` uses
+    /// `run`. With one of those three fields, or with `settings` that remove an entry, `run` uses
     /// [`all_or_nothing`](ifpdf_model::Document::all_or_nothing), so inside a caller's own it
     /// gives `Unsupported`.
     ///
-    /// Refused: a gray or RGB target (`transform.not_ready`), profiles that differ from those of
-    /// `colors` (`transform.destination`). There are no defaults (decision 2026-12-02).
-    ///
+    /// Refused (`transform.destination`): a target other than the model of `colors`, and profiles
+    /// other than theirs. The profile of the target's space is `destination`, the two others are
+    /// those of `sources`, so a page converted before the raster is not converted again. The
+    /// command-line key is `-dHaveTransparency=false`. There are no defaults (decision 2026-12-02).
     pub flatten: Option<ifpdf_flatten::Flatten>,
     /// Spot colourants to process: the mechanism of `ifpdf-inks` one step before the colour conversion
     /// (T1); name patterns are case-sensitive (the default of the `ifpdf-inks` ticket). Inside
@@ -68,6 +74,23 @@ pub struct Plan {
     /// while `inks`, `black` or `flatten` is planned refuses the run (`transform.not_ready`):
     /// those steps do not know the kept set.
     pub keep_unconverted: bool,
+}
+
+/// Kinds of device settings to remove from the graphics state parameter dictionaries (ISO 32000-2,
+/// 8.4.5, Table 57), `/Default` values too; `Default`: none. The states, their other entries and
+/// the `gs` operators stay. `/TR` of a `/SMask` dictionary stays as well: it is the function of the
+/// mask (11.6.5.1, Table 142), no device setting.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// `/OP`, `/op`; `/OPM` stays, it has no effect without them.
+    pub overprint: bool,
+    /// `/BG`, `/BG2`, `/UCR`, `/UCR2`.
+    pub black_generation: bool,
+    /// `/TR`, `/TR2`. A `/TransferFunction` inside a halftone (10.6.5) is a part of the halftone.
+    pub transfer: bool,
+    /// `/HT`.
+    pub halftone: bool,
 }
 
 /// Definitions the inks step converts: a rejected definition is left untouched by the
@@ -310,6 +333,8 @@ mod tests {
     #[test]
     fn plan_fields() {
         let Plan {
+            // A step before all others, also before flatten.
+            settings: _,
             colors: _,
             black: _,
             annotations: _,

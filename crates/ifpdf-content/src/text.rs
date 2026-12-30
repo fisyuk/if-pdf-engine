@@ -391,12 +391,12 @@ pub(crate) fn operator(
                         // hold; gs paints with Helvetica at the operand's size.
                         run.marking(&[Param::Font], "font", |run| {
                             run.drawn_repair(
-                            format!(
-                                "Tf: resource /Font /{} not found: Helvetica with WinAnsiEncoding",
-                                crate::ops::search::nul_name(resource.as_bytes())
-                            ),
-                            at.from,
-                        );
+                                format!(
+                                    "{NO_FONT}{}{NO_FONT_END}",
+                                    crate::ops::search::nul_name(resource.as_bytes())
+                                ),
+                                at.from,
+                            );
                         });
                         substitute(run)?
                     }
@@ -749,14 +749,31 @@ fn substitute_pdf() -> Vec<u8> {
     out
 }
 
+/// The note of a `Tf` whose name the resources do not hold, before and after the name.
+const NO_FONT: &str = "Tf: resource /Font /";
+const NO_FONT_END: &str = " not found: Helvetica with WinAnsiEncoding";
+
+/// The note of a font whose program has a filter that is not read, before and after the name.
+const UNREAD: &str = "font program with filter /";
+const UNREAD_END: &str = ": read as not embedded";
+
+/// Whether `warning` is a drawn `pdf.gs_repair` note that changes no text operator: a `Tf` whose
+/// name the resources do not hold, its shows drawn in Helvetica; a font whose program has a filter
+/// that is not read; an annotation `/Rect` of zero width or height, beside the text of its
+/// appearance. A converter that refuses a repair inside a text object may let these pass.
+pub fn keeps_text(warning: &ifpdf_model::Warning) -> bool {
+    let text = warning.text.as_str();
+    warning.code == "pdf.gs_repair"
+        && (text == crate::ops::ZERO_RECT
+            || text.starts_with(NO_FONT) && text.ends_with(NO_FONT_END)
+            || text.starts_with(UNREAD) && text.ends_with(UNREAD_END))
+}
+
 /// The note of a font whose program has a filter that is not read.
 fn unread(font: &Font) -> Option<String> {
-    font.unread.as_ref().map(|filter| {
-        format!(
-            "font program with filter /{}: read as not embedded",
-            quoted(filter)
-        )
-    })
+    font.unread
+        .as_ref()
+        .map(|filter| format!("{UNREAD}{}{UNREAD_END}", quoted(filter)))
 }
 
 /// A show is drawn in `font`: the repairs of the font itself wait for it. The font's notes are given

@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
-use common::{dir, open};
+use common::{dir, open, raws};
 use ifpdf::pdfwrite::keys::{KEYS, State};
 use ifpdf::{GsEnv, run};
 use ifpdf_color::Intent;
@@ -1116,4 +1116,271 @@ fn c1_keep_unconverted() {
         panic!("page 1 /Contents is not a stream");
     };
     assert_eq!(decoded(&doc, contents), page1);
+}
+
+/// The images of a file: width, height, colour space and decoded samples.
+fn rasters(bytes: &[u8]) -> Vec<(i64, i64, String, Vec<u8>)> {
+    let doc = open(bytes);
+    let mut found = Vec::new();
+    for number in raws(bytes).into_keys() {
+        let parsed = doc.get(ObjId::new(number, 0)).expect("object");
+        let Some(Body::Stream(s)) = parsed.map(|p| p.body.clone()) else {
+            continue;
+        };
+        if s.dict.get(b"Subtype").and_then(Object::as_name) != Some(b"Image") {
+            continue;
+        }
+        let side = |key: &[u8]| match s.dict.get(key) {
+            Some(Object::Int(n)) => *n,
+            other => panic!("a side {other:?}"),
+        };
+        let space = show(s.dict.get(b"ColorSpace").expect("/ColorSpace"));
+        found.push((side(b"Width"), side(b"Height"), space, decoded(&doc, &s)));
+    }
+    found
+}
+
+const FLATTEN: &str = "-dHaveTransparency=false";
+/// A process colour over the left half of the page.
+const SOLID: &str = "0.2 0.4 0.6 rg 0 0 10 20 re f";
+
+/// Two pages of 20 × 20 pt: an opaque one with [`SOLID`]; [`SOLID`], half-transparent paint, a
+/// layer, a printed stamp and a link of border width 0. `/OutputIntents` holds `intents`, object 5
+/// is a CMYK profile.
+fn two_pages(intents: &str) -> Vec<u8> {
+    let page = |rest: &str| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] {rest} >>").into_bytes()
+    };
+    let content = format!("{SOLID} /A gs 0 g 10 0 5 5 re f /OC /L BDC 1 0 0 rg 10 10 3 3 re f EMC");
+    ifpdf_cos::testing::document(&[
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /OutputIntents [{intents}] \
+             /OCProperties << /OCGs [8 0 R] /D << /ON [8 0 R] >> >> >>"
+        )
+        .into_bytes(),
+        b"<< /Type /Pages /Count 2 /Kids [3 0 R 6 0 R] >>".to_vec(),
+        page("/Contents 4 0 R /Resources << >>"),
+        stream("", SOLID.as_bytes()),
+        stream("/N 4", &bytes_of(PSO)),
+        page(
+            "/Contents 7 0 R /Annots [9 0 R 11 0 R] /Resources << \
+             /ExtGState << /A << /ca 0.5 >> >> /Properties << /L 8 0 R >> >>",
+        ),
+        stream("", content.as_bytes()),
+        b"<< /Type /OCG /Name (a) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Stamp /Rect [14 14 18 18] /F 4 /AP << /N 10 0 R >> >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 4 4] /Resources << >>",
+            b"0 0 1 rg 0 0 4 4 re f",
+        ),
+        b"<< /Type /Annot /Subtype /Link /Rect [1 1 4 4] /F 4 /Border [0 0 0] \
+          /Dest [3 0 R /Fit] >>"
+            .to_vec(),
+    ])
+}
+
+/// `-dHaveTransparency=false`, the branches of the choice of colour, on the two pages of
+/// [`two_pages`]. Catches a wrong branch or order, a second conversion of a converted page, an
+/// opaque page rastered, annotations kept beside the raster, layers lost without a line, the raster
+/// hidden from the image step, two resolutions found only after the input is read.
+#[test]
+fn flattening_and_its_colour() {
+    let d = dir("s394-t5");
+    let plain = two_pages("");
+    let declared = two_pages(&intent("GTS_PDFX"));
+    // No key more: DeviceRGB.
+    write(&d, &plain);
+    let r = pdfwrite(&d, &[FLATTEN, "-r72x72"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(
+        r.err.matches("Warning: flatten.layers: ").count(),
+        1,
+        "{}",
+        r.err
+    );
+    let out = output(&d);
+    let images = rasters(&out);
+    let [(20, 20, space, data)] = &images[..] else {
+        panic!("one image of the size of the second page");
+    };
+    assert_eq!(space, "/DeviceRGB");
+    // The solid of the page, 255 · (0.2 0.4 0.6).
+    assert_eq!(data[..3], [51, 102, 153]);
+    assert_eq!(ops(&out), ops(&plain), "the opaque page");
+    let doc = open(&out);
+    let page = doc.page(2).expect("page").expect("page");
+    let annots = page.dict().get(b"Annots").expect("/Annots");
+    let annots = tree(&doc, annots, &mut vec![page.id().expect("a page object")]);
+    assert!(
+        annots.contains("/Link") && !annots.contains("/Stamp"),
+        "{annots}"
+    );
+    // A CMYK output condition.
+    let space = |out: &[u8]| -> Vec<String> { rasters(out).into_iter().map(|i| i.2).collect() };
+    let out = converted(&d, &declared, &[FLATTEN, "-r72x72"]);
+    assert_eq!(space(&out), ["/DeviceCMYK"]);
+    // A conversion is asked before the condition, and gives its own profile.
+    let gray = [
+        FLATTEN,
+        "-r72x72",
+        "-sColorConversionStrategy=Gray",
+        "-sOutputICCProfile={g18}",
+    ];
+    let out = converted(&d, &declared, &gray);
+    assert_eq!(space(&out), ["/DeviceGray"]);
+    let drawn = ops(&out);
+    let level: f64 = drawn
+        .iter()
+        .find_map(|op| op.strip_suffix(" g"))
+        .unwrap_or_else(|| panic!("no gray: {drawn:?}"))
+        .parse()
+        .expect("a number");
+    let sample = f64::from(rasters(&out)[0].3[0]);
+    assert!(
+        (sample - level * 255.0).abs() <= 1.0,
+        "{sample} for {level}"
+    );
+    // The image step sees the raster.
+    let coarse = [
+        FLATTEN,
+        "-r144x144",
+        "-dDownsampleColorImages=true",
+        "-dColorImageResolution=72",
+    ];
+    for (keys, side) in [(&coarse[..2], 40), (&coarse[..], 20)] {
+        let out = converted(&d, &plain, keys);
+        let sides: Vec<_> = rasters(&out).iter().map(|i| (i.0, i.1)).collect();
+        assert_eq!(sides, [(side, side)], "{keys:?}");
+    }
+    // Two different resolutions are refused before the input is opened.
+    std::fs::remove_file(d.join("in.pdf")).expect("the input");
+    let r = pdfwrite(&d, &[FLATTEN, "-r72x36"]);
+    assert_eq!(r.code, 1, "{}", r.err);
+    assert!(
+        r.err.starts_with("Error: switch.unsupported: "),
+        "{}",
+        r.err
+    );
+}
+
+/// The CMYK raster follows `-dBlackPtComp` as the conversion of a vector page to the same profile
+/// does, for `-dHaveTransparency=false` and for a lowering; under `-dPDFX` and `-dPDFA` it has no
+/// compensation whatever the key. Catches a key that does not reach the CMYK raster, and one that
+/// reaches the raster of a conversion to a standard.
+#[test]
+fn cmyk_raster_follows_black_point_compensation() {
+    let d = dir("s394-bpc");
+    let input = two_pages(&format!("{} {}", intent("GTS_PDFX"), intent("GTS_PDFA1")));
+    let level = "-dCompatibilityLevel=1.3";
+    let solid = |keys: &[&str]| -> Vec<u8> {
+        let images = rasters(&converted(&d, &input, keys));
+        let [(_, _, space, data)] = &images[..] else {
+            panic!("{keys:?}: one image");
+        };
+        assert_eq!(space, "/DeviceCMYK", "{keys:?}");
+        data[..4].to_vec()
+    };
+    let [with, without] = ["-dBlackPtComp=1", "-dBlackPtComp=0"].map(|key| {
+        let vector = ops(&converted(
+            &d,
+            &input,
+            &[
+                "-sColorConversionStrategy=CMYK",
+                "-sOutputICCProfile={pso}",
+                key,
+            ],
+        ));
+        let vector: Vec<f64> = vector
+            .iter()
+            .find_map(|op| op.strip_suffix(" k"))
+            .unwrap_or_else(|| panic!("no CMYK colour: {vector:?}"))
+            .split(' ')
+            .map(|n| n.parse().expect("a number"))
+            .collect();
+        let raster = solid(&[FLATTEN, "-r72", key]);
+        for (sample, tint) in raster.iter().zip(&vector) {
+            assert!(
+                (f64::from(*sample) - tint * 255.0).abs() <= 1.0,
+                "{key}: {raster:?} for {vector:?}"
+            );
+        }
+        assert_eq!(solid(&["-r72", level, key]), raster, "{key}: a lowering");
+        raster
+    });
+    assert_ne!(with, without);
+    assert_eq!(solid(&[FLATTEN, "-r72"]), with, "without the key");
+    for keys in [
+        &["-dPDFX=3"][..],
+        &["-dPDFA=1"],
+        &["-dPDFX=4", FLATTEN, "-r72"],
+        &["-dPDFA=2", FLATTEN, "-r72"],
+    ] {
+        for key in ["-dBlackPtComp=1", "-dBlackPtComp=0"] {
+            assert_eq!(solid(&[keys, &[key]].concat()), without, "{keys:?} {key}");
+        }
+    }
+}
+
+/// A lowering that must flatten and has no CMYK profile: DeviceRGB, the model of a conversion if
+/// there is one; under PDF/X-3 and PDF/A-1 the refusal stays. Catches the last resort given to
+/// nobody or to everybody, and an RGB raster in a gray file.
+#[test]
+fn lowering_without_a_cmyk_profile() {
+    let d = dir("s394-t6");
+    let input = synth(
+        "/A gs 0 0 1 rg 0 0 9 9 re f",
+        "/ExtGState << /A << /ca 0.5 >> >>",
+        "",
+        "",
+        &[],
+    );
+    let level = "-dCompatibilityLevel=1.3";
+    let gray = "-sColorConversionStrategy=Gray";
+    for (keys, space) in [
+        (&["-r72", level][..], "/DeviceRGB"),
+        (&["-r72", level, gray], "/DeviceGray"),
+    ] {
+        let out = converted(&d, &input, keys);
+        assert!(out.starts_with(b"%PDF-1.3"), "{keys:?}");
+        let spaces: Vec<_> = rasters(&out).into_iter().map(|i| i.2).collect();
+        assert_eq!(spaces, [space], "{keys:?}");
+    }
+    for part in ["-dPDFX=3", "-dPDFA=1"] {
+        fails(&d, &input, &["-r72", level, part], "version.lower");
+    }
+}
+
+/// The page turn and `-dHaveTransparency=false` go by the pages of the mended tree: `/Count` is
+/// wrong, an item of `/Kids` is no page, the second page is a stream object. Catches a step before
+/// the mend: a page that is a stream left lying or left transparent.
+#[test]
+fn turn_and_flattening_on_a_mended_page_tree() {
+    let d = dir("s394-mended");
+    let page = "/Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Contents 5 0 R /Resources << \
+                /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> \
+                /ExtGState << /A << /ca 0.5 >> >> >>";
+    let input = ifpdf_cos::testing::document(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Count 7 /Kids [3 0 R 12 4 0 R] >>".to_vec(),
+        format!("<< {page} >>").into_bytes(),
+        stream(page, b"x"),
+        stream(
+            "",
+            b"BT /H 4 Tf 0 1 -1 0 10 2 Tm (abc) Tj ET /A gs 0 g 10 0 5 5 re f",
+        ),
+    ]);
+    write(&d, &input);
+    let r = pdfwrite(&d, &["-dAutoRotatePages=/PageByPage"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let doc = open(&output(&d));
+    let turns: Vec<_> = (1..=doc.page_count())
+        .map(|n| doc.page(n).expect("page").expect("reads").rotate())
+        .collect();
+    assert_eq!(turns, [90, 90], "{}", r.err);
+    let r = pdfwrite(&d, &[FLATTEN, "-r72"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let out = output(&d);
+    assert_eq!(open(&out).page_count(), 2, "{}", r.err);
+    let sides: Vec<_> = rasters(&out).iter().map(|i| (i.0, i.1)).collect();
+    assert_eq!(sides, [(20, 20), (20, 20)], "{}", r.err);
 }

@@ -21,8 +21,8 @@
 //!
 //!
 //! Code 1 — only `conform.guard` (the order of calls), `Err` of `identify`, of `drop_claim`
-//! or its transaction, a claim after dropping, `conform.writer`, `pdf.limit` of [`converted`] and a
-//! document write error.
+//! or its transaction, a claim after dropping, `conform.writer`, `pdf.limit` of [`converted`], a
+//! document write error and `output.write` (the place of the output failed).
 //! The maintenance date is 1 s later than the latest date of the input data (`date::after_data`,
 //! decision
 //! 2026-11-30); the system time is not read (principle 5).
@@ -338,7 +338,9 @@ pub fn save(
                         .collect();
                     Ok((preserved.saved, lines))
                 }
-                Err(error) if error.code == WRITER || error.code == GUARD => {
+                // A failed or cancelled output is no broken claim either: no second save.
+                //
+                Err(error) if [WRITER, GUARD, ErrorKind::Output.code()].contains(&error.code) => {
                     Err(cli(label, &error))
                 }
                 // The guard broke, not the write (s′): drop what is left in the document and

@@ -14,8 +14,8 @@ use super::Batch;
 use crate::document::Document;
 use crate::page::{BoxKind, Page, Rect};
 use crate::read::number;
-use crate::tree::{CROP, Pass, ROTATE, Raw, Tree, pass};
-use crate::value::Value;
+use crate::tree::{CROP, Mend, Pass, ROTATE, Raw, Record, Tree, pass};
+use crate::value::{Step, Value};
 
 /// The result of removing pages or an annotation: `edit.*` warnings (R6, R13).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -122,6 +122,25 @@ pub(crate) struct Shape<'t> {
     leaves: Vec<usize>,
 }
 
+impl Tree {
+    /// An edit of a page or node that is a stream refuses: writing its dictionary alone would
+    /// drop the data in silence.
+    pub(super) fn no_stream(&self, record: usize) -> Result<(), Error> {
+        if !self.mends.get(&record).is_some_and(|mend| mend.stream) {
+            return Ok(());
+        }
+        let holder = self.records.get(record).map(|record| record.holder);
+        Err(unsupported(
+            holder,
+            format!(
+                "page tree: object {} is a stream, not a dictionary: mend the tree first \
+                 (Document::drop_null_kids)",
+                holder.map(number).unwrap_or_default()
+            ),
+        ))
+    }
+}
+
 impl<'t> Shape<'t> {
     pub(crate) fn new(tree: &'t Tree) -> Shape<'t> {
         let n = tree.records.len();
@@ -219,6 +238,7 @@ impl<'t> Shape<'t> {
                 ),
             ));
         };
+        self.tree.no_stream(entry.record)?;
         if self.occurrences.get(entry.record).copied().unwrap_or(0) > 1 {
             return Err(unsupported(
                 Some(id),
@@ -263,8 +283,9 @@ impl<'t> Shape<'t> {
     }
 
     /// The object number of a node: a node that is a direct dictionary (the root in the catalog or
-    /// a dictionary in `/Kids`) — `Unsupported`.
+    /// a dictionary in `/Kids`) or a stream — `Unsupported`.
     pub(crate) fn node_id(&self, node: usize) -> Result<ObjId, Error> {
+        self.tree.no_stream(node)?;
         let record = self
             .tree
             .records
@@ -411,7 +432,7 @@ pub(super) fn dict_value(doc: &Document, id: ObjId) -> Result<Value, Error> {
 ///
 ///
 /// If [`Document::null_kids`] is not empty, its first node gives `Unsupported` with that node as
-/// object, offset `None`, and the text `page tree: node N G holds {count} null /Kids items: drop
+/// object, offset `None`, and the text `page tree: node N G holds {count} skipped /Kids items: drop
 /// them first (Document::drop_null_kids)`, where `N G` is the [`Display`](std::fmt::Display) of
 /// the node. Otherwise it is `Ok(())`.
 pub fn null_kids_refusal(doc: &Document) -> Result<(), Error> {
@@ -419,7 +440,7 @@ pub fn null_kids_refusal(doc: &Document) -> Result<(), Error> {
         Some(&(node, count)) => Err(unsupported(
             Some(node),
             format!(
-                "page tree: node {} holds {count} null /Kids items: drop them first \
+                "page tree: node {} holds {count} skipped /Kids items: drop them first \
                  (Document::drop_null_kids)",
                 number(node)
             ),
@@ -505,7 +526,7 @@ pub(crate) fn record_value(
     key: &[u8],
 ) -> Result<Option<Object>, Error> {
     let entry = entry_value(doc, record)?;
-    Ok(entry.and_then(|entry| entry.object()?.as_dict()?.get(key).cloned()))
+    Ok(entry.and_then(|entry| entry.dict()?.get(key).cloned()))
 }
 
 /// The tree entry `record` as a value; `None` where no value stands.
@@ -515,8 +536,8 @@ pub(super) fn entry_value(doc: &Document, record: usize) -> Result<Option<Value>
     };
     let parsed = doc.store.get(record.holder)?;
     let entry = parsed.map(|parsed| Value::new(parsed, record.holder, record.path.clone()));
-    // A stream is no entry of the tree.
-    Ok(entry.filter(|entry| entry.object().is_some()))
+    // A stream stands for its dictionary.
+    Ok(entry.filter(|entry| entry.object().is_some() || entry.stream().is_some()))
 }
 
 /// Page `number` (from 1), as [`Document::page`].
@@ -897,83 +918,461 @@ impl Document {
         Ok(Removed { warnings })
     }
 
-    /// Drop the skipped `/Kids` items: in one transaction each node of [`Document::null_kids`]
-    /// gets `/Kids` without them (the other items in order; a direct array stays direct, an array
-    /// by reference is replaced by a direct one), and `/Count` of that node and of every ancestor
-    /// becomes the number of page leaves the open view finds below it; nothing else changes. One
-    /// warning `pdf.page_tree` per node. A tree without such items: `Edited` with no change. A
-    /// node that is a direct dictionary — `Unsupported`.
+    /// Mend the page tree, so that every reader finds in it the pages the open view found. In one
+    /// transaction:
+    ///
+    /// - the items of [`Document::null_kids`] leave `/Kids`, the other items in order (an array by
+    ///   reference is replaced by a direct one);
+    /// - a `/Count` that is not the number of page leaves the view finds below its node, or is given
+    ///   by a reference chain, becomes that number;
+    /// - a node below the root without a `/Kids` array gets an empty one;
+    /// - a `/Type` other than that of the node or page the entry is read as becomes `/Pages` or
+    ///   `/Page`;
+    /// - a page or node below the root that is a stream, or whose `/Type` names something else,
+    ///   stays as it is, since the document can use the object as something else too (a form a page
+    ///   draws, the catalog): `/Kids` gets a new object with its dictionary, mended and without the
+    ///   keys of a stream (ISO 32000-2 Table 5), and the `/Parent` of its children follows;
+    /// - only a dictionary other than the catalog whose `/Parent` is a node of the tree that keeps
+    ///   its number (Tables 30, 31) can be nothing but a page or node with a wrong `/Type`: it gets
+    ///   the right one under its number, and so does the root.
+    ///
+    /// A link, an outline item or a destination that names an object replaced by a new one still
+    /// names the old object, which is no page of the document: it no longer leads to the page.
+    ///
+    /// A page or node that is a direct dictionary is mended in the object that holds it. Nothing
+    /// else changes. Warnings `pdf.page_tree`: one per node that loses items, and one for the rest,
+    /// with the number of new objects and the first of them. A tree with nothing to mend: `Edited`
+    /// with no change.
     pub fn drop_null_kids(&mut self) -> Result<Edited, Error> {
-        if self.tree.null_kids.is_empty() {
+        let tree = &self.tree;
+        if tree.null_kids.is_empty() && tree.mends.is_empty() {
             return Ok(Edited::default());
         }
         self.editable()?;
-        let shape = Shape::new(&self.tree);
-        // Every parent of each entry (a node may stand in the tree more than once).
-        let mut parents: Vec<Vec<usize>> = vec![Vec::new(); self.tree.records.len()];
-        for (node, kids) in self.tree.kids.iter().enumerate() {
-            for &kid in kids.iter().flatten() {
-                if let Some(list) = parents.get_mut(kid)
-                    && !list.contains(&node)
-                {
-                    list.push(node);
+        let shape = Shape::new(tree);
+        let skipped: BTreeMap<usize, &[usize]> = tree
+            .null_kids
+            .iter()
+            .map(|(record, items)| (*record, items.as_slice()))
+            .collect();
+        let moved = moved_entries(self, &shape)?;
+        let mut parents = new_parents(self, &shape, &moved)?;
+        let numbers: BTreeMap<ObjId, ObjId> = moved
+            .iter()
+            .filter_map(|(record, new)| Some((tree.records.get(*record)?.id()?, *new)))
+            .collect();
+        // The nodes of the moved entries, each with the new number of the item at each such index.
+        let mut items: BTreeMap<usize, BTreeMap<usize, ObjId>> = BTreeMap::new();
+        for (node, kids) in tree.kids.iter().enumerate() {
+            if moved.is_empty() {
+                break;
+            }
+            let past = skipped.get(&node).copied().unwrap_or_default();
+            // The entries are the items of the array without the skipped ones, in order.
+            let places = (0usize..).filter(|index| past.binary_search(index).is_err());
+            for (kid, place) in kids.iter().flatten().zip(places) {
+                if let Some(id) = moved.get(kid) {
+                    items.entry(node).or_default().insert(place, *id);
                 }
             }
         }
-        let mut dicts: BTreeMap<usize, (ObjId, Dict, Dict)> = BTreeMap::new();
-        let mut warnings = Vec::new();
-        for (record, skipped) in &self.tree.null_kids {
-            let id = shape.node_id(*record)?;
-            let before = dict_of(self, id)?;
-            let mut dict = before.clone();
-            let items: Vec<Object> = kids_of(self, id, &dict)?
-                .into_iter()
-                .enumerate()
-                .filter(|(index, _)| !skipped.contains(index))
-                .map(|(_, item)| item)
-                .collect();
-            dict.insert(Name::new("Kids"), Object::Array(items));
-            let count = shape.leaves(*record);
-            warnings.push(edit_warning(
-                "pdf.page_tree",
-                Some(id),
-                format!(
-                    "page tree: node {}: {} null /Kids items dropped, /Count {count}",
-                    number(id),
-                    skipped.len()
-                ),
-            ));
-            dicts.insert(*record, (id, before, dict));
-        }
-        // The nodes and their ancestors: `/Count` as the leaves found.
-        let mut stack: Vec<usize> = self.tree.null_kids.iter().map(|(r, _)| *r).collect();
-        let mut seen: BTreeSet<usize> = BTreeSet::new();
-        while let Some(record) = stack.pop() {
-            if !seen.insert(record) {
-                continue;
-            }
-            if let Some(list) = parents.get(record) {
-                stack.extend(list.iter().copied());
-            }
-            if let std::collections::btree_map::Entry::Vacant(slot) = dicts.entry(record) {
-                let id = shape.node_id(record)?;
-                let before = dict_of(self, id)?;
-                slot.insert((id, before.clone(), before));
-            }
-            if let Some((_, _, dict)) = dicts.get_mut(&record) {
+        let records: BTreeSet<usize> = skipped
+            .keys()
+            .chain(tree.mends.keys())
+            .chain(items.keys())
+            .chain(parents.keys())
+            .copied()
+            .collect();
+        // The edits of each object, with the number of the new object they go to, if any, by the path
+        // in it. An entry stands after its node, so the last first: the array a node takes from
+        // another object is mended by then. Of two entries for one direct dictionary (nodes with one
+        // array) the first the walk met counts.
+        let mut edits: BTreeMap<(ObjId, Option<ObjId>), BTreeMap<Vec<Step>, Repair>> =
+            BTreeMap::new();
+        for &record in records.iter().rev() {
+            let entry = tree
+                .records
+                .get(record)
+                .ok_or_else(|| malformed(None, "no page tree entry"))?;
+            let mend = tree.mends.get(&record).copied().unwrap_or_default();
+            let mut repair = Repair {
+                stream: mend.stream,
+                parent: parents.remove(&record),
+                ..Repair::default()
+            };
+            if mend.count || mend.surplus {
                 let count = i64::try_from(shape.leaves(record))
                     .map_err(|_| malformed(None, "too many pages"))?;
-                dict.insert(Name::new("Count"), Object::Int(count));
+                repair.count = Some(count);
+            }
+            if mend.kind {
+                repair.kind = Some(if shape.is_node(record) {
+                    "Pages"
+                } else {
+                    "Page"
+                });
+            }
+            if mend.kids {
+                repair.kids = Some(Vec::new());
+            }
+            let dropped = skipped.get(&record).copied().unwrap_or_default();
+            let items = items.remove(&record).unwrap_or_default();
+            if !dropped.is_empty() || !items.is_empty() {
+                let raw = entry_value(self, record)?.and_then(|entry| entry.key(b"Kids"));
+                match raw.as_ref().and_then(Value::object) {
+                    Some(Object::Ref(target)) => {
+                        let array = kids_behind(self, entry.holder, *target)?;
+                        let inside = edits.get(&(array.holder(), None)).into_iter().flatten();
+                        let mended = mended(&array, inside)?;
+                        let Object::Array(all) = mended else {
+                            return Err(malformed(Some(entry.holder), "/Kids is not an array"));
+                        };
+                        repair.kids = Some(renewed(all, &items, dropped));
+                    }
+                    _ => {
+                        repair.items = items;
+                        repair.dropped = dropped.to_vec();
+                    }
+                }
+            }
+            let slot = edits
+                .entry((entry.holder, new_holder(entry, &numbers)))
+                .or_default();
+            if let Some(later) = slot.insert(entry.path.clone(), repair)
+                && let Some(repair) = slot.get_mut(&entry.path)
+            {
+                // The one `/Parent` of the dictionary names the node of either entry.
+                repair.parent = repair.parent.or(later.parent);
             }
         }
-        let puts: Vec<(ObjId, Dict)> = dicts
-            .into_values()
-            .filter(|(_, before, dict)| before != dict)
-            .map(|(id, _, dict)| (id, dict))
-            .collect();
-        put_dicts(self, puts, &[])?;
+        let mut news: BTreeMap<ObjId, Object> = BTreeMap::new();
+        let mut puts = Vec::with_capacity(edits.len());
+        for (&(id, new), repairs) in &edits {
+            let parsed = self
+                .store
+                .get(id)?
+                .ok_or_else(|| malformed(Some(id), "page tree object is missing"))?;
+            let object = mended(&Value::whole(parsed, id), repairs)?;
+            match new {
+                Some(new) => {
+                    news.insert(new, object);
+                }
+                None => puts.push((id, object)),
+            }
+        }
+        let warnings = mend_warnings(tree, &shape, &numbers);
+        self.batch(|batch| {
+            for (id, object) in news {
+                if batch.add(Put::Object(object))? != id {
+                    return Err(malformed(Some(id), "a new page object has another number"));
+                }
+            }
+            for (id, object) in puts {
+                batch.put(id, Put::Object(object))?;
+            }
+            Ok(())
+        })?;
         Ok(Edited { warnings })
     }
+}
+
+/// The entries [`Document::drop_null_kids`] writes as new objects, each with the number it gets,
+/// ascending: below the root, those of an object of their own that is a stream or whose `/Type`
+/// names something else. A dictionary keeps its number where its `/Parent` is a node of the tree
+/// that keeps its own, unless it is the catalog: it can be nothing else then.
+fn moved_entries(doc: &Document, shape: &Shape<'_>) -> Result<BTreeMap<usize, ObjId>, Error> {
+    let tree = shape.tree;
+    let id_of = |record: usize| tree.records.get(record).and_then(|record| record.id());
+    let mut moved = BTreeSet::new();
+    // The entries that keep their number if the object they name in `/Parent` does.
+    let mut waiting: BTreeMap<ObjId, Vec<usize>> = BTreeMap::new();
+    for (&record, mend) in &tree.mends {
+        let Some(id) = id_of(record) else {
+            continue;
+        };
+        // The root is the entry 0.
+        if record == 0 || !(mend.kind || mend.stream) {
+            continue;
+        }
+        moved.insert(record);
+        if !mend.stream
+            && id != doc.catalog.holder()
+            && let Some(parent) = parent_named(doc, record)?
+        {
+            waiting.entry(parent).or_default().push(record);
+        }
+    }
+    if moved.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut kept: Vec<ObjId> = (0..tree.records.len())
+        .filter(|record| shape.is_node(*record) && !moved.contains(record))
+        .filter_map(id_of)
+        .collect();
+    while let Some(node) = kept.pop() {
+        for record in waiting.remove(&node).into_iter().flatten() {
+            moved.remove(&record);
+            if shape.is_node(record) {
+                kept.extend(id_of(record));
+            }
+        }
+    }
+    let next = doc.store.next_id();
+    moved
+        .into_iter()
+        .enumerate()
+        .map(|(index, record)| {
+            let num = u32::try_from(index)
+                .ok()
+                .and_then(|index| next.num.checked_add(index))
+                .ok_or_else(|| malformed(None, "too many objects"))?;
+            Ok((record, ObjId::new(num, next.r#gen)))
+        })
+        .collect()
+}
+
+/// The new object the mended `entry` goes to, by the new numbers of the moved objects: the entry
+/// itself and what stands in its own `/Kids`. `None`: its holder is mended under its number, also
+/// where the root lies in a catalog that is a moved entry too.
+fn new_holder(entry: &Record, numbers: &BTreeMap<ObjId, ObjId>) -> Option<ObjId> {
+    let own = match entry.path.first() {
+        None => true,
+        Some(Step::Key(key)) => key.name().as_bytes() == b"Kids",
+        Some(Step::Index(_)) => false,
+    };
+    numbers.get(&entry.holder).copied().filter(|_| own)
+}
+
+/// The `/Parent` [`Document::drop_null_kids`] writes, by entry number: in a moved entry its node,
+/// in any other child of a moved node the new number of that node where it names the old one
+/// (ISO 32000-2 Tables 30, 31).
+fn new_parents(
+    doc: &Document,
+    shape: &Shape<'_>,
+    moved: &BTreeMap<usize, ObjId>,
+) -> Result<BTreeMap<usize, ObjId>, Error> {
+    let id_of = |record: usize| {
+        let record = shape.tree.records.get(record);
+        record.and_then(|record| record.id())
+    };
+    let mut parents = BTreeMap::new();
+    // What each child names, read once however often it stands in the tree.
+    let mut named: BTreeMap<usize, Option<ObjId>> = BTreeMap::new();
+    for (&node, &new) in moved {
+        for &kid in shape.kids(node) {
+            let parent = match named.get(&kid) {
+                Some(parent) => *parent,
+                None => {
+                    let parent = parent_named(doc, kid)?;
+                    named.insert(kid, parent);
+                    parent
+                }
+            };
+            if parent.is_some() && parent == id_of(node) {
+                parents.insert(kid, new);
+            }
+        }
+    }
+    for &record in moved.keys() {
+        let node = shape.parent_of(record)?;
+        if let Some(id) = moved.get(&node).copied().or_else(|| id_of(node)) {
+            parents.insert(record, id);
+        }
+    }
+    Ok(parents)
+}
+
+/// The object the `/Parent` of the entry `record` names. The object that holds a direct entry is
+/// the one pinned at open, not parsed anew for each of its entries.
+fn parent_named(doc: &Document, record: usize) -> Result<Option<ObjId>, Error> {
+    let Some(entry) = doc.tree.records.get(record) else {
+        return Ok(None);
+    };
+    let value = match &entry.pinned {
+        Some(pinned) if !entry.path.is_empty() => Some(Value::new(
+            pinned.0.clone(),
+            entry.holder,
+            entry.path.clone(),
+        )),
+        _ => entry_value(doc, record)?,
+    };
+    let parent = value.as_ref().and_then(Value::dict);
+    Ok(parent.and_then(|dict| dict.get(b"Parent")?.as_ref_id()))
+}
+
+/// The warnings of [`Document::drop_null_kids`].
+fn mend_warnings(tree: &Tree, shape: &Shape<'_>, numbers: &BTreeMap<ObjId, ObjId>) -> Vec<Warning> {
+    let holder = |record: usize| tree.records.get(record).map(|record| record.holder);
+    let mut warnings: Vec<Warning> = tree
+        .null_kids
+        .iter()
+        .map(|(record, items)| {
+            let id = holder(*record);
+            edit_warning(
+                "pdf.page_tree",
+                id,
+                format!(
+                    "page tree: node {}: {} skipped /Kids items dropped, /Count {}",
+                    id.map(number).unwrap_or_default(),
+                    items.len(),
+                    shape.leaves(*record)
+                ),
+            )
+        })
+        .collect();
+    let count = |has: fn(&Mend) -> bool| tree.mends.values().filter(|mend| has(mend)).count();
+    let parts: Vec<String> = [
+        ("/Count", count(|mend| mend.count)),
+        ("/Kids", count(|mend| mend.kids)),
+        ("/Type", count(|mend| mend.kind)),
+        (
+            "a stream in place of a dictionary",
+            count(|mend| mend.stream),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, count)| *count > 0)
+    .map(|(what, count)| format!("{what} ({count})"))
+    .collect();
+    let mut told = tree.mends.iter().filter(|(_, mend)| mend.told());
+    let first = told
+        .next()
+        .and_then(|(record, _)| tree.records.get(*record));
+    if let Some(entry) = first {
+        // The object the mend wrote, not the one it left as it is.
+        let id = new_holder(entry, numbers).unwrap_or(entry.holder);
+        let mut text = format!(
+            "page tree mended: {}, the first in object {}",
+            parts.join(", "),
+            number(id)
+        );
+        if let Some((old, new)) = numbers.iter().min_by_key(|(_, new)| **new) {
+            text.push_str(&format!(
+                "; pages and nodes that became new objects: {}, the first object {} in place of \
+                 object {}, which stays as it is",
+                numbers.len(),
+                number(*new),
+                number(*old)
+            ));
+        }
+        warnings.push(edit_warning("pdf.page_tree", Some(id), text));
+    }
+    warnings
+}
+
+/// What [`Document::drop_null_kids`] writes into one tree dictionary.
+#[derive(Default)]
+struct Repair {
+    /// The whole new `/Kids`.
+    kids: Option<Vec<Object>>,
+    /// The items of the direct `/Kids` array that refer to a new object, by index.
+    items: BTreeMap<usize, ObjId>,
+    /// The indices that leave the direct `/Kids` array, ascending.
+    dropped: Vec<usize>,
+    count: Option<i64>,
+    kind: Option<&'static str>,
+    parent: Option<ObjId>,
+    /// The dictionary is that of a stream: the keys of the stream leave it.
+    stream: bool,
+}
+
+/// The keys every stream dictionary may have (ISO 32000-2 Table 5).
+const STREAM_KEYS: [&[u8]; 7] = [
+    b"Length",
+    b"Filter",
+    b"DecodeParms",
+    b"F",
+    b"FFilter",
+    b"FDecodeParms",
+    b"DL",
+];
+
+/// The items with the references `new` at their indices and without those at `dropped`, ascending.
+fn renewed(items: Vec<Object>, new: &BTreeMap<usize, ObjId>, dropped: &[usize]) -> Vec<Object> {
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| dropped.binary_search(index).is_err())
+        .map(|(index, item)| new.get(&index).map_or(item, |id| Object::Ref(*id)))
+        .collect()
+}
+
+/// The whole object `value` with the repairs of the tree dictionaries in it.
+fn mended<'r>(
+    value: &Value,
+    repairs: impl IntoIterator<Item = (&'r Vec<Step>, &'r Repair)>,
+) -> Result<Object, Error> {
+    let object = match value.object() {
+        Some(object) => object.clone(),
+        None => Object::Dict(value.dict().cloned().unwrap_or_default()),
+    };
+    let repairs: Vec<(&[Step], &Repair)> = repairs
+        .into_iter()
+        .map(|(path, repair)| (path.as_slice(), repair))
+        .collect();
+    mend(object, &repairs)
+}
+
+/// `object` with `repairs`, ordered by path, each path from `object` on. The parts inside first: the
+/// indices of `/Kids` count in the array as read. As deep as the direct objects of the parsed file.
+fn mend(mut object: Object, repairs: &[(&[Step], &Repair)]) -> Result<Object, Error> {
+    let lost = || malformed(None, "no page tree entry at its place");
+    let (own, mut rest) = match repairs.split_first() {
+        Some((([], own), rest)) => (Some(*own), rest),
+        _ => (None, repairs),
+    };
+    while let Some((step, _)) = rest.first().and_then(|(path, _)| path.split_first()) {
+        let len = rest
+            .iter()
+            .take_while(|(path, _)| path.first() == Some(step))
+            .count();
+        let (these, others) = rest.split_at(len);
+        let below: Vec<(&[Step], &Repair)> = these
+            .iter()
+            .map(|(path, repair)| (path.get(1..).unwrap_or_default(), *repair))
+            .collect();
+        match (step, &mut object) {
+            (Step::Key(key), Object::Dict(dict)) => {
+                let value = dict.remove(key.name().as_bytes()).ok_or_else(lost)?;
+                dict.insert(key.name().clone(), mend(value, &below)?);
+            }
+            (Step::Index(index), Object::Array(items)) => {
+                let slot = items.get_mut(*index).ok_or_else(lost)?;
+                *slot = mend(std::mem::replace(slot, Object::Null), &below)?;
+            }
+            _ => return Err(lost()),
+        }
+        rest = others;
+    }
+    let Some(own) = own else {
+        return Ok(object);
+    };
+    let Object::Dict(dict) = &mut object else {
+        return Err(lost());
+    };
+    if own.stream {
+        for key in STREAM_KEYS {
+            dict.remove(key);
+        }
+    }
+    if let Some(kids) = &own.kids {
+        dict.insert(Name::new("Kids"), Object::Array(kids.clone()));
+    } else if !(own.dropped.is_empty() && own.items.is_empty())
+        && let Some(Object::Array(items)) = dict.remove(b"Kids")
+    {
+        let items = renewed(items, &own.items, &own.dropped);
+        dict.insert(Name::new("Kids"), Object::Array(items));
+    }
+    if let Some(count) = own.count {
+        dict.insert(Name::new("Count"), Object::Int(count));
+    }
+    if let Some(kind) = own.kind {
+        dict.insert(Name::new("Type"), Object::Name(Name::new(kind)));
+    }
+    if let Some(parent) = own.parent {
+        dict.insert(Name::new("Parent"), Object::Ref(parent));
+    }
+    Ok(object)
 }
 
 /// The insertion place plan: the node, the position in its `/Kids`, the chain of nodes with the

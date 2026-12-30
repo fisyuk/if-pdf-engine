@@ -4,6 +4,7 @@
 mod config;
 mod golden;
 mod hook;
+mod outline;
 mod random;
 mod robust;
 mod threads;

@@ -489,22 +489,22 @@ mod tests {
         assert!(missing(&stroked).is_empty(), "{}", list(&missing(&stroked)));
     }
 
-    /// An item with kinds and no feature prints one space before the bracket; an item
-    /// with features prints as before.
+    /// An item with kinds and no feature prints one space before the bracket; an item with
+    /// features prints as before.
     #[test]
     fn item_without_features_has_one_space() {
         let item = |features: Vec<Feature>| Missing {
             task: crate::PROOF_TASK,
             features,
-            kinds: vec![crate::PROOF_WITH_TRANSPARENCY.to_string()],
+            kinds: vec![crate::PROOF_ON_DEVICE.to_string()],
         };
         assert_eq!(
             list(&[item(Vec::new())]),
-            "not supported yet: (proof profile with transparency)"
+            "not supported yet: (proof profile on an RGB or gray device)"
         );
         assert_eq!(
             list(&[item(vec![Feature::GsRepair])]),
-            "not supported yet: (proof profile with transparency)"
+            "not supported yet: (proof profile on an RGB or gray device)"
         );
     }
 

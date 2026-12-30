@@ -100,6 +100,8 @@ pub(crate) fn decide(
 ) -> Result<Shadings, Error> {
     let used = std::mem::take(&mut out.shadings);
     let mut shadings = Shadings::default();
+    // The units of [`Function::cost`] that the nodes of all sampled shadings took.
+    let mut sampled = 0u64;
     let model = colors.target.model;
     let device = Object::Name(Name::new(model.device()));
     // An entry of an indirect subdictionary painted both as a pattern and as a shading
@@ -309,7 +311,7 @@ pub(crate) fn decide(
                 };
                 // The sampling is charged to the page work before it runs, also when the
                 // shading is refused later.
-                let mut budget = (left, &mut out.work, work);
+                let mut budget = (left, &mut out.work, work, &mut sampled);
                 let function = match convert_function(
                     colors,
                     &shading,
@@ -486,14 +488,15 @@ fn object_number(object: &Object) -> Option<f64> {
 /// and written as the model's 16-bit sample. `inputs` 1: a piece per interval; a piece's
 /// last node of an inner interval is taken just inside it (§7.10.4: an interval holds its
 /// lower bound), so a hard stop stays hard. `inputs` 2 (type 1): one [`GRID`]² grid over
-/// the function's `/Domain`, the first input fastest. `memory`: bytes left for samples.
+/// the function's `/Domain`, the first input fastest. `memory`: bytes left for samples;
+/// `sampled`: the units of the nodes so far, against `function_ops` of the colour limits.
 fn convert_function(
     colors: &mut Colors<'_>,
     shading: &Value,
     space: &Arc<ColorSpace>,
     intent: Intent,
     inputs: usize,
-    (memory, work, work_limit): &mut (usize, &mut u64, u64),
+    (memory, work, work_limit, sampled): &mut (usize, &mut u64, u64, &mut u64),
 ) -> Result<Result<NewFunction, Refusal>, Error> {
     let memory = *memory;
     let not_ready = |why: &str| Ok(Err((code::NOT_READY, why.to_string())));
@@ -597,13 +600,32 @@ fn convert_function(
         true
     };
     // Nodes × (the conversion and one evaluation of every function), saturating; past the
-    // work left: `pdf.limit` before the first node.
-    let per_node = functions
-        .iter()
-        .fold(1u64, |sum, f| sum.saturating_add(f.cost()));
+    // work left: `pdf.limit` before the first node. In whole conversions against the work of the
+    // run, and in units against `function_ops`: the first alone would let the nodes take 2^38 units,
+    // minutes. The first evaluation checks the nodes of an `/Order 3` table, once: it is charged and
+    // done here, so that [`Function::cost`] after it is that of every node.
+    //
+    let costs = || {
+        functions
+            .iter()
+            .fold(0u64, |sum, f| sum.saturating_add(f.cost()))
+    };
+    **sampled = sampled.saturating_add(costs());
+    if **sampled > limits.function_ops {
+        return Err(Error::new(code::LIMIT, "work limit exceeded"));
+    }
+    let mut values = vec![0f32; n];
+    for f in &functions {
+        let outputs = values.get_mut(..f.outputs()).unwrap_or_default();
+        let _ = f.eval(&vec![0f32; inputs], outputs, Reading::Gs);
+    }
+    let evaluations = costs();
+    let per_node = 1 + evaluations / crate::spaces::UNITS_PER_COLOUR;
     let mut charge = |nodes: u64| -> Result<(), Error> {
         **work = work.saturating_add(nodes.saturating_mul(per_node));
-        match **work > *work_limit {
+        let units = evaluations.saturating_add(crate::spaces::UNITS_PER_COLOUR);
+        **sampled = sampled.saturating_add(nodes.saturating_mul(units));
+        match **work > *work_limit || **sampled > limits.function_ops {
             true => Err(Error::new(code::LIMIT, "work limit exceeded")),
             false => Ok(()),
         }

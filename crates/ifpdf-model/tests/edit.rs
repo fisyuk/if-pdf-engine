@@ -104,6 +104,43 @@ fn count_key_rebuilds() {
     refused(&mut doc, 2, "Count", Object::Int(3));
 }
 
+/// What the file already had survives an edit elsewhere, per object: an edit that moves a
+/// wrong `/Count` from one node to another refuses, as does a defect outside the tree.
+#[test]
+fn an_edit_makes_no_new_defect() {
+    let mut doc = open(&two_pages(&[
+        (
+            2,
+            "<< /Type /Pages /Count 5 /Kids [3 0 R 9 0 R] /MediaBox [0 0 200 100] >>",
+        ),
+        (9, "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [5 0 R] >>"),
+        (5, "<< /Type /Page /Parent 9 0 R /Contents 6 0 R >>"),
+    ]));
+    set(&mut doc, 3, "Rotate", Object::Int(90)).unwrap();
+    assert_eq!(doc.page(1).unwrap().unwrap().rotate(), 90);
+    let count = |put: &mut Put, value: i64| {
+        if let Put::Object(Object::Dict(dict)) = put {
+            dict.insert(Name::new("Count"), Object::Int(value));
+        }
+        Ok(())
+    };
+    let error = doc
+        .batch(|batch| {
+            batch.edit(id(2), |put| count(put, 2))?;
+            batch.edit(id(9), |put| count(put, 4))
+        })
+        .unwrap_err();
+    assert_eq!(
+        (error.kind, error.object),
+        (ErrorKind::Malformed, Some(id(9)))
+    );
+    let error = set(&mut doc, 1, "OutputIntents", Object::Int(5)).unwrap_err();
+    assert_eq!(
+        (error.kind, error.object),
+        (ErrorKind::Malformed, Some(id(1)))
+    );
+}
+
 #[test]
 fn parent_key_rebuilds() {
     let mut doc = open(&two_pages(&[]));
@@ -249,7 +286,7 @@ fn trailer_edit_rebuilds() {
 }
 
 /// The error place of the trailer `/Info` after an edit (deviation 19): without a trailer edit —
-/// the offset of the original's trailer section, as at open; with a trailer edit — no offset: the
+/// the offset of the original's trailer section; with a trailer edit — no offset: the
 /// former would point at the original's trailer, not the edited one.
 #[test]
 fn info_error_offset_is_the_source_trailer_only_without_trailer_edits() {
@@ -272,19 +309,16 @@ fn info_error_offset_is_the_source_trailer_only_without_trailer_edits() {
         (error.kind, error.object, error.offset),
         (ErrorKind::Malformed, Some(id(8)), None)
     );
-    // Opening the same defect: the place is the trailer section too (`startxref`).
+    // Opening the same defect gives a note, at the object.
     let bad = two_pages(&[(8, "1")]);
-    let opened = Document::open(Bytes::from(bad.clone()), &Limits::default()).unwrap_err();
-    let tail = String::from_utf8_lossy(&bad[bad.len() - 32..]).into_owned();
-    let startxref: usize = tail
-        .split("startxref")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|number| number.parse().ok())
-        .unwrap();
+    let opened = open(&bad);
+    let [note] = opened.warnings() else {
+        panic!("{:?}", opened.warnings());
+    };
+    let at = bad.windows(7).position(|part| part == b"8 0 obj");
     assert_eq!(
-        (opened.kind, opened.object, opened.offset),
-        (ErrorKind::Malformed, Some(id(8)), Some(startxref))
+        (note.code, note.object, note.offset),
+        ("pdf.gs_repair", Some(id(8)), at)
     );
 }
 

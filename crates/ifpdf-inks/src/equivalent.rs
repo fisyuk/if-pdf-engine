@@ -119,10 +119,10 @@ const EXTENT_STEPS: u64 = 1 << 24;
 const EXTENT_ARRAY: usize = 32;
 
 /// What converting a white takes from the work: a colour link, in decoded bytes.
-const LINK: usize = 1 << 22;
+pub(crate) const LINK: usize = 1 << 22;
 
 /// Takes `amount` of the work left; `None`, and nothing left: it is not there.
-fn charge(work: &mut Work, amount: usize) -> Option<()> {
+pub(crate) fn charge(work: &mut Work, amount: usize) -> Option<()> {
     let left = work.left().checked_sub(amount);
     *work = Work::new(left.unwrap_or(0));
     left.map(|_| ())

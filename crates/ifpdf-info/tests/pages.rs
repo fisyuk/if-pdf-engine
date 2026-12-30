@@ -249,6 +249,7 @@ fn huge() -> Work {
     Work {
         operators: u64::MAX,
         bytes: u64::MAX,
+        work: u64::MAX,
         decoded: u64::MAX,
         items: u64::MAX,
         glyphs: u64::MAX,
@@ -264,6 +265,7 @@ fn call_limit_by_each_quantity() {
             ..huge()
         },
         Work { bytes: 1, ..huge() },
+        Work { work: 1, ..huge() },
         Work {
             decoded: 1,
             ..huge()
@@ -298,8 +300,8 @@ fn call_limit_by_each_quantity() {
     }
 }
 
-/// Operators 2^30, lexer bytes 2^34, decompression 16 GiB, elements 64 000 000, glyphs 2^30.
-///
+/// Operators 2^30, lexer bytes 2^34, work 2^33, decompression 16 GiB, elements 64 000 000,
+/// glyphs 2^30.
 #[test]
 fn default_ceilings() {
     assert_eq!(
@@ -307,6 +309,7 @@ fn default_ceilings() {
         Work {
             operators: 1 << 30,
             bytes: 1 << 34,
+            work: 1 << 33,
             decoded: 16 << 30,
             items: 64_000_000,
             glyphs: 1 << 30,

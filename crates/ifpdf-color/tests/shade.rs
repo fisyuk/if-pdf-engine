@@ -14,6 +14,17 @@ use ifpdf_color::{
 };
 use ifpdf_content::{ColorSpace, Flow, Interpreter, Paint, Sink};
 
+/// The cost of a call beside what the function computes: that of an empty program.
+fn call() -> u64 {
+    parse(calc("{ }", "0 1"), Reading::Gs).unwrap().cost()
+}
+
+/// The cost of one node of a table with samples of `bits` bits.
+fn node(bits: u8) -> u64 {
+    let table = parse(sampled(&[2], bits, &[0; 2], 1, ""), Reading::Gs).unwrap();
+    (table.cost() - call()) / 2
+}
+
 fn t3() -> Vec<u8> {
     b"<</FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions [\
       <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>> \
@@ -385,8 +396,9 @@ fn order3_decode_after_interpolation() {
 }
 
 /// Two inputs `Order 1`, `Size [3 2]`, both rows of nodes — a hump 0, 1, 0 or a pit 1, 0, 1; the
-/// work of the query (R7) — rows × cells × guides × `cost` (4 cell nodes × outputs × sample
-/// reads, [`f1_work_counts_reads`]).
+/// work of the query (R7) — rows × cells × guides × the nodes in `cost` (4 cell nodes × outputs
+/// × the price of a node, [`f1_work_counts_reads`]).
+///
 #[test]
 fn f1_rows_guides_early_exit() {
     let two = |rows: [u32; 3], extra: &str| {
@@ -400,14 +412,14 @@ fn f1_rows_guides_early_exit() {
     // In x: 1 row × 2 cells × 2 guides; in y: 2 × 1 × 2.
     assert_eq!(
         hump.monotonic_work(&[0.0, 0.0], &[1.0, 1.0]),
-        8 * hump.cost()
+        8 * (hump.cost() - call())
     );
     // y = 0.5: a zero length at a non-integer w — one guide (node y 0), no early exit: rises, then
     // falls.
     assert_eq!(hump.monotonic(&[0.0, 0.5], &[1.0, 0.5]), Ok(1));
     assert_eq!(
         hump.monotonic_work(&[0.0, 0.5], &[1.0, 0.5]),
-        2 * hump.cost()
+        2 * (hump.cost() - call())
     );
     // y = 0: a zero length at a node — no rows, monotonic.
     assert_eq!(hump.monotonic(&[0.0, 0.0], &[1.0, 0.0]), Ok(0));
@@ -420,10 +432,11 @@ fn f1_rows_guides_early_exit() {
     assert_eq!(tiny.monotonic(&[0.0, 0.5], &[1.0, 0.5]), Ok(0));
 }
 
-/// The work of the F1 monotonicity query — rows × cells × guides × outputs × 4 cell nodes × sample
-/// reads; the reads — by the same rule as the `cost` of the evaluation (per byte at a width that
-/// is a multiple of 8, otherwise per bit): 1 at 8 bits, 12 at 12, 4 at 32. Per row, cell and guide
-/// — exactly the `cost` of one evaluation (the same 4 nodes for each output), at any width.
+/// The work of the F1 monotonicity query — rows × cells × guides × outputs × 4 cell nodes × the
+/// price of a node, which grows with the reads of a sample by the same rule as in the `cost` of
+/// the evaluation (per byte at a width that is a multiple of 8, otherwise per bit): 1 at 8 bits,
+/// 12 at 12, 4 at 32. Per row, cell and guide — exactly the `cost` of one evaluation without its
+/// call (the same 4 nodes for each output), at any width.
 ///
 #[test]
 fn f1_work_counts_reads() {
@@ -443,8 +456,13 @@ fn f1_work_counts_reads() {
         let f = parse(sampled(&[5, 4], bits, &samples, 2, ""), Reading::Gs).unwrap();
         for (a, b, cells) in windows {
             let work = f.monotonic_work(&a, &b);
-            assert_eq!(work, cells * 2 * 4 * reads, "{bits} bit, {a:?} → {b:?}");
-            assert_eq!(work, cells * f.cost(), "{bits} bit, {a:?} → {b:?}");
+            let price = node(8) - 1 + reads;
+            assert_eq!(work, cells * 2 * 4 * price, "{bits} bit, {a:?} → {b:?}");
+            assert_eq!(
+                work,
+                cells * (f.cost() - call()),
+                "{bits} bit, {a:?} → {b:?}"
+            );
         }
     }
 }
@@ -504,12 +522,12 @@ fn order3_decode_scan_in_cost() {
         )
     };
     let wide = "0 1 -0.5 1.5 0 1";
-    for (bits, reads) in [(8u8, 1u64), (4, 4)] {
+    for bits in [8u8, 4] {
         let f = parse(body(wide, bits), Reading::Gs).unwrap();
         let before = f.cost();
         eval_quirks(&f);
         let after = f.cost();
-        assert_eq!(before - after, 5 * 4 * reads, "{bits} bit");
+        assert_eq!(before - after, 5 * 4 * node(bits), "{bits} bit");
         let plain = parse(body("0 1 0 1 0 1", bits), Reading::Gs).unwrap();
         assert_eq!(plain.cost(), after, "{bits} bit");
         eval_quirks(&plain);
@@ -535,7 +553,7 @@ fn order3_decode_scan_in_cost() {
     let before = f.cost();
     assert!(eval_quirks(&f).contains(Quirks::ORDER3_DECODE));
     // The samples of two subfunctions and 3 steps of the `/Functions` walk.
-    assert_eq!(before - f.cost(), 2 * 20 + 3);
+    assert_eq!(before - f.cost(), 2 * 20 * node(8) + 3);
 }
 
 /// A stitching function of depth 30, at each level `/Functions [F F]` with one and the same
@@ -567,7 +585,7 @@ fn order3_decode_scan_shared_dag() {
         .unwrap();
     let before = f.cost();
     assert!(eval_quirks(&f).contains(Quirks::ORDER3_DECODE));
-    assert_eq!(before - f.cost(), 20 + 2 * 30);
+    assert_eq!(before - f.cost(), 20 * node(8) + 2 * 30);
 }
 
 /// `Order 3` with a narrow `Range` and a wider `Decode` — by ISO 32000-1 §7.10.2 the value of the

@@ -6,8 +6,8 @@
 //! Included by `#[path]` from the tests of `ifpdf-color`, `ifpdf-content`, `ifpdf-cos`,
 //! `ifpdf-flatten`, `ifpdf-geometry`, `ifpdf-image`, `ifpdf-info`, `ifpdf-inks`,
 //! `ifpdf-pdfa`, `ifpdf-pdfx` and `ifpdf-render`, and from the unit tests of `ifpdf`
-//! (`src/gs/pdfmark.rs`), `ifpdf-cos`, `ifpdf-info` and `ifpdf-raster`; each of them has
-//! `libc` (Unix) and `windows-sys` (Windows) as dev-dependencies.
+//! (`src/gs/pdfmark.rs`), `ifpdf-cos`, `ifpdf-freetype`, `ifpdf-info` and `ifpdf-raster`;
+//! each of them has `libc` (Unix) and `windows-sys` (Windows) as dev-dependencies.
 //!
 //! - Linux, macOS: `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`, the CPU-time clock of the
 //!   calling thread (POSIX:

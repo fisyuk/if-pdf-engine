@@ -7,7 +7,7 @@ use ifpdf_cos::Entry;
 use ifpdf_font::{Outline, OutlineSegment};
 use ifpdf_model::{Body, Bytes, Dict, Document, EditOptions, Name, ObjId, Object, Put, StreamData};
 
-use crate::collect::{Collected, Form, Op, Piece, Site, Stroke, Type3Form};
+use crate::collect::{COMPARED, Collected, Form, Op, Piece, Shape, Site, Stroke, Type3Form};
 use crate::{Error, Report, codes};
 
 /// Number: rounding to `d` digits, then `number` (no exponent, −0 → 0).
@@ -106,9 +106,18 @@ fn near(a: f64, b: f64, d: i32) -> bool {
     ((a * k).round() - (b * k).round()).abs() <= 1.0
 }
 
-/// One outline with two matrices gives close numbers (R8).
-fn near_path(a: &Outline, am: &[f64; 6], b: &Outline, bm: &[f64; 6], d: i32) -> bool {
+/// One outline with two matrices gives close numbers (R8); `spent` counts its points.
+fn near_path(
+    (a, am): (&Outline, &[f64; 6]),
+    (b, bm): (&Outline, &[f64; 6]),
+    d: i32,
+    spent: &mut usize,
+) -> bool {
     if a.key != b.key {
+        return false;
+    }
+    *spent = spent.saturating_add(a.segments.len() + a.points.len());
+    if *spent > COMPARED {
         return false;
     }
     let close = |p: [f64; 2]| {
@@ -122,15 +131,28 @@ fn near_path(a: &Outline, am: &[f64; 6], b: &Outline, bm: &[f64; 6], d: i32) -> 
     }) && a.points.iter().all(|p| close(*p))
 }
 
-/// Variants of a place agree in numbers (R8): other tokens are equal, numbers within a tolerance of
-/// one unit of the last written digit; the stroke form is by the key without L and by L.
-pub(crate) fn near_sites(a: &Site, b: &Site, m: f64, forms: &[Form]) -> bool {
+/// Two calls of a place agree in the form: the same one, or the two forms of one Type 3 glyph, with
+/// a `/Group` and without (`choose` takes one of them).
+fn one_shape(a: &Shape, b: &Shape, forms: &[Form]) -> bool {
+    a.stroke == b.stroke
+        && (a.form == b.form
+            || matches!(
+                (forms.get(a.form as usize), forms.get(b.form as usize)),
+                (Some(Form::Type3(p)), Some(Form::Type3(q)))
+                    if p.proc == q.proc && p.font == q.font
+            ))
+}
+
+/// Pieces of two variants of a place agree in numbers (R8): other tokens are equal, numbers within a
+/// tolerance of one unit of the last written digit; the stroke form is by the key without L and by
+/// L. The pieces of a group are compared in turn, a group holds none.
+fn near_pieces(a: &[Piece], b: &[Piece], m: f64, forms: &[Form], spent: &mut usize) -> bool {
     let (dc, dp) = stream_digits(m);
     let near6 = |x: &[f64], y: &[f64], d: i32| x.iter().zip(y).all(|(p, q)| near(*p, *q, d));
-    a.pieces.len() == b.pieces.len()
-        && a.pieces.iter().zip(&b.pieces).all(|pq| match pq {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pq| match pq {
             (Piece::Bytes(x), Piece::Bytes(y)) => x == y,
-            (Piece::Form(i, x), Piece::Form(j, y)) => i == j && near6(x, y, dc),
+            (Piece::Form(x), Piece::Form(y)) => one_shape(x, y, forms) && near6(&x.m, &y.m, dc),
             (Piece::Stroke(i, x), Piece::Stroke(j, y)) => {
                 let same = i == j
                     || matches!(
@@ -142,15 +164,53 @@ pub(crate) fn near_sites(a: &Site, b: &Site, m: f64, forms: &[Form]) -> bool {
                     );
                 same && near6(x, y, dc)
             }
-            (Piece::Path(o, x, p), Piece::Path(q, y, r)) => p == r && near_path(o, x, q, y, dp),
+            (Piece::Path(o, x, p), Piece::Path(q, y, r)) => {
+                p == r && near_path((o, x), (q, y), dp, spent)
+            }
             (Piece::Clip(x), Piece::Clip(y)) => {
                 x.len() == y.len()
                     && x.iter()
                         .zip(y)
-                        .all(|((o, p), (q, r))| near_path(o, p, q, r, dp))
+                        .all(|((o, p), (q, r))| near_path((o, p), (q, r), dp, spent))
+            }
+            (Piece::Group(i, x), Piece::Group(j, y)) => {
+                i == j && near_pieces(x, y, m, forms, spent)
             }
             _ => false,
         })
+}
+
+/// Variants of a place agree (R8).
+pub(crate) fn near_sites(a: &Site, b: &Site, m: f64, forms: &[Form], spent: &mut usize) -> bool {
+    near_pieces(&a.pieces, &b.pieces, m, forms, spent)
+}
+
+/// What is written for a place with variants that agree: the pieces of the first one, but the form
+/// with a `/Group` wherever a variant calls it: opaque paints look the same in both. `None` if a
+/// variant calls the plain form there under overprint, where the group knocks out inks that the
+/// source keeps.
+fn choose(variants: &[Site], forms: &[Form]) -> Option<Vec<Piece>> {
+    let mut out = variants.first()?.pieces.clone();
+    if variants.len() == 1 {
+        return Some(out);
+    }
+    let group = |s: &Shape| matches!(forms.get(s.form as usize), Some(Form::Type3(t)) if t.group);
+    for (k, piece) in out.iter_mut().enumerate() {
+        let Piece::Form(first) = piece else { continue };
+        let calls = || {
+            variants.iter().filter_map(|v| match v.pieces.get(k) {
+                Some(Piece::Form(s)) => Some(s),
+                _ => None,
+            })
+        };
+        if let Some(form) = calls().find(|s| group(s)).map(|s| s.form) {
+            if calls().any(|s| s.over && !group(s)) {
+                return None;
+            }
+            first.form = form;
+        }
+    }
+    Some(out)
 }
 
 pub(crate) fn form_name(n: usize, k: usize) -> Vec<u8> {
@@ -161,22 +221,33 @@ pub(crate) fn form_name(n: usize, k: usize) -> Vec<u8> {
     }
 }
 
-/// Bytes of the replacement of a place.
-pub(crate) fn render(pieces: &[Piece], m: f64, names: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
+/// Bytes of the replacement of a place or of the stream of a group, at most `budget`.
+pub(crate) fn render(
+    pieces: &[Piece],
+    m: f64,
+    names: &[Vec<u8>],
+    budget: usize,
+) -> Result<Vec<u8>, Error> {
     let (dc, dp) = stream_digits(m);
     let mut out = Vec::new();
+    let call = |out: &mut Vec<u8>, i: usize| {
+        out.extend_from_slice(b"cm /");
+        out.extend_from_slice(names.get(i).map_or(&b"TP"[..], Vec::as_slice));
+        out.extend_from_slice(b" Do Q\n");
+    };
     for p in pieces {
         match p {
             Piece::Bytes(b) => out.extend_from_slice(b),
-            Piece::Form(i, mm) => {
+            Piece::Form(s) => {
                 out.extend_from_slice(b"q ");
-                for v in mm {
+                if let Some(colour) = &s.stroke {
+                    out.extend_from_slice(colour);
+                }
+                for v in &s.m {
                     num(&mut out, *v, dc)?;
                     out.push(b' ');
                 }
-                out.extend_from_slice(b"cm /");
-                out.extend_from_slice(names.get(*i).map_or(&b"TP"[..], Vec::as_slice));
-                out.extend_from_slice(b" Do Q\n");
+                call(&mut out, s.form as usize);
             }
             Piece::Stroke(i, t) => {
                 out.extend_from_slice(b"q 1 0 0 1 ");
@@ -184,20 +255,69 @@ pub(crate) fn render(pieces: &[Piece], m: f64, names: &[Vec<u8>]) -> Result<Vec<
                     num(&mut out, *v, dc)?;
                     out.push(b' ');
                 }
-                out.extend_from_slice(b"cm /");
-                out.extend_from_slice(names.get(*i).map_or(&b"TP"[..], Vec::as_slice));
-                out.extend_from_slice(b" Do Q\n");
+                call(&mut out, *i);
             }
             Piece::Path(o, mm, op) => draw(&mut out, o, mm, dp, *op)?,
             Piece::Clip(paths) => {
                 for (o, mm) in paths {
                     path(&mut out, o, mm, dp)?;
+                    if out.len() > budget {
+                        break;
+                    }
                 }
                 out.extend_from_slice(b"W n\n");
             }
+            Piece::Group(i, _) => {
+                out.extend_from_slice(b"/");
+                out.extend_from_slice(names.get(*i).map_or(&b"TP"[..], Vec::as_slice));
+                out.extend_from_slice(b" Do\n");
+            }
+        }
+        if out.len() > budget {
+            return Err(Error::limit("bytes", budget as u64));
         }
     }
     Ok(out)
+}
+
+/// The box of the points of an outline under `m`.
+fn extent(o: &Outline, m: &[f64; 6]) -> [f64; 4] {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut add = |p: [f64; 2]| {
+        let q = apply(m, p);
+        b = [
+            b[0].min(q[0]),
+            b[1].min(q[1]),
+            b[2].max(q[0]),
+            b[3].max(q[1]),
+        ];
+    };
+    for seg in &o.segments {
+        match *seg {
+            OutlineSegment::Move(p) | OutlineSegment::Line(p) => add(p),
+            OutlineSegment::Cubic(p, q, r) => {
+                add(p);
+                add(q);
+                add(r);
+            }
+            OutlineSegment::Close => {}
+        }
+    }
+    for p in &o.points {
+        add(*p);
+    }
+    b
+}
+
+/// A box rounded outward to `d` digits.
+fn outward(b: [f64; 4], d: i32) -> [f64; 4] {
+    let k = 10f64.powi(d);
+    [
+        (b[0] * k).floor() / k,
+        (b[1] * k).floor() / k,
+        (b[2] * k).ceil() / k,
+        (b[3] * k).ceil() / k,
+    ]
 }
 
 /// Number of a dictionary entry: an integer is `Int`, otherwise `Real`.
@@ -236,37 +356,9 @@ fn stroke_stream(s: &Stroke) -> Result<Put, Error> {
     let (_, dp) = stream_digits(s.ctm);
     let mut data = Vec::new();
     draw(&mut data, &s.outline, &lm, dp, s.op)?;
-    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-    let mut add = |p: [f64; 2]| {
-        let q = apply(&lm, p);
-        b = [
-            b[0].min(q[0]),
-            b[1].min(q[1]),
-            b[2].max(q[0]),
-            b[3].max(q[1]),
-        ];
-    };
-    for seg in &s.outline.segments {
-        match *seg {
-            OutlineSegment::Move(p) | OutlineSegment::Line(p) => add(p),
-            OutlineSegment::Cubic(p, q, r) => {
-                add(p);
-                add(q);
-                add(r);
-            }
-            OutlineSegment::Close => {}
-        }
-    }
-    for p in &s.outline.points {
-        add(*p);
-    }
+    let b = extent(&s.outline, &lm);
     let pad = s.reach + 1.0;
-    let bbox = [
-        ((b[0] - pad) * 1000.0).floor() / 1000.0,
-        ((b[1] - pad) * 1000.0).floor() / 1000.0,
-        ((b[2] + pad) * 1000.0).ceil() / 1000.0,
-        ((b[3] + pad) * 1000.0).ceil() / 1000.0,
-    ];
+    let bbox = outward([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad], 3);
     Ok(Put::Stream {
         dict: form_dict(bbox, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])?,
         data: StreamData::Plain(Bytes::from(data)),
@@ -280,13 +372,96 @@ fn form_stream(doc: &Document, c: &Collected, f: &Form, budget: usize) -> Result
         Form::Glyph(o) => glyph_stream(o),
         Form::Stroke(s) => stroke_stream(s),
         Form::Type3(t) => type3_stream(doc, c.t3_ext.get(&t.proc).copied(), t, budget),
+        Form::Group(_) => Err(Error::new(codes::NOT_READY, "a group without content")),
     }
 }
 
+/// `/Group` of a form whose paints are one object (11.7.4.4, 9.3.8).
+fn knockout() -> Object {
+    let mut group = Dict::default();
+    group.insert(Name::new("S"), Object::Name(Name::new("Transparency")));
+    group.insert(Name::new("K"), Object::Bool(true));
+    Object::Dict(group)
+}
+
+/// Stream of a group: the pieces with the digits of the stream they come from, the forms inside
+/// in `/Resources` (`shape_ids` in the transaction), `/Matrix` is the identity, `/BBox` is the
+/// union of the boxes of the pieces: of a form its `/BBox` × `/Matrix` in `boxes`, of a path in
+/// place the outline with the margin of the stroke.
+fn group_stream(
+    pieces: &[Piece],
+    m: f64,
+    reach: f64,
+    names: &[Vec<u8>],
+    boxes: &[Option<[f64; 4]>],
+    budget: usize,
+) -> Result<Put, Error> {
+    let mut all: Option<[f64; 4]> = None;
+    let of = |i: usize| {
+        let known = boxes.get(i).copied().flatten();
+        known.ok_or_else(|| Error::new(codes::NOT_READY, "a form in a group: its box is unknown"))
+    };
+    for p in pieces {
+        let b = match p {
+            Piece::Form(s) => Some(crate::collect::boxed(of(s.form as usize)?, &s.m)),
+            Piece::Stroke(i, t) => {
+                let b = of(*i)?;
+                Some([b[0] + t[0], b[1] + t[1], b[2] + t[0], b[3] + t[1]])
+            }
+            Piece::Path(o, mm, _) if o.segments.is_empty() && o.points.is_empty() => None,
+            Piece::Path(o, mm, _) => {
+                let (b, pad) = (extent(o, mm), reach + 1.0);
+                Some([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad])
+            }
+            Piece::Bytes(_) | Piece::Clip(_) | Piece::Group(..) => None,
+        };
+        if let Some(b) = b {
+            all = Some(all.map_or(b, |a| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            }));
+        }
+    }
+    let bbox = outward(all.unwrap_or([0.0; 4]), stream_digits(m).1);
+    let mut dict = form_dict(bbox, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])?;
+    dict.insert(Name::new("Group"), knockout());
+    Ok(Put::Stream {
+        dict,
+        data: StreamData::Plain(Bytes::from(render(pieces, m, names, budget)?)),
+    })
+}
+
+/// The `/BBox` × `/Matrix` of a written form.
+fn form_box(doc: &Document, put: &Put) -> Option<[f64; 4]> {
+    let Put::Stream { dict, .. } = put else {
+        return None;
+    };
+    let numbers = |key: &[u8]| -> Option<Vec<f64>> {
+        let Object::Array(a) = ifpdf_content::edit::resolve(doc, dict.get(key)?).ok()?? else {
+            return None;
+        };
+        a.iter()
+            .map(|v| match ifpdf_content::edit::resolve(doc, v).ok()?? {
+                Object::Int(i) => Some(i as f64),
+                Object::Real(r) => Some(r.value()),
+                _ => None,
+            })
+            .collect()
+    };
+    let b: [f64; 4] = numbers(b"BBox")?.try_into().ok()?;
+    let m: [f64; 6] = numbers(b"Matrix")?.try_into().ok()?;
+    Some(crate::collect::boxed(b, &m))
+}
+
 /// Stream of a Type 3 glyph form: the decompressed `CharProcs` stream without the cut pieces (the
-/// first operator, item 7), `/Matrix` is `FontMatrix` as is, `/BBox` is the `d1` box or the drawing
-/// box of `d0` with margin 1, `/Resources` is the reference of the font (the transaction sets a
-/// direct dictionary), without them an empty dictionary.
+/// first operator, item 7), `/Matrix` is `FontMatrix` as is, `/BBox` is the `d1` box, with the
+/// drawing box if the glyph strokes, or the drawing box of `d0` with margin 1, `/Resources` is the
+/// reference of the font (the transaction sets a direct dictionary), without them an empty
+/// dictionary.
 fn type3_stream(
     doc: &Document,
     ext: Option<[f64; 4]>,
@@ -318,22 +493,30 @@ fn type3_stream(
         at = b;
     }
     data.extend_from_slice(bytes.get(at..).unwrap_or_default());
-    let bbox = match t.lex.d1 {
-        Some(b) => b,
-        None => {
-            let b = ext.unwrap_or([0.0; 4]);
+    let bbox = match (t.lex.d1, ext) {
+        // A stroke along the box keeps its outer half.
+        (Some(b), Some(e)) if t.strokes => {
+            let e = outward(e, 3);
             [
-                ((b[0] - 1.0) * 1000.0).floor() / 1000.0,
-                ((b[1] - 1.0) * 1000.0).floor() / 1000.0,
-                ((b[2] + 1.0) * 1000.0).ceil() / 1000.0,
-                ((b[3] + 1.0) * 1000.0).ceil() / 1000.0,
+                b[0].min(e[0]),
+                b[1].min(e[1]),
+                b[2].max(e[2]),
+                b[3].max(e[3]),
             ]
+        }
+        (Some(b), _) => b,
+        (None, ext) => {
+            let b = ext.unwrap_or([0.0; 4]);
+            outward([b[0] - 1.0, b[1] - 1.0, b[2] + 1.0, b[3] + 1.0], 3)
         }
     };
     let mut dict = form_dict(bbox, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])?;
     dict.insert(Name::new("Matrix"), t.matrix.clone());
     if let Some(Object::Ref(r)) = &t.resources {
         dict.insert(Name::new("Resources"), Object::Ref(*r));
+    }
+    if t.group {
+        dict.insert(Name::new("Group"), knockout());
     }
     Ok(Put::Stream {
         dict,
@@ -664,6 +847,18 @@ pub(crate) fn holders(
     Ok(out)
 }
 
+/// The forms that pieces call, not those inside a group.
+fn shapes(pieces: &[Piece]) -> BTreeSet<usize> {
+    pieces
+        .iter()
+        .filter_map(|p| match p {
+            Piece::Form(s) => Some(s.form as usize),
+            Piece::Stroke(i, _) => Some(*i),
+            Piece::Bytes(_) | Piece::Path(..) | Piece::Clip(_) | Piece::Group(..) => None,
+        })
+        .collect()
+}
+
 /// Transaction: replacements, forms, resources, freeing.
 pub(crate) fn commit(
     doc: &mut Document,
@@ -679,8 +874,59 @@ pub(crate) fn commit(
         fonts: kept_fonts,
         appearances,
     } = holders(doc, &c.executed, &c.type3_fonts, limits.holders)?;
+    // One replacement per place: its variants must agree (R8), one d per stream.
+    let mut spent = 0usize;
+    let mut written: Vec<(ObjId, ifpdf_content::Span, f64, Vec<Piece>)> = Vec::new();
+    let mut uses: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<usize, (Vec<Piece>, f64)> = BTreeMap::new();
+    for (stream, sites) in &c.sites {
+        let m = sites.values().flatten().fold(0.0f64, |m, s| m.max(s.ctm));
+        for (span, variants) in sites {
+            // The bytes of the first call are written.
+            let agree = variants.split_first().is_none_or(|(first, rest)| {
+                rest.iter()
+                    .all(|v| near_sites(first, v, m, &c.forms, &mut spent))
+            });
+            if spent > COMPARED {
+                return Err(Error::limit("comparisons", COMPARED as u64));
+            }
+            let chosen = if variants.is_empty() {
+                Some(Vec::new())
+            } else {
+                choose(variants, &c.forms)
+            };
+            let Some(mut pieces) = chosen.filter(|_| agree) else {
+                return Err(Error::at(
+                    codes::CONTEXT,
+                    "stream is executed in different contexts: different replacements",
+                    crate::Place {
+                        page: first_page(c, *stream),
+                        stream: Some(*stream),
+                        offset: Some(span.from.offset),
+                        operator: None,
+                    },
+                ));
+            };
+            let mut called = shapes(&pieces);
+            for p in &mut pieces {
+                if let Piece::Group(i, inner) = p {
+                    called.insert(*i);
+                    groups.insert(*i, (std::mem::take(inner), m));
+                }
+            }
+            if !called.is_empty() {
+                uses.entry(*stream).or_default().append(&mut called);
+            }
+            written.push((*stream, *span, m, pieces));
+        }
+    }
+    // A form that no place calls is not written.
+    let mut live: BTreeSet<usize> = uses.values().flatten().copied().collect();
+    for (pieces, _) in groups.values() {
+        live.extend(shapes(pieces));
+    }
     let mut targets: BTreeMap<Holder, BTreeSet<usize>> = BTreeMap::new();
-    for (stream, forms) in &c.uses {
+    for (stream, forms) in &uses {
         let pages = c.contents.get(stream);
         let hs: Vec<Holder> = match pages {
             Some(pages) => pages
@@ -709,7 +955,7 @@ pub(crate) fn commit(
     // entries), or among the taken names of the pages where the form is called (`taken_names`), is
     // /TPn_k (R6).
     let mut form_pages: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for (stream, forms) in &c.uses {
+    for (stream, forms) in &uses {
         for i in forms {
             form_pages
                 .entry(*i)
@@ -752,55 +998,46 @@ pub(crate) fn commit(
             k += 1;
         }
     }
-    // Replacements by streams: one d per stream, the variants must agree (R8).
     let mut rewrite = Rewrite::new();
     let mut bytes = 0usize;
-    for (stream, sites) in &c.sites {
-        let m = sites.values().flatten().fold(0.0f64, |m, s| m.max(s.ctm));
-        for (span, variants) in sites {
-            // Variants are by numbers with a tolerance (R8); the bytes of the first call are
-            // written.
-            let first = variants.first();
-            for v in variants.iter().skip(1) {
-                match first {
-                    Some(first) if !near_sites(first, v, m, &c.forms) => {
-                        return Err(Error::at(
-                            codes::CONTEXT,
-                            "stream is executed in different contexts: different replacements",
-                            crate::Place {
-                                page: first_page(c, *stream),
-                                stream: Some(*stream),
-                                offset: Some(span.from.offset),
-                                operator: None,
-                            },
-                        ));
-                    }
-                    _ => {}
-                }
+    for (_, span, m, pieces) in &written {
+        let b = render(pieces, *m, &names, limits.bytes.saturating_sub(bytes))?;
+        bytes += b.len();
+        rewrite.replace(Scope::Object, *span, b);
+    }
+    drop(written);
+    // Streams of forms are by entry, before the transaction (Type 3 decompresses `CharProcs`): those
+    // of glyphs first, a group asks their boxes.
+    let mut puts: BTreeMap<usize, Put> = BTreeMap::new();
+    let mut boxes: Vec<Option<[f64; 4]>> = vec![None; c.forms.len()];
+    for group in [false, true] {
+        for (i, f) in c.forms.iter().enumerate() {
+            if !live.contains(&i) || matches!(f, Form::Group(_)) != group {
+                continue;
             }
-            let b = match first {
-                Some(v) => render(&v.pieces, m, &names)?,
-                None => Vec::new(),
+            let budget = limits.bytes.saturating_sub(bytes);
+            let put = match (f, groups.get(&i)) {
+                (Form::Group(reach), Some((pieces, m))) => {
+                    group_stream(pieces, *m, *reach, &names, &boxes, budget)?
+                }
+                _ => form_stream(doc, c, f, budget)?,
             };
-            bytes += b.len();
+            if let Put::Stream { data, .. } = &put {
+                bytes += data.len();
+            }
             if bytes > limits.bytes {
                 return Err(Error::limit("bytes", limits.bytes as u64));
             }
-            rewrite.replace(Scope::Object, *span, b);
+            if !group
+                && !groups.is_empty()
+                && let Some(b) = boxes.get_mut(i)
+            {
+                *b = form_box(doc, &put);
+            }
+            puts.insert(i, put);
         }
     }
-    // Streams of forms are by entry, before the transaction (Type 3 decompresses `CharProcs`).
-    let mut puts = Vec::with_capacity(c.forms.len());
-    for f in &c.forms {
-        let put = form_stream(doc, c, f, limits.bytes.saturating_sub(bytes))?;
-        if let Put::Stream { data, .. } = &put {
-            bytes += data.len();
-        }
-        if bytes > limits.bytes {
-            return Err(Error::limit("bytes", limits.bytes as u64));
-        }
-        puts.push(put);
-    }
+    let count = puts.len() as u64;
     let prepared = rewrite.prepare(doc).map_err(|e| Error::model(&e))?;
     let options = EditOptions { modified };
     let forms: Vec<Form> = c.forms.clone();
@@ -826,12 +1063,27 @@ pub(crate) fn commit(
     doc.edit_pages(|edit| {
         let rewritten = prepared.commit(edit, &options, &[], &[])?;
         warnings.extend(rewritten.warnings);
-        let mut ids = Vec::with_capacity(forms.len());
+        let mut ids: BTreeMap<usize, ObjId> = BTreeMap::new();
         // The direct `/Resources` of a Type 3 font is one new object per font, without `/Font` (R7:
         // a glyph without text, item 8).
         let mut direct: BTreeMap<crate::collect::T3Key, ObjId> = BTreeMap::new();
-        for (o, mut put) in forms.iter().zip(puts) {
-            if let Form::Type3(t) = o
+        let (outer, single): (Vec<_>, Vec<_>) =
+            puts.into_iter().partition(|(i, _)| groups.contains_key(i));
+        for (i, mut put) in single.into_iter().chain(outer) {
+            if let Some((pieces, _)) = groups.get(&i)
+                && let Put::Stream { dict, .. } = &mut put
+            {
+                let mut x = Dict::default();
+                for f in shapes(pieces) {
+                    if let (Some(name), Some(id)) = (names.get(f), ids.get(&f)) {
+                        x.insert(Name::new(name.clone()), Object::Ref(*id));
+                    }
+                }
+                let mut r = Dict::default();
+                r.insert(Name::new("XObject"), Object::Dict(x));
+                dict.insert(Name::new("Resources"), Object::Dict(r));
+            }
+            if let Some(Form::Type3(t)) = forms.get(i)
                 && let Some(Object::Dict(d)) = &t.resources
             {
                 let id = match direct.get(&t.font) {
@@ -848,14 +1100,14 @@ pub(crate) fn commit(
                     dict.insert(Name::new("Resources"), Object::Ref(id));
                 }
             }
-            ids.push(edit.batch().add(put)?);
+            ids.insert(i, edit.batch().add(put)?);
         }
         for h in &all {
             let add: Vec<(Vec<u8>, ObjId)> = targets
                 .get(h)
                 .map(|f| {
                     f.iter()
-                        .filter_map(|i| Some((names.get(*i)?.clone(), *ids.get(*i)?)))
+                        .filter_map(|i| Some((names.get(*i)?.clone(), *ids.get(i)?)))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -970,7 +1222,7 @@ pub(crate) fn commit(
             Error::model(&e)
         }
     })?;
-    report.forms = forms.len() as u64;
+    report.forms = count;
     report.freed = freed.0;
     report.freed_bytes = freed.1;
     report.reachable = freed.2;

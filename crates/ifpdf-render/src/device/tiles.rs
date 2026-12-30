@@ -17,9 +17,9 @@ use ifpdf_raster::{Area, PixelRect, Runs};
 use super::Device;
 use super::compose::{self, FsGroup, FsSpec, TilesGroup, TilesPaint};
 use super::stroke::{DashOf, Scalars};
-use crate::list::{Periodic, Record, Target};
+use crate::list::{Halt, Periodic, Record, Sample, Slanted, Target};
 use crate::shading::{numbers, pattern_matrix, resolve};
-use crate::tiling::{self, Axis, AxisIn, MAX_LINES, Mode};
+use crate::tiling::{self, Axis, AxisIn, Lattice, Lay, Line, MAX_LINES, Mode, Over, Slant, Walk};
 use crate::{Bits, Error};
 
 /// A box of no pixel.
@@ -595,9 +595,8 @@ pub(super) struct Active {
     offset: (i32, i32),
     /// The base and shift of a tile from [`Device::tile_at`] — for entering it.
     current: Option<(Arc<Area>, (i32, i32))>,
-    /// The frame of the current tile of an axis-aligned lattice (and of the sample) on the device —
-    /// the gs cell raster (a shading in a cell is built in it, not in the region).
-    ///
+    /// The frame of the current tile (and of the sample) on the device — the gs cell raster (a
+    /// shading in a cell is built in it, not in the region).
     cell: Option<PixelRect>,
     /// The frame on the device that holds all the current tile paints ([`Device::tile_bound`]).
     bound: Option<PixelRect>,
@@ -642,6 +641,8 @@ pub(super) struct CellSigns {
     known: BTreeMap<(Holder, bool), bool>,
     /// Whether what the holder holds may turn overprint on ([`Device::cell_overprints`]).
     overprints: BTreeMap<Holder, bool>,
+    /// Whether what the holder holds can be repeated ([`Device::may_repeat`]).
+    repeats: BTreeMap<Holder, bool>,
 }
 
 /// The object a walk of a cell starts from: its `/Resources`, which other patterns can share, or
@@ -658,12 +659,14 @@ impl CellSigns {
             limits: (!options.keys.force.opaque).then_some(options.content),
             known: BTreeMap::new(),
             overprints: BTreeMap::new(),
+            repeats: BTreeMap::new(),
         }
     }
 
-    /// The bytes of the answers of [`Device::cell_overprints`].
+    /// The bytes of the answers of [`Device::cell_overprints`] and [`Device::may_repeat`].
     pub(super) fn memory(&self) -> u64 {
-        (self.overprints.len() as u64).saturating_mul(2 * size_of::<(Holder, bool)>() as u64)
+        ((self.overprints.len() + self.repeats.len()) as u64)
+            .saturating_mul(2 * size_of::<(Holder, bool)>() as u64)
     }
 }
 
@@ -684,134 +687,13 @@ impl Holder {
 /// shift 0, — its record goes into [`Record`], not into the list. If it fits — one 'periodic fill'
 /// command; if not — tiles one by one.
 pub(super) struct Probe {
-    /// The number of tiles one by one; `None` — beyond the remainder of `Limits::tiles`.
-    fallback: Option<usize>,
+    /// The number of tiles one by one, and whether it is beyond the remainder of `Limits::tiles`.
+    count: usize,
+    over: bool,
+    /// Under the compositor: what it remembered before the cell.
+    before: Option<compose::CellBefore>,
     /// The device record target for the time of the sample.
     saved: Option<Target>,
-}
-
-/// The numbers along one axis in drawing order.
-#[derive(Clone, Copy, Debug)]
-struct Line {
-    first: i64,
-    last: i64,
-    ascending: bool,
-}
-
-impl Line {
-    fn len(&self) -> i64 {
-        self.last - self.first + 1
-    }
-
-    fn at(&self, n: i64) -> i64 {
-        if self.ascending {
-            self.first + n
-        } else {
-            self.last - n
-        }
-    }
-}
-
-/// A column of a non-axis-aligned lattice: the outer number and the inner ones in drawing order.
-#[derive(Clone, Copy, Debug)]
-struct Column {
-    outer: i64,
-    inner: Line,
-    /// The number of the first tile of the column.
-    start: usize,
-}
-
-/// The columns of a non-axis-aligned lattice — one at a time, without storing (the column list
-/// grew to 2²⁶ × 40 bytes outside `Limits::memory`): a tile by number — by a cursor from the
-/// current column forward (tiles are executed in order), a number below the start of the column
-/// — from the first column.
-struct Walk {
-    /// The outer numbers [lo, hi]; the column n is lo + n or hi − n (`outer_rising`).
-    lo: i64,
-    hi: i64,
-    outer_rising: bool,
-    inner_rising: bool,
-    /// The step of the outer and inner number on the device, the rectangle of shifts (`free`).
-    o: (f64, f64),
-    w: (f64, f64),
-    q: (f64, f64, f64, f64),
-    /// The current column and the number n of the next after it.
-    current: Option<Column>,
-    next: i64,
-}
-
-impl Walk {
-    /// An empty lattice.
-    fn empty() -> Walk {
-        Walk {
-            lo: 0,
-            hi: -1,
-            outer_rising: true,
-            inner_rising: true,
-            o: (1.0, 0.0),
-            w: (0.0, 1.0),
-            q: (0.0, 0.0, 0.0, 0.0),
-            current: None,
-            next: 0,
-        }
-    }
-
-    /// The column n: the outer number and the inner ones; empty — `Ok(None)`.
-    fn column(&self, n: i64) -> Result<Option<(i64, Line)>, Over> {
-        let outer = if self.outer_rising {
-            self.lo + n
-        } else {
-            self.hi - n
-        };
-        Ok(
-            inner_range(outer as f64, self.o, self.w, self.q)?.map(|(first, last)| {
-                (
-                    outer,
-                    Line {
-                        first,
-                        last,
-                        ascending: self.inner_rising,
-                    },
-                )
-            }),
-        )
-    }
-
-    /// The tile `index`: the numbers (outer, inner).
-    fn at(&mut self, index: usize) -> Option<(i64, i64)> {
-        if self.current.is_some_and(|c| index < c.start) {
-            self.current = None;
-            self.next = 0;
-        }
-        loop {
-            let start = match self.current {
-                Some(c) => {
-                    let len = usize::try_from(c.inner.len()).ok()?;
-                    if index < c.start.checked_add(len)? {
-                        let n = i64::try_from(index - c.start).ok()?;
-                        return Some((c.outer, c.inner.at(n)));
-                    }
-                    c.start.checked_add(len)?
-                }
-                None => 0,
-            };
-            let found = loop {
-                if self.next > self.hi - self.lo {
-                    return None;
-                }
-                let n = self.next;
-                self.next += 1;
-                if let Some(found) = self.column(n).ok()? {
-                    break found;
-                }
-            };
-            self.current = Some(Column {
-                outer: found.0,
-                inner: found.1,
-                start,
-            });
-        }
-    }
 }
 
 enum Grid {
@@ -825,37 +707,28 @@ enum Grid {
         ls: Line,
         swap: bool,
     },
-    /// Rotation and skew: the tile (i, j) — the exact shift i·`XStep`, j·`YStep` through M.
-    Free {
-        matrix: Matrix,
-        xstep: f64,
-        ystep: f64,
-        /// The outer loop is over i (`XStep`), otherwise over j.
-        by_i: bool,
-        walk: Walk,
-        /// Pixels of the cell frame on the device (with a margin of a pixel).
-        pixels: u64,
-        /// The cell frame on the device (x0, y0, x1, y1) from the origin of the tile.
-        frame: [f64; 4],
-    },
+    /// Rotation and skew: the tiles are one raster of the cell at whole pixels ([`Slant`]).
+    Free { slant: Slant, walk: Walk },
+    /// The cell draws nothing.
+    Empty,
 }
 
 impl Grid {
-    /// Pixels of the tile frame on the device: the tile clip for an axis-aligned one, the `BBox`
-    /// frame for a non-axis-aligned one.
+    /// Pixels of the tile frame on the device: the raster of the cell.
     fn tile_pixels(&self) -> u64 {
         match self {
             Grid::Axial { x, y, .. } => u64::try_from(x.clip.max(0))
                 .unwrap_or(0)
                 .saturating_mul(u64::try_from(y.clip.max(0)).unwrap_or(0)),
-            Grid::Free { pixels, .. } => *pixels,
+            Grid::Free { slant, .. } => slant.pixels(),
+            Grid::Empty => 0,
         }
     }
 }
 
 /// A `pdf.by_standard` record of the kind `tiling_tt1_spacing` (the rollback flag of the same
 /// name).
-pub(crate) const TILING_TT1_SPACING: &str = "tiling pattern TilingType 1 or 3 with a BBox that differs from the step by more than 0.5 pixel: by the standard (ISO 32000-1 §8.7.3.1, Table 75: the step is constant and a multiple of a pixel) tiles are placed at round(step) pixels";
+pub(crate) const TILING_TT1_SPACING: &str = "tiling pattern TilingType 1 or 3 with a step or a cell that is not a whole number of pixels, on a turned or skewed lattice or with a BBox that differs from the step by more than 0.5 pixel: by the standard (ISO 32000-2, 8.7.3.1, Table 74: the spacing is constant, a multiple of a pixel) tiles stand whole pixels apart and are painted whole";
 
 /// A `pdf.by_standard` record of the kind `tiling_overlap_alpha`: pattern resources without
 /// transparency (class A) or only with `/BM` (class C); the blend mode of the painting is not
@@ -924,7 +797,8 @@ fn tile_rows(doc: &Document, pattern: &PatternRef<'_>) -> Option<(i32, bool)> {
     let rows = |width: f64, height: f64| (width * b_row).abs() + (height * d_row).abs();
     let rows = rows(c.0 - a.0, d.0 - b.0).max(rows(step(b"XStep")?, step(b"YStep")?));
     let axial = m[1] == 0.0 && m[2] == 0.0 || m[0] == 0.0 && m[3] == 0.0;
-    // Rounding out and the margin of a pixel on each side.
+    // Rounding out (2), the place of the raster at a whole pixel (1) and the distortion of a cell
+    // that follows whole steps (1).
     (rows < f64::from(i32::MAX / 4)).then(|| (rows.ceil() as i32 + 4, axial))
 }
 
@@ -932,37 +806,77 @@ fn tile_rows(doc: &Document, pattern: &PatternRef<'_>) -> Option<(i32, bool)> {
 /// or by what else they hold with resources of its own; and the entries read, of which the walk
 /// takes no more than `most`.
 fn overprints(doc: &Document, cell: &Value, most: u64) -> (bool, u64) {
-    let read = std::cell::Cell::new(1u64);
+    let mut entries = Entries { doc, most, read: 1 };
     let Ok(Some(resources)) = resolve(doc, cell.key(b"Resources")) else {
-        return (true, read.get());
+        return (true, entries.read);
     };
-    let any = |kind: &[u8], test: &dyn Fn(&Value) -> bool| match resolve(doc, resources.key(kind)) {
-        Ok(None) => false,
-        Ok(Some(entries)) => entries.dict().is_none_or(|dict| {
+    let found = entries.any(&resources, b"ExtGState", |entry| {
+        entry.key(b"OP").is_some() || entry.key(b"op").is_some()
+    }) || entries.any(&resources, b"XObject", |entry| {
+        !named(doc, entry, b"Subtype", b"Image")
+    }) || entries.any(&resources, b"Font", |entry| {
+        named(doc, entry, b"Subtype", b"Type3")
+    }) || entries.any(&resources, b"Pattern", |_| true);
+    (found, entries.read)
+}
+
+/// Whether the resources of the cell `cell` name nothing that opens a group or paints other than by
+/// marks: no soft mask, no `XObject`, shading or pattern, no Type 3 font; and the entries read, of
+/// which the walk takes no more than `most`.
+fn repeats(doc: &Document, cell: &Value, most: u64) -> (bool, u64) {
+    let mut entries = Entries { doc, most, read: 1 };
+    let resources = match resolve(doc, cell.key(b"Resources")) {
+        Ok(Some(resources)) => resources,
+        // Without its own the cell takes others, which are not looked for.
+        _ => return (false, entries.read),
+    };
+    let found = [&b"XObject"[..], b"Shading", b"Pattern"]
+        .into_iter()
+        .any(|kind| entries.any(&resources, kind, |_| true))
+        || entries.any(&resources, b"ExtGState", |entry| {
+            entry.key(b"SMask").is_some() && !named(doc, entry, b"SMask", b"None")
+        })
+        || entries.any(&resources, b"Font", |entry| {
+            named(doc, entry, b"Subtype", b"Type3")
+        });
+    (!found, entries.read)
+}
+
+/// Whether the entry `key` of `value` is the name `name`.
+fn named(doc: &Document, value: &Value, key: &[u8], name: &[u8]) -> bool {
+    matches!(resolve(doc, value.key(key)), Ok(Some(found))
+        if matches!(found.object(), Some(Object::Name(n)) if n.as_bytes() == name))
+}
+
+/// A walk over the entries of resources: how many it has read, and the most it reads.
+struct Entries<'d> {
+    doc: &'d Document,
+    most: u64,
+    read: u64,
+}
+
+impl Entries<'_> {
+    /// Whether `test` holds for an entry of the category `kind`, or cannot be told.
+    fn any(&mut self, resources: &Value, kind: &[u8], test: impl Fn(&Value) -> bool) -> bool {
+        let entries = match resolve(self.doc, resources.key(kind)) {
+            Ok(None) => return false,
+            Ok(Some(entries)) => entries,
+            Err(_) => return true,
+        };
+        entries.dict().is_none_or(|dict| {
             dict.iter().any(|(name, _)| {
-                read.set(read.get().saturating_add(1));
-                if read.get() > most {
+                self.read = self.read.saturating_add(1);
+                if self.read > self.most {
                     return true;
                 }
-                match resolve(doc, entries.key(name.as_bytes())) {
+                match resolve(self.doc, entries.key(name.as_bytes())) {
                     Ok(Some(entry)) => test(&entry),
                     Ok(None) => false,
                     Err(_) => true,
                 }
             })
-        }),
-        Err(_) => true,
-    };
-    let is = |entry: &Value, key: &[u8], name: &[u8]| {
-        matches!(resolve(doc, entry.key(key)), Ok(Some(found))
-            if matches!(found.object(), Some(Object::Name(n)) if n.as_bytes() == name))
-    };
-    let found = any(b"ExtGState", &|entry| {
-        entry.key(b"OP").is_some() || entry.key(b"op").is_some()
-    }) || any(b"XObject", &|entry| !is(entry, b"Subtype", b"Image"))
-        || any(b"Font", &|entry| is(entry, b"Subtype", b"Type3"))
-        || any(b"Pattern", &|_| true);
-    (found, read.get())
+        })
+    }
 }
 
 /// Whether the rows `runs` of an area of the box `outer` may be those of one rectangle: the whole
@@ -970,6 +884,63 @@ fn overprints(doc: &Document, cell: &Value, most: u64) -> (bool, u64) {
 pub(super) fn tiling_whole(runs: &Runs, outer: &PixelRect) -> bool {
     (runs.as_rect())
         .is_some_and(|rect| rect != *outer && (rect.x0, rect.x1) == (outer.x0, outer.x1))
+}
+
+/// The pixels of a region.
+fn area_pixels(region: &Area) -> u64 {
+    match region {
+        Area::Rect(r) => {
+            u64::try_from(i64::from(r.x1 - r.x0).max(0) * i64::from(r.y1 - r.y0).max(0))
+                .unwrap_or(u64::MAX)
+        }
+        Area::Runs(runs) | Area::Cut { runs, .. } => runs.count(),
+    }
+}
+
+/// Where the count of a turned lattice stops.
+struct Stop {
+    /// The remainder of `Limits::tiles`.
+    tiles: u64,
+    /// The cell may be sampled, if its raster fits.
+    sample: Option<Room>,
+}
+
+/// The room of a sampled fill.
+struct Room {
+    /// The most pixels of the raster of the cell.
+    raster: u64,
+    /// The remainder of `Limits::work`.
+    work: u64,
+}
+
+/// The work of a fill of `tiles` tiles on `columns` columns of a turned lattice, a tile of
+/// `pixels` pixels: 8 more for finding it, 256 a column, which every band walks again, tiles in
+/// it or not. The number of bands is not in the charge.
+fn slanted_work(tiles: u64, pixels: u64, columns: i64) -> u64 {
+    tiles
+        .saturating_mul(pixels.saturating_add(8))
+        .saturating_add(u64::try_from(columns).unwrap_or(0).saturating_mul(256))
+}
+
+/// The threads whose rows of a band a periodic fill charges: a number of its own, so that `Spent`
+/// does not depend on that of the run.
+const ROW_THREADS: u64 = 18;
+
+/// What the rows of all threads but one may take uncharged, bytes: 1/64 of the default
+/// `Limits::memory`. A region passes it from some 146,000 px of width on; the longest row and cell
+/// row of the limits, 8.3 and 2.1 million px, would else hold 4.2 GB that nothing counts.
+const ROWS_FREE: u64 = 64 << 20;
+
+/// The bytes charged for the rows of the bands of a periodic fill, `row` for one thread.
+fn rows_memory(row: u64) -> u64 {
+    let more = row.saturating_mul(ROW_THREADS - 1);
+    row.saturating_add(more.saturating_sub(ROWS_FREE))
+}
+
+/// The work of building a [`Sample`]: the pixels of its marks × planes.
+fn sample_work(record: &Record, planes: u64) -> u64 {
+    let pixels = |sum: u64, (runs, _): &(Runs, _)| sum.saturating_add(runs.count());
+    (record.cells.iter().fold(0, pixels)).saturating_mul(planes)
 }
 
 impl Device<'_> {
@@ -1022,8 +993,8 @@ impl Device<'_> {
         Ok(found)
     }
 
-    /// The frame of the current tile of an axis-aligned lattice on the device (the cell raster: the
-    /// origin — [`Device::offset`]); for a non-axis-aligned one and outside a cell — `None`.
+    /// The frame of the current tile on the device (the cell raster: the origin —
+    /// [`Device::offset`]); outside a cell — `None`.
     pub(crate) fn tile_cell(&self) -> Option<PixelRect> {
         self.tilings.last().and_then(|a| a.cell)
     }
@@ -1051,15 +1022,19 @@ impl Device<'_> {
     }
 
     /// The sample of a cell does not fit where the image `placement` in it may paint a pixel that
-    /// only some tiles lose, also when it paints nothing in the sample.
+    /// only some tiles lose, also when it paints nothing in the sample; under the compositor the
+    /// marks of such a cell are not repeated.
     pub(crate) fn tile_sampled(&mut self, placement: &Placement) {
         if let Some(active) = self.tilings.last()
             && active.probe.is_some()
             && let [x, y] = active.joints.map(|joint| joint.map(|(pixel, _)| pixel))
             && placement.may_overhang(x, y)
-            && let Target::Record(record) = &mut self.target
         {
-            record.other = true;
+            if let Target::Record(record) = &mut self.target {
+                record.other = true;
+            } else if let Some(compose) = self.compose.as_mut() {
+                compose.left_out();
+            }
         }
     }
 
@@ -1277,7 +1252,6 @@ impl Device<'_> {
         let Some(active) = self.tilings.last_mut() else {
             return Ok(());
         };
-        // The area of a tile of a lattice not parallel to the axes holds the tile's rows.
         let Some((rect, source)) = active.cell.zip(active.source.take()) else {
             return Ok(());
         };
@@ -1693,11 +1667,7 @@ impl Device<'_> {
     /// [`Device::tile_whole`]: the paths and clips of its cell are cut to H.
     pub(super) fn tall_tile(&self) -> bool {
         let rows = match self.tilings.last() {
-            Some(active) => match (&active.cell, &active.grid) {
-                (Some(cell), _) => i64::from(cell.y1) - i64::from(cell.y0),
-                (None, Grid::Free { frame, .. }) => (frame[3] - frame[1]) as i64,
-                (None, _) => 0,
-            },
+            Some(active) => (active.cell).map_or(0, |c| i64::from(c.y1) - i64::from(c.y0)),
             None => 0,
         };
         let cut = self.tilings.last().is_some_and(|a| a.source.is_some());
@@ -2484,9 +2454,22 @@ impl Device<'_> {
         let nested = !self.tilings.is_empty();
         // First the acceleration flag (rule 8, Zh1): the number of tiles of an axis-aligned lattice
         // — without a limit, the sample is counted as one execution; the limit — only for tiles one
-        // by one. A non-axis-aligned lattice does not fit the sample — it is counted up to the
-        // remainder.
-        let (grid, count) = match grid(tiling, &bounds, remaining, floor, nested) {
+        // by one. A turned lattice is counted up to the remainder, or up to the work of a sample
+        // where that is more ([`free`]).
+        // Under the compositor the cell's marks are repeated.
+        let composed = pending.paint.is_some();
+        let sampled = match composed {
+            false => self.may_sample(tiling, nested),
+            true => pending.source.is_none() && self.may_repeat(tiling, nested),
+        };
+        let stop = Stop {
+            tiles: remaining,
+            sample: sampled.then(|| Room {
+                raster: self.limits.tile_raster / self.sample_pixel(),
+                work: self.limits.work.saturating_sub(self.spent.work),
+            }),
+        };
+        let (grid, count) = match grid(tiling, &bounds, &stop, floor, nested) {
             Count::Tiles(grid, count) => (*grid, count),
             // Beyond the limit without a full count: at least the remainder + 1 is needed.
             Count::Over => {
@@ -2495,25 +2478,30 @@ impl Device<'_> {
             }
         };
         let over = count as u64 > remaining;
-        let probe = count > 0 && pending.paint.is_none() && self.sample_fits(tiling, &grid, nested);
+        let probe = count > usize::from(composed) && sampled && self.sample_fits(&grid, composed);
         if over && !probe {
             self.tiles_over(count as u64);
             return Some(0);
         }
         // The record `tiling_tt1_spacing`: TT 1/3 outside the constant spacing mode with a
-        // fractional step on the device — the constant step by the standard where gs places ⌊k·s⌋.
-        if count > 0
-            && let Grid::Axial { x, y, .. } = &grid
-            && [x, y]
-                .iter()
-                .any(|a| matches!(a.step, tiling::Step::Period(_)) && a.fractional)
-            && tiling.tiling_type != 2
-            && !floor
-            && !x.constant
-        {
+        // fractional step on the device — the constant step by the standard where gs places ⌊k·s⌋;
+        // on a turned lattice too, but for vectors too short to be whole.
+        let adjusted = match &grid {
+            Grid::Axial { x, y, .. } => {
+                [x, y]
+                    .iter()
+                    .any(|a| matches!(a.step, tiling::Step::Period(_)) && a.fractional)
+                    && tiling.tiling_type != 2
+                    && !floor
+                    && !x.constant
+            }
+            Grid::Free { slant, .. } => slant.adjusted(),
+            Grid::Empty => false,
+        };
+        if count > 0 && adjusted {
             self.tiling_note(TILING_TT1_SPACING);
         }
-        if probe {
+        if probe && !composed {
             self.spent.tiles = self.spent.tiles.saturating_add(1);
             self.tilings.push(Active {
                 pattern: tiling.pattern.clone(),
@@ -2537,21 +2525,26 @@ impl Device<'_> {
                 tile_group: None,
                 cell_alpha: None,
                 probe: Some(Probe {
-                    fallback: (!over).then_some(count),
+                    count,
+                    over,
+                    before: None,
                     saved: None,
                 }),
                 again: None,
             });
             return Some(1);
         }
-        self.spent.tiles = self.spent.tiles.saturating_add(count as u64);
         if count == 0 {
             return Some(0);
         }
+        // The cell runs once: the tiles one by one are charged where it does not fit.
+        let runs = if probe { 1 } else { count };
+        self.spent.tiles = self.spent.tiles.saturating_add(runs as u64);
         // The pixels of tiles one by one — into the page work before execution: a tile writes up to
         // its frame on the device, an overlap (`BBox` larger than the step) multiplies the writing;
         // beyond `Limits::work` — `render.limit` (`work`).
         let work = (count as u64).saturating_mul(grid.tile_pixels());
+        let work = if probe { 0 } else { work };
         self.spent.work = self.spent.work.saturating_add(work);
         if self.spent.work > self.limits.work {
             self.error.get_or_insert(Error::Limit {
@@ -2615,6 +2608,12 @@ impl Device<'_> {
                 }
             }
         }
+        let probe = probe.then_some(Probe {
+            count,
+            over,
+            before: None,
+            saved: None,
+        });
         self.tilings.push(Active {
             pattern: tiling.pattern.clone(),
             around: self.compose_open(),
@@ -2623,7 +2622,7 @@ impl Device<'_> {
             source: pending.source,
             frames: None,
             grid,
-            count,
+            count: runs,
             frame,
             queue: self.tiling_queue.len(),
             base: Arc::clone(&self.base),
@@ -2636,39 +2635,70 @@ impl Device<'_> {
             per_tile,
             tile_group: None,
             cell_alpha,
-            probe: None,
+            probe,
             again: None,
         });
-        Some(count)
+        Some(runs)
     }
 
-    /// The acceleration by the sample raster fits the lattice (rule 7): the top pattern without a
-    /// compositor, the cell resources without transparency, axis-aligned M, the tiles — the same
-    /// raster with a shift (the clip — without the lattice cell), the sample raster within the
-    /// limit `Limits::tile_raster`; not the rollback `tiling_raster_off` and not the gs mode.
-    /// Whether the cell record fits — after the sample ([`Device::tile_leave`]).
-    fn sample_fits(&self, tiling: &Tiling<'_>, grid: &Grid, nested: bool) -> bool {
-        if nested
+    /// The cell may be drawn once and repeated (rule 7): the top pattern without a compositor, the
+    /// cell resources without transparency, so that the tiles are the same raster with a shift; not
+    /// the rollback `tiling_raster_off` and not the gs mode. The raster is for
+    /// [`Device::sample_fits`]; whether the cell record fits — after the sample
+    /// ([`Device::tile_leave`]).
+    fn may_sample(&self, tiling: &Tiling<'_>, nested: bool) -> bool {
+        !(nested
             || self.rollback.tiling_raster_off
             || self.gs_mode()
             || self.composing()
             || tiling.transparency != CellTransparency::None
+            || matches!(self.target, Target::Record(_)))
+    }
+
+    /// The marks of the cell may be recorded once and repeated under the compositor: one rule for
+    /// all tiles, and resources that name nothing but plain painting. What they do not show, an
+    /// inline image or a group of text, the record itself does.
+    fn may_repeat(&mut self, tiling: &Tiling<'_>, nested: bool) -> bool {
+        if nested
+            || self.rollback.tiling_raster_off
+            || self.rollback.tiling_group_per_tile
+            || self.rollback.tiling_overlap_alpha
+            || self.rollback.tiling_inherit_alpha
+            || self.gs_mode()
+            || tiling.transparency == CellTransparency::Blend
             || matches!(self.target, Target::Record(_))
         {
             return false;
         }
-        let Grid::Axial { x, y, .. } = grid else {
-            return false;
-        };
-        if x.cell || y.cell || x.clip <= 0 || y.clip <= 0 {
+        let holder = Holder::of(tiling.pattern);
+        if let Some(plain) = holder.and_then(|h| self.cell_signs.repeats.get(&h)) {
+            return *plain;
+        }
+        let most = self.limits.work.saturating_sub(self.spent.work) / WALK_WORK;
+        let (plain, read) = repeats(self.doc, tiling.pattern, most);
+        self.spent.work = (self.spent.work).saturating_add(read.saturating_mul(WALK_WORK));
+        if let Some(holder) = holder {
+            self.cell_signs.repeats.insert(holder, plain);
+        }
+        plain
+    }
+
+    /// The bytes of a pixel of the cell as a raster: the value (2 bytes) and 'written' per plane,
+    /// the coverage.
+    fn sample_pixel(&self) -> u64 {
+        (self.target.planes() as u64).saturating_mul(3) + 1
+    }
+
+    /// The lattice has a raster of the cell, within the limit; one cut by the lattice cell is not
+    /// the same in every tile, which the marks (`composed`) allow.
+    fn sample_fits(&self, grid: &Grid, composed: bool) -> bool {
+        if let Grid::Axial { x, y, .. } = grid
+            && ((x.cell || y.cell) && !composed || x.clip <= 0 || y.clip <= 0)
+        {
             return false;
         }
-        let planes = self.target.planes() as u64;
-        // The value (2 bytes) and 'written' per plane, the coverage — per sample pixel.
-        let bytes = (x.clip as u64)
-            .saturating_mul(y.clip as u64)
-            .saturating_mul(planes.saturating_mul(3).saturating_add(1));
-        bytes <= self.limits.tile_raster
+        grid.tile_pixels() > 0
+            && grid.tile_pixels().saturating_mul(self.sample_pixel()) <= self.limits.tile_raster
     }
 
     /// A refusal of the page tile limit: `more` more tiles are needed beyond those spent.
@@ -2773,21 +2803,14 @@ impl Device<'_> {
         if active.source.is_none() || active.probe.is_some() {
             return Ok(());
         }
-        let base = match active.cell {
-            Some(rect) => self.tall_part(&rect)?,
-            // Not met: such a lattice keeps no source.
-            None => {
-                self.whole_region()?;
-                let active = self.tilings.last();
-                active.map_or(Area::Runs(Runs::default()), |a| (*a.region).clone())
-            }
+        let Some(rect) = active.cell else {
+            return Ok(());
         };
+        let base = self.tall_part(&rect)?;
         if let Some(active) = self.tilings.last_mut()
             && let Some((slot, _)) = &mut active.current
         {
-            if active.cell.is_some() {
-                active.bound = Some(base.outer());
-            }
+            active.bound = Some(base.outer());
             *slot = Arc::new(base);
         }
         Ok(())
@@ -2804,7 +2827,12 @@ impl Device<'_> {
         let current = active.current.clone();
         let bound = active.bound;
         let probing = active.probe.is_some();
-        if probing {
+        if probing && self.composing() {
+            let before = self.cell_begin(self.limits.tile_raster);
+            if let Some(probe) = self.tilings.last_mut().and_then(|a| a.probe.as_mut()) {
+                probe.before = before;
+            }
+        } else if probing {
             let record = Target::Record(Record::new(self.target.planes(), self.target.bits()));
             let saved = std::mem::replace(&mut self.target, record);
             if let Some(Probe { saved: slot, .. }) =
@@ -2843,7 +2871,7 @@ impl Device<'_> {
         let mut close = None;
         // A tile of rows that the region cut to H does not hold paints there on the page alone.
         if let Some(active) = self.tilings.last()
-            && let Some(rect) = active.cell.or(active.bound)
+            && let Some(rect) = active.cell
             && !active.region.holds((rect.y0, rect.y1))
         {
             self.last_left();
@@ -2876,6 +2904,11 @@ impl Device<'_> {
         };
         let queue = active.queue;
         self.tiling_queue.truncate(queue);
+        if let Some(mut before) = probe.before {
+            let cell = self.cell_end(&mut before);
+            self.repeat(cell, before, (probe.count, probe.over));
+            return;
+        }
         let record = match probe.saved {
             Some(saved) => std::mem::replace(&mut self.target, saved),
             None => return,
@@ -2884,25 +2917,27 @@ impl Device<'_> {
             return;
         };
         if record.other {
-            self.probe_fallback(probe.fallback);
+            self.probe_fallback(probe.count, probe.over);
             return;
         }
         let Some(active) = self.tilings.last() else {
             return;
         };
-        let Grid::Axial { x, y, ks, ls, .. } = &active.grid else {
-            self.tile_done();
-            return;
+        let (x, y, ks, ls) = match &active.grid {
+            Grid::Axial { x, y, ks, ls, .. } => (x, y, ks, ls),
+            Grid::Free { slant, walk } => {
+                let (slant, columns) = (*slant, walk.columns());
+                self.slanted(&record, slant, columns, (probe.count, probe.over));
+                return;
+            }
+            Grid::Empty => {
+                self.tile_done();
+                return;
+            }
         };
         let (x, y, ks, ls) = (*x, *y, *ks, *ls);
         let (frame, region) = (active.frame, Arc::clone(&active.region));
-        let pixels = match &*region {
-            Area::Rect(r) => {
-                u64::try_from(i64::from(r.x1 - r.x0).max(0) * i64::from(r.y1 - r.y0).max(0))
-                    .unwrap_or(u64::MAX)
-            }
-            Area::Runs(runs) | Area::Cut { runs, .. } => runs.count(),
-        };
+        let pixels = area_pixels(&region);
         let planes = self.target.planes() as u64;
         // The work of the periodic fill — before the build and before the command: a pass over the
         // tiles along the axes for the origins, then the pixels of the region × planes × sample
@@ -2914,12 +2949,11 @@ impl Device<'_> {
             .unwrap_or(u64::MAX)
             .saturating_add(u64::try_from(ls.len()).unwrap_or(u64::MAX));
         if walk > left {
-            self.probe_fallback(probe.fallback);
+            self.probe_fallback(probe.count, probe.over);
             return;
         }
-        // Memory: the sample raster is built by each band — the raster × threads (rule 7); the tile
-        // origins — one set per command, no more than the tiles of an axis and the pixels of the
-        // region frame with the tile clip. In the phase B estimate — before the build.
+        // Memory: the tile origins — one set per command, no more than the tiles of an axis and the
+        // pixels of the region frame with the tile clip — before the build.
         let outer = region.outer();
         let most = |len: i64, extent: i32, clip: i64| {
             u64::try_from(
@@ -2933,16 +2967,14 @@ impl Device<'_> {
             .unwrap_or(u64::MAX)
             .saturating_mul(std::mem::size_of::<i64>() as u64)
         };
-        // A band row (`band.rs`, `periodic`): the window of origins (24 bytes), the sample (2) and
-        // 'found' (1) per region row pixel — per thread.
+        // A band row (`band.rs`, `periodic`), not times the threads of the run
+        // ([`rows_memory`]): the window of origins (24 bytes), the sample (2) and 'found' (1)
+        // per region row pixel; the values, the flags and the parts of the row of the sample.
         let row = u64::try_from(i64::from(outer.x1) - i64::from(outer.x0))
             .unwrap_or(0)
-            .saturating_mul(std::mem::size_of::<(i64, &[i64])>() as u64 + 3);
-        let sample = (x.clip as u64)
-            .saturating_mul(y.clip as u64)
-            .saturating_mul(planes.saturating_mul(3).saturating_add(1))
-            .saturating_add(row)
-            .saturating_mul(self.list.threads.max(1) as u64)
+            .saturating_mul(std::mem::size_of::<(i64, &[i64])>() as u64 + 3)
+            .saturating_add((x.clip as u64).saturating_mul(planes.saturating_mul(3) + 9));
+        let sample = rows_memory(row)
             .saturating_add(most(ks.len(), outer.x1 - outer.x0, x.clip))
             .saturating_add(most(ls.len(), outer.y1 - outer.y0, y.clip));
         let held = self.sample_memory;
@@ -2978,14 +3010,17 @@ impl Device<'_> {
             .saturating_mul(planes)
             .saturating_mul(starts.0.widest(x.clip))
             .saturating_mul(starts.1.widest(y.clip))
-            .saturating_add(walk);
+            .saturating_add(walk)
+            .saturating_add(sample_work(&record, planes));
         if work > left {
             self.sample_memory = held;
-            self.probe_fallback(probe.fallback);
+            self.probe_fallback(probe.count, probe.over);
             return;
         }
-        // The sample is kept whole at any zoom.
-        self.spent.memory = self.spent.memory.max(self.memory_now());
+        let Some(cell) = self.sample_build(&record, (x.clip, y.clip), sample) else {
+            return;
+        };
+        drop(record);
         self.spent.work = self.spent.work.saturating_add(work);
         self.tile_done();
         let pixels = self.spent.pixels.saturating_add(pixels);
@@ -2999,7 +3034,7 @@ impl Device<'_> {
         }
         self.spent.pixels = pixels;
         let periodic = Periodic {
-            cells: record.cells,
+            sample: cell,
             x,
             y,
             frame,
@@ -3011,21 +3046,197 @@ impl Device<'_> {
         }
     }
 
-    /// The sample did not fit: tiles one by one with the answer [`Device::tiles_again`] — the
-    /// lattice is the same, the number `fallback` is already in the remainder of `Limits::tiles`;
-    /// `None` — beyond it: the refusal `render.limit`.
-    fn probe_fallback(&mut self, fallback: Option<usize>) {
-        let Some(n) = fallback else {
-            let count = match self.tilings.last().map(|a| &a.grid) {
-                Some(Grid::Axial { ks, ls, .. }) => u64::try_from(ks.len())
-                    .unwrap_or(u64::MAX)
-                    .saturating_mul(u64::try_from(ls.len()).unwrap_or(u64::MAX)),
-                _ => u64::MAX,
-            };
-            self.tile_done();
-            self.tiles_over(count);
+    /// The marks of a cell under the compositor on all its tiles as one command; `None`, too many
+    /// bytes or work past the rest of `Limits::work`: `tiles` one by one, `over` the tile limit
+    /// or not, after what the cell left behind is taken back to `before`.
+    fn repeat(
+        &mut self,
+        cell: Option<compose::CellMarks>,
+        before: compose::CellBefore,
+        tiles: (usize, bool),
+    ) {
+        let Some(active) = self.tilings.last_mut() else {
             return;
         };
+        let (frame, region) = (active.frame, Arc::clone(&active.region));
+        // The lattice, the work of its rows and columns, the rows of a tile.
+        let (lattice, walk, rows) = match &active.grid {
+            &Grid::Axial { x, y, ks, ls, .. } => {
+                let lattice = Lattice::Axial {
+                    x,
+                    y,
+                    columns: ks,
+                    rows: ls,
+                };
+                let lines = |line: Line| u64::try_from(line.len()).unwrap_or(0);
+                (lattice, lines(ks).saturating_add(lines(ls)), y.clip)
+            }
+            Grid::Free { slant, walk } => {
+                let columns = slanted_work(0, 0, walk.columns());
+                (Lattice::Slanted(*slant), columns, slant.clip.1)
+            }
+            Grid::Empty => {
+                self.tile_done();
+                return;
+            }
+        };
+        let left = self.limits.work.saturating_sub(self.spent.work);
+        let cell = cell.map(|cell| {
+            let work = (tiles.0 as u64)
+                .saturating_mul(cell.work(rows))
+                .saturating_add(walk);
+            (cell, work)
+        });
+        let fits = |cell: &compose::CellMarks, work| {
+            cell.bytes() <= self.limits.tile_raster && work <= left
+        };
+        let Some((cell, work)) = cell.filter(|(cell, work)| fits(cell, *work)) else {
+            self.cell_undo(before);
+            self.probe_fallback(tiles.0, tiles.1);
+            return;
+        };
+        // A cell without a mark gives no command, and the tile limit refuses it as one by one.
+        let empty = cell.is_empty();
+        if empty && tiles.1 {
+            self.cell_undo(before);
+            self.probe_fallback(tiles.0, tiles.1);
+            return;
+        }
+        self.sample_memory = self.sample_memory.max(cell.bytes());
+        let now = self.memory_now();
+        if now > self.limits.memory {
+            self.tile_done();
+            self.error.get_or_insert(Error::Limit {
+                what: "memory",
+                need: now,
+                limit: self.limits.memory,
+            });
+            return;
+        }
+        self.spent.memory = self.spent.memory.max(now);
+        self.spent.work = self.spent.work.saturating_add(work);
+        let pixels = if empty { 0 } else { area_pixels(&region) };
+        let pixels = self.spent.pixels.saturating_add(pixels);
+        if pixels > self.limits.pixels {
+            self.tile_done();
+            self.error.get_or_insert(Error::Limit {
+                what: "pixels",
+                need: pixels,
+                limit: self.limits.pixels,
+            });
+            return;
+        }
+        self.spent.pixels = pixels;
+        // What the last tile leaves behind, as one by one ([`Device::tile_leave`]).
+        if let Some(active) = self.tilings.last_mut() {
+            let last = match &mut active.grid {
+                Grid::Axial { x, y, ks, ls, .. } => {
+                    let last = |line: &Line| line.at(line.len() - 1);
+                    Some(tile_rect(x, y, (last(ks), last(ls)), frame))
+                }
+                Grid::Free { slant, walk } => walk.at(tiles.0.saturating_sub(1)).map(|numbers| {
+                    let (x, y) = slant.place(numbers);
+                    clamped([
+                        frame.0.saturating_add(x),
+                        frame.1.saturating_add(y),
+                        frame.0.saturating_add(x).saturating_add(slant.clip.0),
+                        frame.1.saturating_add(y).saturating_add(slant.clip.1),
+                    ])
+                }),
+                Grid::Empty => None,
+            };
+            if last.is_some_and(|rect| !region.holds((rect.y0, rect.y1))) {
+                self.last_left();
+            }
+        }
+        if let Err(error) = self.cell_tiles(cell, lattice, frame, region) {
+            self.error.get_or_insert(error);
+        }
+        self.tile_done();
+    }
+
+    /// The sample of a cell of `size` pixels, `beside` bytes of its fill held with it, within the
+    /// rest of `Limits::memory`: the bytes are counted while it is built, for its paints are known
+    /// then alone and may be many times those a span names in the end. `None`: past them, or a
+    /// cancel; the tiling is closed and the error is set.
+    fn sample_build(&mut self, record: &Record, size: (i64, i64), beside: u64) -> Option<Sample> {
+        // The estimate without the largest sample so far: it does not live beside this one.
+        let held = std::mem::replace(&mut self.sample_memory, 0);
+        let others = self.memory_now().saturating_add(beside);
+        self.sample_memory = held;
+        let side = |v: i64| usize::try_from(v).unwrap_or(0);
+        let room = self.limits.memory.saturating_sub(others);
+        let size = (side(size.0), side(size.1));
+        let halt = match Sample::new(&record.cells, size, room, &self.cancel) {
+            Ok((sample, peak)) => {
+                self.sample_memory = held.max(beside.saturating_add(sample.bytes()));
+                let most = others.saturating_add(peak).max(self.memory_now());
+                self.spent.memory = self.spent.memory.max(most);
+                return Some(sample);
+            }
+            Err(halt) => halt,
+        };
+        self.tile_done();
+        self.error.get_or_insert(match halt {
+            Halt::Memory(bytes) => Error::Limit {
+                what: "memory",
+                need: others.saturating_add(bytes),
+                limit: self.limits.memory,
+            },
+            Halt::Cancelled => Error::Cancelled,
+        });
+        None
+    }
+
+    /// The command of a fill on a turned lattice from its sample, on `columns` columns; past
+    /// the rest of `Limits::work`: `tiles` one by one, `over` the tile limit or not.
+    ///
+    fn slanted(&mut self, record: &Record, slant: Slant, columns: i64, tiles: (usize, bool)) {
+        let Some(active) = self.tilings.last() else {
+            return;
+        };
+        let (frame, region) = (active.frame, Arc::clone(&active.region));
+        let work = slanted_work(tiles.0 as u64, slant.pixels(), columns)
+            .saturating_add(sample_work(record, self.target.planes() as u64));
+        if work > self.limits.work.saturating_sub(self.spent.work) {
+            self.probe_fallback(tiles.0, tiles.1);
+            return;
+        }
+        let Some(sample) = self.sample_build(record, slant.clip, 0) else {
+            return;
+        };
+        self.tile_done();
+        self.spent.work = self.spent.work.saturating_add(work);
+        let pixels = self.spent.pixels.saturating_add(area_pixels(&region));
+        if pixels > self.limits.pixels {
+            self.error.get_or_insert(Error::Limit {
+                what: "pixels",
+                need: pixels,
+                limit: self.limits.pixels,
+            });
+            return;
+        }
+        self.spent.pixels = pixels;
+        let fill = Slanted {
+            sample,
+            slant,
+            frame,
+            region,
+        };
+        if let Err(error) = self.target.slanted(fill) {
+            self.error.get_or_insert(error);
+        }
+    }
+
+    /// The sample did not fit: tiles one by one with the answer [`Device::tiles_again`] — the
+    /// lattice is the same, their number `n` within the remainder of `Limits::tiles`, or `over` it:
+    /// the refusal `render.limit`.
+    fn probe_fallback(&mut self, n: usize, over: bool) {
+        if over {
+            self.tile_done();
+            self.tiles_over(n as u64);
+            return;
+        }
         // The pixels of tiles one by one — into the page work.
         let Some(work) = self
             .tilings
@@ -3084,9 +3295,8 @@ impl Device<'_> {
     }
 }
 
-/// The tile `index` and its base: for an axis-aligned one — the region ∩ tile frame, the frame
-/// shift; for a non-axis-aligned one — the region, the shift of the pattern frame (the `BBox` clip
-/// is set by the interpreter).
+/// The tile `index` and its base: the region ∩ tile frame, the frame shift; for a non-axis-aligned
+/// one the `BBox` clip is set by the interpreter.
 fn tile_of(active: &mut Active, index: usize) -> Option<Tile> {
     if index >= active.count {
         return None;
@@ -3111,12 +3321,27 @@ fn tile_of(active: &mut Active, index: usize) -> Option<Tile> {
             ctm: Matrix::new(ctm),
             offset: (0, 0),
             bbox_clip: false,
-            alpha: None,
+            alpha: active.cell_alpha,
         };
         active.current = Some((Arc::new(Area::Rect(rect)), (0, 0)));
         active.cell = Some(rect);
         active.bound = Some(rect);
         active.joints = [x, y].map(|axis| axis.may_lose().map(|pixel| (pixel, 0.0)));
+        return Some(tile);
+    }
+    if active.probe.is_some()
+        && let Grid::Free { slant, .. } = &active.grid
+    {
+        let rect = clamped([0, 0, slant.clip.0, slant.clip.1]);
+        let tile = Tile {
+            ctm: Matrix::new(slant.matrix),
+            offset: (0, 0),
+            bbox_clip: true,
+            alpha: active.cell_alpha,
+        };
+        active.current = Some((Arc::new(Area::Rect(rect)), (0, 0)));
+        active.cell = Some(rect);
+        active.bound = Some(rect);
         return Some(tile);
     }
     let (tile, base) = match &mut active.grid {
@@ -3145,51 +3370,36 @@ fn tile_of(active: &mut Active, index: usize) -> Option<Tile> {
             active.bound = Some(base.outer());
             (tile, Arc::new(base))
         }
-        Grid::Free {
-            matrix,
-            xstep,
-            ystep,
-            by_i,
-            walk,
-            frame: cell,
-            ..
-        } => {
-            let (outer, inner) = walk.at(index)?;
-            let (i, j) = if *by_i {
-                (outer, inner)
-            } else {
-                (inner, outer)
-            };
-            let shift = Matrix::new([1.0, 0.0, 0.0, 1.0, i as f64 * *xstep, j as f64 * *ystep]);
-            let offset = (i32::try_from(frame.0).ok()?, i32::try_from(frame.1).ok()?);
+        Grid::Free { slant, walk } => {
+            let (x, y) = slant.place(walk.at(index)?);
+            let (x, y) = (frame.0.checked_add(x)?, frame.1.checked_add(y)?);
+            let offset = (i32::try_from(x).ok()?, i32::try_from(y).ok()?);
+            let rect = clamped([
+                x,
+                y,
+                x.saturating_add(slant.clip.0),
+                y.saturating_add(slant.clip.1),
+            ]);
+            // `BBox` alone cuts the tile (ISO 32000-2, 8.7.3.1): with transparency in the cell a
+            // pixel that two touching tiles both touch is composed twice, as in gs (10.7.4 paints
+            // it for both). gs cuts such a cell by the lattice on an axis-aligned one alone.
             let tile = Tile {
-                ctm: shift.then(matrix),
+                ctm: Matrix::new(slant.matrix),
                 offset,
                 bbox_clip: true,
                 alpha: active.cell_alpha,
             };
             active.joints = [None; 2];
-            active.cell = None;
-            // The `BBox` clip of the interpreter lies in the cell frame; a pixel of margin for the
-            // rounding of the origin.
-            let [.., e, f] = tile.ctm.gs.map(f64::from);
-            let [x0, y0, x1, y1] = *cell;
-            let low = |v: f64, by: i32| (v.floor() as i32).saturating_add(by).saturating_sub(1);
-            let high = |v: f64, by: i32| (v.ceil() as i32).saturating_add(by).saturating_add(1);
-            let rect = PixelRect {
-                x0: low(x0 + e, offset.0),
-                y0: low(y0 + f, offset.1),
-                x1: high(x1 + e, offset.0),
-                y1: high(y1 + f, offset.1),
-            };
-            active.bound = Some(active.region.outer().intersect(&rect));
             // A cut region holds the rows of every tile that meets H (`Device::tiling_rows`).
             let base = match active.region.holds((rect.y0, rect.y1)) {
-                true => Arc::clone(&active.region),
-                false => Arc::new(Area::Runs(Runs::default())),
+                true => part(&active.region, &rect),
+                false => Area::Runs(Runs::default()),
             };
-            (tile, base)
+            active.cell = Some(rect);
+            active.bound = Some(base.outer());
+            (tile, Arc::new(base))
         }
+        Grid::Empty => return None,
     };
     active.current = Some((base, tile.offset));
     Some(tile)
@@ -3198,13 +3408,18 @@ fn tile_of(active: &mut Active, index: usize) -> Option<Tile> {
 /// The frame of the tile of the numbers `k`, `l` on the device.
 fn tile_rect(x: &Axis, y: &Axis, (k, l): (i64, i64), frame: (i64, i64)) -> PixelRect {
     let ((x0, x1), (y0, y1)) = (x.span(k), y.span(l));
-    let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-    PixelRect {
-        x0: clamp(frame.0.saturating_add(x0)),
-        y0: clamp(frame.1.saturating_add(y0)),
-        x1: clamp(frame.0.saturating_add(x1)),
-        y1: clamp(frame.1.saturating_add(y1)),
-    }
+    clamped([
+        frame.0.saturating_add(x0),
+        frame.1.saturating_add(y0),
+        frame.0.saturating_add(x1),
+        frame.1.saturating_add(y1),
+    ])
+}
+
+/// The rectangle [x0, y0, x1, y1] in the numbers of the device.
+fn clamped(rect: [i64; 4]) -> PixelRect {
+    let [x0, y0, x1, y1] = rect.map(|v| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
+    PixelRect { x0, y0, x1, y1 }
 }
 
 /// The part of the region `region` in the frame `rect` of a tile.
@@ -3232,6 +3447,7 @@ fn overlaps(grid: &Grid, tiling: &Tiling<'_>) -> bool {
             };
             line.len() > 1 && !axis.cell && axis.clip > least
         }),
+        Grid::Empty => false,
         Grid::Free { .. } => {
             let b = &tiling.bbox;
             (b.right - b.left) > tiling.xstep.abs() || (b.top - b.bottom) > tiling.ystep.abs()
@@ -3240,27 +3456,10 @@ fn overlaps(grid: &Grid, tiling: &Tiling<'_>) -> bool {
 }
 
 /// The pattern lattice over the region frame `bounds` (in the pattern drawing frame) and the number
-/// of tiles. A non-axis-aligned one beyond `remaining` — [`Count::Over`]; an axis-aligned one —
+/// of tiles. A non-axis-aligned one beyond `stop` — [`Count::Over`]; an axis-aligned one —
 /// without a limit (the acceleration flag, rule 8), beyond [`MAX_LINES`] lines — [`Count::Over`].
-fn grid(
-    tiling: &Tiling<'_>,
-    bounds: &PixelRect,
-    remaining: u64,
-    floor: bool,
-    nested: bool,
-) -> Count {
-    let empty = Count::Tiles(
-        Box::new(Grid::Free {
-            matrix: tiling.matrix,
-            xstep: tiling.xstep,
-            ystep: tiling.ystep,
-            by_i: true,
-            walk: Walk::empty(),
-            pixels: 0,
-            frame: [0.0; 4],
-        }),
-        0,
-    );
+fn grid(tiling: &Tiling<'_>, bounds: &PixelRect, stop: &Stop, floor: bool, nested: bool) -> Count {
+    let empty = Count::Tiles(Box::new(Grid::Empty), 0);
     if bounds.is_empty() {
         return empty;
     }
@@ -3271,7 +3470,7 @@ fn grid(
     if m[0] == 0.0 && m[3] == 0.0 {
         return axial(tiling, bounds, u64::MAX, floor, nested, true).unwrap_or(empty);
     }
-    free(tiling, bounds, remaining).unwrap_or(empty)
+    free(tiling, bounds, stop, floor).unwrap_or(empty)
 }
 
 /// Axis-aligned M: the x and y axes by the step 0 model (`crate::tiling`); `None` — the cell draws
@@ -3335,7 +3534,7 @@ fn axial(
             tiling::Step::Floor(s) => s.abs(),
         };
         let lines = (f64::from(hi) - f64::from(lo) + axis.clip as f64) / per;
-        if !below(lines, MAX_LINES as f64) {
+        if !tiling::below(lines, MAX_LINES as f64) {
             return Some(Count::Over);
         }
     }
@@ -3368,74 +3567,48 @@ fn axial(
     ))
 }
 
-/// Rotation and skew (rule 3, the last item; the order — step 0, item 3): the tiles whose frame on
-/// the device (with a margin of a pixel) touches the region frame; the outer loop — over i, if xx ≠
-/// 0 and yy ≠ 0 in M, otherwise over j; the outer one — in the direction of growth of the x of the
-/// tile on the device, the inner one — of the growth of y.
+/// Rotation and skew: the tiles whose raster (with a margin of a pixel) touches the region frame,
+/// in the order of [`Walk`].
 ///
 /// The lattice, the count and the order are in device space (in the pattern drawing frame): the
 /// matrix pattern → device is the gs chain (`Matrix::gs`, started from the device matrix; the tile
 /// cell is drawn with it too), not the exact `Matrix::exact` — that one is started from the user
 /// space of the page, and the tile count would grow as ppi².
-fn free(tiling: &Tiling<'_>, bounds: &PixelRect, remaining: u64) -> Option<Count> {
-    let [a, b, c, d, e, f] = tiling.matrix.gs.map(f64::from);
-    let bb = &tiling.bbox;
-    let corners = [
-        (bb.left, bb.bottom),
-        (bb.right, bb.bottom),
-        (bb.right, bb.top),
-        (bb.left, bb.top),
-    ]
-    .map(|(u, v)| (a * u + c * v + e, b * u + d * v + f));
-    let (mut bx0, mut bx1, mut by0, mut by1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-    for (x, y) in corners {
-        bx0 = bx0.min(x);
-        bx1 = bx1.max(x);
-        by0 = by0.min(y);
-        by1 = by1.max(y);
-    }
-    if !(bx1 > bx0 && by1 > by0) || !(bx0.is_finite() && by0.is_finite()) {
-        return None;
-    }
-    let side = |lo: f64, hi: f64| (hi.ceil() - lo.floor() + 1.0).min(u64::MAX as f64) as u64;
-    let pixels = side(bx0, bx1).saturating_mul(side(by0, by1));
-    // The shift of the tile (i, j) on the device — i·u + j·v; the tile touches the frame if the
-    // shift is in the open rectangle q.
-    let u = (tiling.xstep * a, tiling.xstep * b);
-    let v = (tiling.ystep * c, tiling.ystep * d);
-    let q = (
-        f64::from(bounds.x0) - 1.0 - bx1,
-        f64::from(bounds.x1) + 1.0 - bx0,
-        f64::from(bounds.y0) - 1.0 - by1,
-        f64::from(bounds.y1) + 1.0 - by0,
-    );
-    let by_i = tiling.matrix.gs[0] != 0.0 && tiling.matrix.gs[3] != 0.0;
-    let (o, w) = if by_i { (u, v) } else { (v, u) };
-    let det = o.0 * w.1 - o.1 * w.0;
-    if det == 0.0 || !det.is_finite() {
-        return None;
-    }
-    let outer_of = |dx: f64, dy: f64| (w.1 * dx - w.0 * dy) / det;
-    let outs = [(q.0, q.2), (q.1, q.2), (q.1, q.3), (q.0, q.3)].map(|(x, y)| outer_of(x, y));
-    let lo = outs.iter().copied().fold(f64::MAX, f64::min).floor();
-    let hi = outs.iter().copied().fold(f64::MIN, f64::max).ceil();
-    if !below(hi - lo, MAX_LINES as f64) {
-        return Some(Count::Over);
-    }
-    let walk = Walk {
-        lo: lo as i64,
-        hi: hi as i64,
-        outer_rising: o.0 > 0.0 || (o.0 == 0.0 && o.1 >= 0.0),
-        inner_rising: w.1 > 0.0 || (w.1 == 0.0 && w.0 >= 0.0),
-        o,
-        w,
-        q,
-        current: None,
-        next: 0,
+fn free(tiling: &Tiling<'_>, bounds: &PixelRect, stop: &Stop, floor: bool) -> Option<Count> {
+    let b = &tiling.bbox;
+    let lay = match (tiling.tiling_type, floor) {
+        (2, _) => Lay::Floor,
+        (_, false) => Lay::Whole,
+        (_, true) => Lay::Cut,
     };
-    // The tile count — by a pass over the columns without storing; beyond `remaining` — a limit.
+    let steps = (tiling.xstep, tiling.ystep);
+    let slant = match Slant::new(
+        tiling.matrix.gs,
+        [b.left, b.bottom, b.right, b.top],
+        steps,
+        lay,
+    )? {
+        Ok(slant) => slant,
+        Err(Over) => return Some(Count::Over),
+    };
+    let bounds = [bounds.x0, bounds.y0, bounds.x1, bounds.y1].map(i64::from);
+    let walk = match Walk::new(&slant, bounds)? {
+        Ok(walk) => walk,
+        Err(Over) => return Some(Count::Over),
+    };
+    // The tile count — by a pass over the columns without storing. It stops past the remainder of
+    // the tile limit; where the cell may be sampled, past the work of one command too: past both
+    // either path refuses.
+    let most = match &stop.sample {
+        Some(room) if slant.pixels() <= room.raster => {
+            let columns = slanted_work(0, 0, walk.columns());
+            let tile = slanted_work(1, slant.pixels(), 0);
+            stop.tiles.max(room.work.saturating_sub(columns) / tile)
+        }
+        _ => stop.tiles,
+    };
     let mut count: u64 = 0;
-    for n in 0..=(walk.hi - walk.lo) {
+    for n in 0..walk.columns() {
         let Some((_, inner)) = (match walk.column(n) {
             Ok(found) => found,
             Err(Over) => return Some(Count::Over),
@@ -3443,63 +3616,10 @@ fn free(tiling: &Tiling<'_>, bounds: &PixelRect, remaining: u64) -> Option<Count
             continue;
         };
         count = count.checked_add(u64::try_from(inner.len()).ok()?)?;
-        if count > remaining {
+        if count > most {
             return Some(Count::Over);
         }
     }
     let count = usize::try_from(count).ok()?;
-    Some(Count::Tiles(
-        Box::new(Grid::Free {
-            matrix: tiling.matrix,
-            xstep: tiling.xstep,
-            ystep: tiling.ystep,
-            by_i,
-            walk,
-            pixels,
-            frame: [bx0 - e, by0 - f, bx1 - e, by1 - f],
-        }),
-        count,
-    ))
-}
-
-/// A column longer than [`MAX_LINES`]: a limit without enumeration.
-struct Over;
-
-/// The inner numbers w of the column `outer`: outer·o + w·w' — in the open rectangle q.
-fn inner_range(
-    outer: f64,
-    o: (f64, f64),
-    w: (f64, f64),
-    q: (f64, f64, f64, f64),
-) -> Result<Option<(i64, i64)>, Over> {
-    let mut lo = f64::MIN;
-    let mut hi = f64::MAX;
-    for (base, step, from, to) in [(outer * o.0, w.0, q.0, q.1), (outer * o.1, w.1, q.2, q.3)] {
-        if step == 0.0 {
-            if !(base > from && base < to) {
-                return Ok(None);
-            }
-            continue;
-        }
-        let (p, r) = ((from - base) / step, (to - base) / step);
-        lo = lo.max(p.min(r));
-        hi = hi.min(p.max(r));
-    }
-    let first = lo.floor() + 1.0;
-    let last = hi.ceil() - 1.0;
-    if !matches!(
-        first.partial_cmp(&last),
-        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-    ) {
-        return Ok(None);
-    }
-    if !below(last - first, MAX_LINES as f64) {
-        return Err(Over);
-    }
-    Ok(Some((first as i64, last as i64)))
-}
-
-/// `value < limit`; `NaN` — no (a lattice without finite numbers — a limit or empty).
-fn below(value: f64, limit: f64) -> bool {
-    value.partial_cmp(&limit) == Some(std::cmp::Ordering::Less)
+    Some(Count::Tiles(Box::new(Grid::Free { slant, walk }), count))
 }

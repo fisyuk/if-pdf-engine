@@ -20,7 +20,6 @@ use super::pdfmark;
 use super::plan::{InputKeys, Plan, Source};
 use super::switches::{Cond, Kind};
 use crate::CliError;
-use crate::pdfwrite::preset;
 
 /// An open input.
 pub struct Opened {
@@ -53,7 +52,8 @@ pub struct Report {
     /// The cancel flag of the run: the raster devices put it into their resources and
     /// render options; set by SIGINT or SIGTERM when `signals` is on.
     pub cancel: ifpdf_host::Cancel,
-    /// The raster run installs the signal handler ([`crate::run_with_signals`]).
+    /// The raster run installs the signal handler ([`crate::run_with_signals`]), and `pdfwrite`
+    /// with its first new file.
     pub signals: bool,
     /// The signal that cancelled the run, if any.
     pub received: Option<i32>,
@@ -65,8 +65,13 @@ pub struct Report {
     /// progress lines before it: on the progress route, with or without `-q`.
     ///
     pub printed: Vec<(usize, String)>,
+    /// The lines of the `bbox` device: to stderr, with or without `-q`, before the warnings and
+    /// whether the run succeeds or not.
+    pub boxes: Vec<String>,
     /// The device data to stdout (`-o -`): written after the progress lines, if the run succeeds.
     pub data: Vec<u8>,
+    /// As `data`, the output document of `pdfwrite`: its bytes without a copy.
+    pub document: Option<Bytes>,
     /// The repair warnings of documents that the device opened itself (`pdfwrite`):
     /// the input number and `Document::repair_warnings`.
     pub repairs: Vec<(usize, Vec<Warning>)>,
@@ -606,7 +611,7 @@ pub fn run(plan: &Plan, stdin: &mut dyn Read, report: &mut Report) -> Result<(),
         report.omitted = Some(super::omitted::File::create(path)?);
         let draws = match plan.device.family {
             Family::Cmyk | Family::Rgb | Family::Gray => true,
-            Family::Null | Family::Pdfwrite | Family::Text => false,
+            Family::Null | Family::Pdfwrite | Family::Text | Family::Bbox => false,
         };
         if !draws {
             report
@@ -621,7 +626,12 @@ pub fn run(plan: &Plan, stdin: &mut dyn Read, report: &mut Report) -> Result<(),
     // All inputs before the first output (R7); a page error after all are opened.
     let mut opened = Vec::new();
     let mut pages_error = None;
+    let mut programs = Vec::new();
     for (index, source) in plan.inputs.iter().enumerate() {
+        if let Err(e) = run_programs(plan, index, &mut programs, report) {
+            repair_lines(&opened, report);
+            return Err(e);
+        }
         let first = plan.before.first().map_or(&[][..], Vec::as_slice);
         let before = plan.before.get(index).map_or(&[][..], Vec::as_slice);
         // `pdfwrite` converts: it keeps the default reading and opens its pieces itself. The
@@ -635,11 +645,7 @@ pub fn run(plan: &Plan, stdin: &mut dyn Read, report: &mut Report) -> Result<(),
                 // A definition file's `print` and `=` text goes to stdout in command-line
                 // order, also under `-q`; its warnings to stderr.
                 if let Some(run) = &o.definition {
-                    let at = report.progress.len();
-                    report
-                        .printed
-                        .extend(run.printed.lines().map(|line| (at, line.to_owned())));
-                    report.warnings.extend(run.warnings.iter().cloned());
+                    printed(run, report);
                 }
                 // An input with a page error is in the list for the repair lines; the device does
                 // not run.
@@ -655,17 +661,60 @@ pub fn run(plan: &Plan, stdin: &mut dyn Read, report: &mut Report) -> Result<(),
             }
         }
     }
+    let last = run_programs(plan, plan.inputs.len(), &mut programs, report);
     let result = match pages_error {
+        _ if last.is_err() => last,
         Some(e) => Err(e),
-        None => device(plan, &mut opened, report),
+        None => device(plan, &mut opened, &programs, report),
     };
     // Repair lines after the device runs, in input order.
     repair_lines(&opened, report);
     result
 }
 
+/// The text of `print` and `=` of a run and its warnings, in command-line order.
+fn printed(run: &pdfmark::Run, report: &mut Report) {
+    let at = report.progress.len();
+    report
+        .printed
+        .extend(run.printed.lines().map(|line| (at, line.to_owned())));
+    report.warnings.extend(run.warnings.iter().cloned());
+}
+
+/// Run the programs of marks of `-c` with `at` inputs before them, on every device: `file`
+/// reads what it may read in a definition file at the same place.
+fn run_programs(
+    plan: &Plan,
+    at: usize,
+    out: &mut Vec<(usize, pdfmark::Definition)>,
+    report: &mut Report,
+) -> Result<(), CliError> {
+    for program in plan.programs.iter().filter(|program| program.at == at) {
+        let first = plan.before.first().filter(|_| at > 0);
+        let first = first.unwrap_or(&program.switches);
+        let cwd = std::env::current_dir()
+            .map_err(|e| CliError::new("input.read", format!("-c: current folder: {e}")))?;
+        let access = file_access(plan.safer, first, &program.switches, Some(&cwd));
+        let context = pdfmark::Context {
+            label: "-c",
+            switches: &program.switches,
+            cwd: &cwd,
+            permits: access.permits.as_deref(),
+        };
+        let run = pdfmark::run_args(&program.args, &context)?;
+        printed(&run, report);
+        out.push((at, run.definition));
+    }
+    Ok(())
+}
+
 /// Inputs opened: checks and the device.
-fn device(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(), CliError> {
+fn device(
+    plan: &Plan,
+    opened: &mut [Opened],
+    programs: &[(usize, pdfmark::Definition)],
+    report: &mut Report,
+) -> Result<(), CliError> {
     let pdfwrite = plan.device.family == Family::Pdfwrite;
     // Before the `pdfwrite` refusal of no pages: gs prints its blocks there too.
     report
@@ -706,7 +755,7 @@ fn device(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(),
         }
         Family::Pdfwrite => {
             opening_notes(opened, report);
-            crate::pdfwrite::run(plan, opened, report)
+            crate::pdfwrite::run(plan, opened, programs, report)
         }
         Family::Cmyk | Family::Rgb | Family::Gray => {
             // SIGINT and SIGTERM cancel a raster run of the binary.
@@ -730,11 +779,15 @@ fn device(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(),
             opening_notes(opened, report);
             super::txtwrite::run(plan, opened, report)
         }
+        Family::Bbox => {
+            opening_notes(opened, report);
+            super::bbox::run(plan, opened, report)
+        }
     }
 }
 
 /// The opening warnings of each input with selected pages, for the devices whose own path does
-/// not print them (`nullpage`, `txtwrite`, `pdfwrite`): a repair of the gs reading in the page
+/// not print them (`nullpage`, `txtwrite`, `bbox`, `pdfwrite`): a repair of the gs reading in the page
 /// tree is not silent there, nor is a file read against the standard, such as an object stream
 /// whose Flate data breaks with no object lost. Once per input in a run, whatever the number of
 /// outputs. Repair codes — only by the end line, as for a raster.
@@ -794,7 +847,6 @@ fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
                     cond::device_intent(doc, &plan.switches, &mut notes)?
                 }
                 Cond::OutputIntent => cond::intent(doc, &plan.switches, &mut notes)?,
-                Cond::Halftone => cond::halftone(doc, &o.pages)?,
                 Cond::CidType0 => cond::cid_type0(known(slot, doc, &source.keys)?, &o.pages),
             };
             if plan.device.family != Family::Pdfwrite {
@@ -811,36 +863,6 @@ fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
                     format!("{}: {}: {reason}", check.switch.raw, o.label),
                 ));
             }
-        }
-    }
-    if plan.device.family == Family::Pdfwrite {
-        preset_notes(plan, opened, report)?;
-    }
-    Ok(())
-}
-
-/// Notes N3 and N4 of `-dPDFSETTINGS`, each once a run with the first input and page that has
-/// the setting. Nothing unreadable fails the run here.
-fn preset_notes(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), CliError> {
-    let Some((set, mut asks)) = preset::settings(&plan.switches) else {
-        return Ok(());
-    };
-    for o in opened {
-        let Some(doc) = &o.doc else { continue };
-        let settings: Vec<cond::Setting> = asks.iter().map(|(setting, _)| *setting).collect();
-        let found = cond::settings(doc, &o.pages, &settings)?;
-        let mut pages = found.into_iter();
-        let mut lines = Vec::new();
-        asks.retain(|(_, text)| {
-            let page = pages.next().flatten();
-            lines.extend(page.map(|page| format!("{}: page {page}: {text}", o.label)));
-            page.is_none()
-        });
-        for line in lines {
-            report.warnings.push(preset::note(set, &line, plan.strict)?);
-        }
-        if asks.is_empty() {
-            break;
         }
     }
     Ok(())

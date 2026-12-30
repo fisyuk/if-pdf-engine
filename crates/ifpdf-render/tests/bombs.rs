@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
-use ifpdf_render::{Bits, Error, Options, Rendered, Spent, render_measured};
+use ifpdf_render::{Bits, Error, FontLimits, Options, Rendered, Spent, render_measured};
 
 /// The multiplier and the reserve of the peak formula (initial).
 const K: u64 = 3;
@@ -563,8 +563,8 @@ fn profile_flate_bomb() {
 
 /// A type 4 of 10⁶ operators, 10⁵ drawings with different tints (Separation `/Non` — through the
 /// alternate): `Limit function_ops` before the evaluation — at the first drawing whose estimate
-/// does not fit the remainder. The limit is set to 2³² explicitly: under the default of 2³⁶ the
-/// trip takes 16 times longer.
+/// does not fit the remainder. The limit is set to 2³² explicitly: under the default of 2³⁹ the
+/// trip takes 128 times longer.
 #[test]
 #[ignore]
 fn calculator_million_operators() {
@@ -587,8 +587,8 @@ fn calculator_million_operators() {
     let r = run(&bytes, &options);
     let (what, need, limit) = limit(&r);
     assert_eq!(what, "function_ops");
-    // The function estimate — the operator count: 2 · 499,998 + 3.
-    let cost = 2 * 499_998 + 3;
+    // The function estimate — a call and the operator count: 2 · 499,998 + 3.
+    let cost = 16 + 2 * 499_998 + 3;
     assert_eq!(need, (limit / cost + 1) * cost);
     assert_eq!(r.spent.color.function_ops, limit / cost * cost);
     check_color_peak("type 4, 10⁶ operators", &r);
@@ -961,6 +961,33 @@ fn composite_parts_hit_call_opcodes() {
     assert_eq!(f.opcodes, 10_000_000, "call opcode limit");
     assert!(f.runs <= 13, "prep and no more than 11 parts: {}", f.runs);
     check_text_peak("composite of 8 000", &r);
+}
+
+/// The outline work of the font library reaches the page, both budgets and the count. One glyph of
+/// a few points is over a budget of 0.
+#[test]
+fn outline_work_is_a_limit_of_the_page() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let pdf = truetype_page(
+        &fixture("pdfetest-sans.ttf"),
+        "BT /F1 12 Tf 100 400 Td (A) Tj ET",
+    );
+    let r = run(&pdf.bytes(), &Options::new(300));
+    assert!(r.result.is_ok(), "{:?}", r.result.as_ref().err());
+    assert!(r.spent.fonts.outline_work > 0);
+    for (name, set) in [
+        (
+            "outline_work",
+            (|f| f.outline_work = 0) as fn(&mut FontLimits),
+        ),
+        ("call_outline_work", |f| f.call_outline_work = 0),
+    ] {
+        let mut options = Options::new(300);
+        set(&mut options.fonts);
+        let r = run(&pdf.bytes(), &options);
+        assert_eq!(font_limit(&r), "font_freetype", "{name}");
+        assert_eq!(r.spent.fonts.outline_work, 0, "{name}");
+    }
 }
 
 /// `maxp` with 65,535 in all fields — `Ok` or an error, the FreeType memory is within the budget,
@@ -1708,6 +1735,7 @@ fn dense_path_through_height_at_4000() {
     let want = hash(&whole.plates);
     let defaults = options.clone();
     options.content.operators = u64::MAX;
+    options.content.work = u64::MAX;
     options.content.bytes = u64::MAX;
     options.content.decoded = usize::MAX;
     options.limits.work = u64::MAX;

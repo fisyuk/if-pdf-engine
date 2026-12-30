@@ -1,11 +1,13 @@
-//! Definition files.
+//! Definition files and the programs of marks of `-c`.
 //!
-//! A non-PDF input with a `pdfmark` token runs as a small PostScript subset: the tokens of
-//! such a file, an operand stack, the operators `pdfmark def file systemdict known get cvn
-//! currentpagedevice dup pop eq if ifelse stopped cleartomark print =` and the pdfmark kinds
-//! `/DOCINFO`, `/OBJ` and `/PUT`. The run gives [`Definition`] edits, the text of `print` and `=`,
-//! and warnings; [`apply`] puts the edits into an output document. Anything outside the subset is
-//! an error with the input label and the line.
+//!
+//! A non-PDF input with a `pdfmark` token, or a program of `-c` texts (`ps::is_program`), runs as a
+//! small PostScript subset: the tokens of such a file, an operand stack, the operators `pdfmark def
+//! file systemdict known get cvn currentpagedevice dup pop eq if ifelse stopped cleartomark print
+//! =` and the pdfmark kinds `/DOCINFO`, `/OBJ`, `/PUT` and those of [`marks`]. The run gives
+//! [`Definition`] edits, the text of `print` and `=`, and warnings; [`marks::apply`] puts the edits
+//! into an output document. Anything outside the subset is an error with the input label and the
+//! line.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,12 +16,12 @@ use std::path::Path;
 use std::rc::Rc;
 
 use ifpdf_host::{AccessError, open_permitted, open_regular, plain_path};
-use ifpdf_model::{
-    Body, Bytes, Dict, Document, Name, ObjId, Object, Permit, Put, Real, StreamData,
-};
+use ifpdf_model::{Bytes, Dict, Document, Name, ObjId, Object, Permit, Put, Real, StreamData};
 
 use super::parse::{Form, Switch, Value};
 use crate::CliError;
+
+pub mod marks;
 
 /// Code of every definition file error and warning.
 pub const CODE: &str = "postscript.pdfmark";
@@ -77,9 +79,12 @@ struct Named {
     data: Vec<u8>,
 }
 
-/// The edits of one definition file.
+/// The edits of one definition file or program of `-c`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Definition {
+    /// The input label or `-c`, for the lines [`marks::apply`] writes.
+    label: String,
+    marks: marks::Marks,
     /// `/DOCINFO` keys in order.
     info: Vec<(Name, Node)>,
     objects: Vec<Named>,
@@ -101,7 +106,7 @@ pub fn is_definition(bytes: &[u8]) -> bool {
     if !bytes.windows(7).any(|w| w == b"pdfmark") {
         return false;
     }
-    match tokens(bytes) {
+    match tokens(bytes, 1) {
         Ok(tokens) => mentions(&tokens),
         // A file the scanner refuses is still a definition file when the word is there:
         // the run then reports the scanner's error with its line.
@@ -119,18 +124,58 @@ fn mentions(tokens: &[Tok]) -> bool {
 
 /// Run a definition file.
 pub fn run(bytes: &[u8], context: &Context<'_>) -> Result<Run, CliError> {
+    execute(tokens(bytes, 1), context)
+}
+
+/// Run a program of marks: the arguments of its `-c` items, each scanned on its own, as in gs, and
+/// counted as a new line. One `quit` at the end is dropped.
+pub fn run_args(args: &[String], context: &Context<'_>) -> Result<Run, CliError> {
+    let mut all = Vec::new();
+    let mut line = 1u32;
+    for arg in args {
+        match tokens(arg.as_bytes(), line) {
+            Ok(found) => all.extend(found),
+            Err(e) => return execute(Err(e), context),
+        }
+        line = line.saturating_add(lines(arg.as_bytes())).saturating_add(1);
+    }
+    all.pop_if(|token| matches!(&token.kind, Kind::Exec(name) if name[..] == b"quit"[..]));
+    execute(Ok(all), context)
+}
+
+/// Line ends in a text: LF, CR, CR LF.
+fn lines(src: &[u8]) -> u32 {
+    let ends = (src.iter().enumerate())
+        .filter(|&(at, &b)| b == b'\n' || (b == b'\r' && src.get(at + 1) != Some(&b'\n')))
+        .count();
+    u32::try_from(ends).unwrap_or(u32::MAX)
+}
+
+fn execute(tokens: Result<Vec<Tok>, ScanError>, context: &Context<'_>) -> Result<Run, CliError> {
     let label = context.label;
-    let tokens = tokens(bytes).map_err(|(line, error, what)| {
+    let tokens = tokens.map_err(|(line, error, what)| {
         CliError::new(CODE, format!("{label}:{line}: {error}: {what}"))
     })?;
     let mut machine = Machine::new(context);
     match machine.body(&tokens, 0) {
         Ok(()) => {}
-        Err(Fail::Ps { error, line, what }) => {
-            return Err(CliError::new(
-                CODE,
-                format!("{label}:{line}: {error} in {what}"),
-            ));
+        Err(Fail::Ps {
+            error,
+            line,
+            what,
+            unknown,
+        }) => {
+            let mut text = format!("{label}:{line}: {error} in {what}");
+            if unknown {
+                // The machine is small, and the text says so.
+                let names: Vec<&str> = OPS.iter().map(|(name, _)| *name).collect();
+                text = format!(
+                    "{text}; pdfmarks run without a PostScript interpreter, with these operators \
+                     alone: {} >>",
+                    names.join(" ")
+                );
+            }
+            return Err(CliError::new(CODE, text));
         }
         Err(Fail::Stop(e)) => return Err(e),
     }
@@ -175,10 +220,10 @@ fn regular(b: u8) -> bool {
     !white(b) && !b"()<>[]{}/%".contains(&b)
 }
 
-/// Tokens of a file; procedures nest up to [`NESTING`].
-fn tokens(src: &[u8]) -> Result<Vec<Tok>, ScanError> {
+/// Tokens of a file or an argument whose first line is number `line`; procedures nest up to
+/// [`NESTING`].
+fn tokens(src: &[u8], mut line: u32) -> Result<Vec<Tok>, ScanError> {
     let mut frames: Vec<(u32, Vec<Tok>)> = vec![(0, Vec::new())];
-    let mut line = 1u32;
     let mut i = 0;
     let mut count = 0u64;
     let syntax = |line: u32, what: &str| Err((line, "syntaxerror", what.to_owned()));
@@ -517,6 +562,8 @@ enum Fail {
         error: &'static str,
         line: u32,
         what: String,
+        /// A name the machine does not know, not a key that is absent.
+        unknown: bool,
     },
     Stop(CliError),
 }
@@ -561,7 +608,10 @@ impl<'a> Machine<'a> {
             context,
             stack: Vec::new(),
             user: BTreeMap::new(),
-            definition: Definition::default(),
+            definition: Definition {
+                label: context.label.to_owned(),
+                ..Definition::default()
+            },
             printed: Vec::new(),
             warnings: Vec::new(),
             warned: BTreeSet::new(),
@@ -615,6 +665,7 @@ impl<'a> Machine<'a> {
             error,
             line: self.line,
             what: what.into(),
+            unknown: false,
         }
     }
 
@@ -679,7 +730,12 @@ impl<'a> Machine<'a> {
                 self.stack.push(value);
                 Ok(())
             }
-            None => Err(self.ps("undefined", short(name))),
+            None => Err(Fail::Ps {
+                error: "undefined",
+                line: self.line,
+                what: short(name),
+                unknown: true,
+            }),
         }
     }
 
@@ -870,7 +926,9 @@ impl<'a> Machine<'a> {
                 self.drop_n(1);
                 match self.body(&body, depth + 1) {
                     Ok(()) => self.stack.push(V::Bool(false)),
-                    Err(Fail::Ps { error, line, what }) => {
+                    Err(Fail::Ps {
+                        error, line, what, ..
+                    }) => {
                         // An operator outside the subset is never silent (C5, errors).
                         if error == "undefined" && self.warned.insert((line, what.clone())) {
                             self.warnings.push(format!(
@@ -959,9 +1017,14 @@ impl<'a> Machine<'a> {
             b"DOCINFO" => self.docinfo(&operands),
             b"OBJ" => self.obj(&operands),
             b"PUT" => self.put(&operands),
+            b"PAGES" => self.pages(&operands),
+            b"PAGE" => self.page(&operands),
+            b"OUT" => self.out(&operands),
+            b"DOCVIEW" => self.docview(&operands),
             other => {
                 return Err(self.refuse(format!(
-                    "/{} pdfmark is not supported; definition files take /DOCINFO, /OBJ and /PUT",
+                    "/{} pdfmark is not supported; the kinds taken are /DOCINFO, /PAGES, /PAGE, \
+                     /OUT, /DOCVIEW, /OBJ and /PUT",
                     text(other)
                 )));
             }
@@ -1262,12 +1325,12 @@ fn show(value: &V) -> Vec<u8> {
 /// Apply a definition to an output document (C5, "Applying") in one batch: the
 /// `/OutputIntents` of `{Catalog}` replaced, the named objects reachable from it and from
 /// the Info keys added (streams as plain data, the write compresses them), the `/DOCINFO`
-/// keys merged into Info. `replace`: the definition comes after the PDF input whose Info
-/// the output carries, so its keys win; before it, the input's keys stay.
-pub fn apply(
+/// keys merged into Info but those `keeps` names: the input's own, of a definition before the PDF
+/// input whose Info the output carries.
+fn apply(
     doc: &mut Document,
     definition: &Definition,
-    replace: bool,
+    keeps: impl Fn(&[u8]) -> bool,
 ) -> Result<(), ifpdf_model::Error> {
     if definition.info.is_empty() && definition.intents.is_none() {
         return Ok(());
@@ -1332,27 +1395,13 @@ pub fn apply(
             })?;
         }
         if !definition.info.is_empty() {
-            let (id, mut info) = match batch.store().trailer().get(b"Info").cloned() {
-                Some(Object::Ref(id)) => match batch.get(id)?.as_deref().map(|p| &p.body) {
-                    Some(Body::Object(Object::Dict(dict))) => (Some(id), dict.clone()),
-                    _ => (Some(id), Dict::default()),
-                },
-                Some(Object::Dict(dict)) => (None, dict),
-                _ => (None, Dict::default()),
-            };
-            let before = info.clone();
+            let (id, mut info) = batch.info()?.unwrap_or_default();
             for (key, node) in &definition.info {
-                if replace || !before.contains_key(key.as_bytes()) {
+                if !keeps(key.as_bytes()) {
                     info.insert(key.clone(), object(node, &ids)?);
                 }
             }
-            match id {
-                Some(id) => batch.put(id, Put::Object(Object::Dict(info)))?,
-                None => {
-                    let id = batch.add(Put::Object(Object::Dict(info)))?;
-                    batch.set_trailer(Name::new("Info"), Some(Object::Ref(id)))?;
-                }
-            }
+            batch.put_info(id, info)?;
         }
         Ok(())
     })
@@ -1391,6 +1440,8 @@ mod cpu_time;
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    use ifpdf_model::Body;
 
     use super::*;
     use crate::gs::parse::{Input, Item, parse};
@@ -1597,7 +1648,10 @@ mod tests {
     fn refusals() {
         let dir = folder("refusals");
         let cases: [(&[u8], &str); 6] = [
-            (b"%!\n\n[ /Rect [0 0 1 1] /ANN pdfmark\n", "def:3: /ANN"),
+            (
+                b"%!\n\n[ /Rect [0 0 1 1] /ANN pdfmark\n",
+                "def:3: /ANN pdfmark is not supported; the kinds taken are /DOCINFO, /PAGES,",
+            ),
             (b"[ {Page1} << /A 1 >> /PUT pdfmark\n", "def:1: /PUT into {Page1}"),
             (
                 b"[ /_objdef {a} /type /dict /OBJ pdfmark\n[ {a} << /B {x} >> /PUT pdfmark\n",
@@ -1607,7 +1661,7 @@ mod tests {
                 b"[ /_objdef {a} /type /dict /OBJ pdfmark\n\n[ /_objdef {a} /type /stream /OBJ pdfmark\n",
                 "def:3: object {a} defined twice",
             ),
-            (b"[ /Title (t) /DOCINFO pdfmark\n(x.ps) run\n", "def:2: undefined in run"),
+            (b"[ /Title (t) /DOCINFO pdfmark\n(x.ps) run\n", "def:2: undefined in run; "),
             (b"[ /Title (t) /DOCINFO pdfmark\n\n[ /Author (open\n", "def:3: syntaxerror"),
         ];
         for (src, start) in cases {
@@ -1922,12 +1976,19 @@ mod tests {
             [ {i} << /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) >> /PUT pdfmark\n\
             [ {Catalog} << /OutputIntents [ {i} ] >> /PUT pdfmark\n";
         let dir = folder("apply");
-        let run = run_with(src, &[], &dir).expect("run");
+        let definition = run_with(src, &[], &dir).expect("run").definition;
         let title = |info: &Dict| info.get(b"Title").cloned();
         let author = Some(Object::Str(b"Input author".to_vec()));
-        for (replace, want) in [(false, "Input title"), (true, "Definition title")] {
+        for (at, want) in [(0, "Input title"), (2, "Definition title")] {
             let mut doc = document();
-            apply(&mut doc, &run.definition, replace).expect("apply");
+            let place = marks::Place::Before(at);
+            let file = marks::File {
+                pages: &marks::Pages::of(&[(1, 1)]),
+                before: 0,
+                first: 1,
+                tops: &[],
+            };
+            marks::apply(&mut doc, &[(place, &definition)], &file).expect("apply");
             let (intents, info) = written(&doc);
             assert_eq!(intents.len(), 1);
             assert_eq!(

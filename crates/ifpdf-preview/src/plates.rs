@@ -13,7 +13,7 @@ use ifpdf_render::{
     Samples as Plane, geometry, render, render_rows,
 };
 
-use crate::composite::{Composed, Composer, GROUP_BYTES, Out, RowBuffers, compose_polled};
+use crate::composite::{BlockFn, Composed, Composer, GROUP_BYTES, Out, RowBuffers, compose_polled};
 use crate::device::Averager;
 use crate::image::{Image, Samples};
 use crate::onebit::ScreenPage;
@@ -1198,6 +1198,10 @@ pub struct PreviewPlates {
     /// buffer if it has one, each averaged over k × k blocks as the composite averages them;
     /// `capacity` and `free` are the render's. Rows no raster row reaches are paper (0).
     pub plates: Plates,
+    /// What the functions of [`preview_plates_beside`] made of the same blocks: one set of plates
+    /// for each, in the order given, with the names, equivalents, `capacity`, `free` and shared
+    /// buffer of `plates`. Empty without functions.
+    pub beside: Vec<Plates>,
     /// The actual smoothing factor: 4, 2 or 1 (R6).
     pub k: u8,
     /// The render warnings, the repairs of 'draft', `render.aa`: the list of [`preview_max_k`]
@@ -1272,15 +1276,80 @@ pub fn preview_plates_max_k(
     o: &PreviewOptions,
     max_k: u8,
 ) -> Result<PreviewPlates, Error> {
+    preview_plates_beside(doc, page, o, max_k, &[])
+}
+
+/// [`preview_plates_max_k`] that also lends the samples of every block to the functions `beside`
+/// and keeps what they make of them: [`PreviewPlates::beside`] has one set of plates for each
+/// function, in the order given. The mean takes the k × k samples of a pixel to one value; a
+/// function takes what else a viewer wants of them, the greatest or the mean through a curve.
+///
+/// - **What a function gets.** One call is one row of output pixels of one plane ([`crate::BlockRow`]) and
+///   the row of the answer, a byte a pixel, all 0. It is called for the shared buffer of free
+///   places too, with no ink.
+/// - **The mean** is that of [`preview_plates_max_k`]: the same bytes at the same k. With no
+///   function this is that call.
+/// - **Purity.** Up to `render.threads` threads call one function at once, each for other rows, so
+///   it is `Sync`; the order of the calls is not promised. The same input gives the same bytes only
+///   if what a function writes depends on nothing but its arguments.
+/// - **Void rows.** An attempt at a larger k that a limit refuses may have called the functions
+///   already: its planes are dropped. The answer is of the attempt [`PreviewPlates::k`] names.
+/// - **Memory.** Every function reserves as much as the mean: (1 + n) · (4 + `render.color.spots`) ·
+///   w · h bytes in all, before the render; above `limits.memory` it is the `memory` refusal. The
+///   render gets the rest, so on a heavy page a function can change the number of its passes, and
+///   near a limit summed over passes the k. A render in several passes neither puts a page record
+///   into a [`ifpdf_render::KeptDocument`] nor is served by one. A caller who raises
+///   `limits.memory` by n · (4 + `render.color.spots`) · w · h gives the render what it had
+///   without the functions.
+/// - **A panic** in a function is a panic of the call. Its message may be lost: that of a helper
+///   thread is replaced.
+///
+/// # Examples
+///
+/// The greatest sample of a block, so that a lone dot stays visible. The block length is a constant
+/// of the function, chosen by the number of rows: blocks of a length the compiler does not know are
+/// many times slower.
+///
+/// ```no_run
+/// use ifpdf_model::{Bytes, Document, Limits};
+/// use ifpdf_preview::{BlockRow, PreviewOptions, preview_plates_beside};
+///
+/// fn greatest<const K: usize>(rows: &[&[u8]], out: &mut [u8]) {
+///     for row in rows {
+///         for (out, block) in out.iter_mut().zip(row.as_chunks::<K>().0) {
+///             *out = block.iter().fold(*out, |most, &s| most.max(s));
+///         }
+///     }
+/// }
+///
+/// let bytes = std::fs::read("input.pdf")?;
+/// let doc = Document::open(Bytes::from(bytes), &Limits::default())?;
+/// let page = doc.page(1).ok_or("no page 1")??;
+/// let most = |b: &BlockRow<'_>, out: &mut [u8]| match b.rows.len() {
+///     4 => greatest::<4>(b.rows, out),
+///     2 => greatest::<2>(b.rows, out),
+///     _ => greatest::<1>(b.rows, out),
+/// };
+/// let all = preview_plates_beside(&doc, &page, &PreviewOptions::default(), 4, &[&most])?;
+/// println!("k = {}, {} set beside the mean", all.k, all.beside.len());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn preview_plates_beside(
+    doc: &Document,
+    page: &Page<'_>,
+    o: &PreviewOptions,
+    max_k: u8,
+    beside: &[&BlockFn<'_>],
+) -> Result<PreviewPlates, Error> {
     let base = base_options(o);
     let spots = base.color.spots;
-    let (rendered, plates, k, stops) = by_k(
+    let (rendered, store, k, stops) = by_k(
         doc,
         page,
         &base,
         max_k,
-        |w, h| plates_memory(w, h, spots),
-        |options, k, kh, w, h| streamed_plates(doc, page, options, k, kh, w, h),
+        |w, h| plates_memory(w, h, spots, beside.len()),
+        |options, k, kh, w, h| streamed_plates(doc, page, options, k, kh, w, h, beside),
     )?;
     let Rendered {
         mut warnings,
@@ -1299,7 +1368,8 @@ pub fn preview_plates_max_k(
     Error::cancel_wins(
         &o.render.cancel,
         Ok(PreviewPlates {
-            plates,
+            plates: store.plates,
+            beside: store.beside,
             k,
             warnings,
             skipped,
@@ -1313,42 +1383,49 @@ pub fn preview_plates_max_k(
 
 /// The memory bound of [`PreviewPlates::plates`] on the `w × h` grid, in bytes: 4 process planes
 /// and `spots` planes ([`ifpdf_render::ColorLimits::spots`]: the named spot planes and the shared
-/// buffer), one byte per pixel each.
-fn plates_memory(w: u32, h: u32, spots: usize) -> u64 {
+/// buffer), one byte per pixel each; as much again for each of the `beside` sets of
+/// [`PreviewPlates::beside`].
+fn plates_memory(w: u32, h: u32, spots: usize, beside: usize) -> u64 {
     let planes = u64::try_from(spots).unwrap_or(u64::MAX).saturating_add(4);
+    let sets = u64::try_from(beside).unwrap_or(u64::MAX).saturating_add(1);
     u64::from(w)
         .saturating_mul(u64::from(h))
         .saturating_mul(planes)
+        .saturating_mul(sets)
 }
 
-/// The averaged plates as [`Composer`] hands their rows over ([`Out::PLANES`]).
+/// The averaged plates as [`Composer`] hands their rows over ([`Out::PLANES`]), and one more set of
+/// plates for each function of the call ([`Composer::with_beside`]).
 pub(crate) struct PlateStore {
     pub(crate) plates: Plates,
+    pub(crate) beside: Vec<Plates>,
 }
 
 impl PlateStore {
     /// Paper plates on the `w × h` grid with the names, equivalents, capacity, free places and
-    /// shared buffer of the render's plates `head`.
-    pub(crate) fn new(head: &Plates, w: u32, h: u32) -> PlateStore {
+    /// shared buffer of the render's plates `head`; the same `beside` times more.
+    pub(crate) fn new(head: &Plates, w: u32, h: u32, beside: usize) -> PlateStore {
         let area = w as usize * h as usize;
+        let paper = || Plates {
+            width: w,
+            height: h,
+            bits: Bits::Eight,
+            planes: head
+                .planes
+                .iter()
+                .map(|plane| ifpdf_render::Plane {
+                    name: plane.name.clone(),
+                    samples: Plane::U8(vec![0u8; area]),
+                    equivalent: plane.equivalent,
+                })
+                .collect(),
+            capacity: head.capacity,
+            free: head.free,
+            shared: head.shared.as_ref().map(|_| Plane::U8(vec![0u8; area])),
+        };
         PlateStore {
-            plates: Plates {
-                width: w,
-                height: h,
-                bits: Bits::Eight,
-                planes: head
-                    .planes
-                    .iter()
-                    .map(|plane| ifpdf_render::Plane {
-                        name: plane.name.clone(),
-                        samples: Plane::U8(vec![0u8; area]),
-                        equivalent: plane.equivalent,
-                    })
-                    .collect(),
-                capacity: head.capacity,
-                free: head.free,
-                shared: head.shared.as_ref().map(|_| Plane::U8(vec![0u8; area])),
-            },
+            plates: paper(),
+            beside: (0..beside).map(|_| paper()).collect(),
         }
     }
 }
@@ -1366,8 +1443,12 @@ impl Out for PlateStore {
         let row = self.plates.width as usize;
         let mut runs: Vec<Vec<&mut [u8]>> = Vec::new();
         runs.resize_with(rows.len().div_ceil(run.max(1)), Vec::new);
-        let planes = self.plates.planes.iter_mut().map(|p| &mut p.samples);
-        for samples in planes.chain(self.plates.shared.as_mut()) {
+        let sets = std::iter::once(&mut self.plates).chain(&mut self.beside);
+        let planes = sets.flat_map(|set| {
+            let named = set.planes.iter_mut().map(|p| &mut p.samples);
+            named.chain(set.shared.as_mut())
+        });
+        for samples in planes {
             let Plane::U8(v) = samples else {
                 continue;
             };
@@ -1384,7 +1465,7 @@ impl Out for PlateStore {
 /// The render at k × ppi as a stream into the averaged plates: as [`streamed`], the rows of the
 /// passes go through the [`Composer`], here into a [`PlateStore`] made from the head of the first
 /// rows, on the threads of the call ([`Composer::with_threads`]); its [`crate::NO_EQUIVALENT`]
-/// warnings are dropped.
+/// warnings are dropped. The functions `beside` get the same blocks.
 #[allow(clippy::too_many_arguments)]
 fn streamed_plates(
     doc: &Document,
@@ -1394,10 +1475,12 @@ fn streamed_plates(
     kh: u32,
     w: u32,
     h: u32,
-) -> Result<(Rendered, Plates), Error> {
+    beside: &[&BlockFn<'_>],
+) -> Result<(Rendered, PlateStore), Error> {
     let compose = |head: &Plates, raster_h: u32| {
-        let out = PlateStore::new(head, w, h);
+        let out = PlateStore::new(head, w, h, beside.len());
         Composer::with_out(head, raster_h, k, w, h, false, out)
+            .with_beside(beside)
             .with_cancel(options.cancel.clone())
             .with_threads(options.threads, GROUP_BYTES)
     };
@@ -1422,7 +1505,7 @@ fn streamed_plates(
         }
     };
     let (store, _) = composer.into_out();
-    Ok((rendered, store.plates))
+    Ok((rendered, store))
 }
 
 #[cfg(test)]

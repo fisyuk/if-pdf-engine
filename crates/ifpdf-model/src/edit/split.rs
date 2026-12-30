@@ -170,6 +170,7 @@ impl Document {
                 .records
                 .get(record)
                 .ok_or_else(|| malformed(None, "no node entry"))?;
+            tree.no_stream(record)?;
             entry.id().ok_or_else(|| {
                 unsupported(
                     Some(entry.holder),
@@ -197,6 +198,7 @@ impl Document {
                     ),
                 ));
             };
+            tree.no_stream(leaf.record)?;
             let page = dict_value(self, id)?;
             for key in ["Annots", "StructParents", "B"] {
                 if named_by(self, page.dict(), key)? {

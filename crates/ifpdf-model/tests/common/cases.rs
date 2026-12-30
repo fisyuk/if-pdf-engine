@@ -170,16 +170,18 @@ fn catalog() -> Vec<Case> {
             "catalog_no_type",
             T,
             with("<< /Pages 2 0 R >>", &[]),
-            Expect::Refuse(Open, "catalog has no /Type", Some(1)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "A dictionary is missing a required /Type key.",
-        ),
+        )
+        .check(|doc| same("страниц", doc.page_count(), 1)),
         Case::new(
             "catalog_other_type",
             T,
             with("<< /Type /Foo /Pages 2 0 R >>", &[]),
-            Expect::Refuse(Open, "catalog /Type is not /Catalog", Some(1)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "Document Catalog has incorrect /Type",
-        ),
+        )
+        .check(|doc| same("страниц", doc.page_count(), 1)),
         Case::new(
             "catalog_is_stream",
             T,
@@ -242,13 +244,10 @@ fn catalog() -> Vec<Case> {
             "info_direct",
             T,
             trailer("/Info << /Title (t) >>", &[]),
-            Expect::Refuse(
-                Open,
-                "trailer /Info is a direct dictionary, not an indirect reference",
-                None,
-            ),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "The file trailer contains an Info dictionary object, not an indirect reference",
-        ),
+        )
+        .check(|doc| same("info", doc.info().map(|info| info.len()), Some(1))),
         Case::new(
             "info_missing_ref",
             T,
@@ -260,16 +259,56 @@ fn catalog() -> Vec<Case> {
             "info_not_dict",
             T,
             trailer("/Info 5 0 R", &[(5, "[1 2 3]")]),
-            Expect::Refuse(Open, "trailer /Info is not a dictionary: array", Some(5)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "This file had errors that were repaired or ignored",
-        ),
+        )
+        .check(|doc| same("info", doc.info().is_none(), true)),
         Case::new(
             "info_string",
             T,
             trailer("/Info 5 0 R", &[(5, "(abc)")]),
-            Expect::Refuse(Open, "trailer /Info is not a dictionary: string", Some(5)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "This file had errors that were repaired or ignored",
-        ),
+        )
+        .check(|doc| same("info", doc.info().is_none(), true)),
+        Case::new(
+            "info_chain",
+            T,
+            trailer(
+                "/Info 5 0 R",
+                &[(5, "6 0 R"), (6, "7 0 R"), (7, "<< /Title (t) >>")],
+            ),
+            Expect::Accept(&[(Open, "pdf.by_standard")]),
+            CLEAN,
+        )
+        .check(|doc| same("info", doc.info().map(|info| info.len()), Some(1))),
+        Case::new(
+            "info_loop",
+            T,
+            trailer("/Info 5 0 R", &[(5, "6 0 R"), (6, "5 0 R")]),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
+            CLEAN,
+        )
+        .check(|doc| same("info", doc.info().is_none(), true)),
+        Case::new(
+            "info_stream",
+            T,
+            trailer("/Info 5 0 R", &[(5, &stream("/Title (t)", "x"))]),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
+            CLEAN,
+        )
+        .check(|doc| same("info", doc.info().is_none(), true)),
+        Case::new(
+            "ver_loop",
+            T,
+            with(
+                "<< /Type /Catalog /Pages 2 0 R /Version 5 0 R >>",
+                &[(5, "6 0 R"), (6, "5 0 R")],
+            ),
+            Expect::Accept(&[(Open, "pdf.version")]),
+            CLEAN,
+        )
+        .check(|doc| same("версия", doc.version(), version(1, 7))),
         Case::new(
             "oi_ok",
             T,
@@ -308,9 +347,27 @@ fn catalog() -> Vec<Case> {
                 "<< /Type /Catalog /Pages 2 0 R /OutputIntents << /S /GTS_PDFX >> >>",
                 &[],
             ),
-            Expect::Refuse(Open, "/OutputIntents is not an array: dictionary", Some(1)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "Bad OutputIntents detected",
-        ),
+        )
+        .check(|doc| {
+            let intents = doc.output_intents().map_err(|error| error.to_string())?;
+            same("intents", intents.value.len(), 0)
+        }),
+        Case::new(
+            "oi_loop",
+            T,
+            with(
+                "<< /Type /Catalog /Pages 2 0 R /OutputIntents 5 0 R >>",
+                &[(5, "6 0 R"), (6, "5 0 R")],
+            ),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
+            "Bad OutputIntents detected",
+        )
+        .check(|doc| {
+            let intents = doc.output_intents().map_err(|error| error.to_string())?;
+            same("intents", intents.value.len(), 0)
+        }),
         Case::new(
             "oi_missing_ref",
             T,
@@ -436,6 +493,17 @@ fn tree() -> Vec<Case> {
             CLEAN,
         ),
         Case::new(
+            "root_type_no_name",
+            T,
+            tree_pdf(&[
+                (2, "<< /Type 5 /Count 1 /Kids [3 0 R] >>"),
+                (3, &p2),
+            ]),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
+            CLEAN,
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
+        Case::new(
             "root_has_parent",
             T,
             tree_pdf(&[
@@ -509,9 +577,10 @@ fn tree() -> Vec<Case> {
             "kids_int",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Count 2 /Kids [3 0 R 5] >>"), (3, &p2)]),
-            Expect::Refuse(Open, "/Kids item is not a dictionary: integer", Some(2)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "page not found",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "kids_missing_ref",
             T,
@@ -561,9 +630,10 @@ fn tree() -> Vec<Case> {
                     ),
                 ),
             ]),
-            Expect::Refuse(Open, "/Kids item is a stream, not a dictionary", Some(3)),
+            Expect::Accept(&[(Open, "pdf.gs_repair"), (Page, "pdf.resources")]),
             "Expected a dictionary but encountered a stream",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "kids_direct",
             T,
@@ -602,7 +672,7 @@ fn tree() -> Vec<Case> {
                     "<< /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 99 0 R >>",
                 ),
             ]),
-            Expect::Refuse(Open, "/Kids item has no /Type", Some(3)),
+            Expect::Refuse(Open, "no pages in the page tree", Some(2)),
             "page not found",
         ),
         Case::new(
@@ -615,9 +685,10 @@ fn tree() -> Vec<Case> {
                     "<< /Type /Foo /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 99 0 R >>",
                 ),
             ]),
-            Expect::Refuse(Open, "/Kids item /Type is neither /Page nor /Pages", Some(3)),
+            Expect::Accept(&[(Open, "pdf.gs_repair"), (Page, "pdf.resources")]),
             "Page object does not have /Page type",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "node_no_type",
             T,
@@ -626,7 +697,7 @@ fn tree() -> Vec<Case> {
                 (5, "<< /Parent 2 0 R /Count 1 /Kids [3 0 R] >>"),
                 (3, &p5),
             ]),
-            Expect::Refuse(Open, "/Kids item has no /Type", Some(5)),
+            Expect::Refuse(Open, "no pages in the page tree", Some(2)),
             "page not found",
         ),
         Case::new(
@@ -640,10 +711,46 @@ fn tree() -> Vec<Case> {
                     "<< /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 99 0 R >>",
                 ),
             ]),
-            Expect::Refuse(Open, "/Kids item has no /Type", Some(4)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "Couldn't get page info",
         )
-        .pages(2),
+        .pages(2)
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
+        Case::new(
+            "node_other_type",
+            T,
+            tree_pdf(&[
+                (2, "<< /Type /Pages /Count 1 /Kids [5 0 R] >>"),
+                (5, "<< /Type /Foo /Parent 2 0 R /Count 1 /Kids [3 0 R] >>"),
+                (3, &p5),
+            ]),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
+            "page not found",
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
+        Case::new(
+            "node_is_stream",
+            T,
+            tree_pdf(&[
+                (2, "<< /Type /Pages /Count 1 /Kids [5 0 R] >>"),
+                (5, &stream("/Type /Pages /Parent 2 0 R /Count 1 /Kids [3 0 R]", "x")),
+                (3, &p5),
+            ]),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
+            CLEAN,
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
+        Case::new(
+            "kid_over_a_limit",
+            T,
+            tree_pdf(&[
+                (2, "<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] >>"),
+                (3, &p2),
+                (5, &format!("<< /A {}{} >>", "[".repeat(2000), "]".repeat(2000))),
+            ]),
+            Expect::Limit(Open, ""),
+            UNMEASURED,
+        ),
         Case::new(
             "leaf_has_kids",
             T,
@@ -670,6 +777,18 @@ fn tree() -> Vec<Case> {
         )
         .check(|doc| same("страниц", doc.page_count(), 1)),
         Case::new(
+            "kids_inner_not_array",
+            T,
+            tree_pdf(&[
+                (2, "<< /Type /Pages /Count 1 /Kids [3 0 R 5 0 R] >>"),
+                (3, &p2),
+                (5, "<< /Type /Pages /Parent 2 0 R /Count 0 /Kids 5 >>"),
+            ]),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
+            CLEAN,
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
+        Case::new(
             "empty_inner_node",
             T,
             tree_pdf(&[
@@ -685,23 +804,56 @@ fn tree() -> Vec<Case> {
             "empty_tree",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Count 0 /Kids [] >>")]),
-            Expect::Refuse(Open, "no pages in the page tree", Some(2)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             "PDF document has no pages",
-        ),
+        )
+        .check(|doc| same("страниц", doc.page_count(), 0)),
         Case::new(
             "kids_empty_count1",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Count 1 /Kids [] >>")]),
-            Expect::Refuse(Open, "node /Count 1 is not equal to the number of its leaves 0", Some(2)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
+            "PDF document has no pages",
+        )
+        .check(|doc| same("страниц", doc.page_count(), 0)),
+        Case::new(
+            "no_kids_count0",
+            T,
+            tree_pdf(&[
+                (2, "<< /Type /Pages /Count 0 /Kids [5 0 R] >>"),
+                (5, "<< /Type /Pages /Parent 2 0 R /Count 0 >>"),
+            ]),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
+            "PDF document has no pages",
+        )
+        .check(|doc| same("страниц", doc.page_count(), 0)),
+        Case::new(
+            "no_kids_count1",
+            T,
+            tree_pdf(&[
+                (2, "<< /Type /Pages /Count 1 /Kids [5 0 R] >>"),
+                (5, "<< /Type /Pages /Parent 2 0 R /Count 0 >>"),
+            ]),
+            Expect::Refuse(Open, "no pages in the page tree", Some(2)),
+            "PDF document has no pages",
+        ),
+        Case::new(
+            "kids_null_only",
+            T,
+            tree_pdf(&[
+                (2, "<< /Type /Pages /Count 1 /Kids [null] >>"),
+            ]),
+            Expect::Refuse(Open, "no pages in the page tree", Some(2)),
             "PDF document has no pages",
         ),
         Case::new(
             "count_more",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Count 2 /Kids [3 0 R] >>"), (3, &p2)]),
-            Expect::Refuse(Open, "node /Count 2 is not equal to the number of its leaves 1", Some(2)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             "/Count did not match the actual number of pages",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "count_less",
             T,
@@ -710,23 +862,26 @@ fn tree() -> Vec<Case> {
                 (3, &p2),
                 (4, &p2),
             ]),
-            Expect::Refuse(Open, "node /Count 1 is not equal to the number of its leaves 2", Some(2)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             "/Count did not match the actual number of pages",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3), Some(4)])),
         Case::new(
             "count_negative",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Count -1 /Kids [3 0 R] >>"), (3, &p2)]),
-            Expect::Refuse(Open, "node /Count -1 is not equal to the number of its leaves 1", Some(2)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             "/Count did not match the actual number of pages",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "count_missing",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Kids [3 0 R] >>"), (3, &p2)]),
-            Expect::Refuse(Open, "page tree node has no /Count", Some(2)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             "Couldn't initialise file",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "count_missing_inner",
             T,
@@ -735,16 +890,18 @@ fn tree() -> Vec<Case> {
                 (5, "<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] >>"),
                 (3, &p5),
             ]),
-            Expect::Refuse(Open, "page tree node has no /Count", Some(5)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             "page not found",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "count_missing_ref",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Count 500 0 R /Kids [3 0 R] >>"), (3, &p2)]),
-            Expect::Refuse(Open, "/Count refers to a missing object 500 0", Some(2)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             "Couldn't initialise file",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "count_free_ref",
             T,
@@ -752,9 +909,10 @@ fn tree() -> Vec<Case> {
                 &[(2, "<< /Type /Pages /Count 9 1 R /Kids [3 0 R] >>"), (3, &p2)],
                 &[9],
             ),
-            Expect::Refuse(Open, "/Count refers to a missing object 9 1", Some(2)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             "Couldn't initialise file",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "count_inner_wrong",
             T,
@@ -763,9 +921,10 @@ fn tree() -> Vec<Case> {
                 (5, "<< /Type /Pages /Parent 2 0 R /Count 2 /Kids [3 0 R] >>"),
                 (3, &p5),
             ]),
-            Expect::Refuse(Open, "node /Count 2 is not equal to the number of its leaves 1", Some(5)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             "page not found",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "inner_count_less",
             T,
@@ -779,10 +938,11 @@ fn tree() -> Vec<Case> {
                 (6, &p5),
                 (4, &p2),
             ]),
-            Expect::Refuse(Open, "node /Count 1 is not equal to the number of its leaves 2", Some(5)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             CLEAN,
         )
-        .pages(2),
+        .pages(2)
+        .check(|doc| same("страницы", ids(doc), vec![Some(3), Some(6), Some(4)])),
         Case::new(
             "inner_count_zero",
             T,
@@ -792,9 +952,10 @@ fn tree() -> Vec<Case> {
                 (3, &p5),
                 (4, &p2),
             ]),
-            Expect::Refuse(Open, "node /Count 0 is not equal to the number of its leaves 1", Some(5)),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
             CLEAN,
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3), Some(4)])),
         Case::new(
             "count_real",
             T,
@@ -803,19 +964,32 @@ fn tree() -> Vec<Case> {
             CLEAN,
         ),
         Case::new(
+            "count_fraction",
+            T,
+            tree_pdf(&[
+                (2, "<< /Type /Pages /Count 1.5 /Kids [3 0 R] >>"),
+                (3, &p2),
+            ]),
+            Expect::Accept(&[(Open, "pdf.page_tree")]),
+            "Couldn't initialise file",
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
+        Case::new(
             "kids_cycle",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Count 1 /Kids [2 0 R 3 0 R] >>"), (3, &p2)]),
-            Expect::Refuse(Open, "cycle in /Kids", Some(2)),
+            Expect::Accept(&[(Open, "pdf.beyond_gs")]),
             "Couldn't initialise file",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "cyc_root_after_leaf",
             T,
             tree_pdf(&[(2, "<< /Type /Pages /Count 1 /Kids [3 0 R 2 0 R] >>"), (3, &p2)]),
-            Expect::Refuse(Open, "cycle in /Kids", Some(2)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "Couldn't initialise file",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "cyc_before_leaf",
             T,
@@ -824,9 +998,10 @@ fn tree() -> Vec<Case> {
                 (5, "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [5 0 R] >>"),
                 (3, &p2),
             ]),
-            Expect::Refuse(Open, "cycle in /Kids", Some(5)),
+            Expect::Accept(&[(Open, "pdf.gs_repair"), (Open, "pdf.beyond_gs")]),
             "circular reference to indirect object",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "cyc_after_leaf_count2",
             T,
@@ -835,9 +1010,10 @@ fn tree() -> Vec<Case> {
                 (5, "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [5 0 R] >>"),
                 (3, &p2),
             ]),
-            Expect::Refuse(Open, "cycle in /Kids", Some(5)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             "page not found",
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "kids_cycle_deep",
             T,
@@ -847,9 +1023,10 @@ fn tree() -> Vec<Case> {
                 (6, "<< /Type /Pages /Parent 5 0 R /Count 0 /Kids [5 0 R] >>"),
                 (3, &p5),
             ]),
-            Expect::Refuse(Open, "cycle in /Kids", Some(6)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             CLEAN,
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "cyc_after_leaf",
             T,
@@ -858,9 +1035,10 @@ fn tree() -> Vec<Case> {
                 (5, "<< /Type /Pages /Parent 2 0 R /Count 0 /Kids [5 0 R] >>"),
                 (3, &p2),
             ]),
-            Expect::Refuse(Open, "cycle in /Kids", Some(5)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             CLEAN,
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "cyc_self_inner",
             T,
@@ -869,9 +1047,10 @@ fn tree() -> Vec<Case> {
                 (5, "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [3 0 R 5 0 R] >>"),
                 (3, &p5),
             ]),
-            Expect::Refuse(Open, "cycle in /Kids", Some(5)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             CLEAN,
-        ),
+        )
+        .check(|doc| same("страницы", ids(doc), vec![Some(3)])),
         Case::new(
             "cyc_mid",
             T,
@@ -881,10 +1060,11 @@ fn tree() -> Vec<Case> {
                 (3, &p2),
                 (4, &p2),
             ]),
-            Expect::Refuse(Open, "cycle in /Kids", Some(5)),
+            Expect::Accept(&[(Open, "pdf.gs_repair")]),
             CLEAN,
         )
-        .pages(2),
+        .pages(2)
+        .check(|doc| same("страницы", ids(doc), vec![Some(3), Some(4)])),
         Case::new(
             "kid_twice",
             T,

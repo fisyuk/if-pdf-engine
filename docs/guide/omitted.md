@@ -25,9 +25,9 @@ These are not records:
   drawn as its allowed twin, a substituted font; where that repairs a violation of the standard, the
   object has a record of [its own set](repaired.md);
 - what the options leave out: layers switched off, images removed by the image filter, annotations
-  switched off, and soft masks, constant alpha and blend modes on a device without a compositor
-  (16 bits per sample). What the draft option leaves out is the exception: it is a record with the
-  reason `draft`.
+  switched off, [paints left out by name](embedding.md#paints-left-out-by-name), and soft masks,
+  constant alpha and blend modes on a device without a compositor (16 bits per sample). What the
+  draft option leaves out is the exception: it is a record with the reason `draft`.
 
 A soft mask that is not applied while the objects under it are drawn is one record, kind `Form`,
 reason `mask_dropped`, born at the first object drawn under it; an image drawn without its own
@@ -160,6 +160,6 @@ records of one window are the same along threads,
 bands, passes, pass bytes and the kept store; a render without a window culls and cuts nothing.
 
 Every other input may change the set: the document and page, the layers, the image filter, the
-annotation switches, the draft option, the reading mode, the content limits, the keys (the device
-kind and `force.opaque` pick the compositor), and the target device, process and profiles, about
-which nothing is claimed.
+annotation switches, the paints left out by name, the draft option, the reading mode, the content
+limits, the keys (the device kind and `force.opaque` pick the compositor), and the target device,
+process and profiles, about which nothing is claimed.

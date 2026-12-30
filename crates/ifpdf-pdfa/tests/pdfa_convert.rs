@@ -3163,7 +3163,9 @@ fn flatten_field_converts_part_one_transparency() {
                 color: ifpdf_flatten::Color {
                     gray: SGREY.into(),
                     rgb: SRGB.into(),
-                    output: ISO_COATED.into(),
+                    cmyk: ISO_COATED.into(),
+                    target: ifpdf_flatten::Target::Cmyk,
+                    bpc: false,
                 },
                 annotations: ifpdf_flatten::Annotations::Keep,
                 unavailable: Vec::new(),
@@ -3233,7 +3235,9 @@ fn flattening(policy: Policy) -> PdfaTarget {
             color: ifpdf_flatten::Color {
                 gray: SGREY.into(),
                 rgb: SRGB.into(),
-                output: ISO_COATED.into(),
+                cmyk: ISO_COATED.into(),
+                target: ifpdf_flatten::Target::Cmyk,
+                bpc: false,
             },
             annotations: ifpdf_flatten::Annotations::Keep,
             unavailable: Vec::new(),
@@ -3402,7 +3406,9 @@ fn flatten_field_caps_part_one_channels() {
             color: ifpdf_flatten::Color {
                 gray: SGREY.into(),
                 rgb: SRGB.into(),
-                output: ISO_COATED.into(),
+                cmyk: ISO_COATED.into(),
+                target: ifpdf_flatten::Target::Cmyk,
+                bpc: false,
             },
             annotations: ifpdf_flatten::Annotations::Keep,
             unavailable: Vec::new(),
@@ -4367,7 +4373,9 @@ fn flatten_field_keeps_the_part_one_opacity_annotation() {
             color: ifpdf_flatten::Color {
                 gray: SGREY.into(),
                 rgb: SRGB.into(),
-                output: ISO_COATED.into(),
+                cmyk: ISO_COATED.into(),
+                target: ifpdf_flatten::Target::Cmyk,
+                bpc: false,
             },
             annotations: ifpdf_flatten::Annotations::Keep,
             unavailable: Vec::new(),
@@ -4594,7 +4602,9 @@ fn flatten_is_refused_at_level_a() {
             color: ifpdf_flatten::Color {
                 gray: SGREY.into(),
                 rgb: SRGB.into(),
-                output: ISO_COATED.into(),
+                cmyk: ISO_COATED.into(),
+                target: ifpdf_flatten::Target::Cmyk,
+                bpc: false,
             },
             annotations: ifpdf_flatten::Annotations::Keep,
             unavailable: Vec::new(),
@@ -5067,4 +5077,129 @@ fn a_conforming_input_keeps_only_earned_pdfx_claims() {
         (report.claims.len(), report.verdict),
         (1, Verdict::Conforms)
     );
+}
+
+/// A page tree another reader can read other pages from keeps the claim off, at any policy with a
+/// reason that names the call that mends it; after the call the same file is claimed.
+#[test]
+fn a_page_tree_to_mend_keeps_the_claim_off() {
+    let mut bytes = common::minimal(None);
+    let at = bytes
+        .windows(8)
+        .position(|part| part == b"/Count 1")
+        .expect("the root /Count");
+    bytes[at + 7] = b'2';
+    let mut doc = open(&bytes);
+    let error = convert(&mut doc, &A2B, Policy::Remove).expect_err("refuses");
+    assert!(error.message.contains("drop_null_kids"), "{error:?}");
+    assert!(changed(&doc).is_empty());
+    let converted = convert(&mut doc, &A2B, Policy::Keep).expect("converts");
+    assert!(!converted.claimable);
+    assert!(
+        converted.kept.iter().any(|item| {
+            item.rule == ifpdf_conform::PAGE_TREE_RULE && item.reason.contains("drop_null_kids")
+        }),
+        "{:?}",
+        converted.kept
+    );
+    let mut doc = open(&bytes);
+    doc.drop_null_kids().expect("mends");
+    let converted = convert(&mut doc, &A2B, Policy::Remove).expect("converts");
+    assert!(converted.claimable, "{:?}", converted.kept);
+    ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
+}
+
+/// Information written over a direct dictionary in the trailer goes into an object of its own
+/// (ISO 32000-2 Table 15).
+#[test]
+fn information_over_a_direct_dictionary_gets_an_object() {
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        PAGE.to_vec(),
+    ];
+    let input = common::pdf(&objects, &format!("{} /Info << /Title (T) >>", common::ID));
+    let mut doc = open(&input);
+    let dated = PdfaTarget {
+        date: Some(ifpdf_conform::Date::parse_pdf(b"D:20261229120000Z").expect("a date")),
+        ..target(&A2B, Policy::Remove)
+    };
+    let converted = ifpdf_pdfa::convert(&mut doc, &dated, &Limits::default()).expect("converts");
+    let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
+    let out = open(&written.saved.bytes);
+    assert!(matches!(
+        out.store().trailer().get(b"Info"),
+        Some(ifpdf_cos::Object::Ref(_))
+    ));
+    let info = out.info().expect("information");
+    assert_eq!(
+        info.get(b"Title"),
+        Some(&ifpdf_cos::Object::Str(b"T".to_vec()))
+    );
+    assert!(info.contains_key(b"ModDate"));
+}
+
+/// The plan edits no object stream and no cross-reference stream of the source: a file with both
+/// converts.
+#[test]
+fn structural_streams_of_the_source_are_not_converted() {
+    let input: &[u8] = include_bytes!("../../ifpdf-cos/tests/fixtures/qpdf/hybrid-xref.pdf");
+    let kept = PdfaTarget {
+        policy: Policy::Keep,
+        fonts: Some(ifpdf_font::embed::Embed::new(
+            Vec::new(),
+            ifpdf_font::embed::Unavailable::Keep,
+        )),
+        ..with_fields(&A2B, Some(SRGB), None)
+    };
+    let mut doc = open(input);
+    ifpdf_pdfa::convert(&mut doc, &kept, &Limits::default()).expect("converts");
+}
+
+/// The PDF/X claims of a file whose `/Info` is a direct dictionary in the trailer: an earned one
+/// stays, its date in an object of its own (ISO 32000-2, Table 15); one of `/Info` that is not
+/// earned leaves it. Catches the refusal of the store and a claim left behind.
+#[test]
+fn pdfx_claims_with_a_direct_info() {
+    let direct = |bytes: Vec<u8>, info: &str| {
+        let text: Vec<u8> = format!("/Info {info}").into_bytes();
+        let at = bytes.windows(11).rposition(|w| w == b"/Info 4 0 R");
+        let at = at.expect("a trailer");
+        let mut out = bytes;
+        out.splice(at..at + 11, text);
+        out
+    };
+    let days = "/CreationDate (D:20260101000000Z) /ModDate (D:20260101000000Z)";
+    let none = || b"<< >>".to_vec();
+    let content = common::content::stream("", b"");
+    let of_info = claiming("", "<< >>", "", vec![none(), none(), content]);
+    let old = "/GTS_PDFXVersion (PDF/X-1:2001) /GTS_PDFXConformance (PDF/X-1a:2001)";
+    for (input, claims) in [
+        (
+            direct(
+                x4(EARNED),
+                &format!("<< /Title (a) /Trapped /False {days} >>"),
+            ),
+            vec!["PDF/X-4"],
+        ),
+        (
+            direct(of_info, &format!("<< /Title (a) {old} {days} >>")),
+            vec![],
+        ),
+    ] {
+        assert_eq!(pdfx_claims(&input).len(), 1);
+        let mut doc = open(&input);
+        let converted = convert(&mut doc, &A2B, Policy::Fail).expect("converts");
+        assert_eq!(drops(&converted).len(), 1 - claims.len());
+        assert!(converted.claimable, "{:?}", converted.kept);
+        let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default());
+        let bytes = written.expect("writes").saved.bytes;
+        assert_eq!(pdfx_claims(&bytes), claims);
+        let out = open(&bytes);
+        let trailer = out.store().trailer().get(b"Info");
+        assert!(matches!(trailer, Some(ifpdf_cos::Object::Ref(_))));
+        let info = out.info().expect("information");
+        assert!(info.contains_key(b"Title") && info.contains_key(b"ModDate"));
+        assert!(!info.contains_key(b"GTS_PDFXVersion"));
+    }
 }

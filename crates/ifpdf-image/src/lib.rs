@@ -42,7 +42,7 @@ use ifpdf_content::Image;
 use ifpdf_cos::filter::Work;
 use ifpdf_model::Document;
 
-pub use data::{Opacity, Opened};
+pub use data::{DefaultDecode, Opacity, Opened};
 pub use dct::color_of as dct_color;
 /// The Flate restart index of an image's data ([`Opened::build_index`]).
 #[doc(hidden)]
@@ -408,9 +408,9 @@ pub fn opacity<'a>(
 }
 
 /// [`open`] whose default `/Decode` of an ICCBased `/N 3` image without `/Decode` waits for
-/// [`Opened::settle`]: until then it is the `/Range` of the profile stream, and the profile
-/// header is not read. A renderer settles it where the pairs are used, from the answer of a
-/// kept record of the reading where there is one ([`Opened::header_answer`]).
+/// [`Opened::settle`]: until then it is [0 1] per component, and the profile header is not
+/// read. A renderer settles it where the pairs are used, from the answer of a kept record of
+/// the reading where there is one ([`Opened::header_answer`]).
 pub fn open_deferred<'a>(
     doc: &'a Document,
     image: &'a Image,
@@ -421,15 +421,16 @@ pub fn open_deferred<'a>(
     data::open(doc, image, inline, limits, work, false)
 }
 
-/// The default `/Decode` pairs of a space that is not Indexed (ISO 32000-2 Table 90): Lab by its
-/// `/Range`, ICCBased by the `/Range` of the profile stream (a `Lab ` profile of `/N 3`: the Lab
-/// range of the profile), any other [0 1] per component. `work` is the page's `image_work`
-/// counter, as for [`open`]: reading the profile header is charged to it.
+/// The default `/Decode` pairs of a space that is not Indexed (ISO 32000-2 Table 88): Lab by its
+/// `/Range`, ICCBased [0 1] per component (a `Lab ` profile of `/N 3`: the Lab range of the
+/// profile) unless the caller's answer says otherwise ([`DefaultDecode::asks`]), any other [0 1]
+/// per component. `work` is the page's `image_work` counter, as for [`open`]: reading the profile
+/// header is charged to it.
 pub fn default_decode(
     doc: &Document,
     space: &ifpdf_content::ColorSpace,
     work: &mut Work,
-) -> Result<Vec<(f32, f32)>, Error> {
+) -> Result<DefaultDecode, Error> {
     data::default_pairs(doc, space, space.components(), Some(work))
 }
 

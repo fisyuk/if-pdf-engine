@@ -53,6 +53,12 @@ pub struct Limits {
     pub call_opcodes: u64,
     /// Bytecode opcodes per library (default 10⁹).
     pub opcodes: u64,
+    /// Outline work per facade call (default 2²⁹), see [`Limits::outline_work`].
+    pub call_outline_work: u64,
+    /// Outline work per library (default 2³²): what a TrueType glyph costs beside the number of its
+    /// opcodes, in units of some nanoseconds. A point counts as 1 and as 1 more for every composite
+    /// around it, a component as 16; a loop, a copy or a skip of the bytecode as its length.
+    pub outline_work: u64,
 }
 
 impl Default for Limits {
@@ -62,6 +68,8 @@ impl Default for Limits {
             program_bytes: 64 << 20,
             call_opcodes: 10_000_000,
             opcodes: 1_000_000_000,
+            call_outline_work: 1 << 29,
+            outline_work: 1 << 32,
         }
     }
 }
@@ -88,7 +96,7 @@ pub enum ErrorKind {
     Malformed,
     /// An error of size, loading, outline or glyph bitmap; the code is `FT_Error`.
     Load,
-    /// A memory, program or opcode limit.
+    /// A memory, program, opcode or outline work limit.
     Limit,
     /// A call out of order or with an invalid argument.
     Usage,
@@ -130,7 +138,7 @@ impl Error {
         let text = err.text();
         let message = match kind {
             ErrorKind::Limit => format!(
-                "font rasteriser: memory or bytecode opcode limit (font program error 0x{:02X})",
+                "font rasteriser: memory, bytecode opcode or outline work limit (font program error 0x{:02X})",
                 err.code
             ),
             ErrorKind::Malformed => format!(
@@ -173,6 +181,10 @@ pub struct Spent {
     pub call_opcodes: u64,
     /// Runs of the last call.
     pub call_runs: u64,
+    /// Outline work over the life of the library ([`Limits::outline_work`]).
+    pub outline_work: u64,
+    /// Outline work of the last call.
+    pub call_outline_work: u64,
 }
 
 /// A FreeType library with its own allocator, modules R2, the bytecode hook and interpreter version
@@ -204,8 +216,7 @@ impl Library {
     /// is for measuring the share of the hook.
     #[doc(hidden)]
     pub fn with_stepping(limits: &Limits, stepping: bool) -> Result<Library, Error> {
-        let handle = ffi::library_new(limits.memory, limits.call_opcodes, limits.opcodes, stepping)
-            .map_err(raw_error)?;
+        let handle = ffi::library_new(limits, stepping).map_err(raw_error)?;
         Ok(Library {
             handle,
             limits: *limits,
@@ -217,7 +228,7 @@ impl Library {
         &self.limits
     }
 
-    /// Usage: memory, peak, opcodes and runs.
+    /// Usage: memory, peak, opcodes, runs and outline work.
     pub fn spent(&self) -> Spent {
         let raw = self.handle.stats();
         Spent {
@@ -227,6 +238,8 @@ impl Library {
             runs: raw.runs,
             call_opcodes: raw.call_opcodes,
             call_runs: raw.call_runs,
+            outline_work: raw.outline_work,
+            call_outline_work: raw.call_outline_work,
         }
     }
 

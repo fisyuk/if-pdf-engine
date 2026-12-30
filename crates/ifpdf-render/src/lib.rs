@@ -214,10 +214,10 @@ pub struct Limits {
     /// The render passes it to the interpreter (`ifpdf_content::Limits::tiles`).
     ///
     pub tiles: u64,
-    /// The raster of a cell sample at tile acceleration, bytes: 8 MiB is the pattern raster
-    /// threshold of gs (`-dMaxPatternBitmap`, gs documentation `Use.html`); above it the path
-    /// is 'per tile'.
-    ///
+    /// What a tiling pattern cell would take as a raster, bytes: above it the cell is not
+    /// sampled and the path is 'per tile'. 8 MiB is the pattern raster threshold of gs
+    /// (`-dMaxPatternBitmap`, gs documentation `Use.html`). The sample itself is kept as spans,
+    /// once for all threads, usually far smaller.
     pub tile_raster: u64,
     /// The bytes of a page record whose render left an object out or cut a draw to its window,
     /// kept in [`Options::kept`]: a larger record is not kept, and
@@ -302,8 +302,9 @@ pub struct ColorLimits {
     /// not counted. 128.
     pub links: u32,
     /// The function steps per page: an area limit, since a type 1 shading calls its function once
-    /// per pixel. 2^36; above 600 ppi [`ColorLimits::for_ppi`] raises it as `pixels`.
-    ///
+    /// per pixel, and an image in a DeviceN or Separation space its tint function for each sample
+    /// at every draw. 2^39 leaves room for large images of this kind; above 600 ppi
+    /// [`ColorLimits::for_ppi`] raises it as `pixels`.
     pub function_ops: u64,
     /// The decompressed bytes of one function or Indexed table. 64 MiB.
     pub function_bytes: usize,
@@ -353,7 +354,7 @@ impl Default for ColorLimits {
             profile_bytes: limits.profile_bytes,
             icc_memory: limits.icc_memory,
             links: limits.links,
-            function_ops: 1 << 36,
+            function_ops: 1 << 39,
             function_bytes: limits.function_bytes,
             function_depth: limits.function_depth,
             decoded: limits.decoded,
@@ -378,8 +379,8 @@ impl ColorLimits {
     }
 }
 
-/// The font limits of a page, inclusive. On a hit, [`Error::Limit`] with `what` being `font_`
-/// and the field name (`font_freetype` is memory or FreeType opcodes).
+/// The font limits of a page, inclusive. On a hit, [`Error::Limit`] with `what` being
+/// `font_` and the field name (`font_freetype` is memory, FreeType opcodes or outline work).
 ///
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FontLimits {
@@ -393,6 +394,11 @@ pub struct FontLimits {
     pub call_opcodes: u64,
     /// The bytecode opcodes per page. 10⁹.
     pub opcodes: u64,
+    /// The outline work per FreeType call, see [`FontLimits::outline_work`]. 2^29.
+    pub call_outline_work: u64,
+    /// The outline work per page: the points and components of TrueType glyphs, and what bytecode
+    /// costs beside the number of its opcodes (`ifpdf_freetype::Limits::outline_work`). 2^32.
+    pub outline_work: u64,
     /// The glyph requests per page. 2^22.
     pub loads: u64,
     /// The changes of the (font, symbol matrix) pair per page. 2^16.
@@ -420,6 +426,8 @@ impl Default for FontLimits {
             cache: limits.cache,
             call_opcodes: limits.freetype.call_opcodes,
             opcodes: limits.freetype.opcodes,
+            call_outline_work: limits.freetype.call_outline_work,
+            outline_work: limits.freetype.outline_work,
             loads: limits.loads,
             sizes: limits.sizes,
             programs: limits.programs,
@@ -437,6 +445,8 @@ impl FontLimits {
         limits.freetype.program_bytes = self.program_bytes;
         limits.freetype.call_opcodes = self.call_opcodes;
         limits.freetype.opcodes = self.opcodes;
+        limits.freetype.call_outline_work = self.call_outline_work;
+        limits.freetype.outline_work = self.outline_work;
         limits.cache = self.cache;
         limits.loads = self.loads;
         limits.sizes = self.sizes;
@@ -857,14 +867,16 @@ pub struct Options {
     pub kept: Option<KeptDocument>,
     /// The paint and write threads: 1. The output does not depend on the number of threads; the
     /// default of the operations (CLI, MCP) is all cores. The render of part 2 does not use
-    /// threads: they are taken by the plate writer (`ifpdf-plates`). Phase A's walks of image
-    /// rows over their device pixels run ahead on `threads − 1` workers, made at the call's first
-    /// such draw and joined before it returns: on the one-band target and, for `Skew` draws, on
-    /// the fill list and under a window, beside phase B's workers there (up to 2 × `threads` − 1
-    /// threads). The same workers convert the colours of the rows of a large upright or
-    /// quarter-turned image draw, on the fill list and under a window ([`Options::rough_window`]
-    /// included), where its decoded rows are in memory. The paints and commands stay on the
-    /// calling thread in content order.
+    /// threads: they are taken by the plate writer (`ifpdf-plates`). Phase A's walks of image rows
+    /// over their device pixels run ahead on `threads − 1` workers, made at the call's first such
+    /// draw and joined before it returns: on the one-band target and, for `Skew` draws, on the fill
+    /// list and under a window, beside phase B's workers there (up to 2 × `threads` − 1 threads).
+    /// The same workers convert the colours of the rows of a large upright or quarter-turned image
+    /// draw, on the fill list and under a window ([`Options::rough_window`] included), where its
+    /// decoded rows are in memory. Under the compositor they also make the rows of a large `Skew`
+    /// draw whose decoded rows are in memory, in blocks of up to 512, in place of its walks. The
+    /// commands and the paints by span stay on the calling thread in content order.
+    ///
     ///
     ///
     pub threads: usize,
@@ -1048,6 +1060,20 @@ pub struct Options {
     /// stays where it is, and so do Type 3 glyphs, stroked text and pattern cells. With
     /// [`Options::gs_mode`] strokes do not read it; the raster and the clips do.
     pub output_pixel: u8,
+    /// The paints of the page left out, by name ([`ifpdf_content::PaintName`]): empty by default. An
+    /// explicit choice of the caller, such as an object hidden to show what lies under it. The names
+    /// are of the page rendered; one that names no paint of it does nothing. A paint left out puts
+    /// down nothing on any plate, a `Do` nothing of all it draws, and a group is composed without
+    /// it. The clip, the text position and the graphics state go on as they would: a path with `W`
+    /// still clips, a text still moves the pen and in the modes 4 to 7 still clips.
+    ///
+    /// The census reads no set, so what is chosen for the whole page stays: a plate whose objects
+    /// are all left out stays, at zero, a page composed for one transparent object is composed
+    /// without it too, and a page refused for one object is refused without it too.
+    /// [`Rendered::omitted`] and [`Rendered::repaired`] hold no record of a paint left out, but for
+    /// an inline image that took in the content after it: that record speaks of the content and
+    /// stays. [`Rendered::warnings`] may still name a paint left out.
+    pub left_out: ifpdf_content::PaintNames,
 }
 
 /// Which filter the images of a render go through ([`Options::image_filter`]).
@@ -1115,7 +1141,8 @@ pub struct Rollback {
     /// O13 is then not counted).
     pub softlight16_iso: bool,
     /// TT 1/3 tiling patterns outside the constant spacing mode — by ⌊k·s⌋, as gs, not by the
-    /// constant step of Table 75 of ISO 32000-1.
+    /// constant step of Table 75 of ISO 32000-1. On a turned or skewed lattice, by the exact
+    /// step rounded for each tile and a cell cut to a whole size.
     ///
     pub tiling_tt1_spacing: bool,
     /// Tiling patterns under the compositor, the pattern resources without `ca`, `CA`, `/SMask` —
@@ -1130,7 +1157,8 @@ pub struct Rollback {
     pub tiling_inherit_alpha: bool,
     /// A group per tile instead of one per region.
     pub tiling_group_per_tile: bool,
-    /// Without acceleration by the cell sample raster — tiles one by one.
+    /// Every tile of a tiling pattern runs the cell: without the sample of the cell, on a turned
+    /// lattice and under the compositor (D7) too.
     ///
     pub tiling_raster_off: bool,
     /// The colour kinds that take the gs rule, by the rollback name of the stand: they are put into
@@ -1214,12 +1242,45 @@ impl Rollback {
     }
 }
 
-/// The label of the not-ready item of a proof profile ([`PROOF_WITH_TRANSPARENCY`]).
+/// The label of the not-ready items of a proof profile ([`ifpdf_color::Overrides::proof`]):
+/// [`PROOF_WITH_TRANSPARENCY`] and [`PROOF_ON_DEVICE`].
 pub const PROOF_TASK: &str = "Soft proof";
 
-/// The not-ready item of a page that goes to the compositor in a run with a proof profile
-/// ([`ifpdf_color::Overrides::proof`]): refused, not rendered.
-pub const PROOF_WITH_TRANSPARENCY: &str = "proof profile with transparency";
+/// The not-ready item of a page that goes to the transparency compositor in a run with a proof
+/// profile and an output profile of an object kind ([`ifpdf_color::KindColor::output`]) other than
+/// the output profile: a composed pixel has no kind, so its last conversion has no profile to go
+/// to. Such a page without the output profile of the kind renders. A `draft` render leaves that
+/// profile out and names the item in [`Rendered::skipped`].
+pub const PROOF_WITH_TRANSPARENCY: &str =
+    "proof profile with transparency and an output profile of an object kind";
+
+/// The not-ready item of a proof profile on an RGB or gray device ([`Process::Rgb`],
+/// [`Process::Gray`]): only the plates of a CMYK device take one. A `draft` render names it in
+/// [`Rendered::skipped`].
+pub const PROOF_ON_DEVICE: &str = "proof profile on an RGB or gray device";
+
+/// What the page asks of its proof profile and the engine does not render: refused, and in a
+/// `draft` named as skipped.
+fn proof_missing(options: &Options, composing: bool) -> Option<Missing> {
+    let color = options.keys.color.as_ref().filter(|_| composing)?;
+    let proof = color.proof.as_ref()?;
+    let output = options.profiles.bytes().output;
+    let kind = ifpdf_color::Kind::ALL.iter().any(|&kind| {
+        (color.kind(kind).output.as_ref()).is_some_and(|profile| profile[..] != *output)
+    });
+    let text = if options.process != Process::Cmyk {
+        PROOF_ON_DEVICE
+    } else if kind && proof[..] != *output {
+        PROOF_WITH_TRANSPARENCY
+    } else {
+        return None;
+    };
+    Some(Missing {
+        task: PROOF_TASK,
+        features: Vec::new(),
+        kinds: vec![text.to_owned()],
+    })
+}
 
 /// A substitution of a non-embedded simple font outside the map in a font note (class 2): by
 /// the descriptor flags. The stand counts such notes as the line 'text by substitution'.
@@ -1355,6 +1416,10 @@ pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
 /// — the number of events.
 #[doc(hidden)]
 pub const GRAY_BY_STANDARD: &str = "by the standard (ISO 32000-2 §10.3.2 → §10.4.2.3: DeviceGray → K = 1 − g; §11.7.2): DeviceGray converted to K = 1 − g; colour events: ";
+/// The record of an ICCBased gray among the exact sub-count of kind Ts1: the start of the text;
+/// after it — the number of events.
+#[doc(hidden)]
+pub const GRAY_PROFILE_BY_STANDARD: &str = "by the standard (ISO 32000-2 §8.6.5.5): an ICCBased gray is converted through its profile, not to K = 1 − g; colour events: ";
 /// A `pdf.by_standard` record of the 'first event' sub-count of Ts1 — an upper estimate: a set
 /// row 'matched' with it is legitimate.
 #[doc(hidden)]
@@ -1659,6 +1724,7 @@ impl Default for Options {
             layers: LayerChoice::Document,
             image_filter: ImageFilter::Document,
             output_pixel: 1,
+            left_out: ifpdf_content::PaintNames::default(),
         }
     }
 }
@@ -1900,6 +1966,8 @@ pub struct FontSpent {
     pub programs: u64,
     /// The bytecode opcodes.
     pub opcodes: u64,
+    /// The outline work of FreeType ([`FontLimits::outline_work`]).
+    pub outline_work: u64,
     /// The bytecode runs.
     pub runs: u64,
     /// The bytes of the caches, FreeType and font information.
@@ -1915,6 +1983,7 @@ impl FontSpent {
             sizes: spent.sizes,
             programs: spent.programs,
             opcodes: spent.opcodes,
+            outline_work: spent.outline_work,
             runs: spent.runs,
             // The peak of program decompression — the temporary memory of fonts (a Flate bomb, A8).
             memory: spent.memory.saturating_add(spent.decode) as u64,
@@ -1935,9 +2004,14 @@ pub struct ColorSpent {
     pub decoded: u64,
     /// The largest memory estimate of the colour caches, bytes.
     pub memory: u64,
-    /// The kind Ts1: the colour events where K = 1 − g differs from the gs rule at the
-    /// render depth, an exact sub-count.
+    /// The kind Ts1: the colour events where a gray by the standard differs from the gs rule at
+    /// the render depth, an exact sub-count: those of `gray_device` and `gray_profile`, an event
+    /// of both once.
     pub gray_exact: u64,
+    /// The events of `gray_exact` of DeviceGray, K = 1 − g.
+    pub gray_device: u64,
+    /// The events of `gray_exact` of an ICCBased gray, through its profile.
+    pub gray_profile: u64,
     /// The kind Ts1: the sub-count of the 'first event' is an upper estimate.
     pub gray_first: u64,
     /// The kind Ts2: the colour events where Lab relative to `/WhitePoint` differs from the Lab
@@ -2013,9 +2087,9 @@ pub struct Rendered {
     /// colour, so a colour refusal inside it gives a record only where the resolution or the
     /// window give the cell a tile. Every other input may change the set: the
     /// document, the page, the layers, the image filter, the annotations, the draft, the
-    /// reading mode, the limits, the keys, the device kind (a device without a compositor
-    /// drops soft masks, `ca` and `BM` without records) and the target, about which nothing is
-    /// claimed.
+    /// reading mode, the limits, the keys, the paints left out by name ([`Options::left_out`]),
+    /// the device kind (a device without a compositor drops soft masks, `ca` and `BM` without
+    /// records) and the target, about which nothing is claimed.
     pub omitted: Omissions,
     /// The objects the page draws while something the file gives for them was skipped or replaced
     /// against the standard: one record per object and cause, at most [`RepairedSet::PER_DEFECT`]
@@ -3481,6 +3555,8 @@ fn pass_sum(a: &Spent, b: &Spent) -> Spent {
             decoded: a.color.decoded.saturating_add(b.color.decoded),
             memory: a.color.memory.max(b.color.memory),
             gray_exact: a.color.gray_exact.saturating_add(b.color.gray_exact),
+            gray_device: a.color.gray_device.saturating_add(b.color.gray_device),
+            gray_profile: (a.color.gray_profile).saturating_add(b.color.gray_profile),
             gray_first: a.color.gray_first.saturating_add(b.color.gray_first),
             lab_white: a.color.lab_white.saturating_add(b.color.lab_white),
             cal: a.color.cal.saturating_add(b.color.cal),
@@ -3504,6 +3580,7 @@ fn pass_sum(a: &Spent, b: &Spent) -> Spent {
             sizes: a.fonts.sizes.saturating_add(b.fonts.sizes),
             programs: a.fonts.programs.saturating_add(b.fonts.programs),
             opcodes: a.fonts.opcodes.saturating_add(b.fonts.opcodes),
+            outline_work: a.fonts.outline_work.saturating_add(b.fonts.outline_work),
             runs: a.fonts.runs.saturating_add(b.fonts.runs),
             memory: a.fonts.memory.max(b.fonts.memory),
             cache: a.fonts.cache.max(b.fonts.cache),
@@ -3556,6 +3633,8 @@ fn pass_max(a: &Spent, b: &Spent) -> Spent {
             decoded: max(a.color.decoded, b.color.decoded),
             memory: max(a.color.memory, b.color.memory),
             gray_exact: max(a.color.gray_exact, b.color.gray_exact),
+            gray_device: max(a.color.gray_device, b.color.gray_device),
+            gray_profile: max(a.color.gray_profile, b.color.gray_profile),
             gray_first: max(a.color.gray_first, b.color.gray_first),
             lab_white: max(a.color.lab_white, b.color.lab_white),
             cal: max(a.color.cal, b.color.cal),
@@ -3576,6 +3655,7 @@ fn pass_max(a: &Spent, b: &Spent) -> Spent {
             sizes: max(a.fonts.sizes, b.fonts.sizes),
             programs: max(a.fonts.programs, b.fonts.programs),
             opcodes: max(a.fonts.opcodes, b.fonts.opcodes),
+            outline_work: max(a.fonts.outline_work, b.fonts.outline_work),
             runs: max(a.fonts.runs, b.fonts.runs),
             memory: max(a.fonts.memory, b.fonts.memory),
             cache: max(a.fonts.cache, b.fonts.cache),
@@ -3603,6 +3683,7 @@ fn content_sum(a: &ifpdf_content::Spent, b: &ifpdf_content::Spent) -> ifpdf_cont
         decoded: a.decoded.saturating_add(b.decoded),
         segments: a.segments.max(b.segments),
         bytes: a.bytes.saturating_add(b.bytes),
+        work: a.work.saturating_add(b.work),
         glyphs: a.glyphs.saturating_add(b.glyphs),
         held: a.held.max(b.held),
         memory: a.memory.max(b.memory),
@@ -3621,6 +3702,8 @@ fn pass_work_over(
     let fonts = &options.fonts;
     [
         ("operators", content.operators, c.operators),
+        // `work` is the count of the render itself.
+        ("content_work", content.work, c.work),
         ("bytes", content.bytes, c.bytes),
         ("glyphs", content.glyphs, c.glyphs),
         ("decoded", content.decoded as u64, c.decoded as u64),
@@ -3643,6 +3726,7 @@ fn pass_work_over(
         ),
         ("decoded", spent.color.decoded, color.decoded as u64),
         ("opcodes", spent.fonts.opcodes, fonts.opcodes),
+        ("outline_work", spent.fonts.outline_work, fonts.outline_work),
         ("loads", spent.fonts.loads, fonts.loads),
         ("sizes", spent.fonts.sizes, fonts.sizes),
         ("programs", spent.fonts.programs, fonts.programs),
@@ -3908,12 +3992,12 @@ impl PageRecord {
 
     /// Whether the record gives the counters of phase A of a render of [`Options::threads`]
     /// `threads`: at any count, a record cut for a held area included
-    /// ([`kept::KeptDocument::page`]), but only at the one it was put at where the page has a
-    /// tiling pattern drawn through a sample raster, or a JPEG that decodes in bands and one of
-    /// these: it is damaged and was decoded on one thread; it was decoded on several, and
-    /// `codec_memory` is below their number times one decoder's working set; the `image_work` limit
-    /// leaves less than one more decode above the page's work. No other record serves a count of
-    /// several at which `codec_memory` is below that product.
+    /// ([`kept::KeptDocument::page`]), but only at the one it was put at where the page has a JPEG
+    /// that decodes in bands and one of these: it is damaged and was decoded on one thread; it was
+    /// decoded on several, and `codec_memory` is below their number times one decoder's working
+    /// set; the `image_work` limit leaves less than one more decode above the page's work. No other
+    /// record serves a count of several at which `codec_memory` is below that product.
+    ///
     pub(crate) fn serves_threads(&self, threads: usize) -> bool {
         self.a.serves_threads(threads)
     }
@@ -4003,6 +4087,8 @@ fn fresh_head<'d>(
     // Printer's keys: the census below takes `opaque` and `overprint_off` by itself and drops
     // nothing.
     interpreter.set_force(options.keys.force);
+    // The paints the caller leaves out: the census takes none.
+    interpreter.set_left_out(options.left_out.clone());
     // The tint check of the target: the census and the page run ask it under `-dPDFSTOPONERROR`
     // only; its second question at `cs` and `CS` in every reading. The page run goes on from
     // the state the census leaves, a kept census's too.
@@ -4110,20 +4196,7 @@ fn fresh_head<'d>(
     let gs_composing = composing;
     let composing = composing || device_planes.is_some();
     let mut missing = census::missing_of(&census);
-    // A proof profile on a page that goes to the compositor is refused in this part; under
-    // `opaque` the page does not go there.
-    let proof = options
-        .keys
-        .color
-        .as_ref()
-        .is_some_and(|c| c.proof.is_some());
-    if composing && proof {
-        missing.push(Missing {
-            task: PROOF_TASK,
-            features: Vec::new(),
-            kinds: vec![PROOF_WITH_TRANSPARENCY.to_owned()],
-        });
-    }
+    missing.extend(proof_missing(options, composing));
     if !missing.is_empty() && !options.draft {
         return Err(Error::NotReady(missing));
     }
@@ -5000,6 +5073,8 @@ fn run_attempt(
             &refused,
             &content_kinds,
         );
+        // The list above is built from features, and this item has none.
+        skipped.extend(proof_missing(options, composing));
     }
     // The page record: the render assembles its `Rendered` from it as a served render does.
     //
@@ -5199,7 +5274,8 @@ fn assemble(
     // The kinds Ts1, Ts2, Ts3 (part 2), Ts4 (part 3), Ts5 (Ts5a), Ts6 (part Ts6), T6: a record
     // for each sub-count > 0, with the number.
     for (text, n) in [
-        (GRAY_BY_STANDARD, spent.color.gray_exact),
+        (GRAY_BY_STANDARD, spent.color.gray_device),
+        (GRAY_PROFILE_BY_STANDARD, spent.color.gray_profile),
         (GRAY_FIRST_BY_STANDARD, spent.color.gray_first),
         (LAB_BY_STANDARD, spent.color.lab_white),
         (CAL_BY_STANDARD, spent.color.cal),
@@ -5363,6 +5439,7 @@ fn max_content(a: ifpdf_content::Spent, b: ifpdf_content::Spent) -> ifpdf_conten
         decoded: a.decoded.max(b.decoded),
         segments: a.segments.max(b.segments),
         bytes: a.bytes.max(b.bytes),
+        work: a.work.max(b.work),
         glyphs: a.glyphs.max(b.glyphs),
         held: a.held.max(b.held),
         memory: a.memory.max(b.memory),

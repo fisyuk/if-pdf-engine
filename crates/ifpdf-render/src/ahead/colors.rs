@@ -2,12 +2,14 @@
 //! whole rows, and taken by the calling thread in their order.
 //!
 //! What a row is belongs to the draw ([`Make`]): the row palettes of an upright image
-//! (`crate::image`). This module holds the order of the work alone. The rows are claimed in
-//! chunks, in order, by the workers and by the calling thread, which builds the rows of a chunk it
-//! claims as it reaches them. A chunk reserves the bound of its rows in the draw's window before a
-//! worker claims it, and a claimed chunk always ends with a wake-up, so the calling thread waits
-//! for a chunk in work alone, and no worker waits while it holds a claim. A row that was never
-//! reached leaves no trace.
+//! (`crate::image`), or a block of the rows of a turned one (its numbers here are those of the
+//! blocks, a block is a chunk). This module holds the order of the work alone. The rows are
+//! claimed in chunks, in order, by the workers and by the calling thread, which builds the rows of
+//! a chunk it claims as it reaches them. A chunk reserves the bound of its rows in the draw's
+//! window before a worker claims it, and a claimed chunk always ends with a wake-up, so the
+//! calling thread waits for a chunk in work alone, and no worker waits while it holds a claim. A
+//! row that was never reached leaves no trace.
+//!
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -23,6 +25,8 @@ const COLOR_FLOOR: u64 = 1 << 15;
 /// The samples of a chunk, about, and its rows at most.
 const CHUNK_SAMPLES: u64 = 8192;
 const CHUNK_ROWS: u32 = 64;
+/// The image rows of a block of a turned draw, at most.
+const BLOCK_ROWS: u32 = 512;
 /// The bounds of a draw's rows made and in work, at most.
 const COLOR_WINDOW: u64 = 32 << 20;
 /// The rows of a draw that go ahead, at most: the list of their numbers holds 4 MiB. The later
@@ -40,6 +44,13 @@ impl Params {
         grow: false,
         ..Params::BAND
     };
+    /// Those of a draw's blocks of turned rows: `rows` is the most image rows of a block; the
+    /// floor is the walks' ([`super::reaches`]).
+    pub(super) const BLOCK: Params = Params {
+        floor: super::FLOOR,
+        rows: BLOCK_ROWS,
+        ..Params::COLOR
+    };
 }
 
 /// The rows of a draw as a worker makes them.
@@ -51,15 +62,17 @@ pub(crate) trait Make: Send + Sync + 'static {
     fn worker(&self) -> Self::Worker;
 
     /// Row `j`; `None`, an event: this row and every later row of the draw are the calling
-    /// thread's.
+    /// thread's. What is the calling thread's alone, with the later rows still ahead, is a value of
+    /// [`Make::Row`] that says so.
     fn row(&self, worker: &mut Self::Worker, j: u32) -> Option<Self::Row>;
 }
 
 /// The measures of a draw's rows.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Measure {
-    /// The samples of a row.
-    pub(crate) samples: u64,
+    /// The samples of a row, by which the rows go in chunks and the draw has a floor; `None`: each
+    /// row is a chunk, and the caller asked for the floor.
+    pub(crate) samples: Option<u64>,
     /// The bytes of a made row, at most.
     pub(crate) row: u64,
     /// The bytes a worker keeps over its rows.
@@ -81,7 +94,7 @@ pub(crate) fn start<M: Make>(
         return None;
     }
     let params = dev.ahead.over(Params::COLOR);
-    if measure.samples == 0 || measure.row == 0 || measure.row > params.window {
+    if measure.samples == Some(0) || measure.row == 0 || measure.row > params.window {
         return None;
     }
     let need = (params.window).saturating_add((workers as u64).saturating_mul(measure.worker));
@@ -89,15 +102,17 @@ pub(crate) fn start<M: Make>(
         return None;
     }
     let rows: Vec<u32> = rows.take(ROWS).collect();
-    let samples = (rows.len() as u64).saturating_mul(measure.samples);
-    if rows.is_empty() || samples < params.floor {
+    let small = |samples| (rows.len() as u64).saturating_mul(samples) < params.floor;
+    if rows.is_empty() || measure.samples.is_some_and(small) {
         return None;
     }
     let make = make(dev)?;
-    let per = CHUNK_SAMPLES
-        .div_ceil(measure.samples)
-        .min(u64::from(params.rows.max(1)))
-        .min(params.window / measure.row);
+    let per = measure.samples.map_or(1, |samples| {
+        CHUNK_SAMPLES
+            .div_ceil(samples)
+            .min(u64::from(params.rows.max(1)))
+            .min(params.window / measure.row)
+    });
     let draw = Arc::new(Draw {
         make,
         per: per as usize,

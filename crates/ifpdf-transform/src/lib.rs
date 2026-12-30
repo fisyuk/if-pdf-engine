@@ -61,6 +61,7 @@ mod plan;
 mod report;
 mod rows;
 mod run;
+mod settings;
 mod shadings;
 mod spaces;
 mod tint;
@@ -78,7 +79,8 @@ pub use inks::Inks;
 #[doc(hidden)]
 pub use pass::same_profile;
 pub use plan::{
-    Blend, ColorTarget, ImageEncode, InksScope, Model, OutputIntentRule, Overprint, Plan, Sources,
+    Blend, ColorTarget, ImageEncode, InksScope, Model, OutputIntentRule, Overprint, Plan, Settings,
+    Sources,
 };
 pub use report::{AnnotationEntries, Groups, Report, Uncalled, Warning};
 pub use run::{Limits, run, run_gauged};

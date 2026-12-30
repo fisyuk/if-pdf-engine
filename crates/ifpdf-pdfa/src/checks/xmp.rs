@@ -565,12 +565,7 @@ fn info(cx: &mut Ctx<'_>, packet: Option<&Packet>) {
     let Some(info) = cx.doc.info().cloned() else {
         return;
     };
-    let info_id = cx
-        .doc
-        .store()
-        .file()
-        .and_then(|file| file.trailer().get(b"Info"))
-        .and_then(|info| cx.end_of(info));
+    let info_id = cx.doc.info_id();
     for (key, _, _, rule) in INFO {
         let rules: &[&str] = if one { &[rule] } else { &[] };
         let Some(value) = cx.value(&info, key.as_bytes(), rules) else {

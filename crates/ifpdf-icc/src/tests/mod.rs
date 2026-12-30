@@ -101,6 +101,68 @@ pub(crate) fn options(intent: Intent, (precalc, bpc): (Precalc, bool)) -> Option
     }
 }
 
+/// `bytes` with every tag named in `drop` renamed to a private signature, and the element of the
+/// tag `cut`, if any, cut after 60 bytes at the end of the profile (ICC.1:2022 7.3: signature,
+/// offset, size): lcms2 reads a table by its own header, so a shorter size alone cuts nothing.
+fn retagged(bytes: &[u8], drop: &[&[u8; 4]], cut: Option<&[u8; 4]>) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let count = word(128);
+    for entry in out[132..132 + 12 * count].as_chunks_mut::<12>().0 {
+        if drop.iter().any(|tag| entry[..4] == tag[..]) {
+            // A signature of no tag, each its own: lcms2 takes no profile with one twice.
+            entry[..3].copy_from_slice(b"zzz");
+        }
+        if cut.is_some_and(|tag| entry[..4] == tag[..]) {
+            entry[4..8].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
+            entry[8..].copy_from_slice(&60u32.to_be_bytes());
+        }
+    }
+    let kept = (0..count)
+        .map(|i| 132 + 12 * i)
+        .find(|&at| cut.is_some_and(|tag| bytes[at..at + 4] == tag[..]));
+    if let Some(at) = kept {
+        out.extend_from_slice(&bytes[word(at + 4)..word(at + 4) + 60]);
+        let size = out.len() as u32;
+        out[..4].copy_from_slice(&size.to_be_bytes());
+    }
+    out
+}
+
+/// The "from CIE" side is there when Lab → profile builds, by a matrix, a gray curve or tables,
+/// whatever intent the tables are of; a missing part or a tag cut short leaves none.
+#[test]
+fn from_cie_is_a_link_that_builds() {
+    let (srgb, grey) = (fixture("sRGB.icc"), fixture("sGrey-v4.icc"));
+    let iso = fixture("ISOcoated_v2_bas.ICC");
+    let cases: [(&str, Vec<u8>, bool); 7] = [
+        ("matrix", srgb.clone(), true),
+        ("gray curve", grey, true),
+        ("tables", iso.clone(), true),
+        (
+            "B2A1 alone",
+            retagged(&iso, &[b"B2A0", b"B2A2"], None),
+            true,
+        ),
+        ("no bTRC", retagged(&srgb, &[b"bTRC"], None), false),
+        (
+            "no B2A",
+            retagged(&iso, &[b"B2A0", b"B2A1", b"B2A2"], None),
+            false,
+        ),
+        (
+            "B2A0 cut",
+            retagged(&iso, &[b"B2A1", b"B2A2"], Some(b"B2A0")),
+            false,
+        ),
+    ];
+    for (name, bytes, expected) in cases {
+        let profile = Profile::from_bytes(&bytes, &Limits::default()).unwrap();
+        let has = profile.has_from_cie(&Limits::default()).unwrap();
+        assert_eq!(has, expected, "{name}");
+    }
+}
+
 /// An xorshift64 generator with the seed in the test.
 pub(crate) struct XorShift(pub u64);
 

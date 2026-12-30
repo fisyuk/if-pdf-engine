@@ -209,22 +209,12 @@ pub(crate) enum InfoAt {
     Trailer,
 }
 
-/// The trailer `/Info`. None, `null`, a reference to a missing object or not a dictionary — `None`;
-/// a read error — a refusal.
+/// The trailer `/Info` as the document model reads it (`Batch::info`); a read error — a refusal.
 pub(crate) fn info(batch: &Batch<'_>) -> Result<Option<(InfoAt, Dict)>, Error> {
-    match batch.store().trailer().get(b"Info") {
-        Some(Object::Ref(id)) => {
-            let parsed = batch
-                .get(*id)
-                .map_err(|error| fail(format!("/Info is unreadable: {error}")).at(*id))?;
-            Ok(match parsed.as_deref().map(|parsed| &parsed.body) {
-                Some(Body::Object(Object::Dict(dict))) => Some((InfoAt::Object(*id), dict.clone())),
-                _ => None,
-            })
-        }
-        Some(Object::Dict(dict)) => Ok(Some((InfoAt::Trailer, dict.clone()))),
-        _ => Ok(None),
-    }
+    let found = batch
+        .info()
+        .map_err(|error| fail(format!("/Info is unreadable: {error}")))?;
+    Ok(found.map(|(id, dict)| (id.map_or(InfoAt::Trailer, InfoAt::Object), dict)))
 }
 
 /// Write the edited `/Info` dictionary if it changed.
@@ -245,7 +235,7 @@ pub(crate) fn put_info(
             })
             .map_err(|error| fail(format!("/Info is not written: {error}")).at(id)),
         InfoAt::Trailer => batch
-            .set_trailer(Name::new("Info"), Some(Object::Dict(dict)))
+            .put_info(None, dict)
             .map_err(|error| fail(format!("/Info is not written: {error}"))),
     }
 }

@@ -3,7 +3,7 @@
 use std::iter;
 
 use ifpdf_conform::{Carrier, Claim, Error, Expect, Limits, RuleSet, WRITER, Written};
-use ifpdf_cos::{Layout, SaveOptions};
+use ifpdf_cos::{ErrorKind, Layout, SaveOptions};
 use ifpdf_model::Document;
 
 use crate::convert::{self, Converted, xmp};
@@ -11,12 +11,13 @@ use crate::convert::{self, Converted, xmp};
 /// Save options by part: a full write; part 1 — a classic table (no xref streams, no `/ObjStm`),
 /// parts 2 and 3 — `layout`; compression, unreachable objects left out, the output verified.
 ///
-fn options(number: u8, layout: Layout) -> SaveOptions {
+fn options(number: u8, layout: Layout, linearized: bool) -> SaveOptions {
     SaveOptions {
         layout: if number == 1 { Layout::Classic } else { layout },
         compress: true,
         strip_unreachable: true,
         verify: true,
+        linearized,
     }
 }
 
@@ -25,8 +26,8 @@ fn options(number: u8, layout: Layout) -> SaveOptions {
 /// anew from its model (none when the packet has it already: the input claimed the part and
 /// conformed), then the output is re-read and must conform to it and to the parts of the PDF/X
 /// claims that stay (`Expect::Conforms`); else the claim is dropped again and the error is
-/// `conform.writer`. Not claimable: the file is written without a claim, with no violation beyond
-/// R1 (`Expect::NoNew`).
+/// `conform.writer`, or `output.write` of a failed output. Not claimable: the file is written
+/// without a claim, with no violation beyond R1 (`Expect::NoNew`).
 pub fn write(doc: &mut Document, converted: &Converted, limits: &Limits) -> Result<Written, Error> {
     write_with(doc, converted, limits, Layout::Auto)
 }
@@ -67,7 +68,8 @@ pub fn write_with(
     let part = converted.part;
     let number = crate::parts::number(part)
         .ok_or_else(|| Error::new(convert::TARGET, part.name.to_owned()))?;
-    let options = options(number, layout);
+    // The caller asks for a linearized file through the document.
+    let options = options(number, layout, doc.save_options().linearized);
     let letter = part
         .name
         .chars()
@@ -118,14 +120,17 @@ pub fn write_with(
                 };
                 convert::batch(doc, |batch| crate::claim::drop_pdfaid(batch, &claim))?;
             }
-            Err(if error.code == WRITER {
-                error
-            } else {
-                Error::new(
-                    WRITER,
-                    format!("the claimed output failed: {}", error.message),
-                )
-            })
+            // A failed or cancelled output says nothing of the claim.
+            Err(
+                if [WRITER, ErrorKind::Output.code()].contains(&error.code) {
+                    error
+                } else {
+                    Error::new(
+                        WRITER,
+                        format!("the claimed output failed: {}", error.message),
+                    )
+                },
+            )
         }
     }
 }

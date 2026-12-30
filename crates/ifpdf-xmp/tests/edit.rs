@@ -1,7 +1,9 @@
 //! In-place edit: the output = the input with only the bytes of `span` (`whole`) replaced
 //! (removed); a repeated parse gives the new value, the other properties the same values. UTF-8
 //! packets (with a mark and without), UTF-16BE, UTF-16LE.
-use ifpdf_xmp::{ErrorKind, Form, Packet, Property, Value, parse, remove, set_text};
+use ifpdf_xmp::{
+    ErrorKind, Form, Packet, Property, Value, edit, insert, parse, property, remove, set_text,
+};
 
 const PDF: &str = "http://ns.adobe.com/pdf/1.3/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
@@ -200,4 +202,75 @@ fn set_text_refuses_non_text_and_empty_tag() {
     assert_eq!(error.kind, ErrorKind::Argument);
     let error = remove(short, &packet, get(&packet, XMP, "ModifyDate")).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Argument);
+}
+
+/// The insertion stands before the last of two end tags of `rdf:RDF`, with the `rdf:about` of the
+/// packet, and every byte of the input stays. Catches an offset of the text taken for one of UTF-16
+/// bytes, the first `rdf:RDF` taken, the subject lost (a second subject in one packet).
+///
+#[test]
+fn insert_before_the_last_rdf_end() {
+    let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    // The second `rdf:RDF` has another prefix for RDF: the insertion declares its own.
+    let head = format!(
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"{rdf}\">\
+         <rdf:Description rdf:about=\"uuid:Ж&amp;1\" xmlns:xmp=\"{XMP}\" xmp:Label=\"𝄞\"/></rdf:RDF>\
+         <r:RDF xmlns:r=\"{rdf}\"><r:Description r:about=\"uuid:Ж&amp;1\" xmlns:pdf=\"{PDF}\">\
+         <pdf:Trapped>True</pdf:Trapped></r:Description>"
+    );
+    let tail = "</r:RDF></x:xmpmeta>\n     <?xpacket end='w'?>";
+    let before = [encode(&head, Enc::Be), encode(tail, Enc::Be)[2..].to_vec()].concat();
+    let packet = parse(&before).unwrap();
+    let title = Value::Alt(vec![(
+        Some("x-default".to_owned()),
+        Value::Text("Ж <&> 𝄞".to_owned()),
+    )]);
+    let new = [property(DC, "dc", "title", title.clone())];
+    let after = insert(&before, &packet, &new).unwrap();
+    let at = encode(&head, Enc::Be).len();
+    only_changed(&before, &after, &(at..at));
+    let back = parse(&after).unwrap();
+    assert_eq!(get(&back, DC, "title").value, title);
+    assert_eq!(others(&back, DC, "title"), others(&packet, DC, "title"));
+    assert!(decode(&after[at..], Enc::Be).contains("rdf:about=\"uuid:Ж&amp;1\""));
+}
+
+/// An `rdf:RDF` inside another one. Catches an insertion before a property of the outer one, whose
+/// place would then be wrong, and two edits that write into each other.
+#[test]
+fn rdf_inside_rdf() {
+    let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    let inner =
+        "<rdf:RDF><rdf:Description><pdf:Trapped>True</pdf:Trapped></rdf:Description></rdf:RDF>";
+    let packet_with = |inside: &str| {
+        format!(
+            "<rdf:RDF xmlns:rdf=\"{rdf}\" xmlns:xmp=\"{XMP}\" xmlns:pdf=\"{PDF}\">{inside}\
+             <rdf:Description><xmp:Label>Later</xmp:Label></rdf:Description></rdf:RDF>"
+        )
+    };
+    let title = [property(DC, "dc", "title", Value::Text("T".to_owned()))];
+
+    let before = packet_with(inner);
+    let packet = parse(before.as_bytes()).unwrap();
+    let label = get(&packet, XMP, "Label");
+    let after = edit(before.as_bytes(), &packet, &[(label, Some("New"))], &title).unwrap();
+    let after = String::from_utf8(after).unwrap();
+    let head = before.strip_suffix("</rdf:RDF>").unwrap();
+    assert!(after.starts_with(&head.replace("Later", "New")), "{after}");
+    assert_eq!(
+        get(&parse(after.as_bytes()).unwrap(), DC, "title").value,
+        title[0].value
+    );
+
+    let before = packet_with(&format!(
+        "<rdf:Description><xmp:Thumbnails>{inner}</xmp:Thumbnails></rdf:Description>"
+    ));
+    let packet = parse(before.as_bytes()).unwrap();
+    let both = [
+        get(&packet, XMP, "Thumbnails"),
+        get(&packet, PDF, "Trapped"),
+    ]
+    .map(|p| (p, None));
+    let error = edit(before.as_bytes(), &packet, &both, &[]).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
 }

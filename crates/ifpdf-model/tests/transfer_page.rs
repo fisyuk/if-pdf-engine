@@ -1208,3 +1208,29 @@ fn subtype_by_reference() {
         [(text, 1)]
     );
 }
+
+/// A node that is a stream gives the page below it its direct `/Resources`: in the copy of the
+/// page in another document and in an edit of the pages.
+#[test]
+fn a_page_below_a_stream_node_keeps_its_resources() {
+    let mut source = doc(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, "<< /Type /Pages /Kids [5 0 R] /Count 1 >>"),
+        (
+            5,
+            "<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] \
+             /Resources << /Font << /F1 6 0 R >> >> /Length 1 >>\nstream\nx\nendstream",
+        ),
+        (3, "<< /Type /Page /Parent 5 0 R >>"),
+        (6, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+    ]);
+    let mut target = empty();
+    let moved = Transfer::new(&source).pages(&mut target, &[1], 1).unwrap();
+    let page = dict(&target, moved.value[0]);
+    assert_eq!(
+        keys(&dict(&target, reference(&page, "Resources"))),
+        ["Font"]
+    );
+    let resources = source.edit_pages(|edit| edit.resources(1)).unwrap();
+    assert_eq!(keys(&resources), ["Font"]);
+}

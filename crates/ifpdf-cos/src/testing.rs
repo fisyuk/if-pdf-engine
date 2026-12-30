@@ -7,6 +7,8 @@ use flate2::{Compression, write::ZlibEncoder};
 
 pub mod broken;
 pub mod compare;
+pub mod linear;
+pub mod spool;
 mod synthetic;
 
 pub use synthetic::{Case, Outcome, Step, synthetic};

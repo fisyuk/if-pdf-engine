@@ -1348,7 +1348,7 @@ fn a_huge_shared_state_name_is_looked_up_once() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-/// 50,000 `visible` calls refuse without copying the array, otherwise 250 GB of copies.
+/// 50,000 `visible` calls answer without copying the array, otherwise 250 GB of copies.
 ///
 ///
 #[test]
@@ -1367,8 +1367,10 @@ fn ocgs_items_are_not_copied_per_call() {
     let oc = Object::Ref(ObjId::new(10, 0));
     let started = Instant::now();
     for _ in 0..50_000 {
-        let error = layers.visible(&oc).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Malformed, "{error}");
+        let read = layers.visible(&oc).unwrap();
+        assert!(read.value);
+        let odd = |warning: &&ifpdf_model::Warning| warning.text.starts_with("/OCGs of the OCMD");
+        assert_eq!(read.warnings.iter().filter(odd).count(), 1);
     }
     let elapsed = started.elapsed();
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");

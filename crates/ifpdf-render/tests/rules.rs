@@ -370,6 +370,60 @@ fn color_work_is_spent_and_limited() {
     assert_eq!(what, "function_ops");
 }
 
+/// A page of images in a DeviceN space with a sampled tint function goes on drawing at the default
+/// `function_ops`. The images are too large to paint here: a small one, of samples that all differ,
+/// gives the charge of a sample, which bounds that of any image, and the charge of the page is this
+/// times its samples. The pages: a four-ink image of 4096 × 4096 placed 25 times, and as many
+/// samples as the default held when it was 2^36 and a sample cost its interpolation nodes times
+/// four outputs. Catches a default, or a price of a function, that refuses such a page.
+#[test]
+fn images_of_sampled_tints_fit_the_default() {
+    const SIDE: usize = 16;
+    let sample_charge = |inks: usize| {
+        let names: Vec<String> = (0..inks).map(|j| format!("/Non{j}")).collect();
+        let mut pdf = Pdf::new("0 0 16 16", "16 0 0 16 0 0 cm /I Do");
+        pdf.resources = "/XObject << /I 5 0 R >>".into();
+        let samples: Vec<u8> = (0..SIDE * SIDE)
+            .flat_map(|at| (0..inks).map(move |j| if j == 0 { at as u8 } else { 100 }))
+            .collect();
+        let table: Vec<u8> = (0..4usize << inks).map(|v| (v * 5) as u8).collect();
+        pdf.objects = vec![
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width {SIDE} /Height {SIDE} \
+                     /BitsPerComponent 8 /ColorSpace [/DeviceN [{}] /DeviceCMYK 6 0 R]",
+                    names.join(" ")
+                ),
+                &samples,
+            ),
+            stream(
+                &format!(
+                    "/FunctionType 0 /Domain [{}] /Range [0 1 0 1 0 1 0 1] /Size [{}] \
+                     /BitsPerSample 8",
+                    vec!["0 1"; inks].join(" "),
+                    vec!["2"; inks].join(" ")
+                ),
+                &table,
+            ),
+        ];
+        let mut options = Options::new(72);
+        options.unavailable = names.iter().map(|n| n.as_bytes()[1..].to_vec()).collect();
+        let ops = run(&pdf, &options).unwrap().spent.color.function_ops;
+        let count = (SIDE * SIDE) as u64;
+        assert!(
+            ops > 0 && ops.is_multiple_of(count),
+            "{inks} inks: {ops}: the setup"
+        );
+        ops / count
+    };
+    let default = ifpdf_render::ColorLimits::default().function_ops;
+    let before = |inks: u32| (1u64 << 36) / (4 << inks);
+    for (inks, samples) in [(4, 25 * 4096 * 4096), (4, before(4)), (6, before(6))] {
+        let page = sample_charge(inks as usize) * samples;
+        assert!(page <= default, "{inks} inks, {samples} samples: {page}");
+    }
+}
+
 /// R14: the memory of the planes before allocation — W·H·(4 + colourants)·sample bytes: a limit one
 /// unit less — `Limit` before the run.
 #[test]

@@ -49,7 +49,7 @@ and a report of its own; the rustdoc of the crate gives them.
 
 | Task | Crate | Entry function |
 |---|---|---|
-| Open and save | `ifpdf-model` | `Document::open`, `Document::open_with` (with repair), `Document::open_gs_reading` (for drawing and reporting) and its `-dPDFSTOPONERROR` variant `Document::open_gs_reading_stop`, `Document::save`. A null or undefined item of `/Annots`, `/AS`, `/OutputIntents` or `/Contents` is read as Ghostscript reads it or, in `/Contents`, past it (`pdf.beyond_gs`) only in a document opened with `open_gs_reading`; `open` and `open_with` refuse it. Such an item of `/Kids` is skipped by `open` and `open_with` too (`open_gs_reading_stop` keeps its refusals), and `Document::null_kids` names the nodes that hold one; the page tree edits (`Document::insert_with`, `Document::remove_pages`, `Document::split_repeated_pages`, `Transfer::pages` into such a document) refuse such a tree until `Document::drop_null_kids` drops the items and sets `/Count` to the pages found, and the checks read the pages found and list the tree unchecked (`conform.page_tree`), so their verdict is never a pass. A document opened with `open_gs_reading` is never written: `Document::save` and a transfer from it refuse. It refuses edits too, unless `Document::edits_for_drawing` declares it a drawing copy that is edited in memory only to be drawn. Under that reading a page standing in the page tree more than once is read by the run that `Document::set_run` sets, a page with no `/MediaBox` as Ghostscript reads it takes the current page size along that run, whose start, canvas and device box `Document::set_page_sizes` sets, and `Document::skipped_by_gs` names a page Ghostscript does not draw (`docs/guide/codes.md`, "The kinds of `pdf.gs_repair`"). `Document::skipped_by_gs` names such a page in every reading but `Document::open_gs_reading_stop`, `open` and `open_with` included. |
+| Open and save | `ifpdf-model` | `Document::open`, `Document::open_with` (with repair), `Document::open_gs_reading` (for drawing and reporting) and its `-dPDFSTOPONERROR` variant `Document::open_gs_reading_stop`, `Document::save`. A null or undefined item of `/Annots`, `/AS`, `/OutputIntents` or `/Contents` is read as Ghostscript reads it or, in `/Contents`, past it (`pdf.beyond_gs`) only in a document opened with `open_gs_reading`; `open` and `open_with` refuse it. Such an item of `/Kids` is skipped by `open` and `open_with` too (`open_gs_reading_stop` keeps its refusals), and `Document::null_kids` names the nodes that hold one. The page tree is read past its other defects too, each with its warning: a `/Count` that does not fit (the pages are those of `/Kids`), an odd `/Kids` item, a wrong `/Type`, a page or node that is a stream (`docs/guide/codes.md`, `pdf.page_tree` and "The kinds of `pdf.gs_repair`"); `Document::mends_page_tree` names the first such place. A document can open with 0 pages (`Document::page_count`): a page tree that lists none and has lost none. The page tree edits (`Document::insert_with`, `Document::remove_pages`, `Document::split_repeated_pages`, `Transfer::pages` into such a document) refuse a tree with skipped items until `Document::drop_null_kids` drops them and mends the rest of the tree, so that another reader finds the same pages. The checks read the pages found and list a tree it would mend unchecked (`conform.page_tree`), so their verdict is never a pass, and the PDF/A and PDF/X conversions give it no claim: call `drop_null_kids` before them. `Batch::info` reads the document information of any form, `Batch::put_info` writes it. A document opened with `open_gs_reading` is never written: `Document::save` and a transfer from it refuse. It refuses edits too, unless `Document::edits_for_drawing` declares it a drawing copy that is edited in memory only to be drawn. Under that reading a page standing in the page tree more than once is read by the run that `Document::set_run` sets, a page with no `/MediaBox` as Ghostscript reads it takes the current page size along that run, whose start, canvas and device box `Document::set_page_sizes` sets, and `Document::skipped_by_gs` names a page Ghostscript does not draw (`docs/guide/codes.md`, "The kinds of `pdf.gs_repair`"). `Document::skipped_by_gs` names such a page in every reading but `Document::open_gs_reading_stop`, `open` and `open_with` included. |
 | File information | `ifpdf-info` | `info`, `info_cancellable` (with the cancel flag `ifpdf_host::Cancel`) |
 | Text of a page | `ifpdf-text` | `page_text`: fonts, effective sizes in points, glyph boxes, letter heights, Unicode; nothing is drawn |
 | Painted geometry of a page | `ifpdf-geometry` | `PageGeometry::new` walks a page once, then `PageGeometry::ink`: the paths painted in one ink, as areas and lines in points; `PageGeometry::edges`: the edges of what is painted in a circle, a rectangle or the whole page, bounded by a work budget; with `Options::marked`, each object's marked-content levels (`PageGeometry::marked_stack`); nothing is drawn |
@@ -57,14 +57,14 @@ and a report of its own; the rustdoc of the crate gives them.
 | Plates | `ifpdf-separate` | `Separate::run`, with `ifpdf_host::Resources` (threads, memory, the cancel flag `ifpdf_host::Cancel`) and an output sink (`ifpdf_host::MemorySink`) |
 | Plates | `ifpdf-render` | `Options::new`, `geometry` (page geometry by render options), `device_link` |
 | Preview | `ifpdf-preview` | `preview_max_k`, `device_max_k`, `screen_page`, `gray_from_composite` |
-| Preview plates | `ifpdf-preview` | `preview_plates_max_k` and `SrgbLink`: the plates `preview_max_k` averages onto its output grid, before the composite, and one sRGB link built once for many composites; at the same k, `compose` of all the plates at k = 1 is `Preview::cmyk`, and `SrgbLink::convert` of it is `Preview::rgb` without a transparent background |
+| Preview plates | `ifpdf-preview` | `preview_plates_max_k` and `SrgbLink`: the plates `preview_max_k` averages onto its output grid, before the composite, and one sRGB link built once for many composites; at the same k, `compose` of all the plates at k = 1 is `Preview::cmyk`, and `SrgbLink::convert` of it is `Preview::rgb` without a transparent background. `preview_plates_beside` also lends the k × k samples of every block to functions of yours and gives back what they make of them |
 | Composite of chosen inks, 16 bits | `ifpdf-preview` | `spot_colours`, `ScreenLink::new`, `ScreenLink::compose` and `wide_profile`: [inks hidden and recoloured](#inks-hidden-and-recoloured) |
 | Print-proof image | `ifpdf-preview` | `proof_image_max_k`: the RGB, RGBA or gray image of `preview_max_k` (`Preview::rgb`, `Preview::image`, `gray_from_composite`), filled row by row without a whole composite; the command line's proof devices of other formats than PNG and `preview_file`'s JPEG use it |
 | Page image by rows | `ifpdf-preview` | `proof_rows_max_k` and `device_rows_max_k`: the image of `proof_image_max_k` and `device_max_k`, the same k, warnings and skips, its rows handed to an `ImageRows` consumer as each finishes, so the image is never held whole; each attempt at a k starts with `ImageRows::begin`, and the rows of an earlier attempt are void |
 | PNG by rows | `ifpdf-preview` | `PngRows`: an `ImageRows` consumer that writes a PNG file row by row, `PngRows::finish` gives the file; every 8-bit PNG of the crate (`Preview::png`, `Image::png`, `preview_file`) and of the command line's PNG devices comes from it. `PngRows::at` and `Image::png_at` take a resolution per axis, as `Image::jpeg_at` does for JPEG |
 | Repeated renders | `ifpdf-render` | `KeptDocument::new`, then `Options::kept`; `KeptDocument::with_records` with an `ImageRecords` hook keeps decoded images past the process |
 | Colour profiles | `ifpdf-color` | `Profiles::builtin`, `Profiles::new`, `proof_chains` |
-| Conversion | `ifpdf-transform` | `run` with a `Plan`: colour, black, inks, transparency flattening, annotations |
+| Conversion | `ifpdf-transform` | `run` with a `Plan`: device settings, colour, black, inks, transparency flattening, annotations |
 | Conversion | `ifpdf-downsample` | `run`: image resolution and compression |
 | Conversion | `ifpdf-text-paths` | `run`: text to outlines |
 | Conversion | `ifpdf-version` | `lower` with `Limits::for_ppi`: the PDF version lowered to 1.3–1.6 |
@@ -117,6 +117,57 @@ memory itself passes the mapping to `Bytes::from_owner` (an
 `Arc<dyn AsRef<[u8]> + Send + Sync>`): the engine reads the owner's memory without a copy. The
 owner must give the same bytes for as long as any `Bytes` made from it lives; a mapped file
 truncated or changed meanwhile is the host's risk.
+
+### Save without the output in memory
+
+`Document::save` gathers the output in memory. With `Document::set_spools` every later save of the
+document sends it on in pieces, as it is written; the bytes are the same. The `Spools` gives a new
+empty output for each attempt, since one save may take several, and the last finished one is the
+result. A `Spool` that returns an error, of a full disk or of a cancel of the host, ends the save
+with the code `output.write`.
+
+```rust,no_run
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::sync::Arc;
+
+use ifpdf_model::{Bytes, Document, Limits, SaveOptions, Spool, Spools};
+
+const NEW: &str = "output.pdf.new";
+
+struct ToFile(BufWriter<File>);
+
+impl Spool for ToFile {
+    fn append(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.write_all(bytes)
+    }
+
+    // The save checks the output through these bytes: a mapping of the file
+    // (`Bytes::from_owner`) keeps them out of the heap.
+    fn finish(&mut self) -> std::io::Result<Bytes> {
+        self.0.flush()?;
+        Ok(Bytes::from(std::fs::read(NEW)?))
+    }
+}
+
+struct NewFile;
+
+impl Spools for NewFile {
+    fn create(&self) -> std::io::Result<Box<dyn Spool>> {
+        Ok(Box::new(ToFile(BufWriter::new(File::create(NEW)?))))
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("input.pdf")?;
+    let mut doc = Document::open(Bytes::from(bytes), &Limits::default())?;
+    doc.set_spools(Some(Arc::new(NewFile)));
+    doc.save(&SaveOptions::default())?;
+    // The target changes only once the new file is complete and checked.
+    std::fs::rename(NEW, "output.pdf")?;
+    Ok(())
+}
+```
 
 ### The text of a page
 
@@ -449,8 +500,9 @@ tell is read a block at a time. Outside this rule:
   object with overprint, the first use of a soft mask in the gs mode, or a part of a text object
   that is composed as one group with CompatibleOverprint), and in a rough render
   (`Options::rough_window`);
-- the cell of a tiling pattern drawn once as a sample: up to 8 MiB
-  (`Limits::tile_raster`) and its bookkeeping for each thread;
+- a tiling pattern cell of very many small marks, or of marks that overprint one another, which
+  is drawn once and repeated: what is kept of it follows the resolution, up to 8 MiB
+  (`Limits::tile_raster`) and its bookkeeping, which can be as much again, once for all threads;
 - the region that a tiling pattern paints, built whole whatever the cell: under a soft mask in
   the gs mode (`Options::gs_mode`), in that mode also once an object with overprint was painted,
   inside a Type 3 glyph with `d1`, and inside a text object that is composed as one group with
@@ -509,6 +561,27 @@ colour given in Lab D50 goes to the same sRGB by `SrgbLink::from_lab`, and `Srgb
 gives the Lab of a swatch. A viewer that also recolours inks, or shows spot inks in the
 colours the file gives them, takes the composite of [inks hidden and
 recoloured](#inks-hidden-and-recoloured).
+
+A viewer that wants more of a block than its mean, such as the greatest sample, so that a lone
+dot stays visible, calls `preview_plates_beside` with functions of its own. One call of a function
+is one row of output pixels of one plane, a `BlockRow`: the name of the ink (`None` for the shared
+buffer of free places) and k rows of k · w samples, where pixel x has the samples k·x to
+k·x + k − 1 of every row. It writes one byte a pixel into a row that comes as zeros. The samples
+are those of the raster the mean is made of, 8 bits each: paper is 0, so is a sample outside the
+raster, and so is a tint under 1/256 (0.39 %). `PreviewPlates::plates` is the mean, with the same
+bytes at the same k as without functions, and `PreviewPlates::beside` has one set of plates for
+each function, in the order given. The functions run on up to `threads` threads at once and in no
+promised order, and an attempt at a larger k that a limit refuses may have called them already:
+its planes are dropped, and the answer is of the k that `PreviewPlates::k` gives. Each function
+reserves as much memory as the mean, so (1 + n) · (4 + `PreviewOptions::render.color.spots`) ·
+w · h bytes are reserved for n functions before the render, and above `limits.memory` that is the
+`memory` refusal. The render gets the rest: on a heavy page it may take another number of passes
+and, near a limit summed over passes, fall back to a smaller k. With a `KeptDocument`, a render
+that no longer fits one pass puts no page record and is served by none, so each repeat reads and
+draws the page again. Raising `limits.memory` by n · (4 + `spots`) · w · h gives the render what
+it had without the functions. Write a function with k as a constant, chosen by `rows.len()`, as
+the example in the rustdoc of `preview_plates_beside` does: a block length the compiler does not
+know is many times slower.
 
 Refusals: `render.options` refuses a window with a side of 0 or above
 `ifpdf_raster::MAX_SIDE`, or an origin beyond that size in either direction; a window
@@ -699,6 +772,14 @@ run ahead on `threads - 1` workers also where the page takes the fill list and w
 run up to `2 * threads - 1` threads. The workers hold at most 32 MiB of walked rows per draw,
 and a draw goes to them only where `limits.memory` leaves at least 32 MiB plus 5 MiB for each
 worker above the live bytes; the bytes, `Err` values and notes do not change.
+On a page drawn with compositing (transparency, for example) the workers make the whole rows
+of such a skewed draw, their colors included, in place of walking them, where its decoded rows
+are already in memory (`Options::kept` holds them) and it is not one of the images named below
+as converted on the calling thread; the calling thread then only puts the rows in content
+order. The workers hold at most 32 MiB of made rows per draw and up to about 1.3 MiB each for
+a page of four inks, more with spot inks, and a draw goes to them this way only where
+`limits.memory` leaves that much above the live bytes. The bytes, `Err` values and notes do
+not change; `Spent::memory` may differ between thread counts and between runs.
 Upright and quarter-turned draws there are walked on the calling thread, but the same
 workers convert the colors of their rows ahead, so one window over a page of images uses
 more of the threads it is given. This applies to draws that paint at least 32,768 image
@@ -708,8 +789,9 @@ most 8 bits a sample needs no such workers: a draw of it converts each sample va
 once. Its colors are still converted ahead where it has a `/Mask` image, where it is a JPX
 image with a color key over its coded values, and where it is quarter-turned on a page drawn
 without compositing, which only a `Process::Cmyk` render does. The calling thread converts
-images in Separation, DeviceN or Lab (an ICC-based space with a Lab profile or a `/Range`
-other than [0 1] too), `Indexed` images with a short table, 8-bit
+images in Separation, DeviceN or Lab (an ICC-based space with a Lab profile too, and one with a
+`/Range` other than [0 1] where a non-Device `/Alternate` stands in for its profile or under
+`Indexed`), `Indexed` images with a short table, 8-bit
 `Indexed` DeviceRGB images screened to `tiffsep1` plates (`Options::screen`), images smoothed
 by `/Interpolate`, and rows decoded in the call itself. It also converts images whose color
 conversions raise a count of `Spent::color`: an image under a `/UseBlackPtComp` ON or OFF that
@@ -1096,6 +1178,58 @@ report without the switch (`layer_inks` off or on in both). The second run reads
 first never reads, so `Document::repair_warnings()` after the call may list repair warnings of
 hidden objects.
 
+## Paints left out by name
+
+A viewer that hides one object to show what lies under it, or draws one object alone, names the
+paints it wants left out: `ifpdf_render::Options::left_out`, a set of `ifpdf_content::PaintName`,
+empty by default. The set is collected from any iterator of names
+(`names.into_iter().collect::<PaintNames>()`); order and repeats do not count. The previews of
+`ifpdf-preview` take it from `PreviewOptions::render`.
+
+**The name.** A caller walks the page with an `ifpdf_content::Interpreter` and a `Sink` of its own and
+reads each name from the events. `operator` is the last span of the `Paint`, equal to the span of its
+`Operator` event; a `Do` is named by the span of its own event. `within` holds the spans of the `Do`s
+whose forms are open, the outermost first: of each, the `Do` whose event came directly before `enter`
+with `Scope::Form`. A `Do` of an image, or a hidden one, is followed by no `enter`, so the sink forgets
+it at the next operator and at `Scope::Annotation`. `annotation` is `annotation.index` of
+`Scope::Annotation`, or `None` for the content of the page; the appearance stream itself adds nothing to
+`within`. So one copy of a form placed many times is left out alone. A name is good for one page of
+one document: after an edit the spans are others.
+
+Walk as the render does, or paints it draws have no name in your walk: the same choices of layers and
+annotations, `Interpreter::set_gs_reading(true)`, and `Interpreter::set_viewer_appearances` with the
+value of `Options::viewer_appearances` (`true` by default). Both are off in a new `Interpreter`.
+
+**What goes.** The whole operator: the fill and the stroke of `B`, all of a `TJ`, all that a `Do` draws,
+a group with its opacity, blend mode and mask. A group is composed of its other elements; in a knockout
+group a paint left out knocks nothing out. A name that no paint of the page has does nothing.
+
+**What goes on.** The page is otherwise drawn as if the paint put down nothing. A path with `W` still
+clips, a text still moves the pen and in the text rendering modes 4 to 7 still clips, and the graphics
+state holds for the paints after.
+
+**What has no name.** The inside of a tiling pattern cell, a Type 3 glyph procedure and a soft mask
+group: it goes with the paint that uses it. An annotation as a whole: name its paints and `Do`s. An
+annotation without `/AP` whose appearance is made in pieces has spans that start again in each piece,
+so one name may take several of its paints.
+
+**What stays of the page.** The plates, the way the page is composed and its refusals are those of
+the whole page, whatever is left out. A plate whose objects are all left out stays in the list, at
+zero, so the ink list of a viewer does not jump; hiding the only transparent object does not change
+its neighbours; a page refused for one object is refused without it too.
+[`Rendered::output_dependence`](#object-cmyk-profiles-and-a-new-output-profile) may say "yes" for a
+paint left out, never a wrong "no". `Rendered::omitted` and `Rendered::repaired` hold no record of a
+paint left out, with one exception: the record that an inline image took in the content after it
+speaks of that content and stays. `Rendered::warnings` may still name a paint left out.
+
+**What a change costs.** With a [`KeptDocument`](#repeated-renders) a new set costs one walk of the
+page and one drawing, for one name or for a thousand, where the store keeps the page's ink list: the
+ink list, the decoded images and the colour links serve every set. Page records are kept per set, so
+the way back to an earlier set is served while its record lives. The names count against the limit
+of the store, once for the records that share one `PaintNames` and its clones: build the set once
+and clone it for every tile. A viewer that keeps finished tiles itself has to put the set into the
+key of a tile.
+
 ## Forms of a page
 
 A page's own `/PieceInfo` can hold little while an application keeps its data in the
@@ -1330,7 +1464,7 @@ The store also keeps the ink list of a page: the answer of the census, the first
 content, which finds the inks, features and page group colour space the plates are chosen by. It
 is the same at every resolution, so the first render at a new zoom level reads the content once,
 not twice. Its key leaves out `Options::ppi`, the window and `rough_window`, `threads`, `cancel`,
-`kept`, the whole of `Options::limits`, and of `ColorLimits` the `spots` ceiling and
+`kept`, `left_out`, the whole of `Options::limits`, and of `ColorLimits` the `spots` ceiling and
 `function_ops`; every other option is in it. `Options::resolution` is one of those, so a viewer
 that zooms by that option reads the census again at each new value. Every render that would run the
 census takes the kept one, rough windows and renders without a window too, but for a budget render
@@ -1389,11 +1523,11 @@ more windows that each fit one pass: each is recorded, and served when it is dra
   that holds the whole page included; and a render without a window of a page taller than one band,
   with `threads` above 1 or `band_rows` set. Its own planes' memory, with the record's largest need
   of the content's run at the render's thread count, must also be within `limits.memory`. A page
-  record serves only the thread count it was put at where the page has a tiling pattern drawn
-  through a sample raster, or a JPEG image that decodes in bands (sequential, with restart markers,
-  one scan and no vertical subsampling) and one of these: the image is damaged and was decoded on
-  one thread; it was decoded on several, and `limits.codec_memory` is below their number times one
-  decoder's working set; `limits.image_work` leaves less than one more decode above the page's work.
+  record serves only the thread count it was put at where the page has a JPEG image that decodes in
+  bands (sequential, with restart markers, one scan and no vertical subsampling) and one of these:
+  the image is damaged and was decoded on one thread; it was decoded on several, and
+  `limits.codec_memory` is below their number times one decoder's working set;
+  `limits.image_work` leaves less than one more decode above the page's work.
   Nor does the record of a page with such an image serve another count of several threads whose
   number times one decoder's working set is above `limits.codec_memory`. The spot ceiling is not
   part of a record's key: a page put under one ceiling serves a render under any other that its spot
@@ -1663,7 +1797,8 @@ a file, pass one flag for all pages and set it from your own timer.
 Once the flag is seen, nothing more is committed to the sink: the files of the page in
 progress are dropped, and the pages committed before stay in the sink, as after any other
 error. The decode of one image by its codec (DCT, JPX, JBIG2, CCITT) is not interrupted;
-the run stops after it.
+the run stops after it. Nor is the load of one glyph of a font, which its limits end within a
+few seconds.
 
 ```rust,no_run
 use std::time::Duration;

@@ -296,6 +296,8 @@ fn cases() -> Vec<(&'static str, String)> {
     let both_t = "/Pattern cs /T scn /Pattern CS /T SCN";
     vec![
         ("fill", format!("1 0 0 0 k {} f", bars())),
+        // The cell's sample is kept as spans.
+        ("tile sample", format!("{OPAQUE} /Pattern cs /TS scn {c} f")),
         ("text clip", format!("{} 1 0 0 0 k {full} f", show("7 Tr"))),
         ("op fill", format!("/O gs 1 0 0 0 k {c} f")),
         ("op stroke", format!("/O gs 1 0 0 0 K {l} S")),
@@ -398,21 +400,20 @@ fn cases() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The exceptions E4 to E8 of the rule (`docs/guide/embedding.md`). For a tiling: E4, its sample,
-/// kept whole within `Limits::tile_raster`; E5, the area under a cell that may turn overprint on,
-/// before any object with overprint, and in the gs mode after one or under a soft mask; E6, the area under a cell
-/// taller than a block, in the rows of a tile for a turned lattice or a clip in the cell, or with more
-/// than 64 tiles in the window. E7: under a tall cell a stroke that a soft mask covers and a stencil
-/// that is turned; glyphs that overlap, whose rows in the window fill the box of them all. E8, a `d1`
-/// glyph under a tall clip that is no rectangle: a tall one, and one past the window that a later
-/// object may read; and a tall one painted by a tiling.
+/// The exceptions E5 to E8 of the rule (`docs/guide/embedding.md`). For a tiling: E5, the area
+/// under a cell that may turn overprint on, before any object with overprint, and in the gs mode
+/// after one or under a soft mask; E6, the area under a cell taller than a block, in the rows of a
+/// tile for a turned lattice or a clip in the cell, or with more than 64 tiles in the window. E7:
+/// under a tall cell a stroke that a soft mask covers and a stencil that is turned; glyphs that
+/// overlap, whose rows in the window fill the box of them all. E8, a `d1` glyph under a tall clip
+/// that is no rectangle: a tall one, and one past the window that a later object may read; and a
+/// tall one painted by a tiling.
 fn exceptions() -> Vec<(&'static str, String)> {
     let c = comb(0, 0, SIDE as i32);
     let tiled = |name: &str| format!("/Pattern cs /{name} scn {c} f");
     let glyph = "BT /T3 576 Tf 0 0 Td (a) Tj ET";
     let stencil = |matrix: &str| format!("/Pattern cs /TB scn {matrix} cm /ImM Do");
     vec![
-        ("E4 sample", format!("{OPAQUE} {}", tiled("TS"))),
         ("E5 overprint", format!("/A gs {}", tiled("TO"))),
         ("gs mode, masked", format!("/S gs {}", tiled("T"))),
         (

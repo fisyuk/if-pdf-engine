@@ -881,6 +881,26 @@ impl Device<'_> {
         self.spent.stroke_kinds = self.strokes.work.kinds;
     }
 
+    /// The counts behind the `pdf.by_standard` message on strokes: the strokes, their kinds, those
+    /// of text.
+    pub(super) fn stroke_differs(&self) -> (u64, ifpdf_raster::StrokeKinds, u64) {
+        let work = &self.strokes.work;
+        (work.gs_differs, work.kinds, self.strokes.text_differs)
+    }
+
+    /// The counts back to [`Device::stroke_differs`].
+    pub(super) fn set_stroke_differs(
+        &mut self,
+        (count, kinds, text): (u64, ifpdf_raster::StrokeKinds, u64),
+    ) {
+        self.strokes.work.gs_differs = count;
+        self.strokes.work.kinds = kinds;
+        self.strokes.text_differs = text;
+        self.spent.stroke_gs_differs = count;
+        self.spent.stroke_kinds = kinds;
+        self.spent.text_stroke_gs_differs = text;
+    }
+
     /// The gs mode ([`Options::gs_mode`]).
     pub(crate) fn gs_mode(&self) -> bool {
         self.strokes.gs

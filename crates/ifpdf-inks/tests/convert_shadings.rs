@@ -742,13 +742,13 @@ fn bomb_stitching_program_limit() {
     assert_eq!(refused(&input, &convert(&["X"])), "pdf.limit");
 }
 
-/// Bomb: a sampled function with an expensive f (type 4, 10⁵ operators in a non-executed branch) at
-/// 50 shadings — the evaluations of f from the `function_ops` budget, `pdf.limit`. Each shading has
+/// Bomb: a sampled function with an expensive f (type 4, 4·10⁵ operators in a non-executed branch)
+/// at 50 shadings — the evaluations of f from the `function_ops` budget, `pdf.limit`. Each shading has
 /// its own object f (the same program): a shared f is sampled once (B-S1), here — 50 times.
 #[test]
 fn bomb_sampling_budget() {
     let mut program = String::from("{ dup 2 gt { ");
-    program.push_str(&"1 add ".repeat(50_000));
+    program.push_str(&"1 add ".repeat(200_000));
     program.push_str("} if }");
     let f = stream(
         "/FunctionType 4 /Domain [0 1] /Range [0 1]",
@@ -871,13 +871,13 @@ fn shared_composition_one_object() {
     assert!(refs.iter().all(|r| *r == refs[0]), "{refs:?}");
 }
 
-/// 50 shadings with one expensive f (type 4, 10⁵ operators in a non-executed branch) and g
+/// 50 shadings with one expensive f (type 4, 4·10⁵ operators in a non-executed branch) and g
 /// of type 0 — one sampled function per (f, g, domain): the `function_ops` budget is not
 /// exhausted, all have one new function.
 #[test]
 fn shared_f_sampled_once() {
     let mut program = String::from("{ dup 2 gt { ");
-    program.push_str(&"1 add ".repeat(50_000));
+    program.push_str(&"1 add ".repeat(200_000));
     program.push_str("} if }");
     let f = stream(
         "/FunctionType 4 /Domain [0 1] /Range [0 1]",

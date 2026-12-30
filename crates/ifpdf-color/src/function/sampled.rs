@@ -1,5 +1,7 @@
 //! Type 0 — sampled (§3.1, F5).
-use super::{Broken, Function, Kind, MAX_DIMENSION, Node, Purse, Quirks, Reader, clamp, product};
+use super::{
+    Broken, CALL, Function, Kind, MAX_DIMENSION, NODE, Node, Purse, Quirks, Reader, clamp, product,
+};
 use crate::Error;
 use std::sync::OnceLock;
 
@@ -183,13 +185,16 @@ pub(super) fn parse<P: Purse>(
     // The work of the computation: for each output its own walk over 2^m nodes (4^m for `/Order
     // 3`), in each — a sample read: by a byte when the width is a multiple of 8, otherwise by a
     // bit ([`Sampled::sample`]). The estimate — by the declared `/Order` (with a margin at `/Size`
-    // < 4).
-    let shift = if declared_cubic { 2 * inputs } else { inputs };
+    // < 4). An input of size 1 has the phase 0, which has no second node, or a position that is
+    // not a number, with which `eval` walks no nodes at all.
+    let wide = size.iter().filter(|&&s| s > 1).count();
+    let shift = if declared_cubic { 2 * wide } else { wide };
     let nodes = if shift >= 64 { u64::MAX } else { 1u64 << shift };
     let reads = reads_per_sample(bits);
     base.cost = nodes
         .saturating_mul(outputs as u64)
-        .saturating_mul(u64::from(reads));
+        .saturating_mul(u64::from(reads) + NODE)
+        .saturating_add(CALL);
     base.outputs = outputs;
     let sampled = Sampled {
         size,
@@ -211,7 +216,9 @@ pub(super) fn parse<P: Purse>(
     if cubic {
         let nodes = product(sampled.size.iter().map(|&s| u64::from(s))).unwrap_or(u64::MAX);
         let wide = (0..outputs).filter(|&j| sampled.decode_wider(j)).count() as u64;
-        base.scan = nodes.saturating_mul(wide).saturating_mul(u64::from(reads));
+        base.scan = nodes
+            .saturating_mul(wide)
+            .saturating_mul(u64::from(reads) + NODE);
     }
     base.memory = sampled.data.capacity()
         + 4 * (sampled.size.len()
@@ -322,27 +329,30 @@ impl Sampled {
         // allocations for the computation of an ordinary function. Up to [`CELL`] inputs the
         // arrays are of that length: the `SMALL` ones are not zeroed per call.
         //
-        let mut cell: ([f32; CELL], [u64; CELL], [f32; CELL]);
-        let mut small: ([f32; SMALL], [u64; SMALL], [f32; SMALL]);
-        let mut large: (Vec<f32>, Vec<u64>, Vec<f32>);
-        let (position, index, phase): (&mut [f32], &mut [u64], &mut [f32]) = if m <= CELL {
-            cell = ([0f32; CELL], [0u64; CELL], [0f32; CELL]);
-            (
-                cell.0.get_mut(..m).unwrap_or_default(),
-                cell.1.get_mut(..m).unwrap_or_default(),
-                cell.2.get_mut(..m).unwrap_or_default(),
-            )
-        } else if m <= SMALL {
-            small = ([0f32; SMALL], [0u64; SMALL], [0f32; SMALL]);
-            (
-                small.0.get_mut(..m).unwrap_or_default(),
-                small.1.get_mut(..m).unwrap_or_default(),
-                small.2.get_mut(..m).unwrap_or_default(),
-            )
-        } else {
-            large = (vec![0.0; m], vec![0; m], vec![0.0; m]);
-            (&mut large.0, &mut large.1, &mut large.2)
-        };
+        let mut cell: ([f32; CELL], [u64; CELL], [f32; CELL], [u64; CELL]);
+        let mut small: ([f32; SMALL], [u64; SMALL], [f32; SMALL], [u64; SMALL]);
+        let mut large: (Vec<f32>, Vec<u64>, Vec<f32>, Vec<u64>);
+        let (position, index, phase, strides): (&mut [f32], &mut [u64], &mut [f32], &mut [u64]) =
+            if m <= CELL {
+                cell = ([0f32; CELL], [0u64; CELL], [0f32; CELL], [0u64; CELL]);
+                (
+                    cell.0.get_mut(..m).unwrap_or_default(),
+                    cell.1.get_mut(..m).unwrap_or_default(),
+                    cell.2.get_mut(..m).unwrap_or_default(),
+                    cell.3.get_mut(..m).unwrap_or_default(),
+                )
+            } else if m <= SMALL {
+                small = ([0f32; SMALL], [0u64; SMALL], [0f32; SMALL], [0u64; SMALL]);
+                (
+                    small.0.get_mut(..m).unwrap_or_default(),
+                    small.1.get_mut(..m).unwrap_or_default(),
+                    small.2.get_mut(..m).unwrap_or_default(),
+                    small.3.get_mut(..m).unwrap_or_default(),
+                )
+            } else {
+                large = (vec![0.0; m], vec![0; m], vec![0.0; m], vec![0; m]);
+                (&mut large.0, &mut large.1, &mut large.2, &mut large.3)
+            };
         // The position for each input in float (§3.1 items 1–4). `/Encode` acts with `/Order 3` too
         // (S1, ISO 32000-1 §7.10.2: eᵢ = Interpolate(xᵢ′, Domain, Encode) at any `/Order`); gs does
         // not take it into account there (§10 F07) — the oddity `ORDER3_ENCODE`.
@@ -352,13 +362,24 @@ impl Sampled {
                 *slot = e;
             }
         }
+        // A position that is not a number (a `/Domain` of one point, an overflow in `/Encode`) makes
+        // every output one: each later step multiplies by its phase or by weights of it. The walk
+        // would take both branches of that input, and a `/Size` of 1 is not in the price.
+        if position.iter().any(|e| e.is_nan()) {
+            output
+                .iter_mut()
+                .take(self.outputs)
+                .for_each(|out| *out = f32::NAN);
+            return Ok(());
+        }
         if self.cubic && m == 2 {
             self.cubic_pair(position, output);
         } else if self.cubic {
             // Interpolation over the raw samples, `Decode` and clamping into `/Range` — after it.
             //
+            self.strides(strides);
             for j in 0..self.outputs {
-                let s = self.cubic_node(position, 0, 0, j);
+                let s = self.cubic_node(position, strides, 0, 0, j);
                 let value = self.decoded(s, j);
                 if let Some(out) = output.get_mut(j) {
                     *out = value as f32;
@@ -372,10 +393,12 @@ impl Sampled {
             if m == 2 {
                 self.pair(index, phase, output);
             } else if m <= CELL {
-                self.cell(index, phase, output);
+                self.strides(strides);
+                self.cell(index, phase, strides, output);
             } else {
+                self.strides(strides);
                 for j in 0..self.outputs {
-                    let s = self.linear(index, phase, 0, 0, j);
+                    let s = self.linear(index, phase, strides, 0, 0, j);
                     let value = self.decoded(s, j);
                     if let Some(out) = output.get_mut(j) {
                         *out = value as f32;
@@ -552,8 +575,8 @@ impl Sampled {
     fn cubic_pair(&self, position: &[f32], output: &mut [f32]) {
         let (outer, first) = self.cubic_axis(position, 0);
         let (inner, second) = self.cubic_axis(position, 1);
-        // The stride of the first input is 1.
-        let stride = self.stride(1);
+        // The stride of the first input is 1, of the second the size of the first.
+        let stride = self.size.first().copied().map_or(1, u64::from);
         let mut nodes = [[0u64; 4]; 4];
         for (row, &k0) in nodes.iter_mut().zip(&outer).take(first.count()) {
             for (node, &k1) in row.iter_mut().zip(&inner).take(second.count()) {
@@ -607,8 +630,8 @@ impl Sampled {
         let i1 = index.get(1).copied().unwrap_or(0);
         let p0 = phase.first().copied().unwrap_or(0.0);
         let p1 = phase.get(1).copied().unwrap_or(0.0);
-        // The stride of the first input is 1.
-        let stride = self.stride(1);
+        // The stride of the first input is 1, of the second the size of the first.
+        let stride = self.size.first().copied().map_or(1, u64::from);
         let along = |base: u64, j: usize| -> f32 {
             let t0 = self.sample(base + i1 * stride, j);
             if p1 == 0.0 {
@@ -636,12 +659,8 @@ impl Sampled {
     /// once, then per output the steps of the recursion in its order: the last input first, a
     /// dimension with φ = 0 keeps s₀ and reads no s₁, s₀ + (s₁ − s₀)·φ in one rounding. The same
     /// nodes, samples and roundings, so the same values.
-    fn cell(&self, index: &[u64], phase: &[f32], output: &mut [f32]) {
+    fn cell(&self, index: &[u64], phase: &[f32], strides: &[u64], output: &mut [f32]) {
         let m = index.len().min(CELL);
-        let mut strides = [0u64; CELL];
-        for (d, slot) in strides.iter_mut().enumerate().take(m) {
-            *slot = self.stride(d);
-        }
         // The corners `b` whose bits are inputs with φ ≠ 0: the leaves the recursion reads.
         let live = phase
             .iter()
@@ -692,28 +711,39 @@ impl Sampled {
         }
     }
 
-    /// The node step along dimension d: the product of the `/Size` of the lower dimensions.
-    fn stride(&self, d: usize) -> u64 {
-        self.size
-            .iter()
-            .take(d)
-            .fold(1u64, |acc, &s| acc.saturating_mul(u64::from(s)))
+    /// The node step along each dimension: the product of the `/Size` of the lower ones. Once per
+    /// computation: at every node of the recursion it was a factor of the inputs in its price.
+    ///
+    fn strides(&self, strides: &mut [u64]) {
+        let mut step = 1u64;
+        for (slot, &size) in strides.iter_mut().zip(&self.size) {
+            *slot = step;
+            step = step.saturating_mul(u64::from(size));
+        }
     }
 
     /// `/Order 1` (§3.1 item 5): first along the last input, the first — last; a dimension with φ =
     /// 0 is skipped; s₀ + (s₁ − s₀)·φ — one rounding (the reference FMA).
-    fn linear(&self, index: &[u64], phase: &[f32], d: usize, base: u64, j: usize) -> f32 {
+    fn linear(
+        &self,
+        index: &[u64],
+        phase: &[f32],
+        strides: &[u64],
+        d: usize,
+        base: u64,
+        j: usize,
+    ) -> f32 {
         if d == index.len() {
             return self.sample(base, j);
         }
         let i = index.get(d).copied().unwrap_or(0);
-        let stride = self.stride(d);
-        let s0 = self.linear(index, phase, d + 1, base + i * stride, j);
+        let stride = strides.get(d).copied().unwrap_or(0);
+        let s0 = self.linear(index, phase, strides, d + 1, base + i * stride, j);
         let phi = phase.get(d).copied().unwrap_or(0.0);
         if phi == 0.0 {
             return s0;
         }
-        let s1 = self.linear(index, phase, d + 1, base + (i + 1) * stride, j);
+        let s1 = self.linear(index, phase, strides, d + 1, base + (i + 1) * stride, j);
         (s1 - s0).mul_add(phi, s0)
     }
 
@@ -723,7 +753,7 @@ impl Sampled {
     /// −0.5` ([`keys`]) at the point `φ + 1` by (s₋₁, s₀, s₁, s₂), for the first cell — (s₀, s₀,
     /// s₁, s₂), for the last — at the point `2 − φ` by (s₁, s₁, s₀, s₋₁).
     ///
-    fn cubic_node(&self, position: &[f32], d: usize, base: u64, j: usize) -> f32 {
+    fn cubic_node(&self, position: &[f32], strides: &[u64], d: usize, base: u64, j: usize) -> f32 {
         if d == position.len() {
             return self.sample(base, j);
         }
@@ -731,10 +761,10 @@ impl Sampled {
         let e = position.get(d).copied().unwrap_or(0.0);
         let i = e.floor() as i64;
         let phi = e - i as f32;
-        let stride = self.stride(d);
+        let stride = strides.get(d).copied().unwrap_or(0);
         let at = |k: i64| -> f32 {
             let k = k.clamp(0, size - 1) as u64;
-            self.cubic_node(position, d + 1, base + k * stride, j)
+            self.cubic_node(position, strides, d + 1, base + k * stride, j)
         };
         if phi == 0.0 {
             return at(i);
@@ -836,8 +866,8 @@ impl Sampled {
     }
 
     /// The work of the monotonicity question: for two `/Order 1` inputs — by the queried inputs
-    /// rows × cells × guides × outputs × 4 cell nodes × sample reads (`reads`, as the `cost` of
-    /// the computation); otherwise 0 (one input answers by the markup, its memory is under the
+    /// rows × cells × guides × outputs × 4 cell nodes × the price of a sample, as in the `cost` of
+    /// the computation; otherwise 0 (one input answers by the markup, its memory is under the
     /// `cache` limit).
     pub(super) fn monotonic_work(&self, domain: &[f32], a: &[f32], b: &[f32]) -> u64 {
         if self.cubic {
@@ -861,7 +891,7 @@ impl Sampled {
                     .saturating_mul(guides)
                     .saturating_mul(self.outputs as u64)
                     .saturating_mul(4)
-                    .saturating_mul(u64::from(self.reads)),
+                    .saturating_mul(u64::from(self.reads) + NODE),
             );
         }
         work
@@ -1475,6 +1505,8 @@ mod tests {
         for (size, domain) in tables {
             for outputs in [1, 4] {
                 let f = table2(size, outputs);
+                let mut strides = [0; 2];
+                f.strides(&mut strides);
                 let grid = |d: usize| -> Vec<f32> {
                     let (lo, hi) = (domain[2 * d], domain[2 * d + 1]);
                     let w = hi - lo;
@@ -1489,7 +1521,7 @@ mod tests {
                         assert!(f.eval(&domain, &[x, y], &mut got).is_ok());
                         let p = [position(&f, &domain, x, 0), position(&f, &domain, y, 1)];
                         for (j, &g) in got.iter().enumerate() {
-                            let want = f.decoded(f.cubic_node(&p, 0, 0, j), j) as f32;
+                            let want = f.decoded(f.cubic_node(&p, &strides, 0, 0, j), j) as f32;
                             if want.is_nan() {
                                 assert!(g.is_nan(), "{size:?} {outputs} ({x}, {y}) {j}: {g}");
                             } else {

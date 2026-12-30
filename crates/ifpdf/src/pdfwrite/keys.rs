@@ -29,6 +29,8 @@ pub enum State {
     With(&'static str, &'static str),
     /// The write parameter `Layout::Classic`: an xref table, no object streams.
     Classic,
+    /// The write parameter `linearized`: a linearized file with classic tables.
+    Linear,
     /// `-dCompatibilityLevel`: the output version is not below N; N below the document version is a
     /// refusal.
     Version,
@@ -42,7 +44,7 @@ impl State {
     /// The class of a key (R5).
     pub fn class(self) -> Class {
         match self {
-            State::Base | State::Classic | State::Version => Class::Supported,
+            State::Base | State::Classic | State::Linear | State::Version => Class::Supported,
             State::NoAction | State::Cond(_) | State::With(..) => Class::NoAction,
             State::Ignored => Class::Ignored,
             State::Refused => Class::Refused,
@@ -96,7 +98,7 @@ const fn same(
     }
 }
 
-use State::{Base, Classic, Ignored, NoAction, Refused, Version};
+use State::{Base, Classic, Ignored, Linear, NoAction, Refused, Version};
 
 const S147: &str = "base";
 /// Owner of the annotation rows.
@@ -104,7 +106,7 @@ const S157: &str = "annotations";
 const S156: &str = "images";
 const S158: &str = "fonts";
 /// Hint `-dPDFSETTINGS`.
-const PRESETS: &str = "applies what the set changes against /default, an explicit switch wins in any order: /screen and /ebook convert colour to RGB, as -sColorConversionStrategy=RGB, and write PDF 1.5; all four downsample images and write lossless photographs as JPEG (-dAutoFilterColorImages=false -dColorImageFilter=/FlateEncode, and the same pair for Gray, keeps them lossless); /printer and /prepress embed fonts, the base 14 included; /default changes nothing; a part of a set the engine does not do is named in a warning switch.ignored";
+const PRESETS: &str = "applies what the set changes against /default, an explicit switch wins in any order: /screen and /ebook convert colour to RGB, as -sColorConversionStrategy=RGB, write PDF 1.5 and take overprint, black generation and undercolour removal out of the graphics states; /ebook turns all pages by the majority of the text; all four downsample images and write lossless photographs as JPEG (-dAutoFilterColorImages=false -dColorImageFilter=/FlateEncode, and the same pair for Gray, keeps them lossless); /printer and /prepress embed fonts, the base 14 included; /default changes nothing; a part of a set the engine does not do is named in a warning switch.ignored";
 /// Hint `-dEmbedAllFonts`, `-dEmbedSubstituteFonts=true`.
 const EMBED: &str = "embeds the substitutes the engine draws with, except the base 14; warnings for fonts left unembedded";
 const ANY: When = When::Any;
@@ -211,22 +213,22 @@ pub const TRANSFORM_NOT_READY: &str = "pdfwrite transform not available yet";
 
 // Refusal causes of the rows not done.
 const Q4: &str = "not supported yet: device-independent colour and CMYK images to RGB";
-const Q11: &str = "not supported yet: removing overprint, transfer, UCR/BG and halftone settings";
 const Q13: &str = "not supported yet: filtering object kinds";
 const Q14: &str = "not supported yet";
-const FIT: &str = "not supported yet: fitting, N-up and auto-rotation";
-const S159: &str = "not supported yet: transparency flattening";
+const FIT: &str = "not supported yet: fitting and N-up";
 /// Owner of the `-dPDFA` rows.
 const S186: &str = "pdfa";
+/// Owner of the rows of device settings, flattening and page rotation.
+const S1394: &str = "press-settings";
 /// Owner of the PDF/X and version rows.
 const S188: &str = "pdfx";
 const PDFX: &str = "PDF/X: =1 PDF/X-1a mode, =3 (also no value, true, false, 2) PDF/X-3 mode, \
      both PDF 1.3, transparency flattened; =4 PDF/X-4, PDF 1.6; =1 and =3 write no claim of \
-     their own (a pdfmark definition file's /DOCINFO gives GTS_PDFXVersion), =4 writes it when \
-     the file conforms; -dPDFACompatibilityPolicy is the policy; the output intent comes from \
-     the definition file";
+     their own (a /DOCINFO pdfmark in a definition file or in -c gives GTS_PDFXVersion), =4 \
+     writes it when the file conforms; -dPDFACompatibilityPolicy is the policy; the output \
+     intent comes from the definition file or from -c";
 const PDFX_VALUES: &str = "-dPDFX takes 0 to 4, true, false or no value";
-const PDFA: &str = "PDF/A-1b, -2b or -3b: level b only; -dPDFACompatibilityPolicy chooses what happens when the file cannot conform; a PDF 2.0 file is written as 1.7 unless -dCompatibilityLevel is given; a PDF/X claim stays when the converted file still conforms to it, else it is dropped with a warning; the output intent comes from a pdfmark definition file given as an input before or after the PDF (/DOCINFO, /OBJ, /PUT); without one the PDF/A rules judge device colour";
+const PDFA: &str = "PDF/A-1b, -2b or -3b: level b only; -dPDFACompatibilityPolicy chooses what happens when the file cannot conform; a PDF 2.0 file is written as 1.7 unless -dCompatibilityLevel is given; a PDF/X claim stays when the converted file still conforms to it, else it is dropped with a warning; the output intent comes from pdfmarks before or after the PDF, in a definition file given as an input or in -c (/DOCINFO, /OBJ, /PUT); without one the PDF/A rules judge device colour";
 const PDFA_VALUES: &str = "-dPDFA takes 1, 2, 3, true, false or no value (PDF/A-1b, -2b, -3b) and 0 (no PDF/A); another value is refused";
 const PS: &str = "only through -c setdistillerparams, which is not supported";
 
@@ -321,7 +323,10 @@ pub const KEYS: &[Key] = &[
         ANY,
         NoAction,
         S147,
-        "resolution of rasterized parts; nothing is rasterized",
+        "resolution of the pages flattened by -dHaveTransparency=false or by a -dCompatibilityLevel \
+         below 1.4, 720 without it; two different values are refused with -dHaveTransparency=false, \
+         a lowering takes the first; -dPDFX and -dPDFA flatten at 720; nothing else is \
+         rasterized",
     ),
     same(ALPHA, When::Int(1), "1", "measured", "no anti-aliasing"),
     key(
@@ -502,7 +507,9 @@ pub const KEYS: &[Key] = &[
         "with -sColorConversionStrategy=CMYK, Gray or RGB: -sDefault*Profile are the sources of \
          Device colour (a profile of another colour space is profile.space, exit 1) and \
          -sOutputICCProfile is the target profile; sources for the -dBlackText/-dBlackVector \
-         thresholds, the output profile sets the page CMYK they write in; otherwise no effect",
+         thresholds, the output profile sets the page CMYK they write in; the profiles also give \
+         the colour of flattened pages, -sOutputICCProfile without a strategy only when it is an \
+         RGB profile; otherwise no effect",
     ),
     key(
         &["OverrideICC"],
@@ -553,7 +560,9 @@ pub const KEYS: &[Key] = &[
         NoAction,
         S147,
         "with -sColorConversionStrategy=CMYK, Gray or RGB: 0 turns off black point compensation where \
-         the document does not set it, without it on; no effect without colour conversion",
+         the document does not set it, without it on; the same in pages flattened by -dHaveTransparency=false \
+         or by a -dCompatibilityLevel below 1.4, in CMYK, gray and RGB, except a CMYK image under \
+         -dPDFX and -dPDFA; no effect elsewhere",
     ),
     // The last value at `=CMYK` sets the lcms mode (`plan::colors`); no effect
     // elsewhere, as before.
@@ -640,9 +649,9 @@ pub const KEYS: &[Key] = &[
     key(
         &["PreserveOverprintSettings"],
         When::Bool(false),
-        Refused,
-        "open",
-        Q11,
+        Base,
+        S1394,
+        "removes /OP and /op from every graphics state, so overprint is off; /OPM stays",
     ),
     same(
         &["TransferFunctionInfo"],
@@ -653,10 +662,17 @@ pub const KEYS: &[Key] = &[
     ),
     key(
         &["TransferFunctionInfo"],
-        When::Names(&["Remove", "Apply"]),
+        When::Name("Remove"),
+        Base,
+        S1394,
+        "removes /TR and /TR2 from every graphics state; /TR of a soft mask stays",
+    ),
+    key(
+        &["TransferFunctionInfo"],
+        When::Name("Apply"),
         Refused,
         "open",
-        Q11,
+        "not supported yet: applying transfer functions",
     ),
     same(
         &["UCRandBGInfo"],
@@ -668,9 +684,9 @@ pub const KEYS: &[Key] = &[
     key(
         &["UCRandBGInfo"],
         When::Name("Remove"),
-        Refused,
-        "open",
-        Q11,
+        Base,
+        S1394,
+        "removes /BG, /BG2, /UCR and /UCR2 from every graphics state",
     ),
     key(
         &["PreserveHalftoneInfo"],
@@ -684,9 +700,9 @@ pub const KEYS: &[Key] = &[
         ..key(
             &["PreserveHalftoneInfo"],
             When::Bool(false),
-            State::Cond(Cond::Halftone),
-            "base;refusal:open",
-            "removing /HT: refused if a selected page has one",
+            Base,
+            S1394,
+            "removes /HT from every graphics state; without the key halftones are kept",
         )
     },
     same(
@@ -1103,9 +1119,9 @@ pub const KEYS: &[Key] = &[
         Version,
         S188,
         "the output version is N: a higher input version is lowered (transparency flattened \
-         below 1.4 to a CMYK output profile, optional content resolved below 1.5, newer images, \
-         font programs and text strings converted); what cannot be converted is refused \
-         (version.lower)",
+         below 1.4, to DeviceRGB without a CMYK profile or a colour strategy, optional content \
+         resolved below 1.5, newer images, font programs and text strings converted); what cannot \
+         be converted is refused (version.lower)",
     ),
     key(
         &["CompatibilityLevel"],
@@ -1138,9 +1154,13 @@ pub const KEYS: &[Key] = &[
     key(
         &["HaveTransparency"],
         When::Bool(false),
-        Refused,
-        "flattening/open;keys:base",
-        S159,
+        Base,
+        S1394,
+        "a transparent page becomes one image at -r, 720 without it, with its printed annotations \
+         and their links drawn in; opaque pages stay as they are; the colour is that of \
+         -sColorConversionStrategy, else the CMYK profile of the output intent, else DeviceRGB; \
+         the image keys act on the image; with -dPDFX=1, =3 and -dPDFA=1 no effect, they flatten \
+         themselves",
     ),
     key(
         &["HaveTrueTypes", "PatternImagemask", "MaxClipPathSize"],
@@ -1187,7 +1207,7 @@ pub const KEYS: &[Key] = &[
         When::IntIn(0, 0),
         NoAction,
         S186,
-        "no PDF/A; a definition file still applies",
+        "no PDF/A; the pdfmarks of a definition file or of -c still apply",
     ),
     key(&["PDFA"], ANY, Refused, S186, PDFA_VALUES),
     key(
@@ -1251,9 +1271,11 @@ pub const KEYS: &[Key] = &[
     key(
         &["AutoRotatePages"],
         When::Names(&["PageByPage", "All"]),
-        Refused,
-        "open",
-        FIT,
+        Base,
+        S1394,
+        "sets /Rotate of the pages so that most of the text of each page (/PageByPage) or of all \
+         pages together (/All) reads upright; a page without text keeps its /Rotate, under /All it \
+         turns with the others",
     ),
     key(
         &["PDFFitPage", "FitPage", "NupControl"],
@@ -1286,9 +1308,9 @@ pub const KEYS: &[Key] = &[
     key(
         &["FastWebView"],
         When::Bool(true),
-        Refused,
-        "open",
-        "not supported yet: linearization",
+        Linear,
+        "VectorDevices.html",
+        "linearized, classic xref tables",
     ),
     key(
         &[
@@ -1409,6 +1431,7 @@ pub const KEYS: &[Key] = &[
         S147,
         "switch of another device",
     ),
+    key(&["WhiteIsOpaque"], ANY, Ignored, S147, "acts on bbox alone"),
     //
     key(
         &["NOCACHE"],

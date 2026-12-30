@@ -63,7 +63,9 @@ fn flatten() -> ifpdf_flatten::Flatten {
         color: ifpdf_flatten::Color {
             gray: Arc::from(GRAY),
             rgb: Arc::from(RGB),
-            output: Arc::from(COATED),
+            cmyk: Arc::from(COATED),
+            target: ifpdf_flatten::Target::Cmyk,
+            bpc: false,
         },
         annotations: ifpdf_flatten::Annotations::Keep,
         unavailable: Vec::new(),

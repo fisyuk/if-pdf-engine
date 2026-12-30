@@ -2,7 +2,7 @@
 //! The values are as in the file; device parameters are not interpreted.
 use std::sync::{Arc, OnceLock};
 
-use ifpdf_model::{Name, Object, Resources, Value};
+use ifpdf_model::{Name, Object, Rect, Resources, Value};
 
 use crate::color::{Color, ColorSpace};
 use crate::font::{Font, Glyph};
@@ -517,6 +517,12 @@ impl<'d> GState<'d> {
     #[doc(hidden)]
     pub fn clip_segments(&self) -> usize {
         self.clip_segments
+    }
+
+    /// The box of the clip chain of this state within `media`; `None`: nothing is inside.
+    #[doc(hidden)]
+    pub fn clip_box(&self, media: Rect) -> Option<Rect> {
+        self.clip_bounds.within(media)
     }
 
     /// The parts of the state of its own beyond `previous` (the dash, the fill and stroke colour

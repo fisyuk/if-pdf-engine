@@ -194,6 +194,14 @@ pub(crate) enum Args {
 /// The limit of the device colour cache records by `t` (a record — several numbers per plate).
 const CACHE: usize = 1 << 14;
 
+/// The key of one or two function arguments: their exact bits.
+fn arguments(args: Args, t: f32, s: f32) -> u64 {
+    match args {
+        Args::Two => (u64::from(t.to_bits()) << 32) | u64::from(s.to_bits()),
+        _ => u64::from(t.to_bits()),
+    }
+}
+
 /// A function value kept by the memo: the components before the clamp and the quirks of each
 /// function's call, in the order of the list.
 #[derive(Clone, Debug)]
@@ -264,7 +272,11 @@ pub(crate) struct Colors<'a, 'd> {
     pub(crate) coverage: bool,
     /// What the draw asks of the converter.
     pub(super) log: Option<Log>,
-    cache: BTreeMap<Vec<u32>, Vec<i64>>,
+    /// The device colours by the bits of the arguments ([`arguments`]), and those of components
+    /// without an argument by the bits of the components: at most `CACHE` together, cleared when
+    /// full.
+    cache: HashMap<u64, Few<i64>, BuildHasherDefault<KeyHash>>,
+    direct: BTreeMap<Vec<u32>, Few<i64>>,
     /// The function values by the bits of the arguments (D5): at most `CACHE`, cleared when full;
     /// `None` — every call evaluates.
     memo: Option<HashMap<u64, Kept, BuildHasherDefault<KeyHash>>>,
@@ -320,7 +332,8 @@ impl<'a, 'd> Colors<'a, 'd> {
             args,
             coverage: false,
             log: None,
-            cache: BTreeMap::new(),
+            cache: HashMap::default(),
+            direct: BTreeMap::new(),
             memo: Some(HashMap::default()),
             out: vec![0; planes],
         }
@@ -350,10 +363,7 @@ impl<'a, 'd> Colors<'a, 'd> {
         };
         // D5: the key is the exact bits of the arguments; a kept call is charged and noted as an
         // evaluation would be, function by function, without evaluating.
-        let key = match self.args {
-            Args::Two => (u64::from(t.to_bits()) << 32) | u64::from(s.to_bits()),
-            _ => u64::from(t.to_bits()),
-        };
+        let key = arguments(self.args, t, s);
         let list = self.funcs.list();
         let many = matches!(self.funcs, Funcs::Many(_));
         let mut result = Ok(Ok(()));
@@ -652,15 +662,18 @@ impl<'a, 'd> Colors<'a, 'd> {
         }
         // The cache key is what defines the colour: the parameter (a pair for type 1) or the
         // components.
-        let key: Vec<u32> = match self.args {
-            Args::One if !col.t.is_nan() => vec![col.t.to_bits()],
-            Args::Two if !col.t.is_nan() => vec![col.t.to_bits(), col.s.to_bits()],
-            _ => std::iter::once(u32::MAX)
-                .chain(col.c.iter().map(|v| v.to_bits()))
-                .collect(),
+        let by_arguments = self.args != Args::None && !col.t.is_nan();
+        let key = arguments(self.args, col.t, col.s);
+        let components: Vec<u32> = match by_arguments {
+            true => Vec::new(),
+            false => col.c.iter().map(|v| v.to_bits()).collect(),
         };
-        if let Some(found) = self.cache.get(&key) {
-            return found.iter().copied().collect();
+        let found = match by_arguments {
+            true => self.cache.get(&key),
+            false => self.direct.get(&components),
+        };
+        if let Some(found) = found {
+            return found.clone();
         }
         let mut out = std::mem::take(&mut self.out);
         out.iter_mut().for_each(|v| *v = 0);
@@ -682,10 +695,14 @@ impl<'a, 'd> Colors<'a, 'd> {
         // A stopped colour is not cached: the window probe rewinds the stop and must meet the
         // refusal again at the same piece.
         if !self.stopped() {
-            if self.cache.len() >= CACHE {
+            if self.cache.len() + self.direct.len() >= CACHE {
                 self.cache.clear();
+                self.direct.clear();
             }
-            self.cache.insert(key, device.to_vec());
+            match by_arguments {
+                true => self.cache.insert(key, device.clone()),
+                false => self.direct.insert(components, device.clone()),
+            };
         }
         device
     }

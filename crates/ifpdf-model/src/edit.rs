@@ -11,7 +11,7 @@ use ifpdf_cos::{
     Version,
 };
 
-use crate::document::{Document, View};
+use crate::document::{Document, View, info_in};
 use crate::read::Ends;
 use crate::sign;
 use crate::tree::Tree;
@@ -207,7 +207,18 @@ impl Document {
                 "a document without pages is not written",
             ));
         }
-        let mut saved = self.store.save(options)?;
+        let mut saved = match &self.spools.0 {
+            spools if options.linearized => {
+                let pages = crate::linear::plan(self)?;
+                self.store.save_linear(
+                    options,
+                    pages.as_ref().map_err(Clone::clone),
+                    spools.as_deref(),
+                )?
+            }
+            Some(spools) => self.store.save_to(options, spools.as_ref())?,
+            None => self.store.save(options)?,
+        };
         saved.warnings.extend(sign::warnings(self));
         Ok(saved)
     }
@@ -312,6 +323,27 @@ impl Batch<'_> {
         self.store.set_trailer(key, value)
     }
 
+    /// The document information of the trailer `/Info` as [`Document::info`] reads it, with the
+    /// edits of this transaction, and the object that is the dictionary: `None` in place of the
+    /// object for a dictionary in the trailer itself, which cannot be written there again
+    /// ([`Batch::put_info`]). `None`: no information, a value of another kind included.
+    pub fn info(&self) -> Result<Option<(Option<ObjId>, Dict)>, Error> {
+        info_in(self.store, &self.ends)
+    }
+
+    /// Write the document information `dict` in the object `at` ([`Batch::info`]); without one, in
+    /// a new object the trailer `/Info` then refers to (ISO 32000-2 Table 15).
+    pub fn put_info(&mut self, at: Option<ObjId>, dict: Dict) -> Result<(), Error> {
+        let value = Put::Object(Object::Dict(dict));
+        match at {
+            Some(id) => self.put(id, value),
+            None => {
+                let id = self.add(value)?;
+                self.set_trailer(Name::new("Info"), Some(Object::Ref(id)))
+            }
+        }
+    }
+
     /// The output version is not lower than `version` (R12); rolled back with the transaction.
     pub fn require_version(&mut self, version: Version) {
         self.store.require_version(version);
@@ -345,8 +377,8 @@ impl Open<'_> {
                     self.doc.gs_stop(),
                     &self.doc.ends,
                 )?;
-                // An edit creates no skipped `/Kids` item the view before it lacked.
-                view.refuse_new_null_kids(&self.doc.tree)?;
+                // An edit creates no defect the view before it lacked.
+                view.refuse_new(&self.doc.refusals)?;
                 Some(view)
             }
             _ => None,

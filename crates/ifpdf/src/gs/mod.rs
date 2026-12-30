@@ -1,5 +1,6 @@
 //! The mode compatible with the Ghostscript 10.08.0 command line.
 
+pub mod bbox;
 mod black;
 pub mod boxes;
 pub mod cond;
@@ -217,6 +218,11 @@ fn run_in(
     for (_, text) in printed {
         tell(out, err, text);
     }
+    // The lines of `bbox` go to stderr whatever the streams, also when a later page
+    // fails.
+    for line in &progress.boxes {
+        let _ = writeln!(err, "{line}");
+    }
     for w in &progress.warnings {
         let _ = writeln!(err, "{w}");
     }
@@ -228,9 +234,12 @@ fn run_in(
     match result {
         Ok(()) => {
             // Device data to stdout (`-o -`) after the progress lines, as in gs.
-            if !progress.data.is_empty() {
-                let _ = out.write_all(&progress.data);
-                let _ = out.flush();
+            let document = progress.document.as_deref().unwrap_or_default();
+            for data in [&progress.data[..], document] {
+                if !data.is_empty() {
+                    let _ = out.write_all(data);
+                    let _ = out.flush();
+                }
             }
             0
         }
@@ -275,6 +284,7 @@ fn pdfwrite_help() -> String {
             State::Cond(_) => "by file".to_owned(),
             State::With(name, value) => format!("no action only with -d{name}=/{value}"),
             State::Classic => "classic xref table".to_owned(),
+            State::Linear => "linearized file".to_owned(),
             State::Version => "output version".to_owned(),
             State::Refused => "refused (exit 1)".to_owned(),
             State::NotReady => "not ready (exit 1)".to_owned(),
@@ -381,7 +391,7 @@ pub fn help() -> String {
         s.push_str(d);
     }
     s.push_str(
-        "\n\nSwitches (class on CMYK / RGB and gray devices; on nullpage, and on txtwrite except the page geometry switches, output switches have no action):\n",
+        "\n\nSwitches (class on CMYK / RGB and gray devices; on nullpage, and on txtwrite and bbox except the page geometry switches, output switches have no action):\n",
     );
     let class = |c: Class| match c {
         Class::Supported => "supported",
@@ -473,7 +483,7 @@ pub fn help() -> String {
     s.push_str(
         "  other documented gs switches: refused (not classified yet); \
          undocumented: ignored with a warning\n  \
-         --permit-file-read=<path> --permit-file-all=<path>: the files the inputs after it may read, by file in a pdfmark definition file and by /F of an external stream: <d>/f the file, <d>/ the files directly in the folder, a * as the last character every path that begins so, any other * a run of characters without /, * alone every path; a list is split at : (on Windows ;)\n  \
+         --permit-file-read=<path> --permit-file-all=<path>: the files the inputs after it may read, by file in a pdfmark definition file or in the pdfmarks of -c and by /F of an external stream: <d>/f the file, <d>/ the files directly in the folder, a * as the last character every path that begins so, any other * a run of characters without /, * alone every path; a list is split at : (on Windows ;)\n  \
          -P -I -K -M -N -u -Z -T other --permit-* --debug: no action; -p --saved-pages: refused\n\n",
     );
     s.push_str(&pdfwrite_help());
@@ -483,14 +493,14 @@ pub fn help() -> String {
          --version prints the engine version\n  \
          no arguments: this help (there is no interactive mode)\n  \
          an input file named info is given as ./info: info first is the subcommand\n  \
-         only PDF input, and pdfmark definition files (/DOCINFO, /OBJ, /PUT, as the gs PDF/A definition file) whose edits pdfwrite applies; missing or encrypted input is an error and nothing is written\n  \
+         only PDF input, and pdfmarks (/DOCINFO, /PAGES, /PAGE, /OUT, /DOCVIEW, /OBJ, /PUT) in -c or in a definition file, as the gs PDF/A definition file, whose edits pdfwrite applies; missing or encrypted input is an error and nothing is written\n  \
          broken input is repaired the way gs reads it, with a Warning: pdf.repair_<kind> line for each kind; input the engine cannot repair is an error and nothing is written (gs: exit 0, pdfwrite writes an empty page)\n  \
          three repairs where gs picks one of several candidates (object bodies of one number, trailers, catalogs) are done only with --repair (gs picks silently); unreadable bodies at a correct entry and object streams with an unknown filter or broken Flate data that loses an object (they drop objects) are also repaired only with --repair\n  \
          -dPDFSTOPONERROR: only six kinds are repaired (19-byte xref entries, an entry numbered /Size, one CR after the stream keyword, a generation mismatch, numbers in exponent form, Flate data with a wrong adler32), with --repair also object streams with an unknown filter or broken Flate data that loses an object; any other repair is refused: exit 1, nothing is written (gs writes the file up to the error or exits 0 without the repair)\n  \
          -dPDFSTOPONERROR before a pdfwrite input: the written pages are checked as the raster devices read them under the switch (an annotation pdfwrite keeps: only its own entries, an undefined /F, a name its appearance misses with the category null); where gs pdfwrite stops: exit 1, nothing is written (gs writes the file up to the error, then exits 1)\n  \
          read by the standard, not as gs reads it: offsets count from %PDF- after leading junk, also with -dPDFSTOPONERROR (gs stops); an entry past /Size, of a trailer or of an xref stream's /Index, is no object, also with -dPDFSTOPONERROR (gs reads it); a body without an xref entry is not read; an entry and body of generation 1 under a reference of generation 0 are null (gs reads the last three)\n  \
          a reference with a generation above 65,535 or an object number out of range is null (gs reads the object of that number, or stops under -dPDFSTOPONERROR)\n  \
-         -dPDFSTOPONERROR before an input: a null or undefined /Kids item, or such an item of a page's /MediaBox, a content kind gs stops on (a colour operator fault, cs of a colour space that does not parse, a missing resource name, a form calling itself, a stray ] >> ) >, and the rest listed in docs/guide/codes.md), or a null or undefined page /Group, /Contents, /Annots, annotation /Rect or /AP, trailer /Info or inherited /Rotate where gs stops on it, gives exit 1 and no page (gs writes the pages before it, then exits 1), also on nullpage (not in a pattern cell) and txtwrite; inside a soft mask group set on the page or in its forms the group ends there and its soft mask is dropped, as gs paints it, and nothing stops; inside a text object or a Type 3 glyph run from the page or its forms (not from a pattern cell) the page is drawn cut there and stops only with an annotation appearance stream run after it (no own appearance, nor one hidden by its /OC); from an annotation appearance that appearance is cut there, no later annotation is drawn and nothing stops, a null annotation /Rect included (a null or undefined /AP still does)\n  \
+         -dPDFSTOPONERROR before an input: a null or undefined /Kids item, or such an item of a page's /MediaBox, a content kind gs stops on (a colour operator fault, cs of a colour space that does not parse, a missing resource name, a form calling itself, a stray ] >> ) >, and the rest listed in docs/guide/codes.md), or a null or undefined page /Group, /Contents, /Annots, annotation /Rect or /AP, trailer /Info or inherited /Rotate where gs stops on it, gives exit 1 and no page (gs writes the pages before it, then exits 1), also on nullpage (not in a pattern cell), txtwrite and bbox (which prints the lines of the pages before it); inside a soft mask group set on the page or in its forms the group ends there and its soft mask is dropped, as gs paints it, and nothing stops; inside a text object or a Type 3 glyph run from the page or its forms (not from a pattern cell) the page is drawn cut there and stops only with an annotation appearance stream run after it (no own appearance, nor one hidden by its /OC); from an annotation appearance that appearance is cut there, no later annotation is drawn and nothing stops, a null annotation /Rect included (a null or undefined /AP still does)\n  \
          %PDF- starting at bytes 1019 to 1023 is read (gs: not a PDF); an xref entry with offset 0 is repaired for that number only (gs rebuilds the whole table)\n  \
          pdfwrite without switches copies the selected pages: gs defaults that change content are not applied\n  \
          -dPDFSETTINGS applies what the set changes against /default, JPEG for lossless photographs included; an explicit switch wins over the set in any order; a part of the set the engine lacks is named in a warning\n  \

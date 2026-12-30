@@ -10,7 +10,10 @@ mod cpu_time;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use ifpdf_cos::testing::{Builder, RED, Row, object_stream, stream_object};
-use ifpdf_cos::{Bytes, ErrorKind, File, Limits, ObjId, Repair};
+use ifpdf_cos::{
+    Bytes, Dict, ErrorKind, File, Limits, ObjId, Put, Repair, SaveOptions, Spool, Spools, Store,
+    StreamData,
+};
 
 struct Counting;
 
@@ -329,4 +332,49 @@ fn object_stream_opens_without_the_share_of_the_length() {
     };
     let refused = File::open(bytes, &small).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Limit, "{refused}");
+}
+
+/// Takes the pieces and keeps none.
+struct Dropping;
+
+impl Spool for Dropping {
+    fn append(&mut self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn finish(&mut self) -> std::io::Result<Bytes> {
+        Ok(Bytes::from(Vec::new()))
+    }
+}
+
+impl Spools for Dropping {
+    fn create(&self) -> std::io::Result<Box<dyn Spool>> {
+        Ok(Box::new(Dropping))
+    }
+}
+
+/// A save through a spool gathers no stream: neither one of the source nor a new one.
+///
+#[test]
+fn a_streamed_save_holds_no_stream() {
+    let data = vec![b' '; 32 << 20];
+    let mut file = Builder::new("1.7");
+    let mut rows = file.base(RED);
+    rows.push((5, Row::At(file.obj(5, 0, &stream_object(&data, "")), 0)));
+    let xref = file.table(&rows, "/Size 6 /Root 1 0 R");
+    file.startxref(xref);
+    let file = File::open(Bytes::from(file.0), &Limits::default()).unwrap();
+    let mut store = Store::from_file(file);
+    let dict = Dict::from_pairs(Vec::new()).unwrap();
+    let data = StreamData::Plain(Bytes::from(data));
+    store.add(Put::Stream { dict, data }).unwrap();
+    let options = SaveOptions {
+        verify: false,
+        compress: false,
+        ..SaveOptions::default()
+    };
+    let (saved, peak) = peak(|| store.save_to(&options, &Dropping).unwrap());
+    assert_eq!((saved.summary.raw, saved.summary.added), (5, 1));
+    println!("a streamed save of 64 MiB: peak {} KiB", peak >> 10);
+    assert!(peak < 4 << 20, "the peak is {peak}");
 }

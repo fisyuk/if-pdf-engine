@@ -3,7 +3,7 @@
 //! place.
 use ifpdf_content::ColorSpace;
 
-use crate::common::{GREY, ISOCOATED, SRGB, stream};
+use crate::common::{GREY, ISOCOATED, PSO, SRGB, stream};
 use crate::{Objs, Page, SQUARE, page};
 
 /// A member of the colour axis.
@@ -336,6 +336,13 @@ pub fn lab_profile() -> Vec<u8> {
     out.extend((tags.len() as u32).to_be_bytes());
     out.extend(table);
     out.extend(body);
+    out
+}
+
+/// [`lab_profile`] as an RGB input profile: `A2B0` alone, no way back from the PCS.
+fn scanner_profile() -> Vec<u8> {
+    let mut out = lab_profile();
+    out[12..20].copy_from_slice(b"scnrRGB ");
     out
 }
 
@@ -819,6 +826,23 @@ fn defaults() -> Vec<Page> {
             ));
         }
     }
+    // CalCMYK is DeviceCMYK (8.6.5.1), so it takes the `/DefaultCMYK`, here not the output
+    // profile.
+    for m in [M::Cmyk, M::CalCmyk] {
+        let mut o = Objs::default();
+        let sp = space(m, &mut o);
+        let pso = o.add(stream("/N 4", PSO));
+        out.push(page(
+            format!("col.defcmyk_pso.{}", m.id()),
+            &format!(
+                "/ColorSpace << /M {} /DefaultCMYK [/ICCBased {pso}] >>",
+                sp.cs
+            ),
+            format!("/M cs {} scn {SQUARE} f", sp.op()).as_bytes(),
+            o,
+            "",
+        ));
+    }
     let def = format!("/ColorSpace << /DefaultRGB {CAL_RGB} >>");
     out.push(page(
         "col.defrgb_pagegroup.calrgb".into(),
@@ -1048,8 +1072,10 @@ fn broken() -> Vec<Page> {
 /// The form group spaces a page reaches that the engine cannot use as given (measure
 /// `p5_gspace`): an ICCBased `/CS` whose profile has no tags (`/N 3`) or whose stream does not
 /// decode (`/N 1`), no `/Alternate`, takes the Device space by `/N` (ISO 32000-2 8.6.5.5, Table
-/// 66); a broken CalGray `/CS` (Table 62) leaves the form out.
+/// 65); a broken CalGray `/CS` (Table 62) leaves the form out.
 ///
+///
+/// The page group question takes the same fallback, on a page with no transparency.
 fn group_space_rows() -> Vec<Page> {
     let mut tagless = vec![0u8; 132];
     tagless[0..4].copy_from_slice(&132u32.to_be_bytes());
@@ -1068,7 +1094,19 @@ fn group_space_rows() -> Vec<Page> {
             Some(stream("/N 1 /Filter /FlateDecode", b"not a zlib stream")),
         ),
         ("calgray_bad", None),
+        // A scanner profile, "to CIE" alone (8.6.5.5: a blending space "shall have both").
+        //
+        ("icc_atob", Some(stream("/N 3", &scanner_profile()))),
     ];
+    let mut o = Objs::default();
+    let icc = o.add(stream("/N 3 /Filter /FlateDecode", b"not a zlib stream"));
+    let page_group = page(
+        "col.pagegroup.icc_nodecode".into(),
+        "",
+        FILL.as_bytes(),
+        o,
+        &format!("/Group << /S /Transparency /CS [/ICCBased {icc}] /I true >>"),
+    );
     rows.into_iter()
         .map(|(id, profile)| {
             let mut o = Objs::default();
@@ -1089,7 +1127,54 @@ fn group_space_rows() -> Vec<Page> {
                 "",
             )
         })
+        .chain([page_group])
         .collect()
+}
+
+/// One ICCBased space over sRGB with `/Range` [0 0.5] three times (ISO 32000-2 8.6.5.5, Table
+/// 65), for a white fill, a white image, the fill again and a white tint of a Separation image
+/// over it: the fills and the tint are clamped, the image is not. The twin has no `/Range`, its
+/// fills and tint at 0.5.
+fn icc_range_rows() -> Vec<Page> {
+    [
+        ("half", "/Range [0 0.5 0 0.5 0 0.5]", "1 1 1"),
+        ("half_twin", "", "0.5 0.5 0.5"),
+    ]
+    .into_iter()
+    .map(|(id, range, color)| {
+        let mut o = Objs::default();
+        let icc = o.add(stream(&format!("/N 3 {range}"), SRGB));
+        let cs = o.add(format!("[/ICCBased {icc}]").into_bytes());
+        let image = |space: &str, data: &[u8]| {
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+                     /ColorSpace {space}"
+                ),
+                data,
+            )
+        };
+        let white = o.add(image(&cs, &[255; 3]));
+        let tint = o.add(image(
+            &format!(
+                "[/Separation /SpotA {cs} << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] \
+                 /C1 [{color}] /N 1 >>]"
+            ),
+            &[255],
+        ));
+        let content = format!(
+            "/C cs {color} scn 2 2 3 12 re f q 3 0 0 12 5 2 cm /Im Do Q \
+             {color} scn 8 2 3 12 re f q 3 0 0 12 11 2 cm /Sp Do Q"
+        );
+        page(
+            format!("col.iccrange.{id}"),
+            &format!("/ColorSpace << /C {cs} >> /XObject << /Im {white} /Sp {tint} >>"),
+            content.as_bytes(),
+            o,
+            "",
+        )
+    })
+    .collect()
 }
 
 /// The twins: the blank page and the plain fill (the twins of the gs measurement), `/All` at 0.25
@@ -1550,6 +1635,7 @@ pub fn pages() -> Vec<Page> {
     out.extend(inline());
     out.extend(broken());
     out.extend(group_space_rows());
+    out.extend(icc_range_rows());
     out.extend(twins());
     out.extend(review_rows());
     out.extend(patinit());

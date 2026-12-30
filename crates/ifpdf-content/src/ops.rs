@@ -666,9 +666,14 @@ fn blend_known(name: &[u8]) -> bool {
     )
 }
 
+/// The note of an annotation `/Rect` of zero width or height, drawn by translation only;
+/// [`crate::keeps_text`] keys on it.
+pub(crate) const ZERO_RECT: &str =
+    "annotation /Rect of zero width or height: the appearance drawn without scaling";
+
 /// The effective `/BM` mode: a name or the first known name of an array, otherwise Normal
 /// (§11.3.5).
-pub(crate) fn blend_effective(blend: &Object) -> &[u8] {
+pub fn blend_effective(blend: &Object) -> &[u8] {
     match blend {
         Object::Name(name) => name.as_bytes(),
         Object::Array(items) => items
@@ -5948,6 +5953,12 @@ impl<'i, 'd> Run<'i, 'd> {
             .first()
             .map(name_of)
             .unwrap_or_else(|| Name::new(Vec::new()));
+        // A `Do` left out by name is as one whose `/OC` is off: its resource is not looked up.
+        if self.leaving() {
+            self.emit_hidden(b"Do", ops, at);
+            return Ok(());
+        }
+        self.names_under(at);
         let key = self.operand_name(&resource);
         let found = match self.lookup(Category::XObject, &key, Dangling::Stops) {
             Ok(found) => found,
@@ -9006,7 +9017,7 @@ pub(crate) fn annotation(
     // A `/Rect` of zero width or height: a gs message, the appearance by translation only (A4).
     let zero = rect_gs.right == rect_gs.left || rect_gs.top == rect_gs.bottom;
     if has_bbox && zero && fixed.is_none() {
-        let text = "annotation /Rect of zero width or height: the appearance drawn without scaling";
+        let text = ZERO_RECT;
         note(run, "pdf.gs_repair", text);
         // Drawn: no census flag.
         run.memo.notes.drawn(text);
@@ -10296,6 +10307,7 @@ pub(crate) fn inline_image(
     }
     // The dictionary up to `ID`.
     let Some((id_token, refuses)) = inline_id(content, dict_start) else {
+        run.unparsed_work(bytes.len().saturating_sub(dict_start))?;
         if let Some(frame) = run.frame_mut() {
             frame.pos = bytes.len();
         }
@@ -10390,6 +10402,12 @@ pub(crate) fn inline_image(
         }
         _ => None,
     };
+    run.charge(crate::run::INLINE_WORK)?;
+    // Its elements are work as those of an operand are.
+    match &parsed {
+        Some(object) => run.charge(crate::read::measure(object).0.saturating_sub(1) as u64)?,
+        None => run.unparsed_work(region.len())?,
+    }
     let id_end = id_token.span.end;
     let data_start = if bytes.get(id_end).copied().is_some_and(whitespace) {
         id_end + 1
@@ -10723,6 +10741,7 @@ pub(crate) fn inline_image(
         run.content("BI inside a text object: executed (class 2)", bi);
     }
     let at = At { from: bi, to: next };
+    run.leave_out(at);
     let filters: Arc<[Name]> = filters.into();
     let filter_features = filter_features(&filters);
     let image = Image {
@@ -10767,6 +10786,7 @@ pub(crate) fn inline_image(
         run.draw_image(&image, at)?;
     }
     run.emit(b"BI", &[Object::Dict(dict)], at);
+    run.left();
     Ok(())
 }
 

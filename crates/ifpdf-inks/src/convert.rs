@@ -561,6 +561,11 @@ pub(crate) struct Converter<'d> {
     parsed_memo: BTreeMap<(Vec<u8>, bool, Option<ObjId>), Rc<Conv>>,
     /// Parsed functions by reference (B-S2).
     functions: BTreeMap<ObjId, Rc<Function>>,
+    /// How the render reads the numbers of an ICCBased alternate, by profile stream; `None`:
+    /// as [0 1].
+    icc: BTreeMap<ObjId, Option<ifpdf_color::IccRanges>>,
+    /// What asking the render for them may still take.
+    icc_work: Work,
     /// Compositions of shadings by (f, g, domain) and the new functions by them and the mask
     /// (B-S1).
     composed: BTreeMap<shading::ComposeKey, Rc<shading::Composed>>,
@@ -739,6 +744,8 @@ impl<'d> Converter<'d> {
             direct: BTreeMap::new(),
             parsed_memo: BTreeMap::new(),
             functions: BTreeMap::new(),
+            icc: BTreeMap::new(),
+            icc_work: Work::new(limits.decoded),
             composed: BTreeMap::new(),
             made: BTreeMap::new(),
             work: Work::new(limits.decoded),
@@ -3084,6 +3091,8 @@ impl Converter<'_> {
     fn survey(&mut self, surveyed: &[(ObjId, Object)]) -> Result<Vec<Surveyed>, Error> {
         let mut survey = Converter::new(self.doc, self.links, self.targets.clone());
         survey.kept = std::mem::take(&mut self.kept);
+        survey.icc = std::mem::take(&mut self.icc);
+        survey.icc_work = self.icc_work;
         survey.destination = self.destination;
         survey.risky = true;
         survey.survey = Some(Vec::new());
@@ -3102,6 +3111,8 @@ impl Converter<'_> {
         }
         self.opm1 = std::mem::take(&mut survey.opm1);
         self.kept = std::mem::take(&mut survey.kept);
+        self.icc = std::mem::take(&mut survey.icc);
+        self.icc_work = survey.icc_work;
         Ok(survey.survey.take().unwrap_or_default())
     }
 
@@ -4216,9 +4227,10 @@ fn resolve(
 mod tests {
     use std::collections::BTreeSet;
 
+    use ifpdf_model::filter::Work;
     use ifpdf_model::{Limits, ObjId, Object};
 
-    use super::{Converter, PROBE_LIMIT, probe_grid};
+    use super::{ColorLimits, Converter, Out, PROBE_LIMIT, probe_grid};
 
     /// The survey holds the records of all spaces at once, so the inks in them and in the groups
     /// share the one copy of the name object, whatever the number of spaces over it.
@@ -4252,6 +4264,150 @@ mod tests {
         converter.survey_traces(&spaces).expect("groups");
         assert_eq!(converter.groups.len(), 1);
         assert!(converter.groups.keys().all(|name| name.shares(&ink)));
+    }
+
+    /// The bodies of ICCBased spaces over a copy each of an ICC profile with `keys`: the spaces are
+    /// the objects from 4 on, the streams follow them. The profile, in hexadecimal: a header with
+    /// the data colour space `data` (ICC.1:2022 7.2) and `size` bytes in all.
+    fn over_copies(copies: usize, keys: &str, data: &[u8; 4], size: usize) -> Vec<String> {
+        let mut profile = vec![0u8; size];
+        profile[16..20].copy_from_slice(data);
+        profile[36..40].copy_from_slice(b"acsp");
+        let hex: String = profile.iter().map(|byte| format!("{byte:02x}")).collect();
+        let spaces = (0..copies).map(|k| format!("[/ICCBased {} 0 R]", 4 + copies + k));
+        let stream = format!(
+            "<</Filter /ASCIIHexDecode {keys} /Length {}>>\nstream\n{hex}>\nendstream",
+            hex.len() + 1
+        );
+        spaces.chain(std::iter::repeat_n(stream, copies)).collect()
+    }
+
+    /// Over profiles whose numbers are [0 1] the bases of any number of inks, a copy of the profile
+    /// each, take nothing of a budget smaller than one copy, neither the document's nor that of the
+    /// questions to the render, from which each converter made takes the price of a link.
+    ///
+    #[test]
+    fn plain_profiles_are_not_asked_about() {
+        let ones = |n: usize| "/Range [".to_string() + &"0 1 ".repeat(n) + "]";
+        for (n, data, range) in [
+            (3, b"RGB ", String::new()),
+            (3, b"RGB ", ones(3)),
+            (3, b"RGB ", "/Range [0 .5]".into()),
+            (4, b"CMYK", String::new()),
+            (4, b"CMYK", ones(4)),
+            (1, b"GRAY", String::new()),
+        ] {
+            let bodies = over_copies(40, &format!("/N {n} {range}"), data, 30_000);
+            let doc = crate::walk::tests::document(&bodies, &Limits::default());
+            let walked = crate::walk::walk(&doc, &mut Default::default()).expect("walk");
+            let mut converter = Converter::new(&doc, &walked.links, BTreeSet::new());
+            converter.work = Work::new(20_000);
+            let asked = converter.icc_work.left();
+            for number in 4..44 {
+                let base = converter.base(&Out {
+                    space: Object::Ref(ObjId::new(number, 0)),
+                    device: false,
+                });
+                assert_eq!(base.expect("a base").n(), n);
+            }
+            let left = (converter.work.left(), converter.icc_work.left());
+            assert_eq!(left, (20_000, asked), "{n} {range}");
+        }
+    }
+
+    /// The header of a profile larger than the budget of its decode is read, whatever the
+    /// filters: Lab data without a `/Range` is asked about.
+    #[test]
+    fn lab_data_is_found_in_a_large_profile() {
+        let mut profile = vec![0u8; 30_001];
+        profile[16..20].copy_from_slice(b"Lab ");
+        profile[36..40].copy_from_slice(b"acsp");
+        let hex = |data: &[u8]| -> String {
+            let digits = data.iter().map(|byte| format!("{byte:02x}"));
+            digits.chain([">".to_string()]).collect()
+        };
+        // The profile in one stored block (RFC 1950 2.2, RFC 1951 3.2.4), 30 008 bytes, then in groups
+        // of five digits (ISO 32000-2 7.4.3).
+        let size = (profile.len() as u16).to_le_bytes();
+        let [low, high] = size;
+        let mut flate = vec![0x78, 0x01, 1, low, high, !low, !high];
+        flate.extend(&profile);
+        let groups = flate.as_chunks::<4>().0.iter().flat_map(|group| {
+            let value = u32::from_be_bytes(*group);
+            [4, 3, 2, 1, 0].map(|power| char::from(b'!' + (value / 85u32.pow(power) % 85) as u8))
+        });
+        let ascii: String = groups.chain(['~', '>']).collect();
+        let (once, whole) = (hex(&profile), String::from_utf8(profile).expect("ASCII"));
+        let bodies = [
+            ("", &whole),
+            ("/Filter []", &whole),
+            ("/Filter /ASCIIHexDecode", &once),
+            (
+                "/Filter [/ASCIIHexDecode /ASCIIHexDecode]",
+                &hex(once.as_bytes()),
+            ),
+            ("/Filter [/ASCII85Decode /FlateDecode]", &ascii),
+        ]
+        .map(|(filter, data)| {
+            let length = data.len();
+            format!("<</N 3 {filter} /Length {length}>>\nstream\n{data}\nendstream")
+        });
+        let doc = crate::walk::tests::document(&bodies, &Limits::default());
+        let walked = crate::walk::walk(&doc, &mut Default::default()).expect("walk");
+        let converter = Converter::new(&doc, &walked.links, BTreeSet::new());
+        for (number, body) in (4..).zip(&bodies) {
+            let asked = converter.icc_unusual(ObjId::new(number, 0), 0);
+            assert!(asked, "{}", &body[..60]);
+        }
+    }
+
+    /// An unusual `/Range` is asked about once per profile, the survey included; with no budget left
+    /// for it the base is still given, by the pairs as written, and the document's budget is whole.
+    /// The byte of a component is its place from the first number of a pair, 0, to the second, 255, a
+    /// reversed one too: 1 is clamped to 0 there. Of Lab data without a `/Range` the pairs are the
+    /// Lab range (ISO 32000-2 8.6.5.5).
+    #[test]
+    fn questions_to_the_render_have_a_budget() {
+        let mut bodies = over_copies(3, "/N 3 /Range [1 0 0 .5 0 1]", b"RGB ", 200);
+        bodies.push(
+            "[/Indexed [/Separation /X 4 0 R <</FunctionType 2 /Domain [0 1] /C0 [0 0 0] \
+             /C1 [1 1 1] /N 1>>] 1 <00FF>]"
+                .into(),
+        );
+        bodies.push("[/ICCBased 12 0 R]".into());
+        bodies.extend(over_copies(1, "/N 3", b"Lab ", 200).pop());
+        let doc = crate::walk::tests::document(&bodies, &Limits::default());
+        let walked = crate::walk::walk(&doc, &mut Default::default()).expect("walk");
+        let mut converter = Converter::new(&doc, &walked.links, BTreeSet::from([b"X".to_vec()]));
+        let link = crate::equivalent::LINK;
+        converter.icc_work = Work::new(2 * link + link / 2);
+        let indexed = ObjId::new(10, 0);
+        converter
+            .survey(&[(indexed, Object::Ref(indexed))])
+            .expect("survey");
+        let mut left = vec![converter.icc_work.left() / link];
+        let mut read = Vec::new();
+        let mut bytes = Vec::new();
+        for (number, values) in [
+            (4, [0.0; 3]),
+            (5, [0.0; 3]),
+            (6, [1.0, 0.25, 1.0]),
+            (11, [50.0, 127.0, -128.0]),
+        ] {
+            let base = converter.base(&Out {
+                space: Object::Ref(ObjId::new(number, 0)),
+                device: false,
+            });
+            bytes.clear();
+            base.expect("a base").quantize(&values, &mut bytes);
+            read.push(bytes.clone());
+            left.push(converter.icc_work.left() / link);
+        }
+        assert_eq!(left, [1, 1, 0, 0, 0]);
+        assert_eq!(read[2..], [[255, 128, 255], [128, 255, 0]]);
+        // The third found less than a link.
+        assert_eq!(converter.icc_work.left(), 0);
+        assert_eq!(converter.work.left(), ColorLimits::default().decoded);
     }
 
     /// Probe grid of the trace: one input — 1 025 points k/1024 with the ends; several —

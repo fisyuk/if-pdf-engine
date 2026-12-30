@@ -18,7 +18,7 @@ use crate::{
 const BUDGET: &str = "the work budget of an edges query";
 
 /// Why a query ends early.
-enum Halt {
+pub(crate) enum Halt {
     GaveUp,
     Stopped,
     Fail(Error),
@@ -270,7 +270,7 @@ fn trimmed(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     points
 }
 
-fn grow(b: [f64; 4], d: f64) -> [f64; 4] {
+pub(crate) fn grow(b: [f64; 4], d: f64) -> [f64; 4] {
     [b[0] - d, b[1] - d, b[2] + d, b[3] + d]
 }
 
@@ -295,7 +295,7 @@ fn join(code: u8) -> ifpdf_raster::Join {
 }
 
 /// The inverse of an affine map, `None` when it is singular.
-fn invert(m: &[f64; 6]) -> Option<[f64; 6]> {
+pub(crate) fn invert(m: &[f64; 6]) -> Option<[f64; 6]> {
     let [a, b, c, d, e, f] = *m;
     let det = a * d - b * c;
     if !(det.is_finite() && det != 0.0) {
@@ -303,6 +303,252 @@ fn invert(m: &[f64; 6]) -> Option<[f64; 6]> {
     }
     let (ia, ib, ic, id) = (d / det, -b / det, -c / det, a / det);
     Some([ia, ib, ic, id, -(e * ia + f * ic), -(e * ib + f * id)])
+}
+
+/// What the stroker makes of a stroke besides its pieces.
+pub(crate) struct Stroked {
+    /// The tolerance of the pieces: the query's, or the stroke's own coarser one.
+    pub(crate) t: f64,
+    /// The thin marks as lines, not cut.
+    pub(crate) hairs: Vec<Vec<[f64; 2]>>,
+    /// The outline cannot be made: a matrix to the stroker not finite in single precision.
+    pub(crate) unmade: bool,
+}
+
+impl Stroked {
+    fn nothing(t: f64) -> Stroked {
+        Stroked {
+            t,
+            hairs: Vec::new(),
+            unmade: false,
+        }
+    }
+}
+
+/// The warning on `count` stroke outlines left out.
+pub(crate) fn unmade(count: u64) -> Warning {
+    Warning {
+        code: "geometry.content",
+        text: format!(
+            "{count} stroke outline(s) cannot be made (a matrix to the stroker beyond single precision, or a singular CTM under text): left out"
+        ),
+        object: None,
+        offset: None,
+    }
+}
+
+/// What takes a piece of a stroke: its flattened contours, under non-zero.
+type Each<'a> = dyn FnMut(&mut region::Query<'_>, Vec<Vec<[f64; 2]>>) -> Result<(), Error> + 'a;
+
+/// The renderer's pieces of a stroke near the working box, through the marks entry: the contours
+/// of each to `each`, under non-zero, flattened and not cut. The path is in user space.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn pieces(
+    geo: &mut region::Query<'_>,
+    user: &[Seg],
+    ctm: &[f64; 6],
+    line: &LineState,
+    each: &mut Each<'_>,
+) -> Result<Stroked, Halt> {
+    let t = geo.flat.t;
+    let reach = store::reach(line, ctm);
+    let page = store::transform(user, ctm);
+    let Some(own) = store::control_box(&page) else {
+        return Ok(Stroked::nothing(t));
+    };
+    let bounds = grow(own, reach);
+    if !(bounds.iter().all(|v| v.is_finite()) && meets(bounds, geo.q)) {
+        return Ok(Stroked::nothing(t));
+    }
+    geo.work.charge(cost::FED * store::point_count(user))?;
+    let thin = line.width == 0.0 || reach <= t / 2.0;
+    // An undashed stroke: runs of short lines merged, eps t / 16, so within t / 8 (`merge`).
+    let merged = if line.dash.is_empty() && !thin {
+        let hw = store::half_width(line, ctm);
+        merge::lines(user, ctm, t / 16.0, hw, line.cap != 1)
+    } else {
+        None
+    };
+    let user = merged.as_deref().unwrap_or(user);
+    let ts = t.max(region::side(bounds) / f64::from(1u32 << 20));
+    let k = 4.0 / ts;
+    let c = [(bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0];
+    let m = store::mul(ctm, &[k, 0.0, 0.0, k, -c[0] * k, -c[1] * k]);
+    let m = m.map(|v| v as f32);
+    if !m.iter().all(|v| v.is_finite()) {
+        return Ok(Stroked {
+            unmade: true,
+            ..Stroked::nothing(ts)
+        });
+    }
+    let mut path = ifpdf_raster::Path::new(m);
+    for seg in user {
+        match *seg {
+            Seg::Move(p) => path.move_to(p[0], p[1]),
+            Seg::Line(p) => path.line_to(p[0], p[1]),
+            Seg::Cubic(a, b, e) => path.curve_to(a[0], a[1], b[0], b[1], e[0], e[1]),
+            Seg::Close => path.close(),
+        }
+    }
+    let dash: Vec<f32> = line.dash.iter().map(|v| *v as f32).collect();
+    let area = ifpdf_raster::Area::Rect(ifpdf_raster::PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: 1,
+        y1: 1,
+    });
+    let Some(frame) = ifpdf_raster::Frame::new(1, 1) else {
+        return Ok(Stroked::nothing(ts));
+    };
+    // The stroker's piece edges, dash pieces outside the window included, within the budget
+    // left over their weight: its hit gives up. A thin stroke makes no piece edges: its
+    // segments instead (SR2).
+    let fill_limits = ifpdf_raster::Limits::default();
+    let mut limits = ifpdf_raster::StrokeLimits::default();
+    let left = geo.work.left();
+    let bound = if thin {
+        let most = left / cost::THIN_SEGMENT;
+        let bound = most < limits.segments;
+        limits.segments = limits.segments.min(most);
+        bound
+    } else {
+        let most = cost::piece_edges_within(left);
+        let bound = most < limits.edges;
+        limits.edges = limits.edges.min(most);
+        bound
+    };
+    let bounded = if thin {
+        "stroke_segments"
+    } else {
+        "stroke_edges"
+    };
+    let done = |n: u64| {
+        if thin {
+            cost::thin_segments(n)
+        } else {
+            cost::piece_edges(n)
+        }
+    };
+    let s = ifpdf_raster::Stroke {
+        width: if thin { 0.0 } else { line.width.abs() as f32 },
+        cap: cap(line.cap),
+        join: join(line.join),
+        miter: line.miter as f32,
+        dash: (!dash.is_empty()).then_some(ifpdf_raster::Dash {
+            array: &dash,
+            phase: line.phase,
+        }),
+        adjust: false,
+        gs_adjust: false,
+        gs: false,
+        glyph: false,
+        output_pixel: 1,
+        grid: None,
+        flatness: 4.0,
+        variant: ifpdf_raster::Variant::Opaque,
+        reflected: false,
+        clip: &area,
+        frame: &frame,
+        fill_limits: &fill_limits,
+        limits: &limits,
+    };
+    let w = grow(geo.q, reach);
+    let limit = (1u64 << 62) as f64;
+    let fixed = |v: f64, o: f64| ((v - o) * k * 256.0).clamp(-limit, limit);
+    let window = [
+        fixed(w[0], c[0]).floor() as i64,
+        fixed(w[1], c[1]).floor() as i64,
+        fixed(w[2], c[0]).ceil() as i64,
+        fixed(w[3], c[1]).ceil() as i64,
+    ];
+    let mut marks = Vec::new();
+    let mut halt = None;
+    let mut spent = ifpdf_raster::StrokeWork::default();
+    let work = &mut geo.work;
+    let got = ifpdf_raster::stroke_marks(&path, &s, Some(window), &mut spent, &mut |mark| {
+        let n: u64 = match &mark {
+            Mark::Piece(contours) => contours.iter().map(|c| 1 + c.items.len() as u64).sum(),
+            Mark::Thin(..) => 2,
+        };
+        match work.charge(cost::MARK * n) {
+            Ok(()) => {
+                marks.push(mark);
+                Ok(())
+            }
+            Err(stop) => {
+                halt = Some(stop);
+                Err(ifpdf_raster::Error::Limit {
+                    what: BUDGET,
+                    need: 0,
+                    limit: 0,
+                })
+            }
+        }
+    });
+    if let Some(stop) = halt {
+        return Err(Halt::Fail(stop));
+    }
+    let spent = if thin { spent.segments } else { spent.edges };
+    match got {
+        Err(ifpdf_raster::Error::Limit { what, .. }) if bound && what == bounded => {
+            // The query gives up with the stroker's work up to its bound charged, within the
+            // budget left (the marks charged since it started may have taken some).
+            let done = done(spent).min(geo.work.left());
+            geo.work.charge(done)?;
+            return Err(Halt::GaveUp);
+        }
+        Err(ifpdf_raster::Error::Limit { what, need, limit }) => {
+            return Err(Halt::Fail(Error::Limit {
+                what: what.to_owned(),
+                need,
+                limit,
+            }));
+        }
+        _ => {}
+    }
+    geo.work.charge(done(spent))?;
+    let back = |p: (i64, i64)| [p.0 as f64 / 256.0 / k + c[0], p.1 as f64 / 256.0 / k + c[1]];
+    let mut hairs: Vec<Vec<[f64; 2]>> = Vec::new();
+    for mark in marks {
+        match mark {
+            Mark::Piece(contours) => {
+                let mut rings = Vec::new();
+                for contour in contours {
+                    let mut at = back(contour.start);
+                    let mut points = vec![at];
+                    for item in contour.items {
+                        match item {
+                            Element::Line(p) => points.push(back(p)),
+                            Element::Curve(a, b, e) => {
+                                let curve = [at, back(a), back(b), back(e)];
+                                let mut tally = Metered {
+                                    meter: &mut geo.meter,
+                                    work: &mut geo.work,
+                                };
+                                let flat = &mut geo.flat;
+                                flat.cubic(curve, Some(geo.q), &mut tally, &mut points)?;
+                            }
+                        }
+                        at = points.last().copied().unwrap_or(at);
+                    }
+                    rings.push(points);
+                }
+                each(geo, rings)?;
+            }
+            Mark::Thin(a, b) => {
+                let (a, b) = (back(a), back(b));
+                match hairs.last_mut() {
+                    Some(hair) if hair.last() == Some(&a) => hair.push(b),
+                    _ => hairs.push(vec![a, b]),
+                }
+            }
+        }
+    }
+    Ok(Stroked {
+        t: ts,
+        hairs,
+        unmade: false,
+    })
 }
 
 /// One query.
@@ -548,10 +794,9 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// A stroke as its outline (D10): the renderer's pieces through the marks entry, each
-    /// normalised alone, united, within the clip and cut to the region; thin marks as hairlines.
-    /// The tolerance of the edges: `t`, or the stroke's own coarser one.
-    #[allow(clippy::too_many_lines)]
+    /// A stroke as its outline (D10): the renderer's pieces ([`pieces`]), each normalised alone,
+    /// united, within the clip and cut to the region; thin marks as hairlines. The tolerance of the
+    /// edges: `t`, or the stroke's own coarser one.
     fn outline(
         &mut self,
         user: &[Seg],
@@ -560,208 +805,25 @@ impl Run<'_> {
         clip: Option<u32>,
         edges: &mut Vec<Edge>,
     ) -> Result<f64, Halt> {
-        let reach = store::reach(line, ctm);
-        let page = store::transform(user, ctm);
-        let Some(own) = store::control_box(&page) else {
-            return Ok(self.t);
-        };
-        let bounds = grow(own, reach);
-        if !(bounds.iter().all(|v| v.is_finite()) && meets(bounds, self.qp)) {
-            return Ok(self.t);
-        }
-        self.charge(cost::FED * store::point_count(user))?;
-        let thin = line.width == 0.0 || reach <= self.t / 2.0;
-        // An undashed stroke: runs of short lines merged, eps t / 16, so within t / 8 (`merge`).
-        let merged = if line.dash.is_empty() && !thin {
-            let hw = store::half_width(line, ctm);
-            merge::lines(user, ctm, self.t / 16.0, hw, line.cap != 1)
-        } else {
-            None
-        };
-        let user = merged.as_deref().unwrap_or(user);
-        let ts = self.t.max(region::side(bounds) / f64::from(1u32 << 20));
-        let k = 4.0 / ts;
-        let c = [(bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0];
-        let m = store::mul(ctm, &[k, 0.0, 0.0, k, -c[0] * k, -c[1] * k]);
-        let m = m.map(|v| v as f32);
-        if !m.iter().all(|v| v.is_finite()) {
-            self.unmade += 1;
-            return Ok(ts);
-        }
-        let mut path = ifpdf_raster::Path::new(m);
-        for seg in user {
-            match *seg {
-                Seg::Move(p) => path.move_to(p[0], p[1]),
-                Seg::Line(p) => path.line_to(p[0], p[1]),
-                Seg::Cubic(a, b, e) => path.curve_to(a[0], a[1], b[0], b[1], e[0], e[1]),
-                Seg::Close => path.close(),
+        let qp = self.qp;
+        let mut areas = Vec::new();
+        let made = pieces(&mut self.geo, user, ctm, line, &mut |geo, contours| {
+            let rings: Vec<_> = contours
+                .iter()
+                .map(|contour| cut::contour(contour, qp))
+                .filter(|ring| ring.len() >= 3)
+                .collect();
+            let area = cost::normalize(&mut geo.work, &rings, FillRule::NonZero)?;
+            if !area.is_empty() {
+                areas.push(area);
             }
-        }
-        let dash: Vec<f32> = line.dash.iter().map(|v| *v as f32).collect();
-        let area = ifpdf_raster::Area::Rect(ifpdf_raster::PixelRect {
-            x0: 0,
-            y0: 0,
-            x1: 1,
-            y1: 1,
-        });
-        let Some(frame) = ifpdf_raster::Frame::new(1, 1) else {
-            return Ok(ts);
-        };
-        // The stroker's piece edges, dash pieces outside the window included, within the budget
-        // left over their weight: its hit gives up. A thin stroke makes no piece edges: its
-        // segments instead (SR2).
-        let fill_limits = ifpdf_raster::Limits::default();
-        let mut limits = ifpdf_raster::StrokeLimits::default();
-        let left = self.geo.work.left();
-        let bound = if thin {
-            let most = left / cost::THIN_SEGMENT;
-            let bound = most < limits.segments;
-            limits.segments = limits.segments.min(most);
-            bound
-        } else {
-            let most = cost::piece_edges_within(left);
-            let bound = most < limits.edges;
-            limits.edges = limits.edges.min(most);
-            bound
-        };
-        let bounded = if thin {
-            "stroke_segments"
-        } else {
-            "stroke_edges"
-        };
-        let done = |n: u64| {
-            if thin {
-                cost::thin_segments(n)
-            } else {
-                cost::piece_edges(n)
-            }
-        };
-        let s = ifpdf_raster::Stroke {
-            width: if thin { 0.0 } else { line.width.abs() as f32 },
-            cap: cap(line.cap),
-            join: join(line.join),
-            miter: line.miter as f32,
-            dash: (!dash.is_empty()).then_some(ifpdf_raster::Dash {
-                array: &dash,
-                phase: line.phase,
-            }),
-            adjust: false,
-            gs_adjust: false,
-            gs: false,
-            glyph: false,
-            output_pixel: 1,
-            grid: None,
-            flatness: 4.0,
-            variant: ifpdf_raster::Variant::Opaque,
-            reflected: false,
-            clip: &area,
-            frame: &frame,
-            fill_limits: &fill_limits,
-            limits: &limits,
-        };
-        let w = grow(self.qp, reach);
-        let limit = (1u64 << 62) as f64;
-        let fixed = |v: f64, o: f64| ((v - o) * k * 256.0).clamp(-limit, limit);
-        let window = [
-            fixed(w[0], c[0]).floor() as i64,
-            fixed(w[1], c[1]).floor() as i64,
-            fixed(w[2], c[0]).ceil() as i64,
-            fixed(w[3], c[1]).ceil() as i64,
-        ];
-        let mut marks = Vec::new();
-        let mut halt = None;
-        let mut spent = ifpdf_raster::StrokeWork::default();
-        let work = &mut self.geo.work;
-        let got = ifpdf_raster::stroke_marks(&path, &s, Some(window), &mut spent, &mut |mark| {
-            let n: u64 = match &mark {
-                Mark::Piece(contours) => contours.iter().map(|c| 1 + c.items.len() as u64).sum(),
-                Mark::Thin(..) => 2,
-            };
-            match work.charge(cost::MARK * n) {
-                Ok(()) => {
-                    marks.push(mark);
-                    Ok(())
-                }
-                Err(stop) => {
-                    halt = Some(stop);
-                    Err(ifpdf_raster::Error::Limit {
-                        what: BUDGET,
-                        need: 0,
-                        limit: 0,
-                    })
-                }
-            }
-        });
-        if let Some(stop) = halt {
-            return Err(Halt::Fail(stop));
-        }
-        let spent = if thin { spent.segments } else { spent.edges };
-        match got {
-            Err(ifpdf_raster::Error::Limit { what, .. }) if bound && what == bounded => {
-                // The query gives up with the stroker's work up to its bound charged, within the
-                // budget left (the marks charged since it started may have taken some).
-                let done = done(spent).min(self.geo.work.left());
-                self.charge(done)?;
-                return Err(Halt::GaveUp);
-            }
-            Err(ifpdf_raster::Error::Limit { what, need, limit }) => {
-                return Err(Halt::Fail(Error::Limit {
-                    what: what.to_owned(),
-                    need,
-                    limit,
-                }));
-            }
-            _ => {}
-        }
-        self.charge(done(spent))?;
-        let back = |p: (i64, i64)| [p.0 as f64 / 256.0 / k + c[0], p.1 as f64 / 256.0 / k + c[1]];
-        let mut pieces = Vec::new();
-        let mut hairs: Vec<Vec<[f64; 2]>> = Vec::new();
-        for mark in marks {
-            match mark {
-                Mark::Piece(contours) => {
-                    let mut rings = Vec::new();
-                    for contour in contours {
-                        let mut at = back(contour.start);
-                        let mut points = vec![at];
-                        for item in contour.items {
-                            match item {
-                                Element::Line(p) => points.push(back(p)),
-                                Element::Curve(a, b, e) => {
-                                    let curve = [at, back(a), back(b), back(e)];
-                                    let mut tally = Metered {
-                                        meter: &mut self.geo.meter,
-                                        work: &mut self.geo.work,
-                                    };
-                                    let flat = &mut self.geo.flat;
-                                    flat.cubic(curve, Some(self.qp), &mut tally, &mut points)?;
-                                }
-                            }
-                            at = points.last().copied().unwrap_or(at);
-                        }
-                        let cut = cut::contour(&points, self.qp);
-                        if cut.len() >= 3 {
-                            rings.push(cut);
-                        }
-                    }
-                    let area = cost::normalize(&mut self.geo.work, &rings, FillRule::NonZero)?;
-                    if !area.is_empty() {
-                        pieces.push(area);
-                    }
-                }
-                Mark::Thin(a, b) => {
-                    let (a, b) = (back(a), back(b));
-                    match hairs.last_mut() {
-                        Some(hair) if hair.last() == Some(&a) => hair.push(b),
-                        _ => hairs.push(vec![a, b]),
-                    }
-                }
-            }
-        }
-        let union = match pieces.len() {
+            Ok(())
+        })?;
+        self.unmade += u64::from(made.unmade);
+        let union = match areas.len() {
             0 => Area::new(),
-            1 => pieces.pop().unwrap_or_default(),
-            _ => cost::union(&mut self.geo.work, &pieces)?,
+            1 => areas.pop().unwrap_or_default(),
+            _ => cost::union(&mut self.geo.work, &areas)?,
         };
         if !union.is_empty() {
             let area = self.clipped(&region::flat_rings(&union), FillRule::NonZero, clip)?;
@@ -778,7 +840,7 @@ impl Run<'_> {
             self.rings(&area, &[], edges);
         }
         let eps = self.geo.eps;
-        for hair in hairs {
+        for hair in made.hairs {
             for piece in self.clip_line(&hair, clip)? {
                 let (cut, _) = self.cutter.cut(&piece, false, eps);
                 edges.extend(
@@ -788,7 +850,7 @@ impl Run<'_> {
                 );
             }
         }
-        Ok(ts)
+        Ok(made.t)
     }
 
     /// The bounds of an image, a form or a shading (D12–D14).
@@ -1047,15 +1109,7 @@ impl PageGeometry {
             )));
         }
         if run.unmade > 0 {
-            warnings.push(Warning {
-                code: "geometry.content",
-                text: format!(
-                    "{} stroke outline(s) cannot be made (a matrix to the stroker beyond single precision, or a singular CTM under text): left out",
-                    run.unmade
-                ),
-                object: None,
-                offset: None,
-            });
+            warnings.push(unmade(run.unmade));
         }
         let work = run.geo.work.count;
         match ended {

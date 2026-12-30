@@ -14,7 +14,7 @@ mod cpu_time;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use common::{file, open, parse_in, stream, with_object};
+use common::{file, open, parse, parse_in, stream, with_object};
 use ifpdf_color::{Converter, Error, Ink, Limits, Op, Options, Reading, intent_of, planes};
 use ifpdf_content::{Flow, Interpreter, Paint, PaintKind, Sink};
 
@@ -268,16 +268,16 @@ fn device_n_fills(m: usize, function: Vec<u8>) -> Vec<u8> {
     )
 }
 
-/// R6, R14: the work estimate — 2^24 per drawing (nodes × outputs × sample reads,
-/// `function/sampled.rs`): 256 drawings within the limit 2^32, the 257th — `Limit function_ops`
+/// R6, R14: the work estimate — a call and 2^24 nodes of 5 units per drawing (a node and its read,
+/// `function/sampled.rs`): the drawings that fit into the limit, the next — `Limit function_ops`
 /// before the computation.
-fn assert_257th_is_limit(name: &str, bytes: Vec<u8>) {
+fn assert_first_beyond_is_limit(name: &str, bytes: Vec<u8>) {
     let start = Instant::now();
     let (paints, error) = paint_without_spots(bytes);
     let elapsed = start.elapsed();
     let limit = Limits::default().function_ops;
-    assert_eq!(limit, 1 << 32);
-    assert_eq!(paints, 256, "{name}");
+    let cost = 16 + (5u64 << 24);
+    assert_eq!(paints as u64, limit / cost, "{name}");
     match error {
         Some(Error::Limit {
             what,
@@ -286,7 +286,7 @@ fn assert_257th_is_limit(name: &str, bytes: Vec<u8>) {
         }) => {
             assert_eq!(
                 (what, need, l),
-                ("function_ops", 257 << 24, limit),
+                ("function_ops", (limit / cost + 1) * cost, limit),
                 "{name}"
             );
         }
@@ -305,7 +305,7 @@ fn device_n_24_inputs() {
         &format!("/FunctionType 0 /Domain [{domain}] /Range [0 1] /Size [{size}] /BitsPerSample 1"),
         &vec![0u8; 1 << 21],
     );
-    assert_257th_is_limit("DeviceN, 24 inputs", device_n_fills(24, function));
+    assert_first_beyond_is_limit("DeviceN, 24 inputs", device_n_fills(24, function));
 }
 
 /// DeviceN of 12 names, type 0 `/Order 3`, `/Size [4 …]`, 8 bits, 1 output: 4^12 = 2^24 nodes per
@@ -322,7 +322,7 @@ fn device_n_12_inputs_order_3() {
         ),
         &vec![0u8; 1 << 24],
     );
-    assert_257th_is_limit("DeviceN, 12 inputs, Order 3", device_n_fills(12, function));
+    assert_first_beyond_is_limit("DeviceN, 12 inputs, Order 3", device_n_fills(12, function));
 }
 
 /// Indexed with a DeviceN base of 300 000 names `/Cyan` — the table (hival + 1)·m = 256 · 300 000 =
@@ -360,4 +360,247 @@ fn indexed_table_beyond_function_bytes() {
         other => panic!("Limit function_bytes expected, got {other:?}"),
     }
     eprintln!("indexed_table_beyond_function_bytes: {:?}", start.elapsed());
+}
+
+/// The price of a unit of [`ifpdf_color::function::Function::cost`] for each shape of a function,
+/// in ns of thread CPU time, and the price of one colour conversion. Prints; the weights of the
+/// cost and `UNITS_PER_COLOUR` of `ifpdf-transform` rest on it.
+#[test]
+#[ignore]
+fn prices_of_functions() {
+    let print = |name: &str, function: &ifpdf_color::function::Function| {
+        // Scattered over the domain, so that a large table or list is not read from the nearest
+        // cache alone. A point on a node, which drops a half of the cell, is rare.
+        let mut state = 1u64;
+        let mut scattered = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 41) as f32 / (1u32 << 23) as f32
+        };
+        let points: Vec<Vec<f32>> = (0..1 << 16)
+            .map(|_| (0..function.inputs()).map(|_| scattered()).collect())
+            .collect();
+        let mut out = vec![0f32; function.outputs()];
+        let mut next = 0;
+        let mut calls = |count: usize| {
+            for _ in 0..count {
+                let point = &points[next % points.len()];
+                next += 1;
+                let _ = std::hint::black_box(function.eval(point, &mut out, Reading::Gs));
+            }
+        };
+        calls(1);
+        let count = usize::try_from((1u64 << 22) / function.cost().max(1)).map_or(1, |n| n.max(1));
+        let [time] = cpu_time::least(cpu_time::ROUNDS, |_| {
+            cpu_time::per_run(|| (), |()| calls(count)).0
+        });
+        let ns = time.as_secs_f64() * 1e9 / count as f64;
+        eprintln!(
+            "{name}: {ns:.1} ns a call, {} units, {:.2} ns a unit",
+            function.cost(),
+            ns / function.cost() as f64
+        );
+    };
+    let one = |name: &str, body: Vec<u8>| {
+        print(name, &parse(body, Reading::Gs).expect("function"));
+    };
+
+    // Type 0: the size is 2 for `/Order 1` (each cell is every node), 4 for `/Order 3`.
+    let table = |inputs: usize, size: usize, bits: usize, outputs: usize, extra: &str| {
+        let list = |item: &str, count: usize| vec![item; count].join(" ");
+        let nodes = size.pow(inputs as u32);
+        let data: Vec<u8> = (0..(nodes * outputs * bits).div_ceil(8))
+            .map(|k| (k * 167 + k / 256) as u8)
+            .collect();
+        stream(
+            &format!(
+                "/FunctionType 0 /Domain [{}] /Range [{}] /Size [{}] /BitsPerSample {bits} {extra}",
+                list("0 1", inputs),
+                list("0 1", outputs),
+                list(&size.to_string(), inputs)
+            ),
+            &data,
+        )
+    };
+    for inputs in [1, 3, 4, 8, 16, 24] {
+        for bits in [1, 8, 12, 32] {
+            // 24 inputs of 32 bits are at the limit of the bytes of a function.
+            one(
+                &format!("type 0, {inputs} inputs, {bits} bits"),
+                table(inputs, 2, bits, 1, ""),
+            );
+        }
+    }
+    // Tables far over the caches: a node is a miss.
+    for (inputs, size) in [(1, 1 << 26), (2, 8_000), (3, 400), (4, 80), (8, 9), (20, 2)] {
+        one(
+            &format!("type 0, {inputs} inputs of size {size}, 8 bits"),
+            table(inputs, size, 8, 1, ""),
+        );
+    }
+    for (inputs, outputs) in [(1, 4), (1, 32), (2, 4), (4, 4), (4, 32)] {
+        one(
+            &format!("type 0, {inputs} inputs, 8 bits, {outputs} outputs"),
+            table(inputs, 2, 8, outputs, ""),
+        );
+    }
+    for inputs in [1, 3, 12] {
+        one(
+            &format!("type 0, {inputs} inputs, 8 bits, /Order 3"),
+            table(inputs, 4, 8, 1, "/Order 3"),
+        );
+    }
+
+    let power = |n: &str, outputs: usize| {
+        let list = |value: &str| vec![value; outputs].join(" ");
+        format!(
+            "<</FunctionType 2 /Domain [0 1] /C0 [{}] /C1 [{}] /N {n}>>",
+            list("0.1"),
+            list("0.9")
+        )
+        .into_bytes()
+    };
+    for n in ["1", "2.2"] {
+        for outputs in [1, 4, 8, 64] {
+            one(
+                &format!("type 2, N {n}, {outputs} outputs"),
+                power(n, outputs),
+            );
+        }
+    }
+
+    for parts in [3usize, 100_001] {
+        for leaf in ["1", "2.2"] {
+            let bounds: Vec<String> = (1..parts)
+                .map(|k| (k as f64 / parts as f64).to_string())
+                .collect();
+            let mut objects = BTreeMap::new();
+            objects.insert(
+                10,
+                format!(
+                    "<</FunctionType 3 /Domain [0 1] /Functions [{}] /Bounds [{}] /Encode [{}]>>",
+                    "11 0 R ".repeat(parts),
+                    bounds.join(" "),
+                    "0 1 ".repeat(parts)
+                )
+                .into_bytes(),
+            );
+            objects.insert(11, power(leaf, 4));
+            let doc = open(file(b"", "<<>>", &objects));
+            let function = parse_in(&doc, &Limits::default(), Reading::Gs)
+                .expect("within the limits")
+                .expect("function");
+            print(
+                &format!("type 3, {} bounds, over type 2 with N {leaf}", parts - 1),
+                &function,
+            );
+        }
+    }
+
+    // Type 4: 1,000 times the operators on the input, which stays the only operand.
+    let calls = |before: &str, body: &str, after: &str| {
+        stream(
+            "/FunctionType 4 /Domain [0 1] /Range [0 1]",
+            format!("{{ {before} {} {after} }}", body.repeat(1_000)).as_bytes(),
+        )
+    };
+    one("type 4, no operators", calls("", "", ""));
+    for body in [
+        "dup pop ",
+        "1 add ",
+        "1.5 mul ",
+        "dup mul ",
+        "2 div ",
+        "neg ",
+        "0 index pop ",
+        "1 exch pop ",
+        "cvi 7 idiv ",
+        "cvi 7 mod ",
+        "round ",
+        "ceiling ",
+        "truncate ",
+        "abs ",
+        "cvr ",
+        "dup cvi 3 bitshift pop ",
+        "dup 0.5 gt pop ",
+        "dup 0.5 gt { } { } ifelse ",
+        "dup sin pop ",
+        "dup cos pop ",
+        "dup 0.3 atan pop ",
+        "dup ln pop ",
+        "dup log pop ",
+        "dup sqrt pop ",
+        "dup 12345 mul sin pop ",
+        "dup 100000000000.0 mul sin pop ",
+        "dup 7 atan pop ",
+        "dup 9.7 exp pop ",
+        "dup 2.2 exp pop ",
+        "0.7 2.2 exp pop ",
+        "1 copy pop ",
+        "1 1 roll ",
+    ] {
+        one(&format!("type 4, {body}"), calls("", body, ""));
+    }
+    let deep = "0.5 ".repeat(120);
+    let bare = "pop ".repeat(120);
+    for body in [
+        "120 copy clear ",
+        "120 1 roll ",
+        "120 60 roll ",
+        "120 119 roll ",
+    ] {
+        let body = body.replace("clear ", &bare);
+        one(
+            &format!("type 4, {}", body.get(..14).unwrap_or(&body)),
+            calls(&deep, &body, &bare),
+        );
+    }
+
+    // The deepest stack.
+    let deep = "0.5 ".repeat(240);
+    let bare = "pop ".repeat(240);
+    one("type 4, 240 119 roll", calls(&deep, "240 119 roll ", &bare));
+
+    // One colour conversion, as `ifpdf-transform` makes it for a node of a function.
+    let doc = with_object(b"null".to_vec());
+    let options = Options::default();
+    let planes = planes(&ifpdf_content::Inks::default(), &options.limits).expect("planes");
+    let mut converter = Converter::new(&doc, &planes, &options).expect("colour conversion");
+    let intent = ifpdf_color::Intent::RelativeColorimetric;
+    for space in [
+        ifpdf_content::ColorSpace::DeviceGray,
+        ifpdf_content::ColorSpace::DeviceRGB,
+        ifpdf_content::ColorSpace::DeviceCMYK,
+    ] {
+        let name = format!("{space:?}");
+        let space = std::sync::Arc::new(space);
+        let components = space.components();
+        let colours: Vec<Vec<f32>> = (0..4096u32)
+            .map(|k| {
+                (0..components as u32)
+                    .map(|c| ((k * 37 + c * 911) % 4096) as f32 / 4095.0)
+                    .collect()
+            })
+            .collect();
+        converter
+            .convert(&space, &colours[0], intent, &mut [0u16; 4])
+            .expect("conversion");
+        let mut fork = converter
+            .image_fork(&space, &colours[0], intent, false, 0, false, false, true)
+            .expect("fork");
+        let mut ink = Ink::new(&planes);
+        let [time] = cpu_time::least(cpu_time::ROUNDS, |_| {
+            let run = |()| {
+                for colour in &colours {
+                    fork.image(colour, &mut ink).expect("colour");
+                }
+            };
+            cpu_time::per_run(|| (), run).0
+        });
+        eprintln!(
+            "a conversion of {name}: {:.1} ns",
+            time.as_secs_f64() * 1e9 / colours.len() as f64
+        );
+    }
 }

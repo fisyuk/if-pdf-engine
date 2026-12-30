@@ -58,6 +58,45 @@ fn wrong_note(wrong: &Wrong<usize>, many: &str, one: &str, tail: [&str; 2]) -> O
     )
 }
 
+/// The `/OutputIntents` array of `owner`, the catalog or a page dictionary: `Ok(None)` for none, also
+/// for null and a missing object, the latter with a warning; `Err` with the words for a value of
+/// another kind or a reference chain that loops, which gs reads as none.
+pub(crate) fn array_of(
+    reader: &mut Reader<'_>,
+    owner: &Value,
+) -> Result<Result<Option<Value>, String>, Error> {
+    let file = reader.file();
+    let got = match reader.key_usable(owner, b"OutputIntents")? {
+        Ok(got) => got,
+        Err(unusable) => return Ok(Err(unusable.text("/OutputIntents"))),
+    };
+    Ok(Ok(match got {
+        Got::Absent => None,
+        Got::Missing(target) => {
+            reader.warn(warning(
+                file,
+                "pdf.output_intent",
+                Some(owner.holder()),
+                format!(
+                    "/OutputIntents refers to a missing object {}: null (§7.3.10), the key is absent",
+                    number(target)
+                ),
+            ));
+            None
+        }
+        Got::Found(array) => match array.object() {
+            Some(Object::Null) => None,
+            Some(Object::Array(_)) => Some(array),
+            other => {
+                return Ok(Err(format!(
+                    "/OutputIntents is not an array: {}",
+                    kind_of(other)
+                )));
+            }
+        },
+    }))
+}
+
 /// The bytes an item copies from the file: the name `/S` and `/OutputConditionIdentifier`.
 fn copied(intent: &OutputIntent) -> usize {
     intent
@@ -71,12 +110,12 @@ impl Document {
     /// The elements of the catalog's `/OutputIntents`; the array type is checked on opening.
     ///
     /// A document opened with [`Document::open_gs_reading`] or its stop variant reads a malformed
-    /// part as Ghostscript 10.08 reads it, with a `pdf.gs_repair` warning: an `/OutputIntents`
-    /// that is not an array gives no intents (its warning is among [`Document::warnings`]); an
-    /// item that is not a dictionary gives no intent at its place, the later intents keep their
+    /// part as Ghostscript 10.08 reads it, with a `pdf.gs_repair` warning: an item that is not a dictionary gives no intent at its place, the later intents keep their
     /// places; a `/DestOutputProfile`, `/S` or `/OutputConditionIdentifier` of another kind is
-    /// read as `None`, the intent kept. [`Document::open`] and [`Document::open_with`] refuse an
-    /// `/OutputIntents` that is not an array at open and the others here, with `pdf.malformed`.
+    /// read as `None`, the intent kept. [`Document::open`] and [`Document::open_with`] refuse such a
+    /// part here, with `pdf.malformed`. In every reading an `/OutputIntents` that is not an array,
+    /// or refers to a reference chain that loops, gives no intents (its `pdf.gs_repair` warning is
+    /// among [`Document::warnings`]).
     pub fn output_intents(&self) -> Result<Read<Vec<OutputIntent>>, Error> {
         self.intents_of(self.catalog_value(), true)
     }
@@ -90,9 +129,9 @@ impl Document {
     /// Nothing of the array is read when the document or the page is opened, and a render does not
     /// ask for it: a broken array costs this call alone, not the page. A document opened with
     /// [`Document::open_gs_reading`] or its stop variant reads a malformed part as
-    /// [`Document::output_intents`] does, and gives the `pdf.gs_repair` warning of an
-    /// `/OutputIntents` that is not an array here. [`Document::open`] and [`Document::open_with`]
-    /// refuse every such part here with `pdf.malformed`.
+    /// [`Document::output_intents`] does. [`Document::open`] and [`Document::open_with`] refuse
+    /// every such part here with `pdf.malformed`. The `pdf.gs_repair` warning of an
+    /// `/OutputIntents` that is not an array is given here, in every reading.
     pub fn page_output_intents(&self, page: &Page<'_>) -> Result<Read<Vec<OutputIntent>>, Error> {
         self.intents_of(page.value(), false)
     }
@@ -103,47 +142,23 @@ impl Document {
     fn intents_of(&self, owner: &Value, noted: bool) -> Result<Read<Vec<OutputIntent>>, Error> {
         let file = &self.store;
         let mut reader = self.reader();
-        let array = match reader.key(owner, b"OutputIntents")? {
-            // Null is the absent key; a missing object — absent with a warning.
-            Got::Found(array) if matches!(array.object(), Some(Object::Null)) => {
-                return Ok(reader.finish(Vec::new()));
-            }
-            Got::Found(array) => array,
-            Got::Absent => return Ok(reader.finish(Vec::new())),
-            Got::Missing(target) => {
-                reader.warn(warning(
-                    file,
-                    "pdf.output_intent",
-                    Some(owner.holder()),
-                    format!(
-                        "/OutputIntents refers to a missing object {}: null (§7.3.10), the key is absent",
-                        number(target)
-                    ),
-                ));
+        let array = match array_of(&mut reader, owner)? {
+            Ok(Some(array)) => array,
+            Ok(None) => return Ok(reader.finish(Vec::new())),
+            // No output intents. For the catalog noted at open (`output_intents_kind`); for a
+            // page here (gs draws the page).
+            //
+            Err(text) => {
+                if !noted {
+                    let text = format!("{text}: no output intents");
+                    reader.warn(warning(file, GS_REPAIR, Some(owner.holder()), text));
+                }
                 return Ok(reader.finish(Vec::new()));
             }
         };
         let len = match array.object() {
             Some(Object::Array(items)) => items.len(),
-            // No output intents. For the catalog noted at open (`output_intents_kind`); for a page
-            // here (gs draws the page).
-            other if gs_reads(&reader) => {
-                if !noted {
-                    let text = format!(
-                        "/OutputIntents is not an array: {}: no output intents",
-                        kind_of(other)
-                    );
-                    reader.warn(warning(file, GS_REPAIR, Some(owner.holder()), text));
-                }
-                return Ok(reader.finish(Vec::new()));
-            }
-            other => {
-                return Err(malformed(
-                    file,
-                    Some(array.holder()),
-                    format!("/OutputIntents is not an array: {}", kind_of(other)),
-                ));
-            }
+            _ => 0,
         };
         let mut intents: Vec<OutputIntent> = Vec::with_capacity(len);
         // A repeat of one indirect entry is a copy of the one already parsed: a shared object is

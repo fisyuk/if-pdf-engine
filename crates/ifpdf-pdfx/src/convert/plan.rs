@@ -3,7 +3,7 @@
 //!
 use std::collections::BTreeSet;
 
-use ifpdf_conform::{Level, Limits, Part, Report, Strength};
+use ifpdf_conform::{Level, Limits, PAGE_TREE_RULE, Part, Report, Strength};
 use ifpdf_cos::ObjId;
 use ifpdf_model::Document;
 
@@ -221,6 +221,10 @@ pub(crate) struct Plan {
 
 /// Strength of the rule `id`.
 fn strength(id: &str) -> Option<Strength> {
+    // The rule of the page tree is the mechanism's, not one of the table.
+    if id == PAGE_TREE_RULE {
+        return Some(Strength::Shall);
+    }
     crate::RULES
         .iter()
         .find(|(rule, _)| rule.id == id)
@@ -263,7 +267,13 @@ fn blocking_split<'r>(
         .iter()
         .filter(|item| strength(item.rule) == Some(Strength::Shall))
         .filter(move |item| !unchecked_skip.contains(&item.rule))
-        .map(|item| (item.rule, None, format!("not checked: {}", item.reason)));
+        .map(|item| {
+            let mut reason = format!("not checked: {}", item.reason);
+            if item.rule == PAGE_TREE_RULE {
+                reason.push_str("; mend the page tree first (Document::drop_null_kids)");
+            }
+            (item.rule, None, reason)
+        });
     findings.chain(unchecked)
 }
 

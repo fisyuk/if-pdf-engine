@@ -213,12 +213,13 @@ fn invisible() {
     assert_eq!(fonts(&outlined), 0, "fonts in the output");
 }
 
-/// `t3-hidden` (T16): a conversion refusal — code 1, one code in the line, no file.
+/// `tr-ctx` (one form in two text modes): a conversion refusal — code 1, one code in the line, no
+/// file.
 #[test]
-fn refused_t3_hidden() {
-    let d = dir("s155-t3-hidden");
+fn refused_tr_ctx() {
+    let d = dir("s155-tr-ctx");
     cases(&d);
-    let [first, last] = select("t3-hidden");
+    let [first, last] = select("tr-ctx");
     let r = pdfwrite(
         &d,
         &[
@@ -238,7 +239,7 @@ fn refused_t3_hidden() {
         .find(|l| !l.starts_with("Warning: "))
         .expect("error line");
     assert!(
-        line.starts_with("Error: transform.text_not_ready: "),
+        line.starts_with("Error: transform.text_context: "),
         "{}",
         r.err
     );

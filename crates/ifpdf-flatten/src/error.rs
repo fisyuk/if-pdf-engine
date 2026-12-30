@@ -3,11 +3,11 @@ use std::borrow::Cow;
 
 use ifpdf_model::ObjId;
 
-/// The colour target is not CMYK or the profile cannot be parsed (T4).
+/// The profile of the target's space has another data space or cannot be parsed (T4).
 pub const TARGET: &str = "flatten.target";
 /// `ppi` is outside the allowed range (T3).
 pub const PPI: &str = "flatten.ppi";
-/// A spot colourant does not fit into the raster: it fell out of the renderer capacity or exceeds
+/// A spot colourant does not fit into the CMYK raster: it fell out of the renderer capacity or exceeds
 /// `max_channels`
 /// (T13).
 pub const SPOTS: &str = "flatten.spots";

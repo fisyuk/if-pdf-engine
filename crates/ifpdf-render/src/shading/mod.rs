@@ -1485,8 +1485,8 @@ fn draw(
     let eligible = dev.cuttable();
     let edge = composed && t.frame.is_some() && dev.compose_shading_edge();
     let offset = dev.offset();
-    // The CTM already ends on the raster in the cell raster of an axis-aligned lattice (the tile
-    // CTM is in raster pixels) and wherever the tile shift is non-zero (only inside such a cell,
+    // The CTM already ends on the raster in the cell raster of a lattice (the tile CTM is in raster
+    // pixels) and wherever the tile shift is non-zero (only inside such a cell,
     // where [`shifted`] adds it in raster pixels): there the exact chain of type 1 adds no device
     // matrix.
     let device = if dev.tile_cell().is_some() || offset != (0, 0) {

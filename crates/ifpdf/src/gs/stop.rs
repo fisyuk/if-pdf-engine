@@ -1,8 +1,8 @@
 //! The page decision of `-dPDFSTOPONERROR` before an input, shared by the devices that check a
-//! page before they write: `pdfwrite`, `nullpage` and `txtwrite`. A model error stops (the
+//! page before they write: `pdfwrite`, `nullpage`, `txtwrite` and `bbox`. A model error stops (the
 //! caller's `?`); so does a note whose text ends with [`GS_STOP`] or any other refusing
-//! `pdf.gs_repair` note, but those with the never-stops mark ([`Outcome::lenient`]), the same
-//! for every device (on the 606 rows where gs `tiff32nc` does not stop, neither `nullpage` nor
+//! `pdf.gs_repair` note, but those with the never-stops mark ([`Outcome::lenient`]), the same for
+//! every device (on the 606 rows where gs `tiff32nc` does not stop, neither `nullpage` nor
 //! `txtwrite` does).
 
 use ifpdf_content::Outcome;

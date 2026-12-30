@@ -1,4 +1,4 @@
-//! `pdfwrite`: `-dPDFSETTINGS` in a run: the set reaches the document, the notes on what is left
+//! `pdfwrite`: `-dPDFSETTINGS` in a run: the set reaches the document, the note on what is left
 //! out, the version kept. The table of the sets is held by the unit tests of `pdfwrite/preset.rs`.
 //!
 
@@ -208,86 +208,90 @@ fn prepress_embeds_the_base_fonts() {
     }
 }
 
-const ROTATION: &str = "/ebook: pages are not turned";
 const TAGGING: &str = "/printer: colours stay";
-const OVERPRINT: &str = "page 1: overprint stays";
-const BLACK_GENERATION: &str = "page 1: black generation";
 
-/// `/ExtGState` with black generation or undercolour removal under `key`.
-fn removal(key: &str) -> String {
-    format!(
-        "/ExtGState << /G << /{key} << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >>"
-    )
-}
-
-/// T5, notes by the switches alone: once each, silenced by the key of the part, an error with
-/// `-difPDFStrict`; `/screen` has none of its own. Catches a silent loss and a note no key stops.
+/// T5: `/printer` has the one note left, silenced by the key of its part and an error with
+/// `-difPDFStrict`. Catches a silent loss and a note no key stops.
 #[test]
 fn notes_by_switch() {
     let d = dir("presets_notes_switch");
     let plain = page_pdf("0 0 9 9 re f", "", "", "", &[]);
     let ran = |keys: &[&str]| pdfwrite(&d, &plain, keys);
-    ran(&["-dPDFSETTINGS=/ebook"]).has_notes(&[ROTATION]);
-    ran(&["-dPDFSETTINGS=/ebook", "-dAutoRotatePages=/None"]).has_notes(&[]);
     ran(&["-dPDFSETTINGS=/printer"]).has_notes(&[TAGGING]);
     let keep = "-sColorConversionStrategy=LeaveColorUnchanged";
     ran(&["-dPDFSETTINGS=/printer", keep]).has_notes(&[]);
     ran(&["-dPDFSETTINGS=/screen", "-difPDFStrict"]).has_notes(&[]);
-    let strict = ran(&["-dPDFSETTINGS=/ebook", "-difPDFStrict"]);
+    ran(&["-dPDFSETTINGS=/ebook", "-difPDFStrict"]).has_notes(&[]);
+    let strict = ran(&["-dPDFSETTINGS=/printer", "-difPDFStrict"]);
     assert_eq!(strict.code, 1, "{}", strict.err);
     assert!(strict.err.contains("Error: switch.ignored: "));
     assert!(strict.out.is_none(), "a file is written");
 }
 
-/// T5, notes by the file: overprint in a form, undercolour removal on the page; the same beside a
-/// form no page calls whose graphics states do not read; a setting only on the second of two page
-/// dictionaries written in one `/Kids`; `-difPDFStrict` before the first byte of output. Catches a
-/// walk of the page alone, a run failed by its note, two pages of one holder taken for one.
+/// `/Rotate` of every page.
+fn rotations(pdf: &[u8]) -> Vec<Option<i64>> {
+    let doc = open(pdf);
+    (1..=3)
+        .map(|n| {
+            let page = doc.page(n).expect("page").expect("page");
+            match page.dict().get(b"Rotate") {
+                Some(Object::Int(turn)) => Some(*turn),
+                None => None,
+                other => panic!("/Rotate {other:?}"),
+            }
+        })
+        .collect()
+}
+
+/// `/ebook` turns all the pages by the majority of the text, `/screen` does not and takes
+/// overprint and undercolour removal out of the graphics states, in a form too; no note is left;
+/// an explicit key has its way. Catches a set that stops at the switches.
 #[test]
-fn notes_by_file() {
-    let d = dir("presets_notes_file");
-    let form = |resources: &str| {
-        stream(
-            &format!("/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << {resources} >>"),
-            "0 0 9 9 re f",
-        )
-    };
-    let file = |more: &str| {
-        page_pdf(
-            "/F Do",
-            &format!("{} /XObject << /F 5 0 R {more} >>", removal("UCR")),
-            "",
-            "",
-            &[
-                form("/ExtGState << /O << /OP true >> >>"),
-                form("/ExtGState 7"),
-            ],
-        )
-    };
-    let screen = "-dPDFSETTINGS=/screen";
-    for more in ["", "/Broken 6 0 R"] {
-        pdfwrite(&d, &file(more), &[screen]).has_notes(&[OVERPRINT, BLACK_GENERATION]);
-    }
-    let strict = pdfwrite(&d, &file(""), &[screen, "-difPDFStrict"]);
-    assert_eq!(strict.code, 1, "{}", strict.err);
-    assert!(strict.err.contains("Error: switch.ignored: "));
-    assert!(strict.out.is_none(), "a file is written");
-    let page = |resources: &str| {
+fn sets_turn_pages_and_clean_states() {
+    let d = dir("presets_turn");
+    let page = |content: u32| {
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Contents 3 0 R \
-             /Resources << {resources} >> >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents {content} 0 R \
+             /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> \
+             /ExtGState << /O << /OP true >> >> /XObject << /X 8 0 R >> >> >>"
         )
     };
-    let direct = raw_pdf(&[
+    let input = raw_pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        format!(
-            "<< /Type /Pages /Count 2 /Kids [{} {}] >>",
-            page(""),
-            page(&removal("UCR"))
+        "<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] >>".to_owned(),
+        page(6),
+        page(6),
+        page(7),
+        stream("", "/X Do BT 0 1 -1 0 50 10 Tm /F1 9 Tf (Sideways) Tj ET"),
+        stream("", "BT 10 50 Td /F1 9 Tf (Upright) Tj ET"),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /ExtGState << /G \
+             << /UCR << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> >>",
+            "/G gs 0 0 9 9 re f",
         ),
-        stream("", "0 0 9 9 re f"),
     ]);
-    pdfwrite(&d, &direct, &[screen]).has_notes(&["page 2: black generation"]);
+    let keep = [
+        "-dAutoRotatePages=/None",
+        "-dPreserveOverprintSettings=true",
+        "-dUCRandBGInfo=/Preserve",
+    ];
+    for (set, turned) in [("/ebook", Some(90)), ("/screen", None)] {
+        let set = format!("-dPDFSETTINGS={set}");
+        for (keys, turn, stays) in [
+            (vec![&set[..]], turned, false),
+            ([&[&set[..]], &keep[..]].concat(), None, true),
+        ] {
+            let ran = pdfwrite(&d, &input, &keys);
+            ran.has_notes(&[]);
+            assert_eq!(rotations(ran.file()), [turn; 3], "{keys:?}");
+            for entry in ["/OP", "/UCR"] {
+                let held = raws(ran.file())
+                    .values()
+                    .any(|raw| String::from_utf8_lossy(raw).contains(entry));
+                assert_eq!(held, stays, "{keys:?}: {entry}");
+            }
+        }
+    }
 }
 
 /// T6. A page `/UserUnit` has no form in PDF 1.5: the level of a set gives way with a note, an

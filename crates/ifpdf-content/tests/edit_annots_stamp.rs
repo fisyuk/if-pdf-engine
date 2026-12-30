@@ -856,10 +856,8 @@ fn piece(catalog: &str, page: &str, info: &str) -> Vec<u8> {
 }
 
 /// What `touch_contents` would refuse on is refused already by `prepare`: `Malformed
-/// annots.piece_info`; `apply`: the same error, the document unchanged. A valid `/PieceInfo` and
-/// `/Info`: the flattening goes. A trailer `/Info` that is not a reference, a reference to a
-/// missing object or to `null` is rejected already by `Document::open` (the measurement of this
-/// test).
+/// annots.piece_info`; `apply`: the same error, the document unchanged. A valid `/PieceInfo`:
+/// the flattening goes, whatever the trailer `/Info` is.
 #[test]
 fn touch_contents_refusals_come_from_prepare() {
     let plan = gs(Purpose::Print);
@@ -894,6 +892,11 @@ fn touch_contents_refusals_come_from_prepare() {
             "/Info — словарь",
             piece("/PieceInfo << >>", "/PieceInfo 8 0 R", "9 0 R"),
         ),
+        (
+            "a direct /Info",
+            piece("/PieceInfo << >>", "", "<< /Producer (p) >>"),
+        ),
+        ("/Info a stream", piece("/PieceInfo << >>", "", "7 0 R")),
         (
             "/PieceInfo — на null",
             piece("/PieceInfo 8 0 R", "/PieceInfo null", ""),

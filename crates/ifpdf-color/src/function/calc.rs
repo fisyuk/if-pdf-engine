@@ -1,7 +1,9 @@
 //! Type 4 — a PostScript calculator (§3.4, F3, F4). Parsing — without recursion on the stack beyond
 //! `function_depth`; computation — in float, transcendentals — `libm` in double (decision
 //! 2026-11-28).
-use super::{Broken, Fault, Function, Kind, Node, Purse, Quirks, Reader, clamp, clip_output};
+use super::{
+    Broken, CALL, Fault, Function, Kind, Node, POWER, Purse, Quirks, Reader, clamp, clip_output,
+};
 use crate::{Error, Reading};
 
 /// The largest depth of the operand stack (§3.4).
@@ -16,6 +18,16 @@ thread_local! {
 
 /// The length of a number token that gs reads (F3).
 const TOKEN: usize = 16;
+
+/// The cost of `sin`, `cos`, `atan`, `ln` and `log`: 5 to 14 ns, a very large angle 77. `sqrt` is an
+/// instruction of the processor and costs as a cheap operator does.
+const MATH: u64 = 16;
+
+/// The cost of `roll` and `copy`, which move up to a whole stack.
+const SHIFT: u64 = 16;
+
+/// The cost of `round`, `ceiling`, `floor` and `truncate`.
+const ROUNDING: u64 = 4;
 
 /// Degrees to radians.
 const RADIANS: f64 = std::f64::consts::PI / 180.0;
@@ -228,24 +240,35 @@ pub(super) fn parse<P: Purse>(
         Ok(program) => program,
         Err(broken) => return Ok(Err(broken)),
     };
-    let (count, memory) = measure(&program.ops);
+    let (cost, memory) = measure(&program.ops);
     base.quirks |= quirks;
     base.outputs = outputs;
-    base.cost = count.max(1);
+    base.cost = cost.saturating_add(CALL);
     base.memory = memory;
     base.kind = Kind::Calculator(program);
     Ok(Ok(base))
 }
 
-/// Operators (with nested ones) and the memory estimate.
+/// The cost of an operator, in the unit of [`Function::cost`].
+fn price(op: &Op) -> u64 {
+    match op {
+        Op::Exp => POWER,
+        Op::Sin | Op::Cos | Op::Atan | Op::Ln | Op::Log => MATH,
+        Op::Roll | Op::Copy => SHIFT,
+        Op::Round | Op::Ceiling | Op::Floor | Op::Truncate => ROUNDING,
+        _ => 1,
+    }
+}
+
+/// The cost of the operators (with nested ones) and the memory estimate.
 fn measure(ops: &[Op]) -> (u64, usize) {
-    let mut count = 0u64;
+    let mut cost = 0u64;
     let mut memory = 0usize;
     let mut stack = vec![ops];
     while let Some(list) = stack.pop() {
-        count += list.len() as u64;
         memory += std::mem::size_of_val(list);
         for op in list {
+            cost += price(op);
             match op {
                 Op::If(body) => stack.push(body),
                 Op::IfElse(yes, no) => {
@@ -256,7 +279,7 @@ fn measure(ops: &[Op]) -> (u64, usize) {
             }
         }
     }
-    (count, memory)
+    (cost, memory)
 }
 
 /// Parsing the program text; `Err` — the nesting limit.

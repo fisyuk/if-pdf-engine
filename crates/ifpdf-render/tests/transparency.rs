@@ -5219,7 +5219,7 @@ fn skipped_mask_matches_gs() {
 }
 
 /// The link of the group buffer is not built (an ICC profile of the group without tags, `/N 3`, no
-/// `/Alternate`). By ISO 32000-2 8.6.5.5, Table 66 (`Alternate`) the group takes DeviceRGB by
+/// `/Alternate`). By ISO 32000-2 8.6.5.5, Table 65 (`Alternate`) the group takes DeviceRGB by
 /// `/N`: with and without the draft the page = the same page with `/CS /DeviceRGB`, one
 /// `pdf.by_standard` note naming 8.6.5.5, no record, no `render.unmodelled` note; not a page error
 /// (without the fix of step 4: `Limit` `links`: every fill in the group built a link to the broken
@@ -5264,7 +5264,7 @@ fn unlinked_group_space_takes_device_by_n() {
         let by_standard = r
             .warnings
             .iter()
-            .filter(|w| w.code == "pdf.by_standard" && w.text.contains("8.6.5.5, Table 66"))
+            .filter(|w| w.code == "pdf.by_standard" && w.text.contains("8.6.5.5, Table 65"))
             .count();
         assert_eq!(by_standard, 1, "{draft}: {:?}", r.warnings);
         assert!(

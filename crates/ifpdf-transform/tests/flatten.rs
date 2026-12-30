@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ifpdf_color::{Intent, Profiles};
 use ifpdf_content::edit::annots::{Annotations as AnnotationPlan, Purpose, Types};
 use ifpdf_cos::testing::{document, stream_object};
-use ifpdf_flatten::{Annotations, Color, Flatten};
+use ifpdf_flatten::{Annotations, Color, Flatten, Target};
 use ifpdf_model::{Body, Bytes, Dict, Document, Limits as OpenLimits, ObjId, Object, SaveOptions};
 use ifpdf_transform::{
     BlackPaint, Blend, ColorTarget, Limits, Model, Plan, Report, Sources, code, run,
@@ -47,7 +47,9 @@ fn flatten_at(ppi: u32) -> Flatten {
         color: Color {
             gray: sources.gray,
             rgb: sources.rgb,
-            output: p(),
+            cmyk: p(),
+            target: Target::Cmyk,
+            bpc: false,
         },
         annotations: Annotations::Render,
         unavailable: Vec::new(),
@@ -898,16 +900,18 @@ fn combinations_are_refused() {
     target.model = Model::Gray;
     target.bpc = true;
     for objects in [&flat, &neutral] {
+        // The raster is in the space the conversion writes.
         let error = refused(objects, &plan(Some(target.clone()), Some(flatten.clone())));
-        assert_eq!(error.code, code::NOT_READY, "{error}");
+        assert_eq!(error.code, code::DESTINATION, "{error}");
+        assert!(error.message.contains("target"), "{error}");
     }
 
     // (3)
     let other = profile("ifpdf-icc/tests/fixtures/icc/PSO_Uncoated_ISO12647_bas.ICC");
-    for key in ["output", "gray", "rgb"] {
+    for key in ["cmyk", "gray", "rgb"] {
         let mut flatten = flatten.clone();
         match key {
-            "output" => flatten.color.output = other.clone(),
+            "cmyk" => flatten.color.cmyk = other.clone(),
             "gray" => flatten.color.gray = sources().rgb,
             _ => flatten.color.rgb = sources().gray,
         }

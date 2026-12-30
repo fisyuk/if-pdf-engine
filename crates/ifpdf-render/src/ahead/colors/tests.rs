@@ -1,5 +1,6 @@
-//! A window call whose row colours come from workers equals the fresh render of that window on
-//! one thread.
+//! A window call whose row colours come from workers equals the fresh render of that window on one
+//! thread. So does one whose blocks of turned rows come from workers.
+//!
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,6 +26,10 @@ const WINDOW: Window = Window {
 
 const PORTRAIT: &str = "200 0 0 200 50 50 cm /Im Do";
 const LANDSCAPE: &str = "0 200 -200 0 250 50 cm /Im Do";
+/// Turned by 30 degrees, whole inside the window; under `/G gs` its rows go in blocks, [`BLOCKS`]
+/// of them after the first row with [`TEST`]'s 2 rows a block.
+const TURNED: &str = "/G gs 138.564 80 -80 138.564 121 41 cm /Im Do";
+const BLOCKS: u64 = AHEAD.div_ceil(2);
 
 /// Bands of this height put a page without transparency in the fill list, on 1 thread too.
 const BAND_ROWS: u32 = 32;
@@ -126,11 +131,11 @@ fn measured(doc: &Document, options: &Options, params: Params) -> (String, Count
     (text, crate::device::AHEAD_COUNTS.take())
 }
 
-/// `options` over the window, where they take one, on `threads` threads.
+/// `options` over their window, else over [`WINDOW`] where they take one, on `threads` threads.
 fn over(options: &Options, threads: usize) -> Options {
     let mut options = options.clone();
     // The screen input goes without a window.
-    options.window = (!options.screen).then_some(WINDOW);
+    options.window = (options.window).or((!options.screen).then_some(WINDOW));
     options.threads = threads;
     options
 }
@@ -148,13 +153,31 @@ fn filled(doc: &Arc<Document>, options: &Options) -> KeptDocument {
 /// The window call of `doc` on 4 threads over `kept`, which must equal the fresh one on 1 thread;
 /// its rows from workers.
 fn equal(name: &str, doc: &Document, options: &Options, kept: &KeptDocument, test: Params) -> u64 {
+    counted(name, doc, options, kept, test).colors
+}
+
+/// [`equal`] with all the counts of the call on 4 threads.
+fn counted(
+    name: &str,
+    doc: &Document,
+    options: &Options,
+    kept: &KeptDocument,
+    test: Params,
+) -> Counts {
     let (fresh, _) = measured(doc, &over(options, 1), test);
     assert!(fresh.starts_with("(Ok("), "{name}: {}", &fresh[..300]);
     let mut options = over(options, 4);
     options.kept = Some(kept.clone());
     let (ahead, counts) = measured(doc, &options, test);
     assert!(ahead == fresh, "{name}: not the render of one thread");
-    counts.colors
+    counts
+}
+
+/// The blocks of turned rows [`counted`] took from workers; no walk was sent beside them.
+fn blocks(name: &str, doc: &Document, options: &Options, kept: &KeptDocument, test: Params) -> u64 {
+    let counts = counted(name, doc, options, kept, test);
+    assert_eq!(counts.sent, [0; 3], "{name}: walks beside the blocks");
+    counts.blocks
 }
 
 /// The store's hook: the records it is given.
@@ -271,6 +294,17 @@ fn colors_ahead_equal_one_thread() {
 fn last_row_notes_from_workers() {
     crate::device::BY_SPAN.set(true);
     let options = sixteen();
+    for (name, with) in last_row_notes(PORTRAIT) {
+        let kept = filled(&with, &options);
+        assert_eq!(equal(name, &with, &options, &kept, TEST), AHEAD);
+    }
+    crate::device::BY_SPAN.set(false);
+}
+
+/// Two pages with `content` whose last image row alone brings a note.
+fn last_row_notes(content: &str) -> Vec<(&'static str, Arc<Document>)> {
+    let options = sixteen();
+    let mut pages = Vec::new();
     let gray = "/ColorSpace /DeviceGray /BitsPerComponent 8";
     // 100/255·2.55 is the index 1; 60/255·2.55 is 0.6: 1 by the standard, 0 by gs.
     let table = "/ColorSpace [/Indexed /DeviceCMYK 2 <00000000FF00000000FF0000>] \
@@ -283,7 +317,7 @@ fn last_row_notes_from_workers() {
                 _ if i % 2 == 0 => 0,
                 _ => plain,
             };
-            page(PORTRAIT, &[image(dict, SIDE, value)])
+            page(content, &[image(dict, SIDE, value)])
         };
         let notes = |doc: &Arc<Document>| {
             let page = doc.page(1).unwrap().unwrap();
@@ -295,10 +329,116 @@ fn last_row_notes_from_workers() {
         };
         let (with, without) = (doc(Some(last)), doc(None));
         assert_ne!(notes(&with), notes(&without), "{name}: no note to lose");
-        let kept = filled(&with, &options);
-        assert_eq!(equal(name, &with, &options, &kept, TEST), AHEAD);
+        pages.push((name, with));
     }
-    crate::device::BY_SPAN.set(false);
+    pages
+}
+
+/// The blocks of a turned image from workers, each page for the code it alone reaches.
+#[test]
+fn blocks_ahead_equal_one_thread() {
+    let options = sixteen();
+    let run = |name: &str, doc: &Arc<Document>, over: &Options, test: Params| {
+        blocks(name, doc, over, &filled(doc, &options), test)
+    };
+
+    // The way itself.
+    let icc = stream(
+        "/N 3",
+        include_bytes!("../../../../ifpdf-color/profiles/sRGB.icc"),
+    );
+    let based = "/ColorSpace [/ICCBased 6 0 R] /BitsPerComponent 8";
+    let doc = page(TURNED, &[image(based, 3 * SIDE, varied), icc]);
+    assert_eq!(run("icc", &doc, &options, TEST), BLOCKS);
+
+    // The marks of a block (gray), the index the standard and gs round apart (index).
+    for (name, doc) in last_row_notes(TURNED) {
+        assert_eq!(run(name, &doc, &options, TEST), BLOCKS);
+    }
+
+    // Blocks without a paint: rows 20 to 29 are hidden.
+    let key = "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask [0 0 0 0 0 0]";
+    let hidden = |j, i| match j {
+        20..30 => 0,
+        _ => varied(j, i) | 1,
+    };
+    let doc = page(TURNED, &[image(key, 3 * SIDE, hidden)]);
+    assert_eq!(run("key", &doc, &options, TEST), BLOCKS);
+
+    // A window that cuts rows off at both ends: the work of those not delivered.
+    let square = |x, y, side| {
+        let mut cut = options.clone();
+        cut.window = Some(Window {
+            x,
+            y,
+            width: side,
+            height: side,
+        });
+        cut
+    };
+    let doc = page(TURNED, &[rgb()]);
+    let cut = run("cut", &doc, &square(105, 105, 90), TEST);
+    assert!((1..BLOCKS).contains(&cut), "cut: {cut}");
+
+    // The image's lowest corner, where its rows get shorter down to the last one: the long ones
+    // pass the bound, each block of them alone.
+    let corner = square(100, 215, 50);
+    let all = run("corner", &doc, &corner, TEST);
+    let bound = Params {
+        bound: Some(64),
+        ..TEST
+    };
+    let short = run("bound", &doc, &corner, bound);
+    assert!((1..all).contains(&short), "{short} of {all} blocks");
+
+    // A tint function has no fork: the walks go, once, after the first row.
+    let tint = "/ColorSpace [/Separation /SpotA /DeviceCMYK << /FunctionType 2 /Domain [0 1] \
+                /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>] /BitsPerComponent 8";
+    let doc = page(TURNED, &[image(tint, SIDE, varied)]);
+    let kept = filled(&doc, &options);
+    let counts = counted("tint", &doc, &options, &kept, TEST);
+    assert_eq!((counts.blocks, counts.sent), (0, [0, 0, 1]), "tint");
+    assert_eq!(counts.composed, AHEAD, "tint: walks from the second row");
+}
+
+/// A `/Range` narrower than [0 1] does not clamp the samples of an image over a processed profile,
+/// so its blocks go ahead too, with the colours of one thread. The first of the two draws prepares
+/// the space, whose note of the `/Range` keeps that draw's blocks back.
+#[test]
+fn blocks_of_a_narrow_range_ahead() {
+    let options = sixteen();
+    let icc = stream(
+        "/N 3 /Range [0 .5 0 .5 0 .5]",
+        include_bytes!("../../../../ifpdf-color/profiles/sRGB.icc"),
+    );
+    let based = "/ColorSpace [/ICCBased 6 0 R] /BitsPerComponent 8";
+    let twice = format!("{TURNED} /Im Do");
+    let doc = page(&twice, &[image(based, 3 * SIDE, varied), icc]);
+    let kept = filled(&doc, &options);
+    let counts = counted("range", &doc, &options, &kept, TEST);
+    assert_eq!(counts.blocks, BLOCKS, "{counts:?}");
+}
+
+/// A refusal inside a block: the block is dropped, and the error and the work are those of one
+/// thread, which stops at the same row.
+#[test]
+fn refusal_inside_blocks_ahead() {
+    let options = sixteen();
+    let doc = page(TURNED, &[rgb()]);
+    let kept = filled(&doc, &options);
+    let sheet = doc.page(1).unwrap().unwrap();
+    let (whole, spent, _) = crate::render_measured(&doc, &sheet, &over(&options, 1));
+    whole.unwrap();
+    let call = |threads| {
+        let mut options = over(&options, threads);
+        options.kept = Some(kept.clone());
+        options.limits.work = spent.work / 2;
+        measured(&doc, &options, TEST)
+    };
+    let ((one, _), (four, counts)) = (call(1), call(4));
+    assert!(one.starts_with("(Err("), "{}", &one[..300]);
+    assert!(four == one, "{four:.300} for {one:.300}");
+    assert!((1..BLOCKS).contains(&counts.blocks), "{counts:?}");
 }
 
 /// T3: a refusal in the middle of an image whose rows go to the bands: the error and the work are

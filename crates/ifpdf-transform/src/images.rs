@@ -788,6 +788,16 @@ fn convert(
         Ok(opened) => opened,
         Err(e) => return image_error(&e),
     };
+    // The default pairs by the space the converter converts.
+    if opened.asks_numbers() {
+        let Ok(numbers) = colors.image_numbers(space) else {
+            return Ok(Err((
+                code::NOT_READY,
+                "image color conversion failed".to_string(),
+            )));
+        };
+        opened.answer_numbers(numbers);
+    }
     let layout = opened.layout();
     let model = colors.target.model;
     let n = usize::from(layout.components);
@@ -809,7 +819,7 @@ fn convert(
                 "soft mask /Matte or size does not fit the image".to_string(),
             )));
         }
-        let Ok(plates) = colors.plates(space, &matte.m, intent) else {
+        let Ok(plates) = colors.plates_sample(space, &matte.m, intent) else {
             return Ok(Err((
                 code::NOT_READY,
                 "image color conversion failed".to_string(),
@@ -926,7 +936,7 @@ fn convert(
                     for (c, v) in components.iter_mut().zip(&values) {
                         *c = f64::from(*v);
                     }
-                    let Ok(plates) = colors.plates(space, &components, intent) else {
+                    let Ok(plates) = colors.plates_sample(space, &components, intent) else {
                         failure = true;
                         return Flow::Stop;
                     };

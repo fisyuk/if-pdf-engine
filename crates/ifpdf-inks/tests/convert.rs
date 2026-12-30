@@ -281,7 +281,7 @@ fn bomb_function_work_is_limited() {
         body.push_str(&format!(" {} scn", f64::from(i) / 100_000.0));
     }
     let mut program = String::from("{ 0 1 eq {");
-    for _ in 0..50_000 {
+    for _ in 0..200_000 {
         program.push_str(" 1 pop");
     }
     program.push_str(" } if dup dup dup }");

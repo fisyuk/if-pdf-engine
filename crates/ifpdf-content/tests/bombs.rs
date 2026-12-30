@@ -1984,3 +1984,123 @@ fn misses_blend_arrays_and_clip_chains_cost_no_square() {
         });
     }
 }
+
+/// The price of a unit of `Limits::work` for each shape of content, in ns of thread CPU time, and
+/// the price of a byte of a string with escapes, which belongs to `Limits::bytes`. Prints; the
+/// weights of the count rest on it. The counting allocator of this file is inside the prices.
+///
+#[test]
+#[ignore]
+fn prices_of_content() {
+    let _serial = serial();
+    let plain = |text: String| Page::new(text.as_bytes(), b"<<>>");
+    let called = |calls: usize, body: &[u8]| {
+        Page::new(&repeat("/F Do ", calls), b"<</XObject <</F 5 0 R>>>>")
+            .obj(5, &form(body, Some(b"<<>>"), b""))
+    };
+    let ones = "1 ".repeat(1_000);
+    let marks = 60;
+    let closed = |rounds: usize| {
+        let round = format!("{}n [{ones}] {}n ", "[ ".repeat(marks), "] ".repeat(marks));
+        plain(round.repeat(rounds))
+    };
+    let cell = |body: &[u8]| {
+        Page::new(
+            &repeat("/P scn 0 0 1 1 re f ", 100_000),
+            b"<</Pattern <</P 5 0 R>>>>",
+        )
+        .obj(
+            5,
+            &stream(
+                b"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] \
+                  /XStep 1 /YStep 1 /Resources <<>>",
+                body,
+            ),
+        )
+    };
+    let cell_page = |body: &[u8]| {
+        let mut page = cell(body);
+        page.content[0].splice(0..0, *b"/Pattern cs ");
+        page
+    };
+    let escapes = plain(format!("({}) ", "\\050".repeat(250)).repeat(10_000));
+    let rows: [(&str, Page, bool); 20] = [
+        ("a number", plain("1 ".repeat(1 << 21)), false),
+        ("a name", plain("/A ".repeat(1 << 21)), false),
+        ("a short string", plain("(a) ".repeat(1 << 21)), false),
+        (
+            "an array of one number",
+            plain("[1] ".repeat(1 << 21)),
+            false,
+        ),
+        (
+            "arrays of 1,000 names",
+            plain(format!("[{}] ", "/A ".repeat(1_000)).repeat(2_000)),
+            false,
+        ),
+        (
+            "arrays of 1,000 numbers",
+            plain(format!("[{ones}] ").repeat(2_000)),
+            false,
+        ),
+        ("a ] with nothing open", plain("] ".repeat(1 << 21)), true),
+        ("60 ] around 1,000 numbers", closed(200), true),
+        (
+            "an opening read as a mark, an unknown word",
+            plain("[ x ".repeat(1 << 18)),
+            true,
+        ),
+        ("an unknown word", plain("x ".repeat(1 << 19)), false),
+        (
+            "an operator without operands",
+            plain("w ".repeat(1 << 19)),
+            false,
+        ),
+        ("q Q", plain("q Q ".repeat(1 << 18)), false),
+        ("0 g", plain("0 g ".repeat(1 << 19)), false),
+        ("an empty form", called(200_000, b""), false),
+        (
+            "a form with a leaf of content",
+            called(100_000, b"0 g 0 0 1 1 re f"),
+            false,
+        ),
+        ("an empty cell", cell_page(b""), false),
+        ("a cell with a fill", cell_page(b"0 0 1 1 re f"), false),
+        (
+            "a failed array",
+            plain(format!("{}{}word ", "[ ".repeat(60), ones).repeat(100)),
+            true,
+        ),
+        (
+            "an inline image",
+            plain("BI /W 1 /H 1 /BPC 8 /CS /G ID a EI ".repeat(1 << 16)),
+            false,
+        ),
+        ("a string with escapes", escapes, false),
+    ];
+    for (name, page, gs) in rows {
+        let bytes = page.bytes();
+        let doc = document(bytes, Limits::default());
+        let mut interpreter = Interpreter::new(&doc, Options::default())
+            .expect("interpreter")
+            .value;
+        interpreter.set_gs_reading(gs);
+        let page = doc.page(1).expect("page 1").expect("page");
+        let mut spent = ifpdf_content::Spent::default();
+        let [time] = cpu_time::least(cpu_time::ROUNDS, |_| {
+            let (time, (outcome, work)) =
+                cpu_time::spent(|| interpreter.run_measured(&page, &mut NoSink));
+            outcome.expect("within the limits");
+            spent = work;
+            time
+        });
+        let ns = time.as_secs_f64() * 1e9;
+        eprintln!(
+            "{name}: {:.1} ns a unit, {:.1} ns a byte, {} units, {:.3} s",
+            ns / spent.work as f64,
+            ns / spent.bytes as f64,
+            spent.work,
+            ns / 1e9
+        );
+    }
+}

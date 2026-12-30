@@ -396,6 +396,8 @@ col.defrgb.cmyk	defrgb	cmyk	forbidden	8.6.5.6	eq:col.defrgb.rgb:pdf.content
 col.defcmyk.cmyk	defcmyk	cmyk	allowed	8.6.5.6	marks
 col.defcmyk.calcmyk	defcmyk	calcmyk	allowed	8.6.5.6	marks
 col.defcmyk.icccmyk	defcmyk	icccmyk	allowed	8.6.5.6	marks
+col.defcmyk_pso.cmyk	defcmyk_pso	cmyk	allowed	8.6.5.6	marks
+col.defcmyk_pso.calcmyk	defcmyk_pso	calcmyk	allowed	8.6.5.1	eq:col.defcmyk_pso.cmyk
 col.defrgb_pagegroup.calrgb	defrgb_pagegroup	calrgb	allowed	8.6.5.6	marks
 col.defrgb_formgroup.calrgb	defrgb_formgroup	calrgb	allowed	8.6.5.6	marks
 col.defrgb_maskgroup.calrgb	defrgb_maskgroup	calrgb	allowed	8.6.5.6	marks
@@ -428,6 +430,10 @@ col.fill.sep_fnout	fill	sep_fnout	forbidden	8.6.6.4	eq:col.twin.gray7:pdf.gs_rep
 col.fill.devn_names	fill	devn_names	forbidden	8.6.6.5	object:8.6.6.5
 col.fill.sep_fnop	fill	sep_fnop	forbidden	7.10.5	eq:col.twin.gray7:pdf.gs_repair
 col.formgroup.icc_tagless	formgroup	icc_tagless	forbidden	8.6.5.5	eq:col.formgroup.rgb:pdf.by_standard
+col.pagegroup.icc_nodecode	pagegroup	icc_nodecode	forbidden	8.6.5.5	eq:col.pagegroup.rgb:pdf.by_standard:!11.4.7
+col.formgroup.icc_atob	formgroup	icc_atob	forbidden	8.6.5.5	eq:col.formgroup.rgb:pdf.by_standard
+col.iccrange.half	iccrange	half	forbidden	8.6.5.5	eq:col.iccrange.half_twin:pdf.content
+col.iccrange.half_twin	iccrange	half_twin	allowed	8.6.5.5	marks
 col.formgroup.icc_nodecode	formgroup	icc_nodecode	forbidden	8.6.5.5	eq:col.formgroup.gray:pdf.by_standard
 col.formgroup.calgray_bad	formgroup	calgray_bad	forbidden	Table 62	object:Table 62
 col.fill.devn_all	fill	devn_all	forbidden	8.6.6.5	eq:col.twin.all25:pdf.content

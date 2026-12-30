@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 mod cpu_time;
 
 use ifpdf_cos::testing::compare::{Failure, roundtrip_with};
+use ifpdf_cos::testing::spool::Kept;
 use ifpdf_cos::testing::{Builder, RED, Row, object_stream};
 use ifpdf_cos::{
     Body, Bytes, Dict, Entry, ErrorKind, File, Layout, Limits, ObjId, Object, Put, SaveOptions,
@@ -248,10 +249,47 @@ fn long_reference_chain_is_stripped_without_recursion() {
             strip_unreachable: true,
             verify: false,
             compress: false,
+            linearized: false,
         })
         .unwrap();
     assert_eq!(saved.summary.dropped.unreachable, 1);
     assert_eq!(saved.summary.rewritten, COUNT as usize);
     let output = ifpdf_cos::File::open(saved.bytes, &limits).unwrap();
     assert!(output.get(lost).unwrap().is_none());
+}
+
+/// A spool that fails ends the save with the message of the system, and no piece follows: a
+/// failure of the kind `Interrupted`, which `write_all` would repeat for ever, and a cancel that
+/// comes with the second piece.
+#[test]
+fn a_failing_spool_ends_the_save() {
+    use std::io::{Error, ErrorKind as Io};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut file = Builder::new("1.7");
+    let rows = file.base(RED);
+    let xref = file.table(&rows, "/Size 5 /Root 1 0 R");
+    file.startxref(xref);
+    let store = Store::from_file(File::open(Bytes::from(file.0), &Limits::default()).unwrap());
+    let interrupted = Kept::gated(|_, piece| match piece {
+        2 => Err(Error::from(Io::Interrupted)),
+        _ => Ok(()),
+    });
+    let cancel = AtomicBool::new(false);
+    let cancelled = Kept::gated(move |_, piece| {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::other("the signal"));
+        }
+        cancel.store(piece == 2, Ordering::Relaxed);
+        Ok(())
+    });
+    for (spools, offered, text) in [
+        (interrupted, 2, Error::from(Io::Interrupted).to_string()),
+        (cancelled, 3, "the signal".to_string()),
+    ] {
+        let error = store.save_to(&SaveOptions::default(), &spools).unwrap_err();
+        assert_eq!((error.kind, error.message), (ErrorKind::Output, text));
+        let outputs = spools.outputs();
+        assert_eq!(outputs.iter().map(Vec::len).collect::<Vec<_>>(), [offered]);
+    }
 }

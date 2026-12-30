@@ -3,7 +3,7 @@
 //! `random_two_processes`).
 
 #[path = "../../../ifpdf-render/tests/text/bombfonts.rs"]
-mod bombfonts;
+pub(super) mod bombfonts;
 
 use std::sync::Arc;
 

@@ -5,8 +5,9 @@
 use std::collections::BTreeSet;
 
 use ifpdf_cos::testing::compare::{Failure, roundtrip};
+use ifpdf_cos::testing::spool::Kept;
 use ifpdf_cos::testing::{Outcome, Step, synthetic};
-use ifpdf_cos::{Bytes, Entry, ErrorKind, File, Layout, Limits, ObjId, SaveOptions};
+use ifpdf_cos::{Bytes, Entry, ErrorKind, File, Layout, Limits, ObjId, SaveOptions, Store};
 
 /// The kinds of the full write of the A3 header: `Classic`, `Compact`, `Auto`.
 fn kinds() -> Vec<(&'static str, SaveOptions)> {
@@ -19,6 +20,23 @@ fn kinds() -> Vec<(&'static str, SaveOptions)> {
         ("Compact", full(Layout::Compact)),
         ("Auto", full(Layout::Auto)),
     ]
+}
+
+/// The save of `bytes` through spools has the bytes of the save in memory, and the last output is
+/// the result.
+fn streamed(name: &str, bytes: &[u8], options: &SaveOptions, whole: &Bytes) {
+    let store = Store::from_file(
+        File::open(Bytes::from(bytes.to_vec()), &Limits::default())
+            .unwrap_or_else(|error| panic!("{name}: {error}")),
+    );
+    let kept = Kept::default();
+    let saved = store
+        .save_to(options, &kept)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert_eq!(&saved.bytes, whole, "{name}");
+    let last = kept.outputs().pop().unwrap_or_default();
+    assert!(last.len() > 1, "{name}: {} pieces", last.len());
+    assert!(last.concat() == **whole, "{name}: the pieces differ");
 }
 
 #[derive(Default)]
@@ -79,11 +97,13 @@ fn every_synthetic_file_that_opens_is_written() {
                     let done = result
                         .unwrap_or_else(|failure| panic!("{} {kind}: {failure:?}", case.name));
                     assert_eq!(done.saved.summary.dropped.not_live, 1, "{kind}");
+                    streamed(case.name, &case.bytes, &options, &done.saved.bytes);
                     counts.written += 1;
                 }
                 name => {
                     let done =
                         result.unwrap_or_else(|failure| panic!("{name} {kind}: {failure:?}"));
+                    streamed(name, &case.bytes, &options, &done.saved.bytes);
                     counts.written += 1;
                     let vanished = |code: &str| done.report.vanished.contains_key(code);
                     match name {

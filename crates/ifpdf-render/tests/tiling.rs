@@ -1125,6 +1125,87 @@ fn tt1_spacing_gs_mode_is_gs() {
     }
 }
 
+/// A turned lattice of TT 1 at 300 ppi, the cell filled to its `BBox` (ISO 32000-2, 10.7.4 and
+/// Table 74): no pixel of the area is left unpainted; a mark in the cell stands at i·U + j·V, the
+/// steps U and V rounded to whole pixels; one record. The rollback gives the places of gs,
+/// ⌊f32(i·u + j·v)⌋, and no record.
+#[test]
+fn turned_tt1_spacing_by_standard() {
+    const PPI: u32 = 300;
+    let k = (f64::from(PPI) / 72.0) as f32;
+    for (name, m) in [
+        ("rot", [0.866025f32, 0.5, -0.5, 0.866025, 47.37, 43.71]),
+        ("skew", [1.0, 0.0, 0.3, 1.0, 47.37, 43.71]),
+    ] {
+        let p = pat(&format!("{C}0 0 20 20 re f {M}8 8 4 4 re f"))
+            .bbox("0 0 20 20")
+            .step("20", "20")
+            .matrix(&m.map(|v| v.to_string()).join(" "));
+        let pdf = pdf(
+            "/Pattern cs /P scn 10 10 80 80 re f",
+            "/Pattern << /P 4 0 R >>",
+            &[p.object()],
+            (100, 100),
+        );
+        // The steps on the device, y down; the middle of the mark of the tile (0, 0).
+        let u = (m[0] * k * 20.0, -m[1] * k * 20.0);
+        let v = (m[2] * k * 20.0, -m[3] * k * 20.0);
+        let at = (
+            (m[4] + 10.0 * (m[0] + m[2])) * k,
+            (100.0 - m[5] - 10.0 * (m[1] + m[3])) * k,
+        );
+        let gs = |i: i32, j: i32| {
+            let of = |u: f32, v: f32| {
+                let s = f64::from(i) * f64::from(u) + f64::from(j) * f64::from(v);
+                (s as f32).floor() as i32
+            };
+            (of(u.0, v.0), of(u.1, v.1))
+        };
+        let whole = |i: i32, j: i32| {
+            let of = |u: f32, v: f32| i * u.round() as i32 + j * v.round() as i32;
+            (of(u.0, v.0), of(u.1, v.1))
+        };
+        // How many tiles stand at `shift` from the tile (0, 0), and how many do not.
+        let standing = |r: &gsref::Rendered, shift: &dyn Fn(i32, i32) -> (i32, i32)| {
+            let plate = r.plates.iter().find(|p| p.name == b"Magenta").expect("M");
+            let around = |(dx, dy): (i32, i32)| -> Option<Vec<u32>> {
+                let (cx, cy) = (at.0 as i32 + dx, at.1 as i32 + dy);
+                let inside = |c: i32| (42 + 20..374 - 20).contains(&c);
+                (inside(cx) && inside(cy)).then(|| {
+                    (cy - 20..cy + 20)
+                        .flat_map(|y| (cx - 20..cx + 20).map(move |x| (x, y)))
+                        .map(|(x, y)| sample_at(plate, (y * r.width as i32 + x) as usize))
+                        .collect()
+                })
+            };
+            let first = around((0, 0)).expect("the tile (0, 0) lies in the area");
+            assert!(first.contains(&255) && first.contains(&0), "{name}");
+            let tiles = (-6..7).flat_map(|i| (-6..7).map(move |j| (i, j)));
+            let marks: Vec<bool> = tiles
+                .filter_map(|(i, j)| around(shift(i, j)))
+                .map(|mark| mark == first)
+                .collect();
+            let stand = marks.iter().filter(|&&m| m).count();
+            (stand, marks.len() - stand)
+        };
+        let (r, standard) = own(&pdf, PPI, false, false);
+        let ink = |x: u32, y: u32| ink_at(&r, b"Cyan", x, y) + ink_at(&r, b"Magenta", x, y);
+        let seams = (42..374)
+            .flat_map(|y| (42..374).map(move |x| (x, y)))
+            .filter(|&(x, y)| ink(x, y) == 0)
+            .count();
+        assert_eq!(seams, 0, "{name}: unpainted pixels between touching tiles");
+        let (stand, off) = standing(&r, &whole);
+        assert!(stand >= 8 && off == 0, "{name}: {stand} {off}");
+        assert_eq!(standard, vec![spacing_text().to_string()], "{name}");
+        let (back, standard) = own(&pdf, PPI, false, true);
+        let (stand, off) = standing(&back, &gs);
+        assert!(stand >= 8 && off == 0, "{name}: rollback, {stand} {off}");
+        assert!(standing(&back, &whole).1 > 0, "{name}: the two rules agree");
+        assert!(standard.is_empty(), "{name}: rollback without a record");
+    }
+}
+
 // ---------------------------------------------------------------- compositor records
 
 /// Scenes of the records `tiling_overlap_alpha` and `tiling_inherit_alpha` (step 0, item 4,
@@ -1568,15 +1649,24 @@ fn cell_images_have_no_joints() {
     });
     assert_eq!(own, gs, "(f): the raster of the filter");
 
-    // (g) A strip that holds no centre in the tile as it is drawn, beside a fill.
-    let p = pat(&format!(
-        "{C}0 0 9.6 10.3 re f q 0.7 0 0 10.3 9.6 0 cm /Im Do Q"
-    ))
-    .tt(2)
-    .bbox("0 0 10.3 10.3")
-    .step("10.3", "10.3")
-    .res(IM);
-    assert_eq!(bare_of("(g)", &p, &[one()]), none, "(g)");
+    // (g) A strip that holds no centre in the tile as it is drawn, beside a fill; as an inline
+    // image under the compositor too, where neither the resources nor a mark tell the sample of it.
+    const INLINE: &str = "BI /W 1 /H 1 /BPC 8 /CS /CMYK /F /AHx ID FF000000> EI";
+    const CA: &str = "/ExtGState << /G << /ca 0.5 >> >>";
+    for (name, image, res) in [
+        ("(g) opaque", "/Im Do", IM),
+        ("(g) inline", INLINE, ""),
+        ("(g) inline, with a sign", INLINE, CA),
+    ] {
+        let p = pat(&format!(
+            "{C}0 0 9.6 10.3 re f q 0.7 0 0 10.3 9.6 0 cm {image} Q"
+        ))
+        .tt(2)
+        .bbox("0 0 10.3 10.3")
+        .step("10.3", "10.3")
+        .res(res);
+        assert_eq!(bare_of(name, &p, &[one()]), none, "{name}");
+    }
 
     // (h) The image sticks out of `/BBox` by less than a pixel: the gaps of the file stay.
     let expected = axes(9.25, 10.3, [0.0, 9.45], [0.0, 9.45]);
@@ -1674,7 +1764,7 @@ fn raster_run(
     ppi: u32,
     sixteen: bool,
     rollback: ifpdf_render::Rollback,
-) -> Result<(String, u64), String> {
+) -> Result<(String, u64, u64), String> {
     let doc = common::open(pdf);
     let page = doc.page(1).expect("page").expect("the page can be read");
     let mut options = ifpdf_render::Options::new(ppi);
@@ -1689,7 +1779,9 @@ fn raster_run(
     } else {
         common::to_gsref(&r.plates)
     };
-    Ok((common::plates_hash(&plates), r.spent.tiles))
+    let spent = &r.spent;
+    let hash = common::plates_hash(&plates);
+    Ok((hash, spent.tiles, spent.stroke_gs_differs))
 }
 
 /// Scenes of the sample (Zh2): a key tile outside the page (`/Matrix` shift −10⁴), a cell larger
@@ -1712,7 +1804,27 @@ fn sample_scenes() -> Vec<(String, Vec<u8>, u32)> {
         )
     };
     let tt2 = p.clone().tt(2);
-    vec![
+    let over = pat(&format!("{C}0 0 10 14 re f /O gs {M}4 3 10 8 re f"))
+        .tt(2)
+        .bbox("0 0 14 14")
+        .step("10", "10")
+        .res("/ExtGState << /O << /op true /OPM 1 >> >>");
+    let turned = |p: &Pat| p.clone().matrix(TURN30);
+    let half = "/ExtGState << /S << /ca 0.5 >> >>";
+    let alpha = pat(&format!("/S gs {cell}"))
+        .tt(2)
+        .bbox("0 0 10.3 10.3")
+        .step("10.3", "10.3")
+        .res(half);
+    let composed = |p: &Pat, state: &str| {
+        pdf(
+            &format!("{state} /Pattern cs /P scn 0 0 200 100 re f"),
+            &format!("/Pattern << /P 4 0 R >> {half}"),
+            &[p.object()],
+            (200, 100),
+        )
+    };
+    let mut scenes: Vec<(String, Vec<u8>, u32)> = vec![
         (
             "far".into(),
             page(&far, "0 0 200 100 re f", (200, 100)),
@@ -1738,12 +1850,66 @@ fn sample_scenes() -> Vec<(String, Vec<u8>, u32)> {
             page(&tt2, "0 0 5000 10 re f", (5000, 10)),
             1200,
         ),
-    ]
+        // Tiles one over another, and in the cell a mark that leaves planes of the one under it.
+        (
+            "over".into(),
+            page(&over, "0 0 200 100 re f", (200, 100)),
+            300,
+        ),
+        // On a turned lattice: both rules of the steps, tiles one over another, a clip that
+        // is no rectangle.
+        (
+            "turned_tt1".into(),
+            page(&turned(&p), "0 0 200 100 re f", (200, 100)),
+            300,
+        ),
+        (
+            "turned_tt2".into(),
+            page(&turned(&tt2), "0 0 200 100 re f", (200, 100)),
+            300,
+        ),
+        (
+            "turned_over".into(),
+            page(&turned(&over), "0 0 200 100 re f", (200, 100)),
+            300,
+        ),
+        (
+            "turned_clip".into(),
+            page(&turned(&tt2), "10 10 m 190 40 l 60 95 l h f", (200, 100)),
+            300,
+        ),
+    ];
+    // Under the compositor: `ca` on the painting, `ca` in the cell (an axial cell of TT 2 is then
+    // cut by the lattice cell), overprint in the cell.
+    for (name, p, state) in [
+        ("ca", &tt2, "/S gs"),
+        ("cell_ca", &alpha, ""),
+        ("op", &over, "/S gs"),
+    ] {
+        scenes.push((format!("axial_{name}"), composed(p, state), 300));
+        scenes.push((format!("turned_{name}"), composed(&turned(p), state), 300));
+    }
+    // Cells that do not repeat: the first tile leaves out the object under `CompatibleOverprint`,
+    // for only the next one turns overprint on; a group of fill and stroke.
+    let late = pat(&format!("q /B gs {C}0 0 6 6 re f Q /O gs {M}4 4 6 6 re f"))
+        .tt(2)
+        .bbox("0 0 10 10")
+        .step("10", "10")
+        .res("/ExtGState << /B << /BM /CompatibleOverprint /ca 0.5 >> /O << /op true /OPM 1 >> >>");
+    let both = pat(&format!("/S gs {C}0 1 0 0 K 1 w 2 2 6 6 re B"))
+        .tt(2)
+        .bbox("0 0 10 10")
+        .step("10", "10")
+        .res("/ExtGState << /S << /ca 0.5 /CA 0.5 >> >>");
+    scenes.push(("late_op".into(), composed(&late, "/S gs"), 144));
+    scenes.push(("fill_stroke".into(), composed(&both, ""), 72));
+    scenes
 }
 
 /// Acceleration by the sample raster (rule 7): the plates are byte for byte equal to the tiles one
 /// by one (rollback `tiling_raster_off`) on all the A3 scenes and the sample scenes, 8 and 16 bits;
-/// the acceleration applies to at least some of the scenes (`Spent::tiles` is lower with it).
+/// the acceleration applies to at least some of the scenes (`Spent::tiles` is lower with it). A
+/// cell tried and not repeated counts its strokes for `pdf.by_standard` as the tiles alone do.
 #[test]
 fn raster_equals_per_tile() {
     let mut scenes: Vec<(String, Vec<u8>, u32)> =
@@ -1756,10 +1922,12 @@ fn raster_equals_per_tile() {
             let fast = raster_run(pdf, *ppi, sixteen, ifpdf_render::Rollback::default());
             let slow = raster_run(pdf, *ppi, sixteen, off);
             match (fast, slow) {
-                (Ok((a, ta)), Ok((b, tb))) => {
+                (Ok((a, ta, sa)), Ok((b, tb, sb))) => {
                     assert_eq!(a, b, "{name} {sixteen}: acceleration ≠ tiles one at a time");
                     if ta < tb {
                         accelerated.push(name.clone());
+                    } else {
+                        assert_eq!(sa, sb, "{name} {sixteen}: strokes counted");
                     }
                 }
                 (fast, slow) => {
@@ -1777,7 +1945,24 @@ fn raster_equals_per_tile() {
         "acceleration: {} scenes: {accelerated:?}",
         accelerated.len()
     );
-    for name in ["far", "big", "edge", "tall", "wide"] {
+    for name in [
+        "far",
+        "big",
+        "edge",
+        "tall",
+        "wide",
+        "over",
+        "turned_tt1",
+        "turned_tt2",
+        "turned_over",
+        "turned_clip",
+        "axial_ca",
+        "turned_ca",
+        "axial_cell_ca",
+        "turned_cell_ca",
+        "axial_op",
+        "turned_op",
+    ] {
         assert!(
             accelerated.iter().any(|a| a == name),
             "{name}: without acceleration"
@@ -1871,7 +2056,10 @@ fn tiles_limit_is_render_limit() {
             raster_off(o);
             low(o);
         }),
-        ("в группе", &composed, &low),
+        ("в группе", &composed, &|o| {
+            raster_off(o);
+            low(o);
+        }),
         ("sample over the work", &plain, &low_work),
     ];
     for (name, pdf, tune) in cases {
@@ -1879,6 +2067,84 @@ fn tiles_limit_is_render_limit() {
         assert!(is_limit(&refused, "tiles"), "{name}: {refused:?}");
         assert!(tuned(pdf, 72, |_| {}).is_ok(), "{name}: by default");
     }
+}
+
+/// The bytes of a cell's sample are counted while it is built: 200 marks of one plane make 200
+/// paints, and each of 100 over them on another plane 200 more, of which the spans name the last.
+/// `Limits::memory` at half of what the whole build needs refuses the page before the build is
+/// over, on an axial and on a turned lattice.
+#[test]
+fn sample_build_is_within_the_memory() {
+    let mut cell = String::from("/O gs ");
+    for i in 0..200 {
+        cell += &format!("0.{:03} 0 0 0 k {i} 0 {} 4 re f ", i + 1, 200 - i);
+    }
+    for i in 0..100 {
+        let ink = ["0 0.5 0 0 k", "0 0 0.5 0 k"][i % 2];
+        cell += &format!("{ink} 0 0 200 4 re f ");
+    }
+    let p = pat(&cell)
+        .bbox("0 0 200 4")
+        .step("200", "4")
+        .res("/ExtGState << /O << /op true /OPM 1 >> >>");
+    for (name, p) in [
+        ("axial", p.clone()),
+        ("turned", p.matrix("0.8 0.6 -0.6 0.8 0 0")),
+    ] {
+        let run = |memory: Option<u64>| {
+            let pdf = fill(&p);
+            let doc = common::open(&pdf);
+            let page = doc.page(1).expect("page").expect("the page can be read");
+            let mut options = ifpdf_render::Options::new(72);
+            options.profiles = common::Set::Gsref.render();
+            options.limits.memory = memory.unwrap_or(options.limits.memory);
+            ifpdf_render::render(&doc, &page, &options).map(|r| r.spent)
+        };
+        let spent = run(None).expect("the default limit");
+        assert_eq!(spent.tiles, 1, "{name}: from its sample");
+        assert!(
+            run(Some(spent.memory)).is_ok(),
+            "{name}: the estimate is enough"
+        );
+        match run(Some(spent.memory / 2)) {
+            Err(ifpdf_render::Error::Limit { what, need, .. }) => {
+                assert_eq!(what, "memory", "{name}");
+                assert!(need < spent.memory, "{name}: {need} of {}", spent.memory);
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+/// The rows of the bands of a periodic fill: 27 bytes a column of the region for every thread. On
+/// a page of 240,000 columns the charge holds those of 18 threads but for the 64 MiB that go
+/// uncharged, and is the same for a run on one thread and on four.
+#[test]
+fn wide_rows_are_in_the_memory() {
+    let p = pat(&format!("{C}0 0 3 6 re f"))
+        .bbox("0 0 6 6")
+        .step("6", "6");
+    let pdf = pdf(
+        "/Pattern cs /P scn 0 0 14400 1 re f",
+        "/Pattern << /P 4 0 R >>",
+        &[p.object()],
+        (14400, 1),
+    );
+    let doc = common::open(&pdf);
+    let page = doc.page(1).expect("page").expect("the page can be read");
+    let memory = [1, 4].map(|threads| {
+        let mut options = ifpdf_render::Options::new(1200);
+        options.profiles = common::Set::Gsref.render();
+        options.threads = threads;
+        let spent = ifpdf_render::render(&doc, &page, &options)
+            .expect("drawn")
+            .spent;
+        assert_eq!(spent.tiles, 1, "from its sample");
+        spent.memory
+    });
+    assert_eq!(memory[0], memory[1], "one thread and four");
+    let rows = 18 * 27 * 240_000 - (64 << 20);
+    assert!(memory[0] >= rows, "{} of {rows}", memory[0]);
 }
 
 /// A render in a separate thread: the outcome and the time; no outcome within 10 s is a panic (a
@@ -1907,6 +2173,54 @@ fn tuned_in_time(
     });
     let r = last.expect("cpu_time::least takes at least one sample");
     (r, took.as_secs_f64())
+}
+
+/// A cell without a mark and one with a pixel at a step of a thousandth of a pixel, 2·10¹⁰ tiles:
+/// ended at once, without the compositor by the sample, under `ca 0.5` by the tile limit, as tile
+/// by tile. At a step of a pixel the empty cell paints and charges no pixel, as tile by tile.
+///
+#[test]
+fn fine_step_of_a_poor_cell_ends_at_once() {
+    let page = |cell: &str, step: &str, state: &str| {
+        let p = pat(cell).tt(2).bbox("0 0 1 1").step(step, step);
+        // The name of a state alone puts the page under the compositor.
+        let half = match state {
+            "" => "",
+            _ => "/ExtGState << /S << /ca 0.5 >> >>",
+        };
+        pdf(
+            &format!("{M}0 0 20 20 re f {state} /Pattern cs /P scn 0 0 200 100 re f"),
+            &format!("/Pattern << /P 4 0 R >> {half}"),
+            &[p.object()],
+            (200, 100),
+        )
+    };
+    let pixel = format!("{C}0 0 1 1 re f");
+    for (name, cell) in [("empty", ""), ("one pixel", &pixel)] {
+        for (state, refused) in [("", false), ("/S gs", true)] {
+            let what = format!("{name} {state}");
+            let (r, took) = tuned_in_time(page(cell, "0.001", state), 72, &what);
+            match refused {
+                true => assert!(is_limit(&r, "tiles"), "{what}: {r:?}"),
+                false => assert_eq!(r.as_ref().map(|r| r.1).ok(), Some(1), "{what}: {r:?}"),
+            }
+            assert!(took <= 1.0, "{what}: {took} s");
+        }
+    }
+    let empty = page("", "1", "/S gs");
+    let run = |raster_off: bool| {
+        let doc = common::open(&empty);
+        let page = doc.page(1).expect("page").expect("the page can be read");
+        let mut options = ifpdf_render::Options::new(72);
+        options.profiles = common::Set::Gsref.render();
+        options.rollback.tiling_raster_off = raster_off;
+        let r = ifpdf_render::render(&doc, &page, &options).expect("drawn");
+        let plates = common::plates_hash(&common::to_gsref(&r.plates));
+        (plates, r.spent.pixels, r.spent.tiles)
+    };
+    let (one, all) = (run(false), run(true));
+    assert_eq!((&one.0, one.1), (&all.0, all.1), "as tile by tile");
+    assert!(one.2 == 1 && all.2 >= 20_000, "{} and {}", one.2, all.2);
 }
 
 /// A huge `/Matrix` translation of an axis-aligned grid: a tile start beyond `i64` is not a hang
@@ -2168,26 +2482,6 @@ fn pair_pdf(&(tt, paint, m, bbox, cmp, draw, res, _): &Pair) -> Vec<u8> {
     )
 }
 
-/// 'No model': the seams of a non-axis-aligned grid: rotation and skew, the cell reaches the edge
-/// of `BBox`; the standard is silent on the rasterization of seams, there is no gs model. A closed
-/// list: the plan row, 16 bits, the largest number of 'real' pixels per plate and the largest |Δ|
-/// among them (72 ppi). Outside the list is a difference; a list row with another class or larger
-/// numbers is red. For pw06 the bound of |Δ| is the whole scale (255 and 65 535): it is empty, only
-/// the pixel count holds the row.
-///
-const UNMODELED_SEAMS: [(&str, bool, u64, u32); 10] = [
-    ("pw03", false, 16, 102),
-    ("pw03", true, 16, 26214),
-    ("pw06", false, 28, 255),
-    ("pw06", true, 210, 65535),
-    ("pw13", false, 11, 51),
-    ("pw13", true, 11, 13107),
-    ("pw14", false, 53, 127),
-    ("pw14", true, 53, 32768),
-    ("pw15", false, 61, 51),
-    ("pw15", true, 61, 13108),
-];
-
 /// The start of the `pdf.by_standard` record 'PaintType 2 with transparency in the resources':
 /// there is no gs-mode rule (step 10).
 const UNCOLORED_ALPHA: &str = "tiling pattern PaintType 2";
@@ -2288,19 +2582,6 @@ fn pair_check(
                 // A record without a gs-mode rule: the gs mode is an open item.
                 //
                 format!("by the standard, the gs mode has no rule yet {records:?}")
-            } else if let Some(&(_, _, real, maxd)) = UNMODELED_SEAMS
-                .iter()
-                .find(|(n, s, _, _)| *n == name && *s == sixteen)
-            {
-                let v = gsref::compare(&own, &reference, &gsref::Thresholds::default());
-                let most = v.units.iter().map(|u| u.real).max().unwrap_or(0);
-                let delta = v.units.iter().map(|u| u.real_maxd).max().unwrap_or(0);
-                if most > real || delta > maxd {
-                    errors.push(format!(
-                        "{name} {device:?}: no model (seams), real {most} > {real} or |Δ| {delta} > {maxd}"
-                    ));
-                }
-                format!("без модели: швы неосевой решётки (настоящих {most}, |Δ| {delta})")
             } else {
                 let v = gsref::compare(&own, &reference, &gsref::Thresholds::default());
                 let units: Vec<String> = v
@@ -2325,14 +2606,6 @@ fn pair_check(
                 "расхождение".to_string()
             }
         };
-        let listed = UNMODELED_SEAMS
-            .iter()
-            .any(|(n, s, _, _)| *n == name && *s == sixteen);
-        if listed && !class.starts_with("без модели") && name.starts_with("pw") {
-            errors.push(format!(
-                "{name} {device:?}: the list says 'no model', but the class is {class}"
-            ));
-        }
         line.push_str(&format!(" {device:?} — {class}, {path};"));
     }
     line
@@ -2494,6 +2767,27 @@ fn shading_cell_pdf(space: &str, c0: &str, c1: &str, area: &str) -> Vec<u8> {
     )
 }
 
+/// An axial shading over the whole cell on the skewed lattice of Altona v2 `technical2`, form Fm7.
+///
+fn turned_shading_cell_pdf() -> Vec<u8> {
+    let p = pat("q 0 0 100 100 re W n /Sh1 sh Q")
+        .tt(2)
+        .bbox("0 0 100 100")
+        .step("100", "100")
+        .matrix("0.345901 0.120377 0 0.345901 0 0")
+        .res(
+            "/Shading << /Sh1 << /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [0 0 100 100] \
+             /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0 0] /C1 [0 1 0.5 0.2] /N 1 >> \
+             >> >>",
+        );
+    pdf(
+        "/Pattern cs /P scn 20 20 160 160 re f",
+        "/Pattern << /P 4 0 R >>",
+        &[p.object()],
+        (200, 200),
+    )
+}
+
 /// Scenes of a shading in the cell: DeviceRGB (ICC conversion) and DeviceCMYK.
 const SHADING_CELL: [(&str, &str, &str, &str); 2] = [
     ("rgb", "/DeviceRGB", "1 0.2 0", "0 0.5 1"),
@@ -2568,7 +2862,8 @@ fn shading_cell_one_raster() {
 }
 
 /// A3: a shading in the cell of a tiling pattern against gs (`tiffsep`, `psdcmyk16`, 72 ppi):
-/// DeviceRGB (ICC conversion) and DeviceCMYK are 'matched', byte for byte.
+/// DeviceRGB (ICC conversion) and DeviceCMYK are 'matched', byte for byte; in a turned tile every
+/// pixel lies within the distance of gs from its own twin.
 ///
 #[test]
 fn shading_cell_a3() {
@@ -2578,8 +2873,12 @@ fn shading_cell_a3() {
     let cache = common::cache();
     let dir = common::Temp::new("s149-shading-cell");
     let mut errors = Vec::new();
-    for (name, space, c0, c1) in SHADING_CELL {
-        let pdf = shading_cell_pdf(space, c0, c1, "10 10 180 180");
+    let mut scenes: Vec<(&str, Vec<u8>)> = SHADING_CELL
+        .iter()
+        .map(|&(name, space, c0, c1)| (name, shading_cell_pdf(space, c0, c1, "10 10 180 180")))
+        .collect();
+    scenes.push(("turned", turned_shading_cell_pdf()));
+    for (name, pdf) in scenes {
         let input = common::input(&dir.0, name, &pdf);
         for (device, sixteen) in [
             (gsref::Device::Tiffsep, false),
@@ -2595,9 +2894,17 @@ fn shading_cell_a3() {
             let most = v.units.iter().map(|u| u.real).max().unwrap_or(0);
             let delta = v.units.iter().map(|u| u.real_maxd).max().unwrap_or(0);
             eprintln!("{name} {device:?}: bytewise {equal}, real {most}, |Δ| {delta}");
-            if !equal {
+            // On a turned lattice gs is as near to its own cell drawn at the places of its
+            // tiles.
+            let bound = match (name, sixteen) {
+                ("turned", false) => 1,
+                ("turned", true) => 5,
+                _ => 0,
+            };
+            let beyond = harness::beyond(&own, &reference, bound);
+            if bound == 0 && !equal || beyond.is_some() {
                 errors.push(format!(
-                    "{name} {device:?}: did not match, real {most}, |Δ| {delta}"
+                    "{name} {device:?}: did not match, real {most}, |Δ| {delta}, {beyond:?}"
                 ));
             }
         }
@@ -2786,6 +3093,26 @@ fn cpu_seconds() -> Option<f64> {
     })
 }
 
+/// A hatch of 0.05 pt on A4 at 600 ppi (2.0·10⁸ tiles, `Limits::tiles` is 2²⁴) is one execution of
+/// the cell: turned without the compositor in at most 5 s of CPU, axial under `ca 0.5` (1.3·10¹⁰
+/// of work, just under `Limits::work`) in at most 60 s.
+#[test]
+#[ignore]
+fn b5_fine_hatches() {
+    let cell = format!("{C}0 0 0.025 0.05 re f");
+    let p = pat(&cell).tt(2).bbox("0 0 0.05 0.05").step("0.05", "0.05");
+    let half = "/ExtGState << /S << /ca 0.5 >> >>";
+    for (name, pdf, most) in [
+        ("turned", a4(&p.clone().matrix(TURN30), &[], "", ""), 5.0),
+        ("axial, ca 0.5", a4(&p, &[], half, "/S gs "), 60.0),
+    ] {
+        let (r, took) = b5(name, &pdf, 600, |_| {});
+        let spent = r.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(spent.tiles, 1, "{name}: one execution of the cell");
+        assert!(took <= most, "{name}: {took}");
+    }
+}
+
 /// A failure by the render limit `what`.
 fn limit_of(r: &Result<ifpdf_render::Spent, ifpdf_render::Error>, what: &str) -> bool {
     matches!(r, Err(e @ ifpdf_render::Error::Limit { what: w, .. }) if e.code() == "render.limit" && *w == what)
@@ -2886,10 +3213,14 @@ fn b5_self_reference() {
 #[ignore]
 fn b5_turn30_at_limit() {
     let p = pat(&format!("{C}0 0 0.09 0.18 re f"))
+        .tt(2)
         .bbox("0 0 0.18 0.18")
         .step("0.18", "0.18")
         .matrix(TURN30);
-    let (r, took) = b5("rotation 30°, 0.18 pt", &a4(&p, &[], "", ""), 600, |_| {});
+    let name = "rotation 30°, 0.18 pt";
+    let (r, took) = b5(name, &a4(&p, &[], "", ""), 600, |o| {
+        o.rollback.tiling_raster_off = true;
+    });
     let spent = r.expect("at the limit it is drawn");
     assert!(spent.tiles > 1 << 23, "tiles {}", spent.tiles);
     assert!(took <= 60.0, "{took}");
@@ -3012,12 +3343,14 @@ fn free_grid_count_is_ppi_free() {
     // steps).
     let edge = (2.0 * (w + h) + 8.0 * (2.0 + 2.0 * step)) * 2.0 / (step * step);
     for m in [TURN30, "1 0 0.5 1 0 0"] {
+        // TT 2 one by one: the step of TT 1 is rounded at each resolution.
         let p = pat(&format!("{C}0 0 0.5 1 re f"))
+            .tt(2)
             .bbox("0 0 1 1")
             .step("1", "1")
             .matrix(m);
         let count = |ppi: u32| {
-            tuned(&fill(&p), ppi, |_| {})
+            tuned(&fill(&p), ppi, |o| o.rollback.tiling_raster_off = true)
                 .unwrap_or_else(|e| panic!("M [{m}], {ppi} ppi: {e:?}"))
                 .1
         };
@@ -3077,17 +3410,24 @@ fn b5_group_at_limit() {
     assert!(took <= 85.0, "{took}");
 }
 
-/// A bomb under the compositor: a 0.01 pt cell with step 0.01 pt under `ca 0.5` on A4 at 600 ppi:
-/// tiles one by one in the group of rule 2, more than 2²⁴ tiles: `render.limit` (`tiles`) before
-/// the execution, in ≤ 1 s, not a hang.
+/// A cell of 0.01 pt with a step of 0.01 pt under `ca 0.5` on A4 at 600 ppi. TT 1: the step by the
+/// standard is a whole pixel, 3.5·10⁷ tiles, more than `Limits::tiles`: the page is drawn, as by
+/// gs, for the cell runs once and `Limits::work` bounds the fill (2.6·10⁹ of 1.7·10¹⁰): `Ok`, 1
+/// tile, in ≤ 20 s of CPU. TT 2: the step is 0.083 px, 5.0·10⁹ tiles of 74 or more, past the work:
+/// `render.limit` (`tiles`) before the execution, in ≤ 1 s.
+///
 #[test]
 #[ignore]
 fn b5_compose_limit() {
     let p = pat(&format!("{C}0 0 0.005 0.005 re f"))
         .bbox("0 0 0.01 0.01")
         .step("0.01", "0.01");
-    let pdf = a4(&p, &[], "/ExtGState << /S << /ca 0.5 >> >>", "/S gs ");
-    let (r, took) = b5("compositor, 0.01 pt", &pdf, 600, |_| {});
+    let page = |p: &Pat| a4(p, &[], "/ExtGState << /S << /ca 0.5 >> >>", "/S gs ");
+    let (r, took) = b5("compositor, 0.01 pt, TT 1", &page(&p), 600, |_| {});
+    let spent = r.expect("within the work it is drawn");
+    assert_eq!(spent.tiles, 1, "one execution of the cell");
+    assert!(took <= 20.0, "{took}");
+    let (r, took) = b5("compositor, 0.01 pt, TT 2", &page(&p.tt(2)), 600, |_| {});
     assert!(limit_of(&r, "tiles"), "{r:?}");
     assert!(took <= 1.0, "{took}");
 }
@@ -3771,8 +4111,9 @@ fn text_group_of_a_cell_costs_its_tile() {
 
 /// A10 pages: by the pixel-writing path: (an A3 scene, the rollback `tiling_raster_off`). Tiles one
 /// by one without the compositor and in a group, acceleration (with overlap and a step smaller than
-/// a pixel), an uncoloured pattern, a stroke, text.
-const A10: [(&str, bool); 8] = [
+/// a pixel), an uncoloured pattern, a stroke, text; the repeated cell on a turned lattice, without
+/// and with the compositor.
+const A10: [(&str, bool); 10] = [
     ("grid_tt1@72", true),
     ("grid_tt1@72", false),
     ("ovl_tt2@300", false),
@@ -3781,6 +4122,8 @@ const A10: [(&str, bool); 8] = [
     ("pt2_cmyk@72", false),
     ("stroke@72", false),
     ("text_tr0@72", false),
+    ("turned_tt2", false),
+    ("turned_ca", false),
 ];
 
 fn scene(name: &str) -> Case {
@@ -3817,11 +4160,18 @@ fn view(r: &ifpdf_render::Rendered) -> (String, String) {
 #[test]
 fn a10_bands() {
     for (name, raster_off) in A10 {
-        let case = scene(name);
-        let doc = common::open(&case.pdf);
+        let sample = sample_scenes().into_iter().find(|s| s.0 == name);
+        let (pdf, ppi) = sample.map_or_else(
+            || {
+                let case = scene(name);
+                (case.pdf, case.ppi)
+            },
+            |(_, pdf, ppi)| (pdf, ppi),
+        );
+        let doc = common::open(&pdf);
         let page = doc.page(1).expect("page").expect("the page can be read");
         for sixteen in [false, true] {
-            let options = scene_options(case.ppi, sixteen, raster_off);
+            let options = scene_options(ppi, sixteen, raster_off);
             let one = common::render_with(&doc, &page, &options, common::A2::Full)
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             let want = view(&one);

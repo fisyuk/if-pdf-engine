@@ -85,6 +85,15 @@ pub const fn builtin_cmyk_profile() -> &'static [u8] {
     CMYK
 }
 
+/// Where a page composed under the proof profile comes from ([`Profiles::return_link`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Return {
+    /// The proof profile R itself: R → D.
+    Proof,
+    /// The gray profile G of the set: `[G, R, R, D]`.
+    Gray,
+}
+
 /// The kind of a default link.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LinkKind {
@@ -160,6 +169,8 @@ pub struct Profiles {
     /// mode × black mode. The index is [`cache_index`].
     ///
     group_links: [OnceLock<Built>; GROUP_PAIRS * 12 * KeepCmyk::COUNT],
+    /// The links of [`Profiles::return_link`]: source × black point compensation mode.
+    returns: [OnceLock<Built>; 6],
     /// Sets that differ from this one by the output profile or the proof profile
     /// ([`Profiles::with_output`], [`Profiles::with_proof`]), at most [`OUTPUT_SETS`], the
     /// oldest dropped first.
@@ -282,6 +293,7 @@ impl Profiles {
             links: std::array::from_fn(|_| OnceLock::new()),
             parsed: std::array::from_fn(|_| OnceLock::new()),
             group_links: std::array::from_fn(|_| OnceLock::new()),
+            returns: std::array::from_fn(|_| OnceLock::new()),
             outputs: Mutex::new(Vec::new()),
         }
     }
@@ -554,6 +566,54 @@ impl Profiles {
             )
             .map(Arc::new)
             .map_err(|_| "default link is not built")
+        })
+        .clone()
+    }
+
+    /// The return leg of a page composed under the proof profile of this set, into its output:
+    /// RelativeColorimetric, compensation mode `bpc`, no black mode. From the RGB and CMYK
+    /// profiles of the set it is [`Profiles::link`], which goes through the proof; the gray one
+    /// does not there ([`Profiles::proofs`]).
+    pub(crate) fn return_link(&self, from: Return, bpc: BpcMode) -> Built {
+        let at = 3 * usize::from(from == Return::Gray) + bpc_index(bpc);
+        let Some(slot) = self.returns.get(at) else {
+            return Err("no link");
+        };
+        slot.get_or_init(|| {
+            let Some((proof, proof_model)) = self.proof_profile()? else {
+                return Err("no proof profile");
+            };
+            let output = self.output_profile()?;
+            let model = self.own_model(Own::Output);
+            let options = icc_options(Intent::RelativeColorimetric, bpc != BpcMode::None);
+            let limits = ifpdf_icc::Limits::default();
+            let off = KeepCmyk::Off;
+            match from {
+                Return::Proof => crate::keep::transform(
+                    proof,
+                    proof_model,
+                    output,
+                    model,
+                    &options,
+                    bpc,
+                    off,
+                    &limits,
+                ),
+                Return::Gray => crate::keep::proofed(
+                    &self.own_profile(Own::Gray)?,
+                    Model::Gray,
+                    proof,
+                    proof_model,
+                    output,
+                    model,
+                    &options,
+                    bpc,
+                    off,
+                    &limits,
+                ),
+            }
+            .map(Arc::new)
+            .map_err(|_| "the link from the proof profile to the output cannot be built")
         })
         .clone()
     }

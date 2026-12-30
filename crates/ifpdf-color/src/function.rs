@@ -33,6 +33,15 @@ pub use tint::{TintHandle, TintState, TintTarget, tint_check, tint_check_faults,
 /// The largest number of inputs and outputs of a function (§3).
 const MAX_DIMENSION: usize = 64;
 
+/// The cost of a call of a function of any type beside what it computes ([`Function::cost`]).
+const CALL: u64 = 16;
+
+/// The cost of an interpolation node beside the steps of reading its sample.
+const NODE: u64 = 4;
+
+/// The cost of `libm::pow`: of type 2 and of the operator `exp`.
+const POWER: u64 = 32;
+
 /// The steps [`Function::extent`] takes for a function visited, beside one for each output: the
 /// lists it makes cost about as much as this many samples read.
 const VISIT: u64 = 64;
@@ -295,6 +304,9 @@ enum Kind {
     Stitching {
         functions: Vec<Arc<Function>>,
         bounds: Vec<f32>,
+        /// The largest of `bounds` up to each, where they do not ascend: the search needs an
+        /// ascending list ([`segment`]).
+        rising: Option<Vec<f32>>,
         encode: Vec<f32>,
     },
     Calculator(Program),
@@ -903,7 +915,7 @@ impl Function {
                 n: 0.0,
             },
             quirks: Quirks::NONE,
-            cost: 1,
+            cost: CALL,
             memory: 0,
             height: 0,
             scan: 0,
@@ -972,6 +984,9 @@ impl Function {
             },
         };
         base.outputs = c0.len();
+        // The power is raised once for all outputs; `libm::pow` returns its input at once at N 1.
+        let power = if n == 1.0 { 0 } else { POWER };
+        base.cost = CALL + power + c0.len() as u64;
         base.memory = 8 * c0.len();
         base.kind = Kind::Exponential { c0, c1, n };
         Ok(Ok(base))
@@ -1061,18 +1076,20 @@ impl Function {
                 "length of /Range does not match the number of outputs",
             )));
         }
-        base.cost = cost.saturating_add(1);
+        base.cost = cost.saturating_add(CALL);
         // The walk of sub-functions during the check — one step per element of `/Functions`.
         base.scan = if scan > 0 {
             scan.saturating_add(count as u64)
         } else {
             0
         };
-        base.memory = memory;
+        let rising = rising(&bounds);
+        base.memory = memory.saturating_add(rising.as_ref().map_or(0, |list| 4 * list.len()));
         base.height = height;
         base.kind = Kind::Stitching {
             functions,
             bounds,
+            rising,
             encode,
         };
         Ok(Ok(base))
@@ -1098,10 +1115,18 @@ impl Function {
         self.quirks
     }
 
-    /// An estimate from above of the work of one evaluation: type 0 is the interpolation nodes (2^m
-    /// for `/Order 1`, 4^m for `/Order 3`) × outputs × the steps of reading a sample; the operators
-    /// of type 4; a call of a type 3 subfunction is 1 and the work of the largest of them; type 2
-    /// is 1. Before the first evaluation also the work of checking the `/Order 3` nodes: the caller
+    /// An estimate from above of the work of one evaluation, in units of about a nanosecond,
+    /// the price of a cheap operator of type 4. A call of any type is [`CALL`] and:
+    ///
+    ///
+    /// - type 0: the interpolation nodes × outputs × ([`NODE`] and the steps of reading a sample).
+    ///   The nodes are 2^m for `/Order 1` and 4^m for `/Order 3`, m being the inputs of a `/Size`
+    ///   above 1;
+    /// - type 2: 1 an output, and [`POWER`] once at an `/N` other than 1;
+    /// - type 3: the largest cost of a subfunction;
+    /// - type 4: the operators, of all branches: 1 each, a dearer one by its class (`calc.rs`).
+    ///
+    /// Before the first evaluation also the work of checking the `/Order 3` nodes: the caller
     /// subtracts it from the `function_ops` remainder before the scan of samples.
     ///
     pub fn cost(&self) -> u64 {
@@ -1157,8 +1182,10 @@ impl Function {
             Kind::Stitching {
                 functions,
                 bounds,
+                rising,
                 encode,
             } => {
+                let bounds = (&bounds[..], rising.as_deref().unwrap_or(bounds));
                 quirks |= self.eval_stitching(functions, bounds, encode, input, output, reading)?;
             }
             Kind::Calculator(program) => {
@@ -1204,10 +1231,11 @@ impl Function {
     /// Type 3 (§3.3): the segment by `/Bounds` (on a boundary the right one, by the standard; gs
     /// takes the left one: the `BOUNDARY` quirk), the subfunction input by `/Encode` in float; its
     /// own `/Range` of type 3 clamps the output by the standard (gs does not: the `RANGE` quirk).
+    /// `rising`: the bounds the segment is searched in ([`segment`]).
     fn eval_stitching(
         &self,
         functions: &[Arc<Function>],
-        bounds: &[f32],
+        (bounds, rising): (&[f32], &[f32]),
         encode: &[f32],
         input: &[f32],
         output: &mut [f32],
@@ -1229,8 +1257,7 @@ impl Function {
             x = d1;
             count - 1
         } else {
-            let left = bounds.iter().position(|&b| x <= b).unwrap_or(count - 1);
-            let right = bounds.iter().position(|&b| x < b).unwrap_or(count - 1);
+            let (left, right) = segment(rising, x);
             if left != right {
                 quirks |= Quirks::BOUNDARY;
             }
@@ -1345,6 +1372,7 @@ impl Function {
                 functions,
                 bounds,
                 encode,
+                ..
             } => {
                 let (Some(&x_lo), Some(&x_hi)) = (lo.first(), hi.first()) else {
                     return false;
@@ -1577,6 +1605,7 @@ impl Function {
                 functions,
                 bounds,
                 encode,
+                ..
             } => {
                 let parts = (&functions[..], &bounds[..], &encode[..]);
                 self.stitching_monotonic(parts, first(a), first(b), budget, decided)
@@ -1609,6 +1638,7 @@ impl Function {
                     functions,
                     bounds,
                     encode,
+                    ..
                 },
                 [ends],
             ) => self.stitching_extent(functions, bounds, encode, *ends, steps),
@@ -1881,6 +1911,30 @@ fn join(out: &mut [Option<[f32; 2]>], value: &[f32]) {
             None => [value; 2],
         });
     }
+}
+
+/// The segments of `x` in type 3 before the first bound with x ≤ b and before the first with x < b;
+/// `rising`: the bounds, or the largest up to each where they do not ascend ([`rising`]). For any
+/// bounds the first with x ≤ b is the first with x ≤ the largest so far, and that list ascends.
+fn segment(rising: &[f32], x: f32) -> (usize, usize) {
+    // A comparison with a bound that is no number is false, as in a search from the first.
+    let left = rising.partition_point(|b| !x.le(b));
+    let right = rising.partition_point(|b| !x.lt(b));
+    (left, right)
+}
+
+/// The largest of `bounds` up to each, `None` where they ascend. The parser does not refuse bounds
+/// out of order.
+fn rising(bounds: &[f32]) -> Option<Vec<f32>> {
+    if bounds.is_sorted() {
+        return None;
+    }
+    let mut most = f32::NAN;
+    let list = bounds.iter().map(|&b| {
+        most = most.max(b);
+        most
+    });
+    Some(list.collect())
 }
 
 /// The first input (NaN if there is no input).

@@ -51,6 +51,7 @@ mod edit;
 pub mod icc;
 mod intents;
 mod layers;
+mod linear;
 mod new;
 mod omitted;
 mod page;
@@ -131,7 +132,7 @@ pub use value::{Key, Step, Value};
 pub use ifpdf_cos::{
     Body, Bytes, Decoded, Dict, Error, ErrorKind, ExternalFiles, Layout, Limits, Name, ObjId,
     Object, Parsed, Permit, Put, REPAIRED_COPY, Real, Repair, RepairKind, SaveOptions, Saved,
-    Store, Stream, StreamData, Version, Warning,
+    Spool, Spools, Store, Stream, StreamData, Version, Warning,
 };
 
 /// A re-export of `ifpdf_cos::filter`: the decompression work counter.

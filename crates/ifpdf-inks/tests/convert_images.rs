@@ -380,14 +380,14 @@ fn bomb_image_cache_collisions() {
     assert!(edited.is_ok(), "{:?}", edited.err());
 }
 
-/// An access to the sample cache is from the `function_ops` budget. The function is expensive (10⁵
-/// operators in a non-executed branch): the largest number u of different samples at which the
-/// edit passes — by search; u different ones and as many repeats of one sample as two evaluations
-/// cost (no new evaluations) — `pdf.limit`.
+/// An access to the sample cache is from the `function_ops` budget. The function is expensive
+/// (8·10⁵ operators in a non-executed branch): the largest number u of different samples at which
+/// the edit passes — by search; u different ones and as many repeats of one sample as two
+/// evaluations cost (no new evaluations) — `pdf.limit`.
 #[test]
 fn bomb_image_cache_budget() {
     let mut program = String::from("{ 0 1 eq {");
-    for _ in 0..100_000 {
+    for _ in 0..400_000 {
         program.push_str(" 1 pop");
     }
     program.push_str(" } if pop pop 0 0 0 0 }");
@@ -424,8 +424,9 @@ fn bomb_image_cache_budget() {
             fail = mid;
         }
     }
-    let cost = ((1u64 << 32) / u64::from(pass)) as u32;
-    assert_eq!(run(pass, 2 * cost), Err("pdf.limit".to_string()));
+    // An access is 4 units: two evaluations are half their cost in accesses.
+    let cost = ((1u64 << 34) / u64::from(pass)) as u32;
+    assert_eq!(run(pass, 2 * cost / 4), Err("pdf.limit".to_string()));
 }
 
 /// Under overprint (answer (B)): the `nonzero` channels = the reference `unavailable` (±1), the
@@ -603,11 +604,11 @@ fn bomb_new_image_bytes_limited() {
 }
 
 /// Bomb: DeviceN samples are counted from the `function_ops` budget — 65,536 different pairs
-/// with a function of 10⁵ operators in a non-executed branch — `pdf.limit`.
+/// with a function of 8·10⁵ operators in a non-executed branch — `pdf.limit`.
 #[test]
 fn bomb_image_function_work_limited() {
     let mut program = String::from("{ 0 1 eq {");
-    for _ in 0..100_000 {
+    for _ in 0..400_000 {
         program.push_str(" 1 pop");
     }
     program.push_str(" } if pop pop 0 0 0 0 }");
@@ -721,6 +722,47 @@ fn b5_devicen_dct() {
     let input = page_doc(true, &im, &[(40, yellow.clone())]);
     let without = doc_with(true, "", &im, &[(40, yellow)]);
     overprint(&input, &without, &["Yellow"]);
+}
+
+/// DeviceN samples over an ICCBased alternate keep the scale of its `/Range`, and `/Decode` says
+/// so, for a plain and for a DCT image: output = the reference ±1 over sRGB, which reads an image
+/// without the key as [0 1], and over a profile that does not open with a CalRGB `/Alternate`,
+/// which reads it by `/Range`. `/Range` [0 1]: no `/Decode`.
+#[test]
+fn devicen_samples_over_an_iccbased_range() {
+    const SRGB: &[u8] = include_bytes!("../../ifpdf-icc/tests/fixtures/icc/sRGB.icc");
+    let calrgb = "/Alternate [/CalRGB <</WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2]>>]";
+    let half = "/Range [0 0.5 0 .5 0 0.5]";
+    let devicen = "[/DeviceN [/X /Y /Z] [/ICCBased 41 0 R] 40 0 R]";
+    let function = stream(
+        "/FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1]",
+        b"{ 3 1 roll }",
+    );
+    // Tints under, on and over the bound of `/Range`.
+    let pixels = [51u8, 102, 26, 0, 128, 255, 200, 30, 90, 10, 20, 120];
+    let plain = image(devicen, "/Width 4 /BitsPerComponent 8", &pixels);
+    let dct = dct_image(devicen, &jpeg3(Some(false)));
+    for (keys, profile, decode) in [
+        (half.to_string(), SRGB, true),
+        (format!("{half} {calrgb}"), b"not a profile", true),
+        ("/Range [0 1 0 1.0 0 1]".to_string(), SRGB, false),
+    ] {
+        for im in [&plain, &dct] {
+            let input = page_doc(
+                false,
+                im,
+                &[
+                    (40, function.clone()),
+                    (41, stream(&format!("/N 3 {keys}"), profile)),
+                ],
+            );
+            let output = like_unavailable(&input, &["X", "Y", "Z"]);
+            let Object::Dict(dict) = object(&output, 30) else {
+                panic!("not a stream");
+            };
+            assert_eq!(dict.get(b"Decode").is_some(), decode, "{keys}");
+        }
+    }
 }
 
 /// A DCT image whose output (8 rows) is shorter than its `/Height` (10) is drawn by the render as

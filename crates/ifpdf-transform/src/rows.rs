@@ -133,7 +133,7 @@ impl Rows {
         cache: usize,
         held: usize,
     ) -> Option<Rows> {
-        let fork = colors.fork(space, intent)?;
+        let fork = colors.fork(space, intent, true)?;
         let threads = colors.threads.max(1);
         let workers = (0..threads).map(|_| Worker {
             fork: fork.clone(),
@@ -250,7 +250,7 @@ impl Rows {
                     Some(bytes) => bytes,
                     None => {
                         let components: Vec<f64> = values.iter().map(|v| f64::from(*v)).collect();
-                        let plates = colors.plates(&self.space, &components, self.intent)?;
+                        let plates = colors.plates_sample(&self.space, &components, self.intent)?;
                         let bytes = pixels.written(&plates);
                         self.own.put(key, bytes);
                         bytes
@@ -366,10 +366,10 @@ pub(crate) mod tests {
             converter.set_target(Target::Process(group.expect("limits").expect("group")));
             let mut colors = Colors::new(&doc, &target, converter);
             colors.threads = threads;
-            let mut fork = colors.fork(&space, intent).expect("a fork");
+            let mut fork = colors.fork(&space, intent, true).expect("a fork");
             let own = [near, far].map(|v| {
                 assert!(fork.image(&[v], &mut Ink::default()).is_err(), "{v}");
-                let plates = colors.plates(&space, &[f64::from(v)], intent);
+                let plates = colors.plates_sample(&space, &[f64::from(v)], intent);
                 crate::images::sample_bytes(Model::Gray, 8, &plates.expect("plates"))[0]
             });
             assert_ne!(own[0], own[1]);

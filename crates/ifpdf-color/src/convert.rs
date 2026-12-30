@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
-use ifpdf_content::{CalFault, Color, ColorSpace, First, GState, Src, no_ink};
+use ifpdf_content::{CalFault, Color, ColorSpace, First, GState, IccNumbers, Src, no_ink};
 use ifpdf_icc::{Model, Profile, Transform};
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Document, Name, ObjId, Object, Value};
@@ -17,7 +17,7 @@ use crate::keep::{KeepBlack, KeepCmyk};
 use crate::notes::{BY_STANDARD, Bucket, Collector, Notes};
 use crate::overrides::{Kind, Overrides};
 use crate::planes::{Ink, Planes};
-use crate::profiles::{LinkKind, Own, ProfileId, Profiles, icc_options};
+use crate::profiles::{LinkKind, Own, ProfileId, Profiles, Return, icc_options};
 use crate::quant::{self, path_c, path_k, path_t, unit};
 use crate::targets::{BufferConvert, GroupSpace, SpaceKind, Target};
 use crate::{Error, Intent, Limits, Reading};
@@ -106,6 +106,19 @@ impl Default for Options {
     }
 }
 
+/// How the numbers of an ICCBased space are read ([`Converter::icc_ranges`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct IccRanges {
+    /// The clamp of a colour, a tint too, per component: a value under the first number becomes the
+    /// first, else one over the second becomes the second. A reversed `/Range` stays reversed here,
+    /// so that each value becomes one of its ends.
+    pub clamp: Vec<(f32, f32)>,
+    /// What the bytes 0 and 255 of an Indexed table over the space stand for. No clamp follows.
+    pub entry: Vec<(f32, f32)>,
+    /// Whether `clamp` acts on an image sample too.
+    pub sample: bool,
+}
+
 /// The kind of operation: a fill looks at the `op` flag, a stroke at `OP` (§6.1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Op {
@@ -163,7 +176,7 @@ pub struct Checkpoint {
     spent: Spent,
     ops_left: u64,
     work: Work,
-    gray_pending: u8,
+    gray_pending: u16,
     names_pending: bool,
     notes: Collector,
 }
@@ -176,10 +189,16 @@ pub struct Spent {
     pub decoded: u64,
     /// The largest estimate of the cache memory, in bytes.
     pub memory: u64,
-    /// The count of kind Ts1: the colour events where K by the standard (K = 1 − g) differs from
-    /// the gs rule; an exact sub-count. The place is the render depth: 0 is 8 bits, 1 is 16 bits.
-    /// With kind Ts1 in the set ([`Options::color_gs`]) it is 0.
+    /// The count of kind Ts1: the colour events where a gray by the standard differs from the gs
+    /// rule, those of [`Spent::gray_device`] and of [`Spent::gray_profile`], an event of both once;
+    /// an exact sub-count. The place is the render depth: 0 is 8 bits, 1 is 16 bits. With kind Ts1
+    /// in the set ([`Options::color_gs`]) it is 0.
     pub gray_exact: [u64; 2],
+    /// The events of [`Spent::gray_exact`] of a DeviceGray colour: K = 1 − g.
+    pub gray_device: [u64; 2],
+    /// The events of [`Spent::gray_exact`] of an ICCBased gray, converted through its profile (ISO
+    /// 32000-2 §8.6.5.5), where gs takes it as DeviceGray.
+    pub gray_profile: [u64; 2],
     /// The sub-count of the 'first event' of Ts1, an estimate from above: the events of the
     /// DeviceGray path with an intent that is not Relative and a tone that is not 1, not included
     /// in the exact one (the places are as in [`Spent::gray_exact`]).
@@ -224,11 +243,14 @@ pub struct Spent {
 }
 
 /// Marks of the kinds of colour computation (bits): Ts1 — an exact divergence at 8 and 16 bits,
-/// 'first event' at 8 and 16 bits; Ts2 and Ts3 — a divergence at 8 and 16 bits.
-const MARK_EXACT: [u8; 2] = [1, 2];
-const MARK_FIRST: [u8; 2] = [4, 8];
-const MARK_LAB: [u8; 2] = [16, 32];
-const MARK_CAL: [u8; 2] = [64, 128];
+/// 'first event' at 8 and 16 bits; Ts2 and Ts3 — a divergence at 8 and 16 bits; Ts1 of an ICCBased
+/// gray — an exact divergence at 8 and 16 bits.
+const MARK_EXACT: [u16; 2] = [1, 2];
+const MARK_FIRST: [u16; 2] = [4, 8];
+const MARK_LAB: [u16; 2] = [16, 32];
+const MARK_CAL: [u16; 2] = [64, 128];
+const MARK_PROFILE: [u16; 2] = [256, 512];
+const MARKS: [[u16; 2]; 5] = [MARK_EXACT, MARK_FIRST, MARK_LAB, MARK_CAL, MARK_PROFILE];
 
 /// The largest number of warning records (as `ifpdf_content::Limits::warnings`).
 const NOTES: usize = 4096;
@@ -244,6 +266,17 @@ const LAB_ENCODING: [(f32, f32); 3] = ifpdf_content::LAB_RANGE;
 /// the standard (> 0, S9); the threshold is only for the divergence warning.
 const OPM_THRESHOLD: f64 = 0.5 / 255.0;
 
+/// [`blend_process`] of two values of one channel of the target, 16 bits (ISO 32000-2 §8.6.6.5
+/// leaves the blending open): the contributions multiply, 1 − (1 − a)(1 − b) of an ink, a·b of
+/// light; with a side that adds nothing, the other side exactly.
+fn blend_target(a: u16, b: u16, additive: bool) -> u16 {
+    let product = |a: u16, b: u16| ((u32::from(a) * u32::from(b) + 32767) / 65535) as u16;
+    match additive {
+        true => product(a, b),
+        false => !product(!a, !b),
+    }
+}
+
 /// A process colourant in a CMYK group is not an output one.
 const PROCESS_IN_GROUP_NOTE: &str = "by the standard (ISO 32000-1 §11.7.3): a Separation or DeviceN process colourant in a group with its own CMYK space, not equal to the output one, goes through the alternate";
 
@@ -253,7 +286,9 @@ const INDEX_NOTE: &str =
 
 /// The mixing of a process component of NChannel with the colourant conversion by the `/Colorants`
 /// entry: c = 1 − (1 − a)(1 − b), b is cut to [0, 1]; with a zero side, the other side without
-/// recomputation (the file conversion and the `unavailable` reference count the same).
+/// recomputation. The file conversion counts the same for the entries over DeviceCMYK alone: an
+/// entry over another space it converts through the alternate of the whole DeviceN, where the
+/// drawing mixes it in the space of the target ([`blend_target`]).
 pub fn blend_process(a: f32, b: f32) -> f32 {
     let b = b.clamp(0.0, 1.0);
     if a == 0.0 {
@@ -300,12 +335,39 @@ pub(crate) struct Loaded {
     bytes: Arc<[u8]>,
     id: ProfileId,
     profile: Profile,
+    /// [`Profile::has_from_cie`], once it is asked ([`Loaded::has_from_cie`]).
+    from_cie: std::sync::OnceLock<bool>,
 }
 
 impl Loaded {
     fn new(bytes: Arc<[u8]>, profile: Profile) -> Loaded {
         let id = ProfileId::of(&bytes);
-        Loaded { bytes, id, profile }
+        Loaded {
+            bytes,
+            id,
+            profile,
+            from_cie: Default::default(),
+        }
+    }
+
+    /// Whether the profile has the "from CIE" side a group space needs (ISO 32000-2 8.6.5.5).
+    /// A refusal other than the memory limit is "no".
+    fn has_from_cie(&self, limits: &ifpdf_icc::Limits) -> Result<bool, Error> {
+        if let Some(&has) = self.from_cie.get() {
+            return Ok(has);
+        }
+        let has = match self.profile.has_from_cie(limits) {
+            Ok(has) => has,
+            Err(error) if error.kind == ifpdf_icc::ErrorKind::Limit => {
+                return Err(Error::Limit {
+                    what: "icc_memory",
+                    need: limits.max_memory as u64 + 1,
+                    limit: limits.max_memory as u64,
+                });
+            }
+            Err(_) => false,
+        };
+        Ok(*self.from_cie.get_or_init(|| has))
     }
 
     /// The name of the bytes: equal for equal bytes alone.
@@ -357,11 +419,12 @@ enum Source {
 enum Input {
     /// Clamp to the range, then u = ⌊c·65535⌋ (§5.2 item 1, §4.5).
     Unit(Vec<(f32, f32)>),
-    /// The Lab space (§4.3): the ranges of a and b; a white point that is not D50 by the standard
-    /// — adaptation to D50 before the lcms input, `None` — the values as Lab D50. The white point
-    /// is in a `Box`: a record of the converter cache is 32 bytes, not 120 (`LabWhite` is 96).
+    /// The Lab space (§4.3): the ranges of L (of the space [0, 100], narrower where the space is the
+    /// `/Alternate` of an ICCBased one: [`clamp_first`]), a and b; a white point that is not D50 by the standard
+    /// — adaptation to D50 before the lcms input, `None` — the values as Lab D50. The white point is in
+    /// a `Box`: a record of the converter cache is 32 bytes, not 120 (`LabWhite` is 96).
     ///
-    Lab((f32, f32), (f32, f32), Option<Box<LabWhite>>),
+    Lab([(f32, f32); 3], Option<Box<LabWhite>>),
     /// ICCBased with a Lab profile (L4): input §4.3 with the fixed Lab range of the profile, also
     /// as an alternate or an Indexed base. The `/Range` of the space as given (the Lab range when
     /// absent), only for the note of a `/Range` that does not match the profile
@@ -424,19 +487,31 @@ struct Leaf {
     family: Family,
     way: Way,
     input: Input,
-    channels: usize,
+    /// 1, 3 or 4, in the padding of the flags: a record of the cache is no larger for the range of L*
+    /// in [`Input::Lab`].
+    channels: u8,
     /// The same leaf by the gs rule of the kind (Ts2, Ts3) — only for counting the kind
     /// ([`Converter::mark_twin`]); with the kind in the set — `None`.
     gs: Option<Box<Twin>>,
     /// DeviceGray, DeviceRGB or DeviceCMYK (CalCMYK too), not an ICCBased with recipe bytes:
     /// the object of ISO 32000-2 §11.7.2 (a), (b) in a CIE-based group.
     device: bool,
+    /// The range of the input clamps the samples of an image too: that of an ICCBased space whose
+    /// `/Alternate`, not a Device space, stands in for the profile. Else it clamps colours alone
+    /// ([`Converter::sample`]).
+    bound: bool,
+}
+
+impl Leaf {
+    fn channels(&self) -> usize {
+        usize::from(self.channels)
+    }
 }
 
 /// The twin of a leaf by the gs rule of the kind and the bits of the kind mark at 8 and 16 bits.
 #[derive(Clone, Debug)]
 struct Twin {
-    marks: [u8; 2],
+    marks: [u16; 2],
     leaf: Leaf,
 }
 
@@ -473,12 +548,16 @@ struct Direct {
 /// blending'): a colourant that is not on the device — through its own `/Colorants` entry
 /// (Separation with an alternate DeviceCMYK), the process components — directly; for each process
 /// one c = 1 − (1 − c₁)(1 − c₂) (the Harlequin model, 'multiply blend'); the result is a CMYK leaf
-/// through the path C, as the alternate DeviceCMYK.
+/// through the path C, as the alternate DeviceCMYK. A colourant whose entry has another alternate
+/// goes through it to the target, where its values are mixed in ([`blend_target`]).
+///
 #[derive(Clone, Debug)]
 struct Mix {
     /// (the component number, the function of the `/Colorants` entry).
     functions: Vec<(usize, Arc<Function>)>,
     leaf: Leaf,
+    /// (the component number, the function of the `/Colorants` entry, the leaf of its alternate).
+    own: Vec<(usize, Arc<Function>, Leaf)>,
 }
 
 #[derive(Clone, Debug)]
@@ -561,13 +640,15 @@ struct Last {
     opm1: bool,
     /// Marks Ts1 of the computation ([`MARK_EXACT`], [`MARK_FIRST`]): a repeat from the record is
     /// the same colour event.
-    gray_mark: u8,
+    gray_mark: u16,
     /// A marked use ([`Converter::padded`]): a short Indexed table is zero-padded, not refused.
     padded: bool,
     /// The values are the 16-bit transform output u′ ([`Converter::image_exact`]).
     exact: bool,
     /// A shading colour ([`Converter::shade_raw`]).
     shade_raw: bool,
+    /// An image sample ([`Converter::sample`]).
+    sample: bool,
 }
 
 struct Slot {
@@ -632,12 +713,18 @@ impl std::fmt::Debug for SharedLink {
 /// kinds that [`Options::overrides`] gives another output profile, black point compensation or
 /// black mode) and the converter's own link key (the profile's digest, the link code of intent,
 /// black mode and black point mode, the model code). The configuration (the [`Options`] the
-/// converter is built with) is not in it: a table serves one configuration.
+/// converter is built with) is not in it: a table serves one configuration. A page composed under a
+/// proof profile ([`Converter::compose_under_proof`]) counts its sets from `COMPOSED_SETS`, so that
+/// it shares no link with a page that is not.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LinkKey {
     set: usize,
     key: Key,
 }
+
+/// The number in a [`LinkKey`] of set 0 of a page composed under a proof profile: above every set of
+/// another page (set 0, the proof's and one per object kind).
+const COMPOSED_SETS: usize = 8;
 
 /// Where a converter takes and puts the links it builds: one store per converter
 /// configuration. The converter asks it only where it would build a link, after its own cache
@@ -757,8 +844,8 @@ pub struct Converter<'d> {
     gray_curve: bool,
     /// The marks of kinds (Ts1, Ts2, Ts3) of the current computation and of the current colour
     /// event ([`Converter::event`]).
-    gray_mark: u8,
-    gray_pending: u8,
+    gray_mark: u16,
+    gray_pending: u16,
     /// The record of the space held by a row of [`Converter::convert_shade_row`] or of image
     /// samples ([`Converter::image_row_begin`]).
     held_row: Option<HeldRow>,
@@ -778,6 +865,10 @@ pub struct Converter<'d> {
     /// clamped every other shading colour into the space; a raw Indexed entry b/255 gs does not
     /// clamp.
     shade_raw: bool,
+    /// An image sample is being computed ([`Converter::image`], [`Converter::convert_sample`]), not
+    /// a colour: the `/Range` of an ICCBased space clamps it only where [`Leaf::bound`] says so.
+    ///
+    sample: bool,
     /// [`Converter::image_exact`] is running: the leaf values are the 16-bit transform output u′,
     /// kept in `exact_out` by the leaf and returned by [`Converter::values`] and
     /// [`Converter::leaf_values`] after the marks, which see the values of the path.
@@ -812,6 +903,11 @@ pub struct Converter<'d> {
     /// The set of an object's colour painted with no kind: 0, or the set with the proof
     /// profile ([`Overrides::proof`]).
     object_set: usize,
+    /// The page is composed under a proof profile that is not the output profile
+    /// ([`Converter::compose_under_proof`]).
+    composed: Option<Arc<Composed>>,
+    /// The number of set 0 in a [`LinkKey`]: 0 or [`COMPOSED_SETS`].
+    first_set: usize,
     /// The shared link table: asked at a link build only.
     table: Option<LinkTable>,
     /// [`Converter::output_dependence`]: only added to, for the whole life of the converter.
@@ -832,6 +928,20 @@ struct Set {
     own: KeepCmyk,
     cache: Cache<Cached>,
     gray: [Option<GrayWay>; 4],
+}
+
+/// A page composed under the proof profile R: R is the output profile of every set an object
+/// is painted by, and the finished page goes R → D, D being the output profile.
+struct Composed {
+    /// The profiles of the page with the output profile D and the proof profile R: the return leg.
+    proofed: Arc<Profiles>,
+    /// The name of R.
+    proof: ProfileId,
+    /// The space of the page without a `/CS` of its own: R.
+    space: GroupSpace,
+    /// The set with the output profile D and no proof: the CMYK equivalents of the spot plates.
+    /// The number after it in a [`LinkKey`] is that of the return leg.
+    plates: usize,
 }
 
 /// The record of a space held out of the cache between the colours of a row.
@@ -1009,7 +1119,7 @@ fn leaf_memory(leaf: &Leaf) -> usize {
         std::mem::size_of::<Twin>() + leaf_memory(&twin.leaf)
     });
     let white = match &leaf.input {
-        Input::Lab(_, _, Some(_)) => std::mem::size_of::<LabWhite>(),
+        Input::Lab(_, Some(_)) => std::mem::size_of::<LabWhite>(),
         _ => 0,
     };
     twin + white
@@ -1066,7 +1176,10 @@ fn prepared_depends(prepared: &Prepared, gray_curve: bool) -> bool {
         Prepared::Indexed(indexed) => prepared_depends(&indexed.base, gray_curve),
         Prepared::Direct(direct) => {
             direct.process.is_some()
-                || (direct.mix.as_ref()).is_some_and(|mix| leaf_depends(&mix.leaf, gray_curve))
+                || (direct.mix.as_ref()).is_some_and(|mix| {
+                    leaf_depends(&mix.leaf, gray_curve)
+                        || (mix.own.iter()).any(|(_, _, leaf)| leaf_depends(leaf, gray_curve))
+                })
         }
         Prepared::Alternate(alternate) => leaf_depends(&alternate.leaf, gray_curve),
         Prepared::Refused {
@@ -1087,7 +1200,7 @@ fn prepared_depends(prepared: &Prepared, gray_curve: bool) -> bool {
 
 /// The model of a Device leaf by its component count; `None`: not a Device leaf.
 fn device_model(leaf: &Leaf) -> Option<crate::link::Model> {
-    match leaf.channels {
+    match leaf.channels() {
         1 => Some(crate::link::Model::Gray),
         3 => Some(crate::link::Model::Rgb),
         4 => Some(crate::link::Model::Cmyk),
@@ -1215,6 +1328,13 @@ impl Prepared {
                     direct.function.memory()
                         + direct.process.as_ref().map_or(0, leaf_memory)
                         + 16 * direct.targets.len()
+                        + direct.mix.as_ref().map_or(0, |mix| {
+                            let functions = mix.functions.iter().map(|(_, f)| f.memory());
+                            let own = mix.own.iter().map(|(_, f, leaf)| {
+                                std::mem::size_of::<Leaf>() + f.memory() + leaf_memory(leaf)
+                            });
+                            functions.chain(own).sum()
+                        })
                 }
                 Prepared::Alternate(alternate) => {
                     alternate.function.memory() + leaf_memory(&alternate.leaf)
@@ -1293,6 +1413,7 @@ impl<'d> Converter<'d> {
             names_pending: false,
             padded: false,
             shade_raw: false,
+            sample: false,
             exact: false,
             exact_out: None,
             icc_depth: 0,
@@ -1306,6 +1427,8 @@ impl<'d> Converter<'d> {
             active: 0,
             kind_set: [0; 3],
             object_set: 0,
+            composed: None,
+            first_set: 0,
             table,
             dependence: OutputDependence::default(),
         };
@@ -1376,19 +1499,251 @@ impl<'d> Converter<'d> {
             }
         }
         if sets.len() > 1 {
-            self.sets = sets
-                .into_iter()
-                .map(|(profiles, bpc, own)| Set {
-                    profiles,
-                    bpc,
-                    keep: own.link(),
-                    own,
-                    cache: Cache::new(self.limits.cache),
-                    gray: [None; 4],
-                })
-                .collect();
+            self.sets = self.spare_sets(sets);
         }
         Ok(())
+    }
+
+    /// The sets of these profiles, black point compensations and black modes, with nothing
+    /// prepared.
+    fn spare_sets(&self, sets: Vec<(Arc<Profiles>, bool, KeepCmyk)>) -> Vec<Set> {
+        sets.into_iter()
+            .map(|(profiles, bpc, own)| Set {
+                profiles,
+                bpc,
+                keep: own.link(),
+                own,
+                cache: Cache::new(self.limits.cache),
+                gray: [None; 4],
+            })
+            .collect()
+    }
+
+    /// The page goes to the transparency compositor: called before its first conversion. Under a
+    /// proof profile R ([`Overrides::proof`]) that is not the output profile D the page is then
+    /// composed as on a device whose output profile is R (ISO 32000-2 §11.4.7, NOTE 1): an object
+    /// goes to R once, with its own intent, and [`Converter::page_convert`] takes the finished page
+    /// from its blending space through R to D. The output profile of an object kind is left out, for
+    /// a composed pixel has no kind; the rest of its keys act. With R equal to D the page is the page
+    /// without the proof. Without a proof profile, and on an RGB or gray device, nothing changes.
+    ///
+    ///
+    /// Gives the conversion of a page in the space R ([`Converter::output_space`]) to the plates;
+    /// `None`: the page is composed in the output's space, as without a proof profile.
+    pub fn compose_under_proof(&mut self) -> Result<Option<BufferConvert>, Error> {
+        let Some(overrides) = self.overrides.clone() else {
+            return Ok(None);
+        };
+        let Some(proof) = &overrides.proof else {
+            return Ok(None);
+        };
+        if self.device_additive() || self.first_set != 0 {
+            return Ok(None);
+        }
+        self.switch(0);
+        self.sets.clear();
+        self.kind_set = [0; 3];
+        self.object_set = 0;
+        self.first_set = COMPOSED_SETS;
+        let page = self.profiles.clone();
+        if proof[..] == *page.output() {
+            let mut plain = (*overrides).clone();
+            plain.proof = None;
+            self.set_overrides(&Arc::new(plain))?;
+            return Ok(None);
+        }
+        let proofed = page.with_proof(proof);
+        let simulated = page.with_output(proof);
+        let space = match proofed.proof_profile().map_err(Error::Profile)? {
+            Some((_, Model::Cmyk)) | None => GroupSpace::output(),
+            Some((_, Model::Rgb)) if proof[..] == *page.rgb() => GroupSpace::of(SpaceKind::Rgb),
+            Some((profile, _)) => GroupSpace::of(SpaceKind::File(Arc::new(Loaded::new(
+                proof.clone(),
+                profile.clone(),
+            )))),
+        };
+        let own = self.black.cmyk;
+        let mut sets = vec![(simulated.clone(), self.bpc, own)];
+        for kind in Kind::ALL {
+            let color = overrides.kind(kind);
+            let (bpc, keep) = (color.bpc.unwrap_or(self.bpc), color.keep.unwrap_or(own));
+            let found = sets.iter().position(|set| (set.1, set.2) == (bpc, keep));
+            let at = found.unwrap_or(sets.len());
+            if found.is_none() {
+                sets.push((simulated.clone(), bpc, keep));
+            }
+            if let Some(slot) = self.kind_set.get_mut(kind.index()) {
+                *slot = at;
+            }
+        }
+        let plates = sets.len();
+        sets.push((page, self.bpc, own));
+        self.sets = self.spare_sets(sets);
+        self.composed = Some(Arc::new(Composed {
+            proof: ProfileId::of(proof),
+            proofed,
+            space,
+            plates,
+        }));
+        self.profiles = simulated;
+        self.cache = Cache::new(self.limits.cache);
+        self.gray = [None; 4];
+        self.set_target(Target::Planes);
+        let back = self.page_convert(&self.output_space())?;
+        back.map(Some).map_err(Error::Profile)
+    }
+
+    /// The proof profile is the output profile of the active set ([`Converter::compose_under_proof`]).
+    fn simulated(&self) -> Option<&Composed> {
+        self.composed
+            .as_deref()
+            .filter(|composed| self.active != composed.plates)
+    }
+
+    /// `space` is the space the page has without a `/CS` ([`Converter::output_space`]): the device's,
+    /// or, on a page composed under a proof profile, one byte-equal to that profile.
+    pub fn is_page_space(&self, space: &GroupSpace) -> bool {
+        space.is_output()
+            || self
+                .composed
+                .as_ref()
+                .is_some_and(|composed| self.space_id(space) == Some(composed.proof))
+    }
+
+    /// The name of the profile of a space outside a soft mask.
+    fn space_id(&self, space: &GroupSpace) -> Option<ProfileId> {
+        match &space.kind {
+            SpaceKind::File(loaded) => Some(loaded.id),
+            SpaceKind::Mask(_) => None,
+            kind => self.profiles.own_id(own_of(kind)),
+        }
+    }
+
+    /// The black mode of the link of an object's colour to `group` (`None`: the output) at
+    /// `intent`. Under a composed proof the leg to the proof profile takes one at Perceptual and
+    /// Saturation alone, as on a page that is not composed.
+    fn object_keep(&self, group: Option<&GroupSpace>, intent: Intent) -> KeepCmyk {
+        let relative = matches!(
+            intent,
+            Intent::RelativeColorimetric | Intent::AbsoluteColorimetric
+        );
+        let proof = group.is_none_or(GroupSpace::is_output) && self.simulated().is_some();
+        match relative && proof {
+            true => KeepCmyk::Off,
+            false => self.keep,
+        }
+    }
+
+    /// The conversion of the finished page from its blending space `from` to the plates: one link,
+    /// RelativeColorimetric, with the black point compensation of [`Options::bpc`] and no black mode.
+    /// Under a composed proof it is R → D from the proof profile R, `[P, R, R, D]` from another
+    /// profile P, and from DeviceGray K = 1 − g in a CMYK R, then R → D; otherwise
+    /// [`Converter::buffer_convert`] into the output.
+    pub fn page_convert(
+        &mut self,
+        from: &GroupSpace,
+    ) -> Result<Result<BufferConvert, &'static str>, Error> {
+        let output = self.output_space();
+        let Some(composed) = self.composed.clone() else {
+            return self.buffer_convert(from, &output, Intent::RelativeColorimetric);
+        };
+        let mode = self.mode_of(
+            Intent::RelativeColorimetric,
+            ifpdf_content::BlackPoint::Default,
+        );
+        let proofed = &composed.proofed;
+        let gray = matches!(from.kind, SpaceKind::Gray) && output.is_plates() && !self.gray_curve;
+        let link = if self.is_page_space(from) || gray {
+            proofed.return_link(Return::Proof, mode)
+        } else {
+            match &from.kind {
+                SpaceKind::Gray => proofed.return_link(Return::Gray, mode),
+                SpaceKind::Rgb | SpaceKind::Cmyk => {
+                    let kind = match &from.kind {
+                        SpaceKind::Rgb => LinkKind::Rgb,
+                        _ => LinkKind::Cmyk,
+                    };
+                    proofed.link(kind, Intent::RelativeColorimetric, mode, KeepCmyk::Off)
+                }
+                SpaceKind::File(loaded) => self.return_chain(&loaded.clone(), &composed, mode)?,
+                SpaceKind::Output(_) | SpaceKind::Mask(_) => {
+                    Err("the page group space has no return leg")
+                }
+            }
+        };
+        let link = match link {
+            Ok(link) => link,
+            Err(kind) => return Ok(Err(kind)),
+        };
+        if gray {
+            add2(&mut self.spent.gray_exact, [1, 1]);
+            add2(&mut self.spent.gray_device, [1, 1]);
+        }
+        if link.differs_from_lcms() {
+            add2(&mut self.spent.bpc_iso, [1, 1]);
+        }
+        Ok(Ok(BufferConvert {
+            link: Some(link),
+            gray_k: gray,
+            from: from.channels(),
+            to: 4,
+        }))
+    }
+
+    /// The chain `[P, R, R, D]` of a page group with the file profile P.
+    fn return_chain(
+        &mut self,
+        loaded: &Loaded,
+        composed: &Composed,
+        mode: ifpdf_icc::BpcMode,
+    ) -> Result<Result<Arc<Transform>, &'static str>, Error> {
+        self.count_link()?;
+        let limits = self.icc_limits();
+        let proofed = &composed.proofed;
+        let output = proofed.output_profile().map_err(Error::Profile)?;
+        let Some((proof, proof_model)) = proofed.proof_profile().map_err(Error::Profile)? else {
+            return Ok(Err("no proof profile"));
+        };
+        let model = icc_model(loaded.model());
+        let intent = Intent::RelativeColorimetric;
+        let build = || {
+            crate::keep::proofed(
+                &loaded.profile,
+                model,
+                proof,
+                proof_model,
+                output,
+                proofed.own_model(Own::Output),
+                &icc_options(intent, mode != ifpdf_icc::BpcMode::None),
+                mode,
+                KeepCmyk::Off,
+                &limits,
+            )
+        };
+        let built = match &self.table {
+            Some(table) => table.link(
+                LinkKey {
+                    set: self.first_set + composed.plates + 1,
+                    key: Key::TargetLink(
+                        Some(loaded.id),
+                        proofed.own_id(Own::Output),
+                        link_code(intent, KeepCmyk::Off, mode),
+                        model_code(model),
+                    ),
+                },
+                build,
+            ),
+            None => build().map(Arc::new),
+        };
+        match built {
+            Ok(link) => Ok(Ok(link)),
+            Err(error) if error.kind == ifpdf_icc::ErrorKind::Limit => Err(Error::Limit {
+                what: "icc_memory",
+                need: self.limits.icc_memory as u64 + 1,
+                limit: self.limits.icc_memory as u64,
+            }),
+            Err(_) => Ok(Err("broken ICC profile of the group: link is not built")),
+        }
     }
 
     /// The kind of the objects painted from now on; `None` — no kind, the page-wide
@@ -1408,7 +1763,7 @@ impl<'d> Converter<'d> {
     fn keys_act(&self) -> bool {
         match &self.target {
             Target::Planes => true,
-            Target::Process(group) => group.is_output(),
+            Target::Process(group) => self.is_page_space(group),
             Target::MaskGray => false,
         }
     }
@@ -1530,10 +1885,16 @@ impl<'d> Converter<'d> {
     }
 
     /// The marks of an event go to the counts of kinds Ts1, Ts2, Ts3 (one per depth).
-    fn add_marks(spent: &mut Spent, mark: u8) {
+    fn add_marks(spent: &mut Spent, mark: u16) {
         let (exact, first) = Self::gray_counts(mark);
         add2(&mut spent.gray_exact, exact);
         add2(&mut spent.gray_first, first);
+        for (count, bits) in [
+            (&mut spent.gray_device, MARK_EXACT),
+            (&mut spent.gray_profile, MARK_PROFILE),
+        ] {
+            add2(count, bits.map(|bit| u64::from(mark & bit != 0)));
+        }
         add2(
             &mut spent.lab_white,
             MARK_LAB.map(|bit| u64::from(mark & bit != 0)),
@@ -1545,8 +1906,9 @@ impl<'d> Converter<'d> {
     }
 
     /// The contribution of the event marks to the Ts1 sub-counts (8 and 16 bits).
-    fn gray_counts(mark: u8) -> ([u64; 2], [u64; 2]) {
-        let exact = MARK_EXACT.map(|bit| u64::from(mark & bit != 0));
+    fn gray_counts(mark: u16) -> ([u64; 2], [u64; 2]) {
+        let [a, b] = [MARK_EXACT, MARK_PROFILE];
+        let exact = [a[0] | b[0], a[1] | b[1]].map(|bits| u64::from(mark & bits != 0));
         let mut first = MARK_FIRST.map(|bit| u64::from(mark & bit != 0));
         for (f, e) in first.iter_mut().zip(exact) {
             *f *= 1 - e;
@@ -1554,11 +1916,12 @@ impl<'d> Converter<'d> {
         (exact, first)
     }
 
-    /// A Ts1 mark of a computation: `standard` and `gs` are the plate values (cv or frac by the
-    /// path `path`) by the standard and by the gs rule; a difference at the render depth is the
-    /// exact sub-count, otherwise with `first` the 'first event'. With `order`, gs gives `gs` or
-    /// the value by the standard depending on the first gray event of the page; the difference goes
-    /// to the 'first event', not to the exact one.
+    /// A Ts1 mark of a computation: `standard` and `gs` are the plate values (cv or frac by the path
+    /// `path`) by the standard and by the gs rule; a difference at the render depth is the exact
+    /// sub-count, otherwise with `first` the 'first event'. With `order`, gs gives `gs` or the value
+    /// by the standard depending on the first gray event of the page; the difference goes to the
+    /// 'first event', not to the exact one. `kind`: the exact mark, [`MARK_EXACT`] or
+    /// [`MARK_PROFILE`].
     fn mark_gray(
         &mut self,
         standard: [u16; 4],
@@ -1566,6 +1929,7 @@ impl<'d> Converter<'d> {
         path: Path,
         first: bool,
         order: bool,
+        kind: [u16; 2],
     ) {
         if self.gray_curve {
             return;
@@ -1581,7 +1945,7 @@ impl<'d> Converter<'d> {
             *eight |= quant::eight(a) != quant::eight(b);
             *sixteen |= a != b;
         }
-        for ((differs, exact), first_bit) in differs.into_iter().zip(MARK_EXACT).zip(MARK_FIRST) {
+        for ((differs, exact), first_bit) in differs.into_iter().zip(kind).zip(MARK_FIRST) {
             if differs && order {
                 self.gray_mark |= first_bit;
             } else if differs {
@@ -1601,14 +1965,15 @@ impl<'d> Converter<'d> {
         let standard = [0, 0, 0, path.apply(unit(1.0 - g))];
         let gs = [0, 0, 0, path.apply(quant::gray_v(unit(g), intent))];
         let first = intent != Intent::RelativeColorimetric && g != 1.0;
-        self.mark_gray(standard, gs, path, first, false);
+        self.mark_gray(standard, gs, path, first, false, MARK_EXACT);
         standard
     }
 
     /// A Ts1 mark for ICCBased with the `gray` bytes (by the standard a link by its own profile,
-    /// `standard`): against the gs curve from `u`. With an intent that is not Relative, gs takes
-    /// the curve only if the first gray event of the page built it; otherwise the same link as the
-    /// standard: the difference from the curve is the 'first event'.
+    /// `standard`): against the gs curve from `u`, a count of its own ([`Spent::gray_profile`]).
+    /// With an intent that is not Relative, gs takes the curve only if the first gray event of the
+    /// page built it; otherwise the same link as the standard: the difference from the curve is the
+    /// 'first event'.
     fn mark_gray_profile(
         &mut self,
         leaf: &Leaf,
@@ -1617,7 +1982,7 @@ impl<'d> Converter<'d> {
         intent: Intent,
         path: Path,
     ) {
-        if self.gray_curve || leaf.channels != 1 {
+        if self.gray_curve || leaf.channels() != 1 {
             return;
         }
         let Way::Link {
@@ -1632,7 +1997,7 @@ impl<'d> Converter<'d> {
         }
         let gs = [0, 0, 0, path.apply(quant::gray_v(u, intent))];
         let order = intent != Intent::RelativeColorimetric;
-        self.mark_gray(standard, gs, path, false, order);
+        self.mark_gray(standard, gs, path, false, order, MARK_PROFILE);
     }
 
     /// `/UseBlackPtComp` of the graphics state of the next colour events (ISO 32000-2
@@ -1685,7 +2050,7 @@ impl<'d> Converter<'d> {
     ///
     pub fn set_target(&mut self, target: Target) {
         self.target = match target {
-            Target::Planes if self.device_additive() => Target::Process(
+            Target::Planes if !self.output_space().is_plates() => Target::Process(
                 self.planes_near
                     .clone()
                     .unwrap_or_else(|| self.output_space()),
@@ -1703,10 +2068,14 @@ impl<'d> Converter<'d> {
             .cloned();
     }
 
-    /// The device space: the plates for CMYK, otherwise the RGB or gray device buffer.
-    ///
+    /// The device space: the plates for CMYK, otherwise the RGB or gray device buffer. On a page
+    /// composed under a proof profile, the space of that profile
+    /// ([`Converter::compose_under_proof`]).
     pub fn output_space(&self) -> GroupSpace {
-        GroupSpace::device(self.device)
+        match &self.composed {
+            Some(composed) => composed.space.clone(),
+            None => GroupSpace::device(self.device),
+        }
     }
 
     /// An RGB or gray device: there are no named colourants, overprint is not executed
@@ -1880,7 +2249,15 @@ impl<'d> Converter<'d> {
                     Ok(loaded) => loaded,
                     Err(kind) => return Ok(Err(kind)),
                 };
+                // A blending space takes both sides of a profile the engine processes (§8.6.5.5:
+                // "shall have both").
+                if let Some(kind) = loaded.unsupported() {
+                    return Ok(Err(kind));
+                }
                 let bytes = &loaded.bytes[..];
+                if bytes != self.profiles.output() && !loaded.has_from_cie(&self.icc_limits())? {
+                    return Ok(Err(NO_FROM_CIE));
+                }
                 match loaded.profile.color_space() {
                     // A profile byte-for-byte equal to the device profile is a device space (for
                     // CMYK — plates, as before).
@@ -1889,7 +2266,7 @@ impl<'d> Converter<'d> {
                     | ifpdf_icc::ColorSpace::Cmyk
                         if bytes == self.profiles.output() =>
                     {
-                        own(Own::Output)
+                        return Ok(Ok(self.output_space()));
                     }
                     // A Device kind by bytes — only by the gs rule Ts1: by the standard — the file
                     // profile.
@@ -1963,7 +2340,9 @@ impl<'d> Converter<'d> {
         } else {
             intent
         };
-        if from.same(to) {
+        // Under a composed proof one profile is one space, whatever names it.
+        let one = self.composed.is_some() && self.is_page_space(from) && self.is_page_space(to);
+        if from.same(to) || one {
             return Ok(Ok(BufferConvert {
                 link: None,
                 gray_k: false,
@@ -1983,6 +2362,7 @@ impl<'d> Converter<'d> {
             )
         {
             add2(&mut self.spent.gray_exact, [1, 1]);
+            add2(&mut self.spent.gray_device, [1, 1]);
             return Ok(Ok(BufferConvert {
                 link: None,
                 gray_k: true,
@@ -2063,6 +2443,7 @@ impl<'d> Converter<'d> {
                         (self.profiles.own_model(own), self.profiles.own_profile(own))
                     }
                 };
+                let asked = keep;
                 let keep = keep.effective(src_model, dst_model);
                 let key = self.target_key(src, src_model, dst, intent, keep);
                 if let Some(Cached::Strong(link)) = self.cache.get(&key) {
@@ -2091,7 +2472,7 @@ impl<'d> Converter<'d> {
                 let built = match &self.table {
                     Some(table) => table.link(
                         LinkKey {
-                            set: self.active,
+                            set: self.first_set + self.active,
                             key: key.clone(),
                         },
                         build,
@@ -2109,6 +2490,29 @@ impl<'d> Converter<'d> {
                         need: self.limits.icc_memory as u64 + 1,
                         limit: self.limits.icc_memory as u64,
                     }),
+                    // The group profile has no table for the intent (ICC.1:2022 8.10.2), but one for
+                    // the default intent (ISO 32000-2 8.6.5.8), or it were no group space: the
+                    // object goes by that one, kept under the key of the intent asked, so the
+                    // failure is built once.
+                    Err(_)
+                        if matches!(dst.kind, SpaceKind::File(_))
+                            && intent != Intent::RelativeColorimetric =>
+                    {
+                        let relative = Intent::RelativeColorimetric;
+                        let link = match self.target_link(src, dst, relative, asked)? {
+                            Ok(link) => link,
+                            Err(kind) => return Ok(Err(kind)),
+                        };
+                        let memory = std::mem::size_of::<Arc<Transform>>() + 64;
+                        self.cache.put(key, Cached::Strong(link.clone()), memory)?;
+                        self.note(
+                            "pdf.content",
+                            "the profile of the group /CS has no usable \"from CIE\" table for \
+                             the rendering intent of an object (ICC.1:2022 8.10.2): the object \
+                             goes into the group by RelativeColorimetric (ISO 32000-2 8.6.5.8)",
+                        );
+                        Ok(Ok(link))
+                    }
                     Err(_) => Ok(Err("broken ICC profile of the group: link is not built")),
                 }
             }
@@ -2351,7 +2755,7 @@ impl<'d> Converter<'d> {
         let result = self.convert(space, components, intent, out);
         self.shade_raw = false;
         let mut mine = self.gray_pending;
-        for bits in [MARK_EXACT, MARK_FIRST, MARK_LAB, MARK_CAL] {
+        for bits in MARKS {
             let [eight, sixteen] = bits;
             mine &= !eight;
             if mine & sixteen != 0 {
@@ -2360,6 +2764,82 @@ impl<'d> Converter<'d> {
         }
         self.gray_pending = before | mine;
         result
+    }
+
+    /// [`Converter::convert`] for an image sample or a `/Matte` in the space of the image: the
+    /// `/Range` of an ICCBased space does not clamp it where [`Converter::image_numbers`] does not
+    /// answer [`IccNumbers::Range`].
+    pub fn convert_sample(
+        &mut self,
+        space: &Arc<ColorSpace>,
+        components: &[f32],
+        intent: Intent,
+        out: &mut [u16],
+    ) -> Result<Painted, Error> {
+        self.sample = true;
+        let result = self.convert(space, components, intent, out);
+        self.sample = false;
+        result
+    }
+
+    /// What the samples of an image in the ICCBased `space` stand for: by the check of the
+    /// painting, whether the profile is processed ([`Converter::unprocessed`]), and by the space
+    /// that stands in for one that is not. A space read as DeviceCMYK and any other space:
+    /// [`IccNumbers::Unit`].
+    pub fn image_numbers(&mut self, space: &ColorSpace) -> Result<IccNumbers, Error> {
+        let ColorSpace::IccBased {
+            n,
+            p,
+            alternate,
+            profile,
+            ..
+        } = space
+        else {
+            return Ok(IccNumbers::Unit);
+        };
+        if self.cmyk_replaced(space)? {
+            return Ok(IccNumbers::Unit);
+        }
+        Ok(if self.unprocessed(*n, *p, profile)? {
+            match usable_alternate(*n, alternate.as_deref()) {
+                Some(space) if p.is_none() && !device_space(space) => IccNumbers::Range,
+                _ => IccNumbers::Unit,
+            }
+        } else if self.lab_based(space)? {
+            IccNumbers::Lab
+        } else {
+            IccNumbers::Unit
+        })
+    }
+
+    /// How the numbers of the ICCBased `space` are read: the leaf of the painting
+    /// ([`Converter::icc`]), so by the profile, or by the space that stands in for one that is not
+    /// processed. `None`: the space has no such leaf (it is refused, or its `/Alternate` is a
+    /// Separation, DeviceN or Indexed).
+    pub fn icc_ranges(&mut self, space: &ColorSpace) -> Result<Option<IccRanges>, Error> {
+        let Prepared::Leaf(leaf) = self.prepare(space)? else {
+            return Ok(None);
+        };
+        let clamp = leaf_ranges(&leaf);
+        let entry = match &leaf.input {
+            Input::Unit(ranges) => vec![(0.0, 1.0); ranges.len()],
+            Input::LabProfile(_) => LAB_ENCODING.to_vec(),
+            // As `unit_inputs` reads an entry: L* in [0, 100], a reversed pair by the encoding. With a
+            // white point other than D50 the entry goes from the first number of the pair to the
+            // second, and the clamp of the adaptation turns a reversed pair's one end into the other.
+            Input::Lab([_, a, b], white) => std::iter::once((0.0, 100.0))
+                .chain([*a, *b].map(|(lo, hi)| match (lo > hi, white) {
+                    (false, _) => (lo, hi),
+                    (true, None) => (-128.0, 127.0),
+                    (true, Some(_)) => (hi, lo),
+                }))
+                .collect(),
+        };
+        Ok(Some(IccRanges {
+            clamp,
+            entry,
+            sample: leaf.bound,
+        }))
     }
 
     /// [`Converter::convert_shade`] for one colour of a row: the same values, notes, marks and
@@ -2392,7 +2872,7 @@ impl<'d> Converter<'d> {
         self.scratch.ink = ink;
         self.shade_raw = false;
         let mut mine = self.gray_pending;
-        for bits in [MARK_EXACT, MARK_FIRST, MARK_LAB, MARK_CAL] {
+        for bits in MARKS {
             let [eight, sixteen] = bits;
             mine &= !eight;
             if mine & sixteen != 0 {
@@ -2526,6 +3006,7 @@ impl<'d> Converter<'d> {
             return Ok(Painted::Nothing);
         }
         self.padded = marked;
+        self.sample = true;
         let result = if self.image_row {
             let intent = self.object_intent(intent);
             let set = self.enter();
@@ -2535,6 +3016,7 @@ impl<'d> Converter<'d> {
         } else {
             self.compute(space, components, intent, flag, mode, false, out)
         };
+        self.sample = false;
         self.padded = false;
         result
     }
@@ -2713,7 +3195,7 @@ impl<'d> Converter<'d> {
                 // An equivalent is its own colour event Ts1.
                 self.event();
                 self.gray_mark = 0;
-                let result = self.equivalent(plane, &first);
+                let result = self.plate_equivalent(plane, &first);
                 self.gray_pending |= self.gray_mark;
                 self.event();
                 result
@@ -2749,6 +3231,23 @@ impl<'d> Converter<'d> {
             ),
         );
         Equivalent::Unready
+    }
+
+    /// [`Converter::equivalent`] in the output profile: a page composed under a proof profile
+    /// leaves that profile for it.
+    fn plate_equivalent(&mut self, plane: usize, first: &First) -> Result<Equivalent, Error> {
+        let Some(plates) = self.composed.as_ref().map(|composed| composed.plates) else {
+            return self.equivalent(plane, first);
+        };
+        let target = std::mem::take(&mut self.target);
+        let near = self.planes_near.take();
+        let before = self.active;
+        self.switch(plates);
+        let result = self.equivalent(plane, first);
+        self.switch(before);
+        self.target = target;
+        self.planes_near = near;
+        result
     }
 
     /// The equivalent by the first registration: Separation is tint 1.0, DeviceN is the unit vector
@@ -2828,7 +3327,7 @@ impl<'d> Converter<'d> {
         } else {
             DEVICE_N_COUNTS
         };
-        let function = match self.tint(tint, inputs, leaf.channels, counts)? {
+        let function = match self.tint(tint, inputs, leaf.channels(), counts)? {
             Ok(function) => function,
             // Broken input: no object of the space is drawn, the composite has no CMYK equivalent
             // of the colourant.
@@ -2898,7 +3397,7 @@ impl<'d> Converter<'d> {
         let Ok(mut leaf) = self.alternate_leaf(alternate)? else {
             return Ok(None);
         };
-        let Ok(function) = self.tint(tint, inputs, leaf.channels, counts)? else {
+        let Ok(function) = self.tint(tint, inputs, leaf.channels(), counts)? else {
             return Ok(None);
         };
         let mut tones = vec![0f32; inputs];
@@ -2936,7 +3435,7 @@ impl<'d> Converter<'d> {
                     outputs.fill(0.0);
                 }
                 let u = self.unit_inputs(&leaf, &outputs, Mode::Alternate);
-                input.extend(u.iter().take(leaf.channels));
+                input.extend(u.iter().take(leaf.channels()));
                 paper |= fault;
             }
         }
@@ -3153,6 +3652,7 @@ impl<'d> Converter<'d> {
             && last.padded == self.padded
             && last.exact == self.exact
             && last.shade_raw == self.shade_raw
+            && last.sample == self.sample
         {
             out.clone_from(&last.ink);
             self.opm1 = last.opm1;
@@ -3200,6 +3700,7 @@ impl<'d> Converter<'d> {
             padded: self.padded,
             exact: self.exact,
             shade_raw: self.shade_raw,
+            sample: self.sample,
         });
         last.components.clear();
         last.components
@@ -3215,6 +3716,7 @@ impl<'d> Converter<'d> {
         last.padded = self.padded;
         last.exact = self.exact;
         last.shade_raw = self.shade_raw;
+        last.sample = self.sample;
         self.gray_pending |= self.gray_mark;
         last.ink.clone_from(out);
         let memory = slot.memory() + 8 * out.values.len() + 4 * components.len();
@@ -3498,7 +4000,7 @@ impl<'d> Converter<'d> {
         if !self.draft {
             return Ok(self.refuse(kind));
         }
-        let mut fallback = self.device_leaf(leaf.channels);
+        let mut fallback = self.device_leaf(leaf.channels());
         self.evaluate(&mut fallback, components, input, intent, flag, mode, out)
     }
 
@@ -3737,11 +4239,51 @@ impl<'d> Converter<'d> {
                 *slot = blend_process(*slot, value);
             }
         }
-        let values = match self.values(&mut mix.leaf, &process, Mode::Alternate, intent, Path::C)? {
-            Ok(values) => values,
-            Err(_) if self.draft => return Ok(Painted::Cancelled),
-            Err(kind) => return Ok(self.refuse(kind)),
+        // A CMYK part of no ink is skipped, so a lone colourant equals its Separation.
+        let mut values = None;
+        if mix.own.is_empty() || process.iter().any(|&c| c != 0.0) {
+            match self.values(&mut mix.leaf, &process, Mode::Alternate, intent, Path::C)? {
+                Ok(cmyk) => values = Some(cmyk),
+                Err(_) if self.draft => return Ok(Painted::Cancelled),
+                Err(kind) => return Ok(self.refuse(kind)),
+            }
+        }
+        let additive = match &self.target {
+            Target::Planes => false,
+            Target::Process(group) => group.additive(),
+            Target::MaskGray => true,
         };
+        for (component, function, leaf) in &mut mix.own {
+            let t = tone(components.get(*component).copied().unwrap_or(1.0));
+            let mut outputs = [0f32; 4];
+            if let Err(fault) = self.eval_function(function, &[t], &mut outputs)? {
+                let kind = format!("error evaluating the tint function: {}", fault.name());
+                if fault == Fault::FewResults {
+                    self.drawn(&kind);
+                    return Ok(Painted::Cancelled);
+                }
+                if self.draft {
+                    return Ok(Painted::Cancelled);
+                }
+                return Ok(self.refuse(&kind));
+            }
+            let outputs = outputs.get(..leaf.channels()).unwrap_or(&outputs);
+            let own = match self.values(leaf, outputs, Mode::Alternate, intent, Path::C)? {
+                Ok(own) => own,
+                Err(_) if self.draft => return Ok(Painted::Cancelled),
+                Err(kind) => return Ok(self.refuse(kind)),
+            };
+            values = Some(match values {
+                None => own,
+                Some(mut mixed) => {
+                    for (slot, value) in mixed.iter_mut().zip(own) {
+                        *slot = blend_target(*slot, value, additive);
+                    }
+                    mixed
+                }
+            });
+        }
+        let values = values.unwrap_or_default();
         for (plane, value) in values.iter().enumerate() {
             out.set(plane, *value);
         }
@@ -3812,7 +4354,7 @@ impl<'d> Converter<'d> {
 
     /// A mark of kind `marks` (Ts2, Ts3): the values of the plate or buffer (cv or frac by the path
     /// `path`) by the standard and by the gs rule differ at 8 or 16 bits.
-    fn mark_kind(&mut self, marks: [u8; 2], standard: [u16; 4], gs: [u16; 4], path: Path) {
+    fn mark_kind(&mut self, marks: [u16; 2], standard: [u16; 4], gs: [u16; 4], path: Path) {
         let cv = |v: u16| match path {
             Path::Frac => quant::cv(v),
             _ => v,
@@ -3863,7 +4405,7 @@ impl<'d> Converter<'d> {
         let gray = matches!(leaf.way, Way::Gray | Way::GrayProfile | Way::Curve);
         let mut from = leaf_from(leaf);
         let u = self.unit_inputs(leaf, components, input);
-        let channels = leaf.channels.min(4);
+        let channels = leaf.channels().min(4);
         let u = u.get(..channels).unwrap_or(&u[..]);
         match target {
             // Answered above.
@@ -3910,7 +4452,9 @@ impl<'d> Converter<'d> {
                 // DeviceCMYK (device CMYK) in a DeviceGray group — ISO 32000-2 §10.4.2.3
                 // (interpretation 10); by the gs rule Ts1 — the link output → sGrey. The Ts1 event
                 // — gray by the formula against gray by the link at the depth of the buffer.
+                // `equal` alone may be the equality to the output under a composed proof.
                 if !substituted
+                    && self.profiles.cmyk_identity()
                     && matches!(group.kind, SpaceKind::Gray)
                     && matches!(
                         leaf.family,
@@ -3926,7 +4470,7 @@ impl<'d> Converter<'d> {
                     if let Ok(link) = self.target_link(&from, &group, intent, self.keep)?
                         && link.apply(u, &mut gs[..1]).is_ok()
                     {
-                        self.mark_gray(standard, gs.map(quantize), path, false, false);
+                        self.mark_gray(standard, gs.map(quantize), path, false, false, MARK_EXACT);
                     }
                     return Ok(Ok(standard));
                 }
@@ -3946,7 +4490,10 @@ impl<'d> Converter<'d> {
                 {
                     return Ok(values.map(|values| values.map(quantize)));
                 }
-                let same = same_space(&from, &group);
+                let same = same_space(&from, &group)
+                    || self.composed.as_ref().is_some_and(|composed| {
+                        self.is_page_space(&group) && self.source_id(&from) == Some(composed.proof)
+                    });
                 if same {
                     for (slot, &value) in out.iter_mut().zip(u) {
                         *slot = quantize(value);
@@ -3954,7 +4501,8 @@ impl<'d> Converter<'d> {
                     self.keep_exact(u);
                     return Ok(Ok(out));
                 }
-                let link = match self.target_link(&from, &group, intent, self.keep)? {
+                let keep = self.object_keep(Some(&group), intent);
+                let link = match self.target_link(&from, &group, intent, keep)? {
                     Ok(link) => link,
                     Err(kind) => return Ok(Err(kind)),
                 };
@@ -4171,6 +4719,9 @@ impl<'d> Converter<'d> {
 
     /// The output profile of the page, whatever set is active.
     fn page_output(&self) -> &[u8] {
+        if let Some(composed) = &self.composed {
+            return composed.proofed.output();
+        }
         match self.sets.first() {
             Some(page) if self.active != 0 => page.profiles.output(),
             _ => self.profiles.output(),
@@ -4224,15 +4775,15 @@ impl<'d> Converter<'d> {
         Ok(())
     }
 
-    /// [`Converter::mark_group_space`] of the `/CS` of the page group: a DeviceCMYK is not the
-    /// output's own under a `/DefaultCMYK` of the page's `resources` that [`Options::icc_cmyk`]
+    /// [`Converter::mark_group_space`] of the `/CS` of the page group: a DeviceCMYK (CalCMYK too,
+    /// ISO 32000-2 8.6.5.1) is not the output's own under a `/DefaultCMYK` of the page's `resources` that [`Options::icc_cmyk`]
     /// does not replace.
     pub fn mark_page_space(
         &mut self,
         resources: &ifpdf_model::Resources<'_>,
         space: &ColorSpace,
     ) -> Result<(), Error> {
-        if matches!(space, ColorSpace::DeviceCMYK) {
+        if matches!(space, ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_)) {
             let found = resources
                 .lookup(ifpdf_model::Category::ColorSpace, b"DefaultCMYK")
                 .map_err(Error::Pdf)?;
@@ -4342,7 +4893,7 @@ impl<'d> Converter<'d> {
             Way::Link { model, .. } => {
                 let model = *model;
                 let u = self.unit_inputs(leaf, components, input);
-                let channels = leaf.channels.min(4);
+                let channels = leaf.channels().min(4);
                 // The link goes first, as in `values_one`: a link lcms cannot build is refused
                 // as at `OFF` (a mode does not change which inputs are refused, ruling of
                 // 2026-12-06); the own rule then replaces the values.
@@ -4369,8 +4920,20 @@ impl<'d> Converter<'d> {
     /// leaf has not more than 4 channels (Gray, RGB, Lab, CMYK); others are 0.
     fn unit_inputs(&mut self, leaf: &Leaf, components: &[f32], input: Mode) -> [u16; 4] {
         let take = |k: usize| components.get(k).copied().unwrap_or(0.0);
-        let channels = leaf.channels.min(4);
+        let channels = leaf.channels().min(4);
         let lab = |u: [u16; 3]| [u[0], u[1], u[2], 0];
+        // The components of a Lab space, L* in its range; a* and b* are clamped with the link input.
+        let of_lab = |(lo, hi): (f32, f32)| {
+            let l = take(0);
+            let l = if l < lo {
+                lo
+            } else if l > hi {
+                hi
+            } else {
+                l
+            };
+            [l, take(1), take(2)]
+        };
         match (&leaf.input, input) {
             // S6, ISO 32000-1 §8.6.6.3: the record byte 'scaled to the range of the corresponding
             // colour component in the base colour space' — 0 is the minimum, 255 the maximum. A
@@ -4378,7 +4941,7 @@ impl<'d> Converter<'d> {
             // 100], a and b [−128, 127]) goes as in gs: u = ⌊c·65535⌋ (§4.7, L2); otherwise — the
             // value in the range of the base and the ordinary leaf input. gs does not apply the
             // `/Range` of the base (L2).
-            (Input::Lab(a, b, white), Mode::Indexed) => {
+            (Input::Lab([_, a, b], white), Mode::Indexed) => {
                 let c = [take(0), take(1), take(2)];
                 let ranges = [(0.0, 100.0), *a, *b];
                 let mut scaled = c;
@@ -4428,19 +4991,19 @@ impl<'d> Converter<'d> {
                 }
                 out
             }
-            (Input::Lab(a, b, Some(white)), Mode::Alternate) => {
-                let d50 = self.lab_adapted(white, [take(0), take(1), take(2)], *a, *b);
+            (Input::Lab([l, a, b], Some(white)), Mode::Alternate) => {
+                let d50 = self.lab_adapted(white, of_lab(*l), *a, *b);
                 lab(lab_alternate(d50, LAB_ENCODING[1], LAB_ENCODING[2]).map(unit))
             }
-            (Input::Lab(a, b, Some(white)), Mode::Normal) => {
-                let d50 = self.lab_adapted(white, [take(0), take(1), take(2)], *a, *b);
+            (Input::Lab([l, a, b], Some(white)), Mode::Normal) => {
+                let d50 = self.lab_adapted(white, of_lab(*l), *a, *b);
                 lab(lab_input(d50, LAB_ENCODING[1], LAB_ENCODING[2]).0)
             }
-            (Input::Lab(a, b, None), Mode::Alternate) => {
-                lab(lab_alternate([take(0), take(1), take(2)], *a, *b).map(unit))
+            (Input::Lab([l, a, b], None), Mode::Alternate) => {
+                lab(lab_alternate(of_lab(*l), *a, *b).map(unit))
             }
-            (Input::Lab(a, b, None), Mode::Normal) => {
-                let (u, outside) = lab_input([take(0), take(1), take(2)], *a, *b);
+            (Input::Lab([l, a, b], None), Mode::Normal) => {
+                let (u, outside) = lab_input(of_lab(*l), *a, *b);
                 if outside {
                     self.note(
                         "pdf.gs_limit",
@@ -4460,7 +5023,13 @@ impl<'d> Converter<'d> {
             (Input::Unit(ranges), _) => {
                 let mut out = [0u16; 4];
                 for (k, slot) in out.iter_mut().enumerate().take(channels) {
-                    let (lo, hi) = ranges.get(k).copied().unwrap_or((0.0, 1.0));
+                    // A `/Range` that is not the numbers' own does not clamp an image
+                    // sample; [`unit`] takes it into [0, 1].
+                    let free = self.sample && input == Mode::Normal && !leaf.bound;
+                    let (lo, hi) = match ranges.get(k) {
+                        Some(range) if !free => *range,
+                        _ => (0.0, 1.0),
+                    };
                     let c = take(k);
                     let c = if self.shade_raw && input == Mode::Normal && (0.0..=1.0).contains(&c) {
                         c
@@ -4506,7 +5075,7 @@ impl<'d> Converter<'d> {
         //
         let keep = match self.target.in_mask() {
             true => KeepCmyk::Off,
-            false => self.keep,
+            false => self.object_keep(None, intent),
         };
         let link = match links.get(slot).cloned().flatten() {
             Some(link) => link,
@@ -4617,7 +5186,7 @@ impl<'d> Converter<'d> {
         let built = match &self.table {
             Some(table) => table.link(
                 LinkKey {
-                    set: self.active,
+                    set: self.first_set + self.active,
                     key: key.clone(),
                 },
                 build,
@@ -4774,6 +5343,7 @@ impl<'d> Converter<'d> {
                 channels: 1,
                 gs: None,
                 device: true,
+                bound: false,
             },
             ColorSpace::DeviceRGB => Leaf {
                 family: Family::Other,
@@ -4786,6 +5356,7 @@ impl<'d> Converter<'d> {
                 channels: 3,
                 gs: None,
                 device: true,
+                bound: false,
             },
             _ => {
                 let mut leaf = self.cmyk_leaf();
@@ -4798,11 +5369,23 @@ impl<'d> Converter<'d> {
         })
     }
 
+    /// OPM 1 acts on a CMYK source with these bytes: they are the output profile, or, on a page
+    /// composed under a proof profile, either that profile or the output profile.
+    fn overprints(&self, bytes: &[u8]) -> bool {
+        let same = match std::ptr::eq(bytes, self.profiles.cmyk()) {
+            true => self.profiles.cmyk_identity(),
+            false => bytes == self.profiles.output(),
+        };
+        same || self
+            .simulated()
+            .is_some_and(|composed| bytes == composed.proofed.output())
+    }
+
     /// DeviceCMYK (and CalCMYK, P2): the identity at `cmyk` = `output`, otherwise lcms.
     fn cmyk_leaf(&self) -> Leaf {
         // Under a proof profile DeviceCMYK equal to the output goes by the chain (item 6);
         // overprint is decided as without it (`equal`).
-        let equal = self.profiles.cmyk_identity();
+        let equal = self.overprints(self.profiles.cmyk());
         Leaf {
             family: Family::Cmyk {
                 equal,
@@ -4821,6 +5404,7 @@ impl<'d> Converter<'d> {
             channels: 4,
             gs: None,
             device: false,
+            bound: false,
         }
     }
 
@@ -4999,9 +5583,10 @@ impl<'d> Converter<'d> {
             family: Family::Other,
             way: link(loaded),
             input: Input::Unit(vec![(0.0, 1.0); channels]),
-            channels,
+            channels: channels as u8,
             gs: None,
             device: false,
+            bound: false,
         };
         // The twin does not change the outcome of drawing: the gs profile is not read — there is no
         // count.
@@ -5053,16 +5638,17 @@ impl<'d> Converter<'d> {
                 model: Model::Lab,
                 links: Default::default(),
             },
-            input: Input::Lab(a, b, adapt),
+            input: Input::Lab([LAB_ENCODING[0], a, b], adapt),
             channels: 3,
             gs: None,
             device: false,
+            bound: false,
         };
         let gs = twin.then(|| {
             Box::new(Twin {
                 marks: MARK_LAB,
                 leaf: Leaf {
-                    input: Input::Lab(a, b, None),
+                    input: Input::Lab([LAB_ENCODING[0], a, b], None),
                     ..leaf.clone()
                 },
             })
@@ -5245,7 +5831,12 @@ impl<'d> Converter<'d> {
                 need: self.limits.icc_memory as u64 + 1,
                 limit: self.limits.icc_memory as u64,
             }),
-            Err(_) => Ok(Err(PROFILE_REFUSED)),
+            Err(_) => Ok(Err(match (bytes.get(16..20), bytes.get(36..40)) {
+                // The header fields of `ifpdf_content::icc_header`, by which an image takes its
+                // default `/Decode`.
+                (Some(b"Lab "), Some(b"acsp")) => PROFILE_REFUSED_LAB,
+                _ => PROFILE_REFUSED,
+            })),
         }
     }
 
@@ -5268,6 +5859,8 @@ impl<'d> Converter<'d> {
             Profiled::Prepared(prepared) => {
                 if let Prepared::Leaf(leaf) = &prepared {
                     self.lab_range_note(leaf);
+                    let lab = matches!(leaf.input, Input::LabProfile(_));
+                    self.range_note(leaf.channels, profile, !lab)?;
                 }
                 Ok(prepared)
             }
@@ -5276,6 +5869,8 @@ impl<'d> Converter<'d> {
                 fallback: Fallback::Skip,
             }),
             Profiled::Alternate(not) => {
+                let device = usable_alternate(n, alternate).is_none_or(device_space);
+                self.range_note(n, profile, device && !not.lab)?;
                 self.icc_alternate(n, alternate, not.ranges, not.why, not.counted)
             }
         }
@@ -5319,6 +5914,49 @@ impl<'d> Converter<'d> {
         )
     }
 
+    /// The `/Range` of the ICCBased profile stream `profile` of `n` components: its first 2·`n`
+    /// numbers; `Err` where it is there and gives none.
+    fn icc_range(
+        &mut self,
+        n: u8,
+        profile: &Src,
+    ) -> Result<Result<Option<Ranges>, RangeUnread>, Error> {
+        let Src::Value(value) = profile else {
+            return Ok(Ok(None));
+        };
+        let node = Node::Value(value.clone());
+        if self.key_of(&node, b"Range")?.is_none() {
+            return Ok(Ok(None));
+        }
+        let n = usize::from(n);
+        Ok(match self.numbers(&node, b"Range")? {
+            Some(range) if range.len() >= 2 * n => Ok(Some(
+                range
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .take(n)
+                    .map(|&[lo, hi]| (lo, hi))
+                    .collect(),
+            )),
+            _ => Err(RangeUnread),
+        })
+    }
+
+    /// The `pdf.content` notes of the `/Range` of an ICCBased space, wherever it is prepared
+    /// ([`Converter::icc`]): one that gives no 2·N numbers, and, with `unit`, where the numbers of
+    /// the space are in [0, 1], one that is not [0 1] per component.
+    fn range_note(&mut self, n: u8, profile: &Src, unit: bool) -> Result<(), Error> {
+        match self.icc_range(n, profile)? {
+            Err(RangeUnread) => self.note("pdf.content", ifpdf_content::ICC_RANGE_SHORT_NOTE),
+            Ok(Some(ranges)) if unit && ranges.iter().any(|&range| range != (0.0, 1.0)) => {
+                self.note("pdf.content", ifpdf_content::ICC_RANGE_NOTE);
+            }
+            Ok(_) => {}
+        }
+        Ok(())
+    }
+
     /// The profile of an ICCBased: its leaf, the refusal of `/N` ≠ the profile channels,
     /// or why it is not processed.
     fn icc_profile(
@@ -5327,39 +5965,24 @@ impl<'d> Converter<'d> {
         alternate: Option<&ColorSpace>,
         profile: &Src,
     ) -> Result<Profiled, Error> {
-        let not = |ranges, why, counted, invalid| {
+        let not = |ranges, why, counted, invalid, lab| {
             Ok(Profiled::Alternate(NotProcessed {
                 ranges,
                 why,
                 counted,
                 invalid,
+                lab,
             }))
         };
         // A profile the engine holds ([`held_profile`]) has no `/Range`: its default.
-        let node = match profile {
-            Src::Value(value) => Some(Node::Value(value.clone())),
-            Src::Inline(Object::Str(_)) => None,
-            Src::Inline(_) => {
-                let ranges = vec![(0.0, 1.0); usize::from(n)];
-                return not(ranges, "no profile stream", false, true);
-            }
-        };
-        let range = match &node {
-            Some(node) => self.numbers(node, b"Range")?,
-            None => None,
-        };
-        let given: Option<Vec<(f32, f32)>> = match range {
-            Some(range) if range.len() >= 2 * usize::from(n) => Some(
-                range
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .take(usize::from(n))
-                    .map(|&[lo, hi]| (lo, hi))
-                    .collect(),
-            ),
-            _ => None,
-        };
+        if let Src::Inline(object) = profile
+            && !matches!(object, Object::Str(_))
+        {
+            let ranges = vec![(0.0, 1.0); usize::from(n)];
+            return not(ranges, "no profile stream", false, true, false);
+        }
+        // One that gives no 2·N numbers is read as absent (noted in [`Converter::range_note`]).
+        let given = self.icc_range(n, profile)?.unwrap_or(None);
         // A Lab profile is read with its Lab range, L* [0, 100], a* and b* [−128, 127] (ISO
         // 32000-2 §8.6.5.5, the paragraph before Table 68: 'The range of each colour component
         // is a function of the colour space specified by the profile'); a `/Range` that does not
@@ -5368,7 +5991,14 @@ impl<'d> Converter<'d> {
             .as_deref()
             .and_then(|given| <[(f32, f32); 3]>::try_from(given).ok())
             .unwrap_or(LAB_ENCODING);
-        let ranges = given.unwrap_or_else(|| vec![(0.0, 1.0); usize::from(n)]);
+        // The numbers of a space whose profile is not processed: without a `/Range`, the Lab range
+        // where the header names Lab data, whatever refuses the profile, as the default `/Decode`
+        // of an image there; else Table 65's [0, 1].
+        let ranges = |lab_data: bool| match given {
+            Some(given) => given,
+            None if lab_data && n == 3 => LAB_ENCODING.to_vec(),
+            None => vec![(0.0, 1.0); usize::from(n)],
+        };
         let loaded = match self.load_src(profile)? {
             Ok(loaded) => loaded,
             // A stream the engine does not read is counted: gs may read it and paint by the
@@ -5376,21 +6006,27 @@ impl<'d> Converter<'d> {
             // refuses is not: gs takes the Device alternate too.
             //
             //
-            Err(kind) => return not(ranges, kind, kind == PROFILE_STREAM_UNREAD, true),
+            Err(kind) => {
+                let lab_data = kind == PROFILE_REFUSED_LAB;
+                let counted = kind == PROFILE_STREAM_UNREAD;
+                return not(ranges(lab_data), kind, counted, true, lab_data);
+            }
         };
         if n == 4 {
             self.note_source(&loaded, false);
         }
-        if let Some(why) = loaded.unsupported() {
-            return not(ranges, why, true, false);
-        }
         let space = loaded.profile.color_space();
+        let lab_data = space == ifpdf_icc::ColorSpace::Lab;
+        let ranges = ranges(lab_data);
+        if let Some(why) = loaded.unsupported() {
+            return not(ranges, why, true, false, lab_data);
+        }
         let channels = match space {
             ifpdf_icc::ColorSpace::Gray => 1,
             ifpdf_icc::ColorSpace::Rgb | ifpdf_icc::ColorSpace::Lab => 3,
             ifpdf_icc::ColorSpace::Cmyk => 4,
             ifpdf_icc::ColorSpace::Xyz | ifpdf_icc::ColorSpace::Other(_) => {
-                return not(ranges, "data space outside Table 67", false, false);
+                return not(ranges, "data space outside Table 67", false, false, false);
             }
         };
         if channels != usize::from(n) {
@@ -5423,17 +6059,19 @@ impl<'d> Converter<'d> {
                 family: Family::Gray,
                 way: Way::GrayProfile,
                 input: Input::Unit(ranges),
-                channels,
+                channels: channels as u8,
                 gs: None,
                 device: false,
+                bound: false,
             },
             ifpdf_icc::ColorSpace::Gray => Leaf {
                 family: Family::Other,
                 way: file(Model::Gray),
                 input: Input::Unit(ranges),
-                channels,
+                channels: channels as u8,
                 gs: None,
                 device: false,
+                bound: false,
             },
             ifpdf_icc::ColorSpace::Rgb => Leaf {
                 family: Family::Other,
@@ -5450,20 +6088,22 @@ impl<'d> Converter<'d> {
                     file(Model::Rgb)
                 },
                 input: Input::Unit(ranges),
-                channels,
+                channels: channels as u8,
                 gs: None,
                 device: false,
+                bound: false,
             },
             ifpdf_icc::ColorSpace::Lab => Leaf {
                 family: Family::Other,
                 way: file(Model::Lab),
                 input: Input::LabProfile(lab),
-                channels,
+                channels: channels as u8,
                 gs: None,
                 device: false,
+                bound: false,
             },
             _ => {
-                let equal = bytes == profiles.output();
+                let equal = self.overprints(bytes);
                 Leaf {
                     family: Family::Cmyk {
                         equal,
@@ -5481,9 +6121,10 @@ impl<'d> Converter<'d> {
                         file(Model::Cmyk)
                     },
                     input: Input::Unit(ranges),
-                    channels,
+                    channels: channels as u8,
                     gs: None,
                     device: false,
+                    bound: false,
                 }
             }
         };
@@ -5496,11 +6137,11 @@ impl<'d> Converter<'d> {
             links,
         } = &mut leaf.way
         {
+            let intent = Intent::RelativeColorimetric;
             let keep = match self.target.in_mask() {
                 true => KeepCmyk::Off,
-                false => self.keep,
+                false => self.object_keep(None, intent),
             };
-            let intent = Intent::RelativeColorimetric;
             match self.file_link(&loaded.clone(), *model, intent, keep)? {
                 Ok(link) => {
                     if let Some(slot) = links.get_mut(leaf_slot(intent, self.link_mode(intent))) {
@@ -5510,7 +6151,7 @@ impl<'d> Converter<'d> {
                 Err(_) => {
                     // The output may be what no link is built into.
                     self.mark_unlinked();
-                    return not(leaf_ranges(&leaf), "link not built", true, false);
+                    return not(leaf_ranges(&leaf), "link not built", true, false, lab_data);
                 }
             }
         }
@@ -5531,12 +6172,12 @@ impl<'d> Converter<'d> {
     }
 
     /// The spaces an ICCBased group `/CS` takes, in order, when the engine cannot use its profile
-    /// (ISO 32000-2 8.6.5.5, Table 66, `Alternate`: the alternate space when the profile cannot
+    /// (ISO 32000-2 8.6.5.5, Table 65, `Alternate`: the alternate space when the profile cannot
     /// be used, else DeviceGray, DeviceRGB or DeviceCMYK by `/N`, the values not converted): its
     /// `/Alternate` as [`Converter::icc_alternate`] takes it, then the Device space by `/N`.
     /// Empty for another space and for `/N` outside 1, 3, 4.
     ///
-    pub fn icc_group_fallbacks(&self, space: &ColorSpace) -> Vec<ColorSpace> {
+    fn icc_group_fallbacks(&self, space: &ColorSpace) -> Vec<ColorSpace> {
         let ColorSpace::IccBased { n, alternate, .. } = space else {
             return Vec::new();
         };
@@ -5552,6 +6193,45 @@ impl<'d> Converter<'d> {
             .collect();
         spaces.push(device);
         spaces
+    }
+
+    /// The space the group `/CS` `space` takes: the first with a group space
+    /// ([`Converter::group_space`]) of the `/CS` itself and, for an ICCBased one outside a soft
+    /// mask, its [`Converter::icc_group_fallbacks`]. In a soft mask an ICCBased group space is the
+    /// internal mask profile by `/N`, whatever the profile; one [`Options::icc_cmyk`] reads as
+    /// DeviceCMYK has no fallback either: its profile is not asked for.
+    ///
+    /// `from` is the place to start at: a caller that cannot build the link of the space taken goes
+    /// on from the next one. The one walk of the painting and of the question whether a page group
+    /// composes ([`crate::page_group_composes`]).
+    pub fn group_walk(
+        &mut self,
+        space: &ColorSpace,
+        from: usize,
+    ) -> Result<crate::targets::GroupWalk, Error> {
+        let mut spaces = vec![space.clone()];
+        if !self.cmyk_replaced(space)? && !self.target.in_mask() {
+            spaces.extend(self.icc_group_fallbacks(space));
+        }
+        let last = spaces.len() - 1;
+        let mut walk = crate::targets::GroupWalk::default();
+        for (at, space) in spaces.into_iter().enumerate().skip(from) {
+            match self.group_space(&space)? {
+                Ok(group) => {
+                    walk.taken = Some(crate::targets::GroupTaken {
+                        at,
+                        space,
+                        group,
+                        alternate: at > 0 && at < last,
+                    });
+                    break;
+                }
+                Err(kind) => {
+                    walk.refused.get_or_insert(kind);
+                }
+            }
+        }
+        Ok(walk)
     }
 
     /// `/Alternate` of a not processed ICCBased profile (ISO 32000-2 Table 65): any valid
@@ -5597,7 +6277,11 @@ impl<'d> Converter<'d> {
             }
             None => self.device_leaf(usize::from(n)),
         };
-        Ok(clamp_first(prepared, &ranges))
+        let mut prepared = clamp_first(prepared, &ranges);
+        if let (Prepared::Leaf(leaf), Some(space)) = (&mut prepared, space) {
+            leaf.bound = !device_space(space);
+        }
+        Ok(prepared)
     }
 
     /// Indexed (§4.7, L2, L3).
@@ -5839,6 +6523,7 @@ impl<'d> Converter<'d> {
                         channels: 4,
                         gs: None,
                         device: false,
+                        bound: false,
                     }));
                 }
             }
@@ -5876,17 +6561,21 @@ impl<'d> Converter<'d> {
             .map(|group| group.model() == crate::link::Model::Cmyk)
     }
 
+    /// The name of the profile of a source; `None`: built-in Lab.
+    fn source_id(&self, from: &From) -> Option<ProfileId> {
+        match from {
+            From::Own(own) => self.profiles.own_id(*own),
+            From::File(loaded) => Some(loaded.id),
+        }
+    }
+
     /// Two sources are one profile by bytes (an event of the kind only where the source
     /// profile changes).
     fn same_from(&self, a: &From, b: &From) -> bool {
-        let id = |from: &From| match from {
-            From::Own(own) => self.profiles.own_id(*own),
-            From::File(loaded) => Some(loaded.id),
-        };
         match (a, b) {
             (From::Own(a), From::Own(b)) if a == b => true,
             _ => matches!(
-                (id(a), id(b)),
+                (self.source_id(a), self.source_id(b)),
                 (Some(x), Some(y)) if x == y
             ),
         }
@@ -5968,7 +6657,7 @@ impl<'d> Converter<'d> {
         };
         let outputs = leaf
             .as_ref()
-            .map_or(alternate.components(), |leaf| leaf.channels);
+            .map_or(alternate.components(), |leaf| leaf.channels());
         let function = match self.tint(tint, 1, outputs, SEPARATION_COUNTS)? {
             Ok(function) => function,
             Err(refused) => return Ok(refused),
@@ -6061,7 +6750,7 @@ impl<'d> Converter<'d> {
         };
         let outputs = leaf
             .as_ref()
-            .map_or(alternate.components(), |leaf| leaf.channels);
+            .map_or(alternate.components(), |leaf| leaf.channels());
         let function = match self.tint(tint, names.len(), outputs, DEVICE_N_COUNTS)? {
             Ok(function) => function,
             Err(refused) => return Ok(refused),
@@ -6091,6 +6780,7 @@ impl<'d> Converter<'d> {
         }
         let mut targets = Vec::with_capacity(names.len());
         let mut mixed = Vec::new();
+        let mut own = Vec::new();
         for (component, name) in names.iter().enumerate() {
             let bytes = name.as_bytes();
             let target = if no_ink(bytes) {
@@ -6101,14 +6791,16 @@ impl<'d> Converter<'d> {
                 Dest::Plane(plane)
             } else if self.planes.dropped(name) {
                 Dest::Dropped
-            } else if nchannel
-                && (additive || self.planes.unavailable(name))
-                && let Some(function) = self.colorant_cmyk(space, attributes, name)?
-            {
+            } else if !nchannel || !(additive || self.planes.unavailable(name)) {
+                // A name not found — the whole space goes through the alternate (§2.2).
+                return Ok(through(leaf, function, false));
+            } else if let Some(function) = self.colorant_cmyk(space, attributes, name)? {
                 mixed.push((component, function));
                 Dest::Nowhere
+            } else if let Some((function, leaf)) = self.colorant_own(space, name)? {
+                own.push((component, function, leaf));
+                Dest::Nowhere
             } else {
-                // A name not found — the whole space goes through the alternate (§2.2).
                 return Ok(through(leaf, function, false));
             };
             targets.push(target);
@@ -6121,12 +6813,13 @@ impl<'d> Converter<'d> {
             }
             _ => None,
         };
-        let mix = if mixed.is_empty() && !additive {
+        let mix = if mixed.is_empty() && own.is_empty() && !additive {
             None
         } else {
             Some(Box::new(Mix {
                 functions: mixed,
                 leaf: self.cmyk_leaf(),
+                own,
             }))
         };
         Ok(Prepared::Direct(Box::new(Direct {
@@ -6164,11 +6857,11 @@ impl<'d> Converter<'d> {
         Ok(process.is_none())
     }
 
-    /// The function of the `/Colorants` entry of the colourant `name`: Separation with an
-    /// alternate DeviceCMYK and a 1 → 4 function; otherwise `None`: the whole space goes through
-    /// the alternate. An entry that is a name reads as the value the parse of `space` looked up
-    /// for it ([`ColorSpace::held_colorant`]), one level: no held value, or one that fails the
-    /// same checks, gives `None`.
+    /// The function of the `/Colorants` entry of the colourant `name`: Separation with an alternate
+    /// DeviceCMYK and a 1 → 4 function; otherwise `None`: the entry may have an alternate of its own
+    /// ([`Self::colorant_own`]). An entry that is a name reads as the value the parse of `space` looked
+    /// up for it ([`ColorSpace::held_colorant`]), one level: no held value, or one that fails the same
+    /// checks, gives `None`.
     fn colorant_cmyk(
         &mut self,
         space: &ColorSpace,
@@ -6243,6 +6936,36 @@ impl<'d> Converter<'d> {
             _ => Ok(None),
         }
     }
+
+    /// The function and the leaf of the alternate of the `/Colorants` entry of the colourant `name`,
+    /// a valid Separation over any space (ISO 32000-2 §8.6.6.5: a component not on the device takes
+    /// "the alternate colour space of that component"); `None`: no entry, one that does not parse,
+    /// or whose function is broken or does not fit. Then the whole space goes through its alternate.
+    /// The entry takes no `/Default*` of the page.
+    fn colorant_own(
+        &mut self,
+        space: &ColorSpace,
+        name: &Name,
+    ) -> Result<Option<(Arc<Function>, Leaf)>, Error> {
+        let doc = self.document()?;
+        let entry = ifpdf_content::colorant_entries(doc, space, &[name], &mut self.work);
+        let entry = entry.into_iter().next().flatten();
+        let Some(ColorSpace::Separation {
+            alternate, tint, ..
+        }) = entry.as_deref()
+        else {
+            return Ok(None);
+        };
+        let Ok(leaf) = self.alternate_leaf(alternate)? else {
+            return Ok(None);
+        };
+        Ok(match self.function(tint)? {
+            Ok(function) if function.inputs() == 1 && function.outputs() == leaf.channels() => {
+                Some((function, leaf))
+            }
+            _ => None,
+        })
+    }
 }
 
 /// The ranges of a and b of the Lab space.
@@ -6282,11 +7005,13 @@ fn through(leaf: Result<Leaf, Prepared>, function: Arc<Function>, standard: bool
     }
 }
 
-/// Clamp ranges of a leaf input (ICCBased with Unit input; else none).
+/// The range of the numbers of an ICCBased leaf: its clamp, or the Lab range of the profile
+/// (the `/Range` of the space must match it, ISO 32000-2 Table 65).
 fn leaf_ranges(leaf: &Leaf) -> Vec<(f32, f32)> {
     match &leaf.input {
         Input::Unit(ranges) => ranges.clone(),
-        _ => vec![(0.0, 1.0); leaf.channels],
+        Input::Lab(ranges, _) => ranges.to_vec(),
+        Input::LabProfile(_) => LAB_ENCODING.to_vec(),
     }
 }
 
@@ -6296,6 +7021,9 @@ const PROFILE_STREAM_UNREAD: &str = "the profile stream does not decode";
 
 /// Why [`Converter::load_stream`] gives no profile: the ICCBased profile is not a stream.
 const PROFILE_NOT_STREAM: &str = "the profile is not a stream";
+
+/// Why [`Converter::group_space`] gives no space of an ICCBased: no "from CIE" side.
+const NO_FROM_CIE: &str = "the profile has no usable \"from CIE\" information";
 
 /// The profile source of an ICCBased space whose profile the engine holds, not the file: the space
 /// of a JPX image without `/ColorSpace` (ISO 32000-2 §7.4.9: the `colr` profile, sRGB, the gray of
@@ -6321,8 +7049,12 @@ fn held_bytes(space: &ColorSpace) -> usize {
 /// Why [`Converter::load_stream`] gives no profile: the ICC facade does not open the bytes.
 const PROFILE_REFUSED: &str = "the profile does not open";
 
+/// [`PROFILE_REFUSED`] of a profile whose header names Lab data: its range is still known
+/// ([`Converter::icc_profile`]).
+const PROFILE_REFUSED_LAB: &str = "the profile of Lab data does not open";
+
 /// The `/Alternate` of an ICCBased space of `n` components the engine takes when it cannot use
-/// the profile (ISO 32000-2 8.6.5.5, Table 66): any space but Pattern with `n` components.
+/// the profile (ISO 32000-2 8.6.5.5, Table 65): any space but Pattern with `n` components.
 ///
 fn usable_alternate(n: u8, alternate: Option<&ColorSpace>) -> Option<&ColorSpace> {
     alternate.filter(|space| {
@@ -6345,11 +7077,30 @@ struct NotProcessed {
     why: &'static str,
     counted: bool,
     invalid: bool,
+    /// The data space of the profile is Lab, whose range is the profile's, not [0, 1].
+    lab: bool,
+}
+
+/// The ranges of the components of an ICCBased space.
+type Ranges = Vec<(f32, f32)>;
+
+/// An ICCBased `/Range` that is not 2·N numbers ([`Converter::icc_range`]).
+struct RangeUnread;
+
+/// A Device space, CalCMYK too (ISO 32000-2 8.6.5.1): its numbers are in [0, 1].
+fn device_space(space: &ColorSpace) -> bool {
+    matches!(
+        space,
+        ColorSpace::DeviceGray
+            | ColorSpace::DeviceRGB
+            | ColorSpace::DeviceCMYK
+            | ColorSpace::CalCMYK(_)
+    )
 }
 
 /// Clamp to `first`, then to the range of the leaf: one clamp to `first` clamped into the
-/// leaf range (the ICCBased range, then the alternate's). Unit inputs and the a, b ranges
-/// of Lab compose; a Separation, DeviceN or Indexed alternate clamps its components to
+/// leaf range (the ICCBased range, then the alternate's). Unit inputs and the ranges of
+/// Lab compose; a Separation, DeviceN or Indexed alternate clamps its components to
 /// `first` before its own range.
 fn clamp_first(prepared: Prepared, first: &[(f32, f32)]) -> Prepared {
     let compose = |(lo, hi): (f32, f32), (a, b): (f32, f32)| (lo.clamp(a, b), hi.clamp(a, b));
@@ -6363,10 +7114,10 @@ fn clamp_first(prepared: Prepared, first: &[(f32, f32)]) -> Prepared {
                         }
                     }
                 }
-                Input::Lab(a, b, _) => {
-                    for (range, outer) in [a, b].into_iter().zip(first.iter().skip(1)) {
+                Input::Lab(ranges, _) => {
+                    for (range, &outer) in ranges.iter_mut().zip(first) {
                         if outer.0 <= outer.1 && range.0 <= range.1 {
-                            *range = compose(*outer, *range);
+                            *range = compose(outer, *range);
                         }
                     }
                 }
@@ -6505,7 +7256,10 @@ fn prepared_tint_safe(prepared: &Prepared) -> bool {
         } => true,
         Prepared::Direct(direct) => match &direct.mix {
             None => true,
-            Some(mix) => mix.functions.iter().all(|(_, f)| f.fault_free_unit()),
+            Some(mix) => {
+                mix.functions.iter().all(|(_, f)| f.fault_free_unit())
+                    && mix.own.iter().all(|(_, f, _)| f.fault_free_unit())
+            }
         },
         Prepared::Alternate(alt) => alt.function.fault_free_unit(),
         Prepared::Indexed(indexed) => prepared_tint_safe(&indexed.base),

@@ -24,6 +24,8 @@ enum Role {
 #[derive(Default)]
 pub(crate) struct Plan {
     objects: BTreeMap<ObjId, BTreeSet<Role>>,
+    /// The converted `/Info` that stands in the trailer itself: it goes to a new object.
+    info: Option<Dict>,
     count: usize,
 }
 
@@ -31,8 +33,17 @@ pub(crate) struct Plan {
 pub(crate) fn plan(doc: &Document) -> Result<Plan, Error> {
     let mut seen: BTreeSet<(ObjId, Role)> = live(doc).map(|id| (id, Role::Plain)).collect();
     let mut queue: Vec<(ObjId, Role)> = seen.iter().copied().collect();
-    if let Some(Object::Ref(info)) = doc.store().trailer().get(b"Info") {
-        queue.push((*info, Role::All));
+    let mut direct = None;
+    let mut count = 0;
+    match (doc.info_id(), doc.info()) {
+        (Some(info), _) => queue.push((info, Role::All)),
+        (None, Some(info)) => {
+            let mut found = Found::default();
+            direct = found.dict(info, Role::All);
+            count = found.count;
+            queue.extend(found.refs.into_iter().filter(|next| seen.insert(*next)));
+        }
+        (None, None) => {}
     }
     let mut objects: BTreeMap<ObjId, BTreeSet<Role>> = BTreeMap::new();
     while let Some((id, role)) = queue.pop() {
@@ -49,7 +60,11 @@ pub(crate) fn plan(doc: &Document) -> Result<Plan, Error> {
         }
         queue.extend(found.refs.into_iter().filter(|next| seen.insert(*next)));
     }
-    let mut plan = Plan { objects, count: 0 };
+    let mut plan = Plan {
+        objects,
+        info: direct,
+        count,
+    };
     for (id, roles) in &plan.objects {
         if let Some(parsed) = doc.get(*id)? {
             let mut put = match &parsed.body {
@@ -64,7 +79,7 @@ pub(crate) fn plan(doc: &Document) -> Result<Plan, Error> {
 
 impl Plan {
     pub(crate) fn is_empty(&self) -> bool {
-        self.objects.is_empty()
+        self.objects.is_empty() && self.info.is_none()
     }
 
     /// The number of strings.
@@ -86,6 +101,9 @@ impl Plan {
                     Ok(())
                 })?;
             }
+        }
+        if let Some(info) = self.info {
+            edit.batch().put_info(None, info)?;
         }
         Ok(())
     }

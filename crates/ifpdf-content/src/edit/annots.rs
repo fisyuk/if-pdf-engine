@@ -2874,9 +2874,8 @@ fn piece_ready(doc: &Document, piece: &Object) -> Result<bool, Error> {
 }
 
 /// The refusals of `touch_contents` (`handle.rs`) before the transaction: the `/PieceInfo` of a
-/// page with flattening or of the catalog is not a dictionary (a stream too); with the catalog's
-/// `/PieceInfo`, the trailer `/Info` is not a reference or a reference not to a dictionary (a
-/// missing object and `null` too) (T14).
+/// page with flattening or of the catalog is not a dictionary (a stream too) (T14). The trailer
+/// `/Info` never refuses: one that is no information gives a new object.
 fn touch_ready(doc: &Document, stamps: &[PageStamps]) -> Result<(), Error> {
     let bad = |object: Option<ObjId>, what: String| {
         error(ErrorKind::Malformed, "annots.piece_info", object, what)
@@ -2903,21 +2902,7 @@ fn touch_ready(doc: &Document, stamps: &[PageStamps]) -> Result<(), Error> {
             String::from("catalog /PieceInfo is not a dictionary"),
         ));
     }
-    match doc.store().trailer().get(b"Info") {
-        None => Ok(()),
-        Some(Object::Ref(id)) => match doc
-            .get(end_or(doc, *id)?)?
-            .as_deref()
-            .map(|parsed| &parsed.body)
-        {
-            Some(Body::Object(Object::Dict(_))) => Ok(()),
-            _ => Err(bad(
-                root,
-                String::from("trailer /Info is a reference to a non-dictionary"),
-            )),
-        },
-        Some(_) => Err(bad(root, String::from("trailer /Info is not a reference"))),
-    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1562,6 +1562,7 @@ fn mesh_vertex_limit_warns_where_visible() {
         // function table) are not about the vertex limit: not counted here.
         let gray = |t: &str| {
             t.starts_with(ifpdf_render::GRAY_BY_STANDARD)
+                || t.starts_with(ifpdf_render::GRAY_PROFILE_BY_STANDARD)
                 || t.starts_with(ifpdf_render::GRAY_FIRST_BY_STANDARD)
         };
         assert_eq!(

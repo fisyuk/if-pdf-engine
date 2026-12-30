@@ -296,6 +296,8 @@ pub struct Spent {
     /// Program bytes with repeats (`Limits::programs`).
     pub programs: u64,
     pub opcodes: u64,
+    /// The outline work of FreeType (`ifpdf_freetype::Limits::outline_work`).
+    pub outline_work: u64,
     pub runs: u64,
     /// The bytes of the caches, FreeType and the font information (`Limits::held`).
     pub memory: usize,
@@ -816,6 +818,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
             sizes: self.sizes,
             programs: self.meter.programs,
             opcodes: ft.opcodes,
+            outline_work: ft.outline_work,
             runs: ft.runs,
             memory: cache + ft.memory + self.meter.held,
             cache,

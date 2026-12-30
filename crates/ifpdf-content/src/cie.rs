@@ -14,6 +14,31 @@ pub const LAB_RANGE: [(f32, f32); 3] = [(0.0, 100.0), (-128.0, 127.0), (-128.0, 
 ///
 pub const ICC_LAB_RANGE_NOTE: &str = "ICCBased Lab: /Range does not match the profile (ISO 32000-2 §8.6.5.5, Table 65): read with the Lab range of the profile";
 
+/// The `pdf.content` note of an ICCBased `/Range` other than [0 1] per component over a Gray, RGB
+/// or CMYK profile, or over a Device space taken for one that is not processed (ISO 32000-2
+/// 8.6.5.5, Table 65: the values "shall match the information in the ICC profile").
+pub const ICC_RANGE_NOTE: &str = "ICCBased: /Range does not match the profile (ISO 32000-2 8.6.5.5, Table 65): an image reads without it, a colour is clamped to it";
+
+/// The `pdf.content` note of an ICCBased `/Range` that gives no 2·N numbers (ISO 32000-2 Table 65):
+/// the default, [0 1] per component, stands.
+pub const ICC_RANGE_SHORT_NOTE: &str =
+    "ICCBased: /Range is not 2·N numbers, read as absent (ISO 32000-2 8.6.5.5, Table 65)";
+
+/// What the samples of an image in an ICCBased space stand for, so its default `/Decode` and the
+/// clamp of its numbers (ISO 32000-2 8.6.5.5, Table 65). The profile stream's header names no
+/// more than the data space, so the colour conversion answers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IccNumbers {
+    /// [0 1] per component whatever the `/Range`: a processed Gray, RGB or CMYK profile, or a Device
+    /// space in place of one that is not processed.
+    Unit,
+    /// [`LAB_RANGE`]: a processed Lab profile.
+    Lab,
+    /// The `/Range` of the space: the numbers are those of the `/Alternate`, not a Device space,
+    /// taken in place of a profile that is not processed.
+    Range,
+}
+
 /// The points of a CalRGB or CalGray dictionary that passes [`cal_check`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CalPoints {

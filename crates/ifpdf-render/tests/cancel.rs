@@ -35,8 +35,9 @@ fn fills() -> Vec<u8> {
 }
 
 /// `r` copies of `paint` over a 612 × 792 pt page, with `resources` and the objects from number 5.
-/// With fewer than 1024 operators in all the interpreter never polls, so only a poll inside one
-/// operator stops the run.
+/// The interpreter polls at every 4,096 units of its work: no fewer than 36 `paint`s of either
+/// page, over 9 s of a debug build, so only a poll inside one operator stops the run in time.
+///
 fn heavy(paint: &str, r: usize, resources: &str, objects: Vec<Vec<u8>>) -> Vec<u8> {
     let mut pdf = Pdf::new("0 0 612 792", &paint.repeat(r));
     pdf.resources = resources.into();
@@ -128,18 +129,50 @@ fn cells() -> Vec<u8> {
 /// debug build (24 s in all), at most 825 operators with the cell's. Each fill is one replication
 /// of the cell over every row of the page, so only the poll per row of `Band::periodic` stops it
 /// (R4).
+///
+/// A hatch of 0.05 pt, turned, and axial under `ca 0.5`: one fill of 2.0·10⁸ tiles, one
+/// command, which its own poll alone stops.
 #[test]
 fn cancel_inside_one_tiling() {
-    let page = heavy(
-        "/Pattern cs /P0 scn 0 0 612 792 re f\n",
-        75,
-        "/Pattern << /P0 5 0 R >>",
-        vec![cells()],
-    );
-    let (result, took) = cancel_at_50ms(page, Options::new(432));
-    assert_eq!(result, Err("render.cancelled"));
-    assert!(
-        took <= Duration::from_secs(5),
-        "returned {took:?} after the cancel"
-    );
+    let hatch = |matrix: &str| {
+        stream(
+            &format!(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 0.05 0.05] \
+                 /XStep 0.05 /YStep 0.05 /Matrix [{matrix}] /Resources << >>"
+            ),
+            b"1 0 0 0 k 0 0 0.025 0.05 re f",
+        )
+    };
+    let fill = "/Pattern cs /P0 scn 0 0 612 792 re f\n";
+    let patterns = "/Pattern << /P0 5 0 R >>";
+    for (name, page, ppi) in [
+        ("cells", heavy(fill, 75, patterns, vec![cells()]), 432),
+        (
+            "turned",
+            heavy(
+                fill,
+                1,
+                patterns,
+                vec![hatch("0.866025 0.5 -0.5 0.866025 0 0")],
+            ),
+            600,
+        ),
+        (
+            "composed",
+            heavy(
+                &format!("/S gs {fill}"),
+                1,
+                &format!("{patterns} /ExtGState << /S << /ca 0.5 >> >>"),
+                vec![hatch("1 0 0 1 0 0")],
+            ),
+            600,
+        ),
+    ] {
+        let (result, took) = cancel_at_50ms(page, Options::new(ppi));
+        assert_eq!(result, Err("render.cancelled"), "{name}");
+        assert!(
+            took <= Duration::from_secs(5),
+            "{name}: returned {took:?} after the cancel"
+        );
+    }
 }

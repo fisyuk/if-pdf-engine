@@ -800,7 +800,13 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
                 .into_iter()
                 .filter(|t| {
                     !t.starts_with(ifpdf_render::GRAY_FIRST_BY_STANDARD)
-                        && !(same && t.starts_with(ifpdf_render::GRAY_BY_STANDARD))
+                        && !(same
+                            && [
+                                ifpdf_render::GRAY_BY_STANDARD,
+                                ifpdf_render::GRAY_PROFILE_BY_STANDARD,
+                            ]
+                            .iter()
+                            .any(|text| t.starts_with(text)))
                 })
                 .collect();
             standard_warnings(job.case.counted, &texts)?;

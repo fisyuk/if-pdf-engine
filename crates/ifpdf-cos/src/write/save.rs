@@ -7,11 +7,14 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use crate::bytes::Bytes;
-use crate::error::{Error, Warning, limit, malformed};
+use crate::error::{Error, ErrorKind, Warning, limit, malformed, unsupported};
 use crate::object::{Body, Dict, Name, ObjId, Object, Parsed, Version};
 use crate::store::{Store, WRITER_KEYS};
+use crate::write::{Spool, Spools};
 
 mod full;
+mod hint;
+mod linear;
 pub(super) mod pack;
 pub(super) mod verify;
 
@@ -33,6 +36,11 @@ pub struct SaveOptions {
     pub compress: bool,
     pub strip_unreachable: bool,
     pub verify: bool,
+    /// A linearized file (ISO 32000-2, Annex F): every object gets a new number, and the tables are
+    /// classic. What cannot be linearized is written as an ordinary file with the warning
+    /// `pdf.linearization`. The save needs the pages of the document: `ifpdf_model::Document::save`
+    /// knows them, [`Store::save`] refuses it.
+    pub linearized: bool,
 }
 
 impl Default for SaveOptions {
@@ -42,6 +50,7 @@ impl Default for SaveOptions {
             compress: true,
             strip_unreachable: false,
             verify: true,
+            linearized: false,
         }
     }
 }
@@ -49,7 +58,8 @@ impl Default for SaveOptions {
 /// The result of the write.
 #[derive(Clone, Debug)]
 pub struct Saved {
-    /// The output bytes — the same buffer that the check opened (R13).
+    /// The output bytes — the same buffer that the check opened (R13); with a
+    /// [`Spools`](crate::Spools) what its last output gave.
     pub bytes: Bytes,
     /// `pdf.id`, `pdf.linearization`.
     pub warnings: Vec<Warning>,
@@ -88,9 +98,21 @@ pub struct Dropped {
     pub unreachable: usize,
 }
 
-pub(crate) fn save(store: &Store, options: &SaveOptions) -> Result<Saved, Error> {
-    full::save(store, options)
+pub(crate) fn save(
+    store: &Store,
+    options: &SaveOptions,
+    spools: Option<&dyn Spools>,
+) -> Result<Saved, Error> {
+    if options.linearized {
+        return Err(unsupported(
+            "a linearized save needs the pages of the document: save it by Document::save",
+        ));
+    }
+    full::save(store, options, spools)
 }
+
+pub(crate) use linear::save as save_linear;
+pub use linear::{Inherited, Linear, LinearPage, LinearShared};
 
 /// An internal write error: the output did not pass its own check (R14).
 pub fn internal(message: impl std::fmt::Display) -> Error {
@@ -98,9 +120,33 @@ pub fn internal(message: impl std::fmt::Display) -> Error {
 }
 
 /// Output bytes with a size limit (R13).
+///
+/// With a [`Spool`] of the save the bytes go on to it object by object, and the data of a stream
+/// straight from where they lie; `bytes` is then only what has not gone yet.
 pub struct Output {
     pub bytes: Vec<u8>,
     limit: usize,
+    spooled: Option<Spooled>,
+}
+
+/// The part of an [`Output`] that has gone to its spool.
+struct Spooled {
+    spool: Box<dyn Spool>,
+    /// Bytes sent, also those a failed spool no longer took: offsets are counted by them.
+    sent: usize,
+    /// The digest of the bytes sent.
+    digest: Sha256,
+    failed: Option<std::io::Error>,
+}
+
+/// Data from this length on go to the spool past `Output::bytes`.
+const STRAIGHT: usize = 4096;
+/// The table of the output goes on in pieces of this length.
+const ROWS: usize = 1 << 16;
+
+/// A failure of the place the output goes to, with the message of the system.
+fn output_error(error: &std::io::Error) -> Error {
+    Error::new(ErrorKind::Output, error.to_string())
 }
 
 impl Output {
@@ -108,14 +154,100 @@ impl Output {
         Self {
             bytes: Vec::new(),
             limit,
+            spooled: None,
         }
     }
 
+    /// The output of a save: into a new spool, or into the memory without one.
+    fn of(limit: usize, spools: Option<&dyn Spools>) -> Result<Self, Error> {
+        let mut out = Self::new(limit);
+        if let Some(spools) = spools {
+            out.spooled = Some(Spooled {
+                spool: spools.create().map_err(|error| output_error(&error))?,
+                sent: 0,
+                digest: Sha256::new(),
+                failed: None,
+            });
+        }
+        Ok(out)
+    }
+
     pub fn check(&self) -> Result<(), Error> {
-        if self.bytes.len() > self.limit {
+        if self.length() > self.limit {
             return Err(limit("output exceeds the file size limit"));
         }
+        match self.spooled.as_ref().and_then(|one| one.failed.as_ref()) {
+            Some(error) => Err(output_error(error)),
+            None => Ok(()),
+        }
+    }
+
+    /// The length of the output so far, sent on or not.
+    fn length(&self) -> usize {
+        self.spooled.as_ref().map_or(0, |one| one.sent) + self.bytes.len()
+    }
+
+    /// An object is complete: [`Output::check`], and what is not sent yet goes to the spool.
+    fn settle(&mut self) -> Result<(), Error> {
+        self.check()?;
+        if self.spooled.is_some() {
+            self.send(&[]);
+            return self.check();
+        }
         Ok(())
+    }
+
+    /// Inside the table: [`Output::settle`] once enough rows are gathered.
+    fn settle_rows(&mut self) -> Result<(), Error> {
+        if self.spooled.is_some() && self.bytes.len() >= ROWS {
+            return self.settle();
+        }
+        Ok(())
+    }
+
+    /// `bytes`, then `data`, to the spool. Nothing goes past the limit or after a failure, which
+    /// [`Output::check`] reports; the length counts on.
+    fn send(&mut self, data: &[u8]) {
+        let Some(one) = &mut self.spooled else {
+            return;
+        };
+        for piece in [&self.bytes[..], data] {
+            one.sent += piece.len();
+            if piece.is_empty() || one.failed.is_some() || one.sent > self.limit {
+                continue;
+            }
+            one.digest.update(piece);
+            one.failed = one.spool.append(piece).err();
+        }
+        self.bytes.clear();
+    }
+
+    /// The data of a stream or a raw body.
+    fn data(&mut self, data: &[u8]) {
+        if self.spooled.is_some() && data.len() >= STRAIGHT {
+            self.send(data);
+        } else {
+            self.bytes.extend_from_slice(data);
+        }
+    }
+
+    /// The digest of the output so far, sent on or not.
+    fn digest(&self) -> Sha256 {
+        let mut digest = self
+            .spooled
+            .as_ref()
+            .map_or_else(Sha256::new, |one| one.digest.clone());
+        digest.update(&self.bytes);
+        digest
+    }
+
+    /// The whole output.
+    fn finish(mut self) -> Result<Bytes, Error> {
+        self.settle()?;
+        match self.spooled {
+            Some(mut one) => one.spool.finish().map_err(|error| output_error(&error)),
+            None => Ok(Bytes::from(self.bytes)),
+        }
     }
 
     /// The header `%PDF-M.m` and the binary comment line (§7.5.2).
@@ -127,15 +259,15 @@ impl Output {
 
     /// The raw bytes of a body and LF; the offset of the body.
     pub fn raw(&mut self, body: &[u8]) -> usize {
-        let at = self.bytes.len();
-        self.bytes.extend_from_slice(body);
+        let at = self.length();
+        self.data(body);
         self.bytes.push(b'\n');
         at
     }
 
     /// `N G obj` LF.
     pub fn begin(&mut self, id: ObjId) -> usize {
-        let at = self.bytes.len();
+        let at = self.length();
         self.bytes
             .extend_from_slice(format!("{} {} obj\n", id.num, id.r#gen).as_bytes());
         at
@@ -168,9 +300,9 @@ impl Output {
         let at = self.begin(id);
         crate::write::dict(&mut self.bytes, dict)?;
         self.bytes.extend_from_slice(b"\nstream\n");
-        let start = self.bytes.len();
-        self.bytes.extend_from_slice(data);
-        let end = self.bytes.len();
+        let start = self.length();
+        self.data(data);
+        let end = self.length();
         self.bytes.extend_from_slice(b"\nendstream\nendobj\n");
         Ok((at, start..end))
     }
@@ -181,7 +313,7 @@ impl Output {
         let at = self.begin(id);
         self.bytes.extend_from_slice(dict);
         self.bytes.extend_from_slice(b"\nstream\r\n");
-        self.bytes.extend_from_slice(data);
+        self.data(data);
         self.bytes.extend_from_slice(b"\nendstream\nendobj\n");
         at
     }
@@ -274,7 +406,12 @@ fn digest16(parts: &[&[u8]]) -> Vec<u8> {
     for part in parts {
         hasher.update(part);
     }
-    hasher.finalize().get(..16).unwrap_or_default().to_vec()
+    first16(hasher)
+}
+
+/// The first 16 bytes of a digest.
+fn first16(digest: Sha256) -> Vec<u8> {
+    digest.finalize().get(..16).unwrap_or_default().to_vec()
 }
 
 /// The output `/ID` (R6): the second part is from the output bytes up to the xref section and the
@@ -290,6 +427,17 @@ pub fn file_id(
     warnings: &mut Vec<Warning>,
 ) -> Object {
     let second = digest16(&[prefix, trailer]);
+    file_id_of(store, input, version, second, warnings)
+}
+
+/// [`file_id`] with its second string ready.
+fn file_id_of(
+    store: &Store,
+    input: Option<&[u8]>,
+    version: Version,
+    second: Vec<u8>,
+    warnings: &mut Vec<Warning>,
+) -> Object {
     let source = source_id(store, warnings);
     let first = match (source, input) {
         (Some(first), _) => {

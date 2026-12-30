@@ -308,6 +308,16 @@ impl Profile {
         self.header.channels
     }
 
+    /// Whether the profile has the "from CIE" information a blending space needs (ISO 32000-2
+    /// 8.6.5.5: "shall have both"): Lab D50 → the profile builds at relative colorimetric. A tag
+    /// that is there but does not read is no information; a tag of another intent alone is none
+    /// for this one (ICC.1:2022 8.10.2).
+    pub fn has_from_cie(&self, limits: &Limits) -> Result<bool, Error> {
+        limits.check_memory()?;
+        ffi::profile_from_lab(self.source(), limits.max_memory)
+            .map_err(|f| Error::from_failure(f, limits.max_memory))
+    }
+
     /// Profile memory: the byte length and the size of the parsed header; for the built-in one,
     /// only the header. For counting caches.
     pub fn memory(&self) -> usize {

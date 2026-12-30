@@ -11,18 +11,50 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use ifpdf_model::{Body, Name, ObjId, Object};
+use ifpdf_content::{ColorSpace, LAB_RANGE, Src};
+use ifpdf_model::filter::Work;
+use ifpdf_model::{Body, Name, ObjId, Object, Value};
 
 use super::{Conv, Converter, Error, Out};
+use crate::equivalent;
+
+/// The header of an ICC profile up to its signature `acsp` (ICC.1:2022 7.2, bytes 36 to 39).
+const HEADER: usize = 40;
+
+/// The budget of a decode for the header of a profile: a filter gives blocks of 8 KiB out, the last
+/// only where it fits.
+const HEAD: usize = 1 << 14;
 
 /// Output space for a table or samples: the value and the component ranges (§8.6.6.3).
 #[derive(Clone, Debug)]
 pub(crate) struct Base {
     pub(crate) space: Object,
+    /// What the bytes 0 and 255 of a component stand for: in a table, and after [`Base::samples`]
+    /// in the samples of an image.
     ranges: Vec<(f32, f32)>,
-    /// Clamping of values before normalization (Lab — by `/Range` of the source).
+    /// Clamping of values before normalization (Lab — by `/Range` of the source), as the render
+    /// clamps a tint ([`clip`]): a pair of the file can be reversed.
     clip: Vec<(f32, f32)>,
     pub(crate) cmyk: bool,
+    /// An ICCBased space whose numbers can be read otherwise than as [0 1]
+    /// ([`Converter::icc_unusual`]): whether the render clamps an image sample by `clip` too
+    /// ([`ifpdf_color::IccRanges::sample`]).
+    icc: Option<bool>,
+    /// `/Decode` of the samples of [`Base::samples`]; `None`: the default pairs are `ranges`.
+    decode: Option<Object>,
+}
+
+/// The clamp of the render, in its order: under the first number the first, else over the second
+/// the second, so with a reversed pair one of the ends (ISO 32000-2 8.6.5.5 gives no order to such
+/// a file; `f32::clamp` panics on it). Not a finite number: the first.
+fn clip(value: f32, (lo, hi): (f32, f32)) -> f32 {
+    if !value.is_finite() || value < lo {
+        lo
+    } else if value > hi {
+        hi
+    } else {
+        value
+    }
 }
 
 impl Base {
@@ -32,6 +64,8 @@ impl Base {
             ranges: vec![(0.0, 1.0); 4],
             clip: vec![(0.0, 1.0); 4],
             cmyk: true,
+            icc: None,
+            decode: None,
         }
     }
 
@@ -39,22 +73,48 @@ impl Base {
         self.ranges.len()
     }
 
-    /// Output component ranges (for Lab — `/Range` of the source).
-    pub(crate) fn clip_ranges(&self) -> &[(f32, f32)] {
-        &self.clip
+    /// The component ranges of the numbers whose reader clamps them by `clip` again, a function of
+    /// a shading or an image sample (for Lab — `/Range` of the source): each pair in ascending
+    /// order, so that a value keeps its side of a reversed one. Over a Gray, RGB or CMYK profile
+    /// within [0 1], where the reader ends: a wider `/Range`, [0 255], would leave the few numbers
+    /// of a sample to the part past it.
+    pub(crate) fn clip_ranges(&self) -> Vec<(f32, f32)> {
+        self.clip
+            .iter()
+            .zip(&self.ranges)
+            .map(|(&(lo, hi), &range)| {
+                let (lo, hi) = (lo.min(hi), hi.max(lo));
+                match self.icc.is_some() && range == (0.0, 1.0) {
+                    true => (lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0)),
+                    false => (lo, hi),
+                }
+            })
+            .collect()
+    }
+
+    /// The base for the samples of an image: over an ICCBased space that is not read as [0 1] for
+    /// certain their `/Decode` says the pairs, [0 1] too. Without the key the render reads them by the
+    /// Lab range where the header of the profile says Lab, whatever stands in for the profile, and by
+    /// the `/Range` over a non-Device `/Alternate`.
+    fn samples(mut self) -> Base {
+        let Some(again) = self.icc else {
+            return self;
+        };
+        self.ranges = self.clip_ranges();
+        if again {
+            self.clip = self.ranges.clone();
+        }
+        let pairs = self.ranges.iter().flat_map(|&(lo, hi)| [lo, hi]);
+        self.decode = Some(Object::Array(pairs.map(super::real).collect()));
+        self
     }
 
     /// Component bytes: clamping, normalization to the range, round(255 · …).
     pub(crate) fn quantize(&self, values: &[f32], out: &mut Vec<u8>) {
         for (k, (lo, hi)) in self.ranges.iter().enumerate() {
-            let (clo, chi) = self.clip.get(k).copied().unwrap_or((*lo, *hi));
             let v = values.get(k).copied().unwrap_or(0.0);
-            let v = if v.is_finite() {
-                v.clamp(clo, chi)
-            } else {
-                clo
-            };
-            let unit = if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
+            let v = clip(v, self.clip.get(k).copied().unwrap_or((*lo, *hi)));
+            let unit = if hi != lo { (v - lo) / (hi - lo) } else { 0.0 };
             out.push((unit.clamp(0.0, 1.0) * 255.0).round() as u8);
         }
     }
@@ -195,6 +255,8 @@ impl Converter<'_> {
             ranges: vec![(0.0, 1.0); n],
             clip: vec![(0.0, 1.0); n],
             cmyk: false,
+            icc: None,
+            decode: None,
         };
         let resolved = self.deref(&out.space)?;
         match &resolved {
@@ -212,14 +274,12 @@ impl Converter<'_> {
                             Some(o) => self.deref(o)?.as_dict().cloned().unwrap_or_default(),
                             None => Default::default(),
                         };
-                        let range = match dict.get(b"Range").map(|o| self.deref(o)).transpose()? {
-                            Some(Object::Array(r)) => match r.as_slice() {
-                                [a0, a1, b0, b1] => [a0, a1, b0, b1].map(super::number),
-                                _ => [-100.0, 100.0, -100.0, 100.0],
-                            },
+                        let range = dict.get(b"Range").map(|o| self.deref(o)).transpose()?;
+                        let range = self.numbers(range.as_ref());
+                        let [a0, a1, b0, b1] = match range.as_deref() {
+                            Some(&[a0, a1, b0, b1]) => [a0, a1, b0, b1],
                             _ => [-100.0, 100.0, -100.0, 100.0],
                         };
-                        let [a0, a1, b0, b1] = range;
                         let mut new = dict.clone();
                         new.insert(
                             Name::new("Range"),
@@ -238,37 +298,32 @@ impl Converter<'_> {
                             ranges: vec![(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)],
                             clip: vec![(0.0, 100.0), (a0, a1), (b0, b1)],
                             cmyk: false,
+                            icc: None,
+                            decode: None,
                         })
                     }
                     b"CalRGB" => Ok(unit(3, out.space.clone())),
                     b"CalGray" => Ok(unit(1, out.space.clone())),
                     b"ICCBased" => {
-                        let dict = match items.get(1) {
-                            Some(Object::Ref(id)) => {
-                                self.doc.value(*id)?.and_then(|v| v.dict().cloned())
-                            }
-                            _ => None,
-                        }
-                        .unwrap_or_default();
-                        let n = match dict.get(b"N") {
-                            Some(Object::Int(n)) if (1..=4).contains(n) => *n as usize,
+                        let id = match items.get(1) {
+                            Some(Object::Ref(id)) => *id,
                             _ => return Err(unsupported("ICCBased without /N")),
                         };
-                        let mut ranges = vec![(0.0, 1.0); n];
-                        if let Some(Object::Array(r)) = dict.get(b"Range")
-                            && r.len() == 2 * n
-                        {
-                            for (slot, pair) in ranges.iter_mut().zip(r.chunks(2)) {
-                                if let [lo, hi] = pair {
-                                    *slot = (super::number(lo), super::number(hi));
-                                }
-                            }
-                        }
+                        let value = self.doc.value(id)?;
+                        let n = match value.and_then(|v| v.dict()?.get(b"N").cloned()) {
+                            Some(Object::Int(n)) if (1..=4).contains(&n) => n as usize,
+                            _ => return Err(unsupported("ICCBased without /N")),
+                        };
+                        let Some(read) = self.icc_ranges(id, n) else {
+                            return Ok(unit(n, out.space.clone()));
+                        };
                         Ok(Base {
                             space: out.space.clone(),
-                            clip: ranges.clone(),
-                            ranges,
+                            ranges: read.entry,
+                            clip: read.clamp,
                             cmyk: false,
+                            icc: Some(read.sample),
+                            decode: None,
                         })
                     }
                     _ => Err(unsupported("alternate colour space")),
@@ -276,6 +331,200 @@ impl Converter<'_> {
             }
             _ => Err(unsupported("alternate colour space")),
         }
+    }
+
+    /// The numbers of the array `object`, with the references of its elements resolved; `None` — not
+    /// an array, or an element that is not a number.
+    fn numbers(&self, object: Option<&Object>) -> Option<Vec<f32>> {
+        let Some(Object::Array(items)) = object else {
+            return None;
+        };
+        let number = |item| match self.deref(item).ok()? {
+            item @ (Object::Int(_) | Object::Real(_)) => Some(super::number(&item)),
+            _ => None,
+        };
+        items.iter().map(number).collect()
+    }
+
+    /// How the numbers of the ICCBased space of `n` components with the profile stream `id` are
+    /// read, once per profile. The render's own colour conversion answers, which decodes the
+    /// profile and builds its link, so it is asked only where the answer can be another than [0 1]
+    /// ([`Converter::icc_unusual`]), within a budget of its own: the reading takes nothing from the
+    /// document's, and refuses nothing. Without an answer the numbers are read by the `/Range` as
+    /// it is written, or, where it gives none and the header says Lab, by the Lab range of the
+    /// profile. `None` — as [0 1].
+    fn icc_ranges(&mut self, id: ObjId, n: usize) -> Option<ifpdf_color::IccRanges> {
+        if let Some(found) = self.icc.get(&id) {
+            return found.clone();
+        }
+        let found = self.icc_unusual(id, 0).then(|| {
+            self.icc_asked(id).unwrap_or_else(|| {
+                let ranges = self.icc_range(id, n).unwrap_or_else(|| {
+                    let profile = self.doc.value(id).ok().flatten();
+                    match profile.and_then(|profile| self.icc_data(&profile)) {
+                        Some(data) if n == 3 && &data == b"Lab " => LAB_RANGE.to_vec(),
+                        _ => vec![(0.0, 1.0); n],
+                    }
+                });
+                ifpdf_color::IccRanges {
+                    clamp: ranges.clone(),
+                    entry: ranges,
+                    sample: true,
+                }
+            })
+        });
+        self.icc.insert(id, found.clone());
+        found
+    }
+
+    /// The `/Range` of the profile stream `id`, its first `n` pairs; `None` — absent or unreadable.
+    fn icc_range(&self, id: ObjId, n: usize) -> Option<Vec<(f32, f32)>> {
+        let value = self.doc.value(id).ok()??;
+        let range = self.deref(value.dict()?.get(b"Range")?).ok()?;
+        let numbers = self.numbers(Some(&range))?;
+        let pairs = numbers.as_chunks::<2>().0.get(..n)?;
+        Some(pairs.iter().map(|&[lo, hi]| (lo, hi)).collect())
+    }
+
+    /// Whether the numbers of the ICCBased space with the profile stream `id` can be read otherwise
+    /// than as [0 1]: by a `/Range` that is not that, or, of three components, by Lab data of the
+    /// profile or a Lab `/Alternate`. A profile of RGB data is taken as one that opens.
+    pub(super) fn icc_unusual(&self, id: ObjId, depth: usize) -> bool {
+        let Ok(Some(profile)) = self.doc.value(id) else {
+            return false;
+        };
+        let key = |key: &[u8]| self.deref(profile.dict()?.get(key)?).ok();
+        let Some(Object::Int(n @ 1..=4)) = key(b"N") else {
+            return false;
+        };
+        if let Some(ranges) = self.icc_range(id, n as usize)
+            && ranges.iter().any(|&pair| pair != (0.0, 1.0))
+        {
+            return true;
+        }
+        if n != 3 {
+            return false;
+        }
+        match self.icc_data(&profile).as_ref() {
+            Some(b"Lab ") => return true,
+            Some(b"RGB ") => return false,
+            _ => {}
+        }
+        let Some(Object::Array(items)) = key(b"Alternate") else {
+            return false;
+        };
+        let family = items.first().and_then(|family| self.deref(family).ok());
+        match (family.as_ref().and_then(Object::as_name), items.get(1)) {
+            (Some(b"Lab"), _) => true,
+            (Some(b"ICCBased"), Some(Object::Ref(id))) => {
+                depth < super::DEPTH && self.icc_unusual(*id, depth + 1)
+            }
+            _ => false,
+        }
+    }
+
+    /// The data colour space in the header of `profile` (ICC.1:2022 7.2.6, bytes 16 to 19), from the
+    /// first bytes of the stream: the decode ends with the first block over [`HEAD`]. `None` — no
+    /// header there.
+    fn icc_data(&self, profile: &Value) -> Option<[u8; 4]> {
+        let stream = profile.stream()?;
+        let filter = stream.dict.get(b"Filter").map(|filter| self.deref(filter));
+        let filters = match filter.transpose().ok()? {
+            None | Some(Object::Null) => 0,
+            Some(Object::Array(filters)) => filters.len(),
+            Some(_) => 1,
+        };
+        let mut head = Vec::new();
+        let budget = match filters {
+            0 if stream.dict.get(b"F").is_none() => {
+                head.extend(stream.data.iter().take(HEADER));
+                0
+            }
+            0 | 1 => HEAD,
+            // The output of a filter before the last one has to fit whole: of an ASCII filter it is
+            // shorter than the data.
+            _ => stream.data.len().max(HEAD),
+        };
+        if budget > 0 {
+            // The filters share the work: the last one has [`HEAD`] left whatever came before it.
+            let mut work = Work::new(budget.saturating_add(HEAD));
+            // An error is expected, the end of the budget: what came before it is enough.
+            let _ = self.doc.decode(stream, budget, &mut work, |block| {
+                let left = HEADER.saturating_sub(head.len());
+                head.extend(block.iter().take(left));
+            });
+        }
+        if head.get(36..HEADER) != Some(b"acsp".as_slice()) {
+            return None;
+        }
+        head.get(16..20)?.try_into().ok()
+    }
+
+    /// The answer of the colour conversion of the render on the ICCBased space with the profile
+    /// stream `id`; `None` — the space has none, or the budget of these answers has run out.
+    fn icc_asked(&mut self, id: ObjId) -> Option<ifpdf_color::IccRanges> {
+        let space = self.icc_space(id, 0).ok()??;
+        equivalent::charge(&mut self.icc_work, equivalent::LINK)?;
+        let mut options = ifpdf_color::Options::default();
+        options.limits.decoded = options.limits.decoded.min(self.icc_work.left());
+        let planes = ifpdf_color::Planes::default();
+        let mut converter = ifpdf_color::Converter::new(self.doc, &planes, &options).ok()?;
+        let found = converter.icc_ranges(&space);
+        let spent = usize::try_from(converter.spent().decoded).unwrap_or(usize::MAX);
+        self.icc_work = Work::new(self.icc_work.left().saturating_sub(spent));
+        found.ok()?
+    }
+
+    /// The ICCBased space with the profile stream `id`, for the colour conversion. An `/Alternate`
+    /// other than a Device, CIE-based or ICCBased space is left out.
+    fn icc_space(&self, id: ObjId, depth: usize) -> Result<Option<ColorSpace>, Error> {
+        let Some(profile) = self.doc.value(id)?.filter(|v| v.stream().is_some()) else {
+            return Ok(None);
+        };
+        let key = |key: &[u8]| profile.dict().and_then(|dict| dict.get(key)).cloned();
+        let n = match key(b"N") {
+            Some(Object::Int(n)) if matches!(n, 1 | 3 | 4) => n as u8,
+            _ => return Ok(None),
+        };
+        let alternate = match key(b"Alternate").map(|o| self.deref(&o)).transpose()? {
+            Some(Object::Name(name)) => match name.as_bytes() {
+                b"DeviceGray" => Some(ColorSpace::DeviceGray),
+                b"DeviceRGB" => Some(ColorSpace::DeviceRGB),
+                b"DeviceCMYK" => Some(ColorSpace::DeviceCMYK),
+                _ => None,
+            },
+            Some(Object::Array(items)) => {
+                let family = items.first().map(|o| self.deref(o)).transpose()?;
+                let family = family
+                    .as_ref()
+                    .and_then(Object::as_name)
+                    .unwrap_or_default();
+                match (family, items.get(1)) {
+                    (b"ICCBased", Some(Object::Ref(id))) if depth < super::DEPTH => {
+                        self.icc_space(*id, depth + 1)?
+                    }
+                    (_, Some(dict)) => {
+                        let dict = Src::Inline(self.deref(dict)?);
+                        match family {
+                            b"CalGray" => Some(ColorSpace::CalGray(dict)),
+                            b"CalRGB" => Some(ColorSpace::CalRGB(dict)),
+                            b"CalCMYK" => Some(ColorSpace::CalCMYK(dict)),
+                            b"Lab" => Some(ColorSpace::Lab(dict)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        Ok(Some(ColorSpace::IccBased {
+            n,
+            p: None,
+            alternate: alternate.map(Box::new),
+            alternate_dropped: false,
+            profile: Src::Value(profile),
+        }))
     }
 
     /// An image XObject with a converted space; `None` — not converted.
@@ -453,7 +702,7 @@ impl Converter<'_> {
                     return Err(refuse("DCT is not 8 bit"));
                 }
                 let out = self.out_of(&conv);
-                let base = self.base(&out)?;
+                let base = self.base(&out)?.samples();
                 let n_in = conv.inputs();
                 let (w, h) = (width.max(0) as u64, height.max(0) as u64);
                 // Sizes — by saturating multiplication: a row wider than the decompression limit —
@@ -476,7 +725,7 @@ impl Converter<'_> {
                 let keys = vec![
                     (Name::new("Filter"), None),
                     (Name::new("DecodeParms"), None),
-                    (Name::new("Decode"), None),
+                    (Name::new("Decode"), base.decode.clone()),
                     (Name::new("BitsPerComponent"), Some(Object::Int(8))),
                 ];
                 if dct {
@@ -705,17 +954,20 @@ const PIXELS: usize = 1 << 22;
 /// Initial capacity of the image sample table (B-M6): 2^16 entries — about 1 MiB.
 const START: usize = 1 << 16;
 
-/// An access to the sample cache is a unit of edit work from the `function_ops` budget (as a
-/// function evaluation): the worst case of the cache is bounded by `pdf.limit` too.
+/// The units of the `function_ops` budget an access to the sample cache takes.
+const ACCESS: u64 = 4;
+
+/// An access to the sample cache is edit work from the `function_ops` budget (as a function
+/// evaluation): the worst case of the cache is bounded by `pdf.limit` too.
 fn charge(ops: &Cell<u64>) -> Result<(), Error> {
     let left = ops.get();
-    if left == 0 {
+    if left < ACCESS {
         return Err(Error::new(
             "pdf.limit",
             "spot ink replacement: sample conversion work exceeds the function_ops limit",
         ));
     }
-    ops.set(left - 1);
+    ops.set(left - ACCESS);
     Ok(())
 }
 

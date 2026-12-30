@@ -228,6 +228,93 @@ fn zero_phase_reads_no_neighbour() {
     assert_eq!(out, last);
 }
 
+/// `/Order 1` with 5 inputs, where the recursion runs, against its samples' own rule: a linear form
+/// of the node is itself between the nodes. Every number is a quarter below 2^8, so the values are
+/// exact.
+#[test]
+fn five_inputs_follow_a_linear_form() {
+    let sizes = [2usize, 3, 4, 5, 6];
+    let factors = [7usize, 11, 13, 17, 19];
+    let nodes: usize = sizes.iter().product();
+    // The first input changes fastest (ISO 32000-2, 7.10.2).
+    let samples: Vec<u8> = (0..nodes)
+        .map(|node| {
+            let mut rest = node;
+            let form = sizes.iter().zip(factors).map(|(size, factor)| {
+                let at = rest % size;
+                rest /= size;
+                at * factor
+            });
+            u8::try_from(form.sum::<usize>()).expect("a sample of 8 bits")
+        })
+        .collect();
+    let list = |f: &dyn Fn(usize) -> String| sizes.map(f).join(" ");
+    let dict = format!(
+        "/FunctionType 0 /Order 1 /Domain [{}] /Size [{}] /BitsPerSample 8 /Range [0 255] \
+         /Decode [0 255]",
+        list(&|size| format!("0 {}", size - 1)),
+        list(&|size| size.to_string()),
+    );
+    let function = parse(stream(&dict, &samples), Reading::Gs).expect("function");
+    // Points on quarters of a step: 5 × 9 × 13 × 17 × 21 of them, every 101st.
+    let quarters: usize = sizes.iter().map(|size| 4 * (size - 1) + 1).product();
+    for point in (0..quarters).step_by(101) {
+        let mut rest = point;
+        let input = sizes.map(|size| {
+            let steps = 4 * (size - 1) + 1;
+            let at = rest % steps;
+            rest /= steps;
+            at as f32 / 4.0
+        });
+        let form: f32 = input.iter().zip(factors).map(|(x, f)| x * f as f32).sum();
+        let mut out = [0f32; 1];
+        function
+            .eval(&input, &mut out, Reading::Gs)
+            .expect("evaluation");
+        assert_eq!(out[0], form, "{input:?}");
+    }
+}
+
+/// An input whose position is not a number (0 / 0 of a `/Domain` of one point; ∞ × 0 of an
+/// `/Encode` whose width overflows) makes the evaluation a fault of the same kind for 2 and for 40
+/// inputs, and at once: its two branches are not walked, for an input of size 1 they are not in the
+/// cost.
+#[test]
+fn position_that_is_no_number_walks_no_nodes() {
+    let wide = format!("3{0}.0 -3{0}.0", "0".repeat(38));
+    for (domain, encode) in [("0 0", None), ("0 1", Some(wide))] {
+        // The size of the first input: with 1 for all, `/Order 3` is taken as `/Order 1`.
+        for (order, first) in [(1, 1u32), (3, 4)] {
+            let costs = [2usize, 4, 40].map(|m| {
+                let ones = m - 1;
+                let encode = encode.as_ref().map_or(String::new(), |wide| {
+                    format!(
+                        "/Encode [0 {}{}]",
+                        first - 1,
+                        format!(" {wide}").repeat(ones)
+                    )
+                });
+                let dict = format!(
+                    "/FunctionType 0 /Order {order} /Domain [0 1{}] /Size [{first}{}] \
+                     /BitsPerSample 8 /Range [0 1] {encode}",
+                    format!(" {domain}").repeat(ones),
+                    " 1".repeat(ones),
+                );
+                let samples = vec![7u8; first as usize];
+                let function = parse(stream(&dict, &samples), Reading::Gs).expect("function");
+                let mut out = [0f32; 1];
+                assert_eq!(
+                    function.eval(&vec![0.0; m], &mut out, Reading::Gs),
+                    Err(Fault::NotFinite),
+                    "{dict}"
+                );
+                function.cost()
+            });
+            assert_eq!(costs, [costs[0]; 3], "order {order}");
+        }
+    }
+}
+
 /// F5: `/Order 3` with Size 2 — a straight line, like `/Order 1`.
 #[test]
 fn cubic_of_two_nodes_is_linear() {
@@ -503,22 +590,55 @@ fn calculator_domain_clamped() {
     assert!(!quirks.contains(Quirks::DOMAIN4));
 }
 
-/// The work estimate: 2^m with `/Order 1`, 4^m with `/Order 3`, the type 4 operators, type 3 — 1
-/// and the largest subfunction.
+/// The work estimate as relations: an input adds its nodes, 2 times at `/Order 1` and 4 times at
+/// `/Order 3`, and one of size 1 none; type 2 pays its power once whatever the number of outputs;
+/// type 3 adds a call to its largest subfunction; the operators of type 4 count in every branch, a
+/// dear one more than a cheap one. A call of any type is the same amount, that of an empty
+/// program.
 #[test]
 fn costs() {
-    let order1 = parse(sampled(&[2, 2, 2], 8, &[0; 8], 1, ""), Reading::Gs).expect("function");
-    assert_eq!(order1.cost(), 8);
-    let order3 =
-        parse(sampled(&[2, 2, 2], 8, &[0; 8], 1, "/Order 3"), Reading::Gs).expect("function");
-    assert_eq!(order3.cost(), 64);
-    let program = parse(
-        t4("{ dup 0.5 gt { pop 1 } { pop 0 } ifelse 0 0 0 }"),
-        Reading::Gs,
-    )
-    .expect("function");
-    assert_eq!(program.cost(), 11);
-    assert_eq!(parse(t3(), Reading::Gs).expect("function").cost(), 2);
+    let cost = |body: Vec<u8>| parse(body, Reading::Gs).expect("function").cost();
+    let call = cost(calc("{ }", "0 1"));
+    let table = |size: &[u32], extra: &str| {
+        let nodes = size.iter().product::<u32>() as usize;
+        cost(sampled(size, 8, &vec![0; nodes], 1, extra)) - call
+    };
+    let one = table(&[4], "");
+    assert_eq!(table(&[4, 4, 4], ""), 4 * one);
+    assert_eq!(table(&[1, 4, 1, 1], ""), one);
+    let cubic = table(&[4], "/Order 3");
+    assert_eq!(cubic, 2 * one);
+    assert_eq!(table(&[4, 4, 4], "/Order 3"), 16 * cubic);
+
+    let power = |n: &str, outputs: usize| {
+        let list = |value: &str| vec![value; outputs].join(" ");
+        format!(
+            "<</FunctionType 2 /Domain [0 1] /C0 [{}] /C1 [{}] /N {n}>>",
+            list("0"),
+            list("1")
+        )
+    };
+    let two = |n: &str, outputs: usize| cost(power(n, outputs).into_bytes());
+    assert!(two("2.2", 1) > two("1", 1));
+    assert_eq!(two("2.2", 1) - two("1", 1), two("2.2", 8) - two("1", 8));
+    assert_eq!(two("1", 8) - two("1", 4), 4 * (two("1", 2) - two("1", 1)));
+
+    let parts = [power("1", 4), power("2.2", 4), power("1", 4)].join(" ");
+    let stitched = format!(
+        "<</FunctionType 3 /Domain [0 1] /Bounds [0.3 0.6] /Encode [0 1 0 1 0 1] \
+         /Functions [{parts}]>>"
+    );
+    assert_eq!(cost(stitched.into_bytes()), two("2.2", 4) + call);
+
+    let program = |text: &str| cost(calc(&format!("{{ {text} }}"), "0 1")) - call;
+    assert_eq!(
+        program("dup 0.5 gt { pop 1 } { pop 0 } ifelse"),
+        program("dup dup dup pop pop pop dup pop")
+    );
+    let times = |operator: &str, n: usize| program(&operator.repeat(n));
+    assert_eq!(times("abs ", 100), 100 * times("abs ", 1));
+    assert!(times("sin ", 100) > times("add ", 100));
+    assert!(times("exp ", 100) > times("add ", 100));
 }
 
 /// `if`, `ifelse`, comparisons and stack operators.
@@ -898,12 +1018,15 @@ fn parse_budget_counts_inline_nodes() {
 
 // The work of type 0 ----------
 
-/// The work of type 0 grows with the number of outputs and with the cost of reading a sample (a
-/// bitwise read with a width that is not a multiple of a byte — a step per bit, otherwise a step
-/// per byte): the evaluation has its own walk of the nodes for each output (the rollback '2^m
+/// The work of type 0 beside its call grows with the number of outputs, and by the same step with
+/// each step of reading a sample (a bitwise read with a width that is not a multiple of a byte — a
+/// step per bit, otherwise a step per byte): the evaluation has its own walk of the nodes for each output (the rollback '2^m
 /// without outputs and reading' fails the test).
 #[test]
 fn sampled_cost_counts_outputs_and_reads() {
+    let call = parse(calc("{ }", "0 1"), Reading::Gs)
+        .expect("function")
+        .cost();
     let cost = |bits: u8, outputs: usize| {
         let samples = vec![0u32; 8 * outputs];
         parse(
@@ -912,13 +1035,17 @@ fn sampled_cost_counts_outputs_and_reads() {
         )
         .expect("function")
         .cost()
+            - call
     };
     let one = cost(8, 1);
     assert_eq!(cost(8, 4), 4 * one);
     assert_eq!(cost(8, 64), 64 * one);
+    let step = cost(16, 1) - one;
+    // A step at each of the 2^3 nodes.
+    assert_eq!(step, 8);
     // Read steps: 1, 2, 4, 12 bit — per bit; 8, 16, 24, 32 — per byte.
     for (bits, steps) in [(1, 1), (2, 2), (4, 4), (12, 12), (16, 2), (24, 3), (32, 4)] {
-        assert_eq!(cost(bits, 1), steps * one, "{bits} bit");
+        assert_eq!(cost(bits, 1), one + (steps - 1) * step, "{bits} bit");
     }
     // `/Order 3`: 4^m nodes per output.
     let cubic = parse(
@@ -927,11 +1054,11 @@ fn sampled_cost_counts_outputs_and_reads() {
     )
     .expect("function")
     .cost();
-    assert_eq!(cubic, 4 * 64);
+    assert_eq!(cubic - call, 4 * 8 * one);
 }
 
 /// The work of type 0 in colour conversion: a DeviceCMYK alternate from a function with 4 outputs,
-/// 1 bit — one evaluation costs 2 nodes × 4 outputs; with `function_ops` one less, the very first
+/// 1 bit — one evaluation costs 2 nodes × 4 outputs and a call; with `function_ops` one less, the very first
 /// painting gives `Limit` before the evaluation.
 #[test]
 fn sampled_outputs_reach_function_ops() {
@@ -946,7 +1073,7 @@ fn sampled_outputs_reach_function_ops() {
     let one = parse(sampled(&[2], 1, &[0; 8], 4, ""), Reading::Gs)
         .expect("function")
         .cost();
-    assert_eq!(one, 2 * 4);
+    assert_eq!(one, 16 + 2 * 4 * 5);
     options.limits.function_ops = one;
     let cell = common::cells::cell_of(bytes.clone(), &options).expect("within the limit");
     assert_eq!(cell.painted, [ifpdf_color::Painted::Ink]);
