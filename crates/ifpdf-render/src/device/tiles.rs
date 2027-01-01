@@ -1539,7 +1539,7 @@ impl Device<'_> {
             && !self.image_cut.misses(&outer)
         {
             let area = self.held_clip(clip)?;
-            let area = self.glyph_cut(area);
+            let area = self.glyph_cut(area)?;
             let limits = self.raster_limits();
             let fill = ifpdf_raster::Fill {
                 rule: *rule,

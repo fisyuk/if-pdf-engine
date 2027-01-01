@@ -28,8 +28,15 @@ static CURRENT: AtomicUsize = AtomicUsize::new(0);
 /// The peak of `CURRENT` since its last reset.
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
+/// All bytes ever allocated in blocks under 4 MB. A window of the command list reserves one block of
+/// 4 MB, and how many windows there are hangs on the bytes the list is charged, not on a copy.
+static TOTAL: AtomicUsize = AtomicUsize::new(0);
+
 /// Adds `bytes` to the live heap and keeps the peak.
 fn add(bytes: usize) {
+    if bytes < 4 << 20 {
+        TOTAL.fetch_add(bytes, Ordering::Relaxed);
+    }
     let now = CURRENT.fetch_add(bytes, Ordering::Relaxed) + bytes;
     PEAK.fetch_max(now, Ordering::Relaxed);
 }
@@ -470,4 +477,96 @@ fn forged_count_reserves_nothing() {
         "{:?}",
         forged_store.stats()
     );
+}
+
+/// No paint copies the clip it is drawn under. Under 298 bars, a clip of 2 MB at 72 ppi, twenty
+/// paints more of each kind allocate under 2 MB in all.
+#[test]
+fn a_complex_clip_is_not_copied_by_each_paint() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let bars = |y: u32, height: u32| -> String {
+        let bar = |k| format!("{} {y} 1 {height} re ", 2 * k);
+        (0..298).map(bar).collect::<String>() + "W n "
+    };
+    let all = bars(0, 842);
+    let show = |y: u32| format!("BT /T3 1 Tf 0 {y} Td (a) Tj ET");
+    let fill = "0 0 1 1 re f ";
+    let space = "q BT /F1 10 Tf 7 Tr ( ) Tj ET 0 0 1 1 re f Q ";
+    let stencil = "q 10 0 0 10 20 20 cm BI /IM true /W 40 /H 40 /BPC 1 /F /AHx ID > EI Q ";
+    let image = "q 0 842 -595 0 595 0 cm /Im Do Q ";
+    // The page, the glyph `a`, the greatest filter, the window's height.
+    type Made<'a> = &'a dyn Fn(usize) -> (String, String);
+    let wide = |n| {
+        (
+            all.clone() + &show(0),
+            format!("595 0 0 0 595 842 d1 {}", fill.repeat(n)),
+        )
+    };
+    let narrow = |n| {
+        (
+            all.clone() + &show(0),
+            format!("300 0 0 0 300 842 d1 {}", fill.repeat(n)),
+        )
+    };
+    let past = |n| {
+        let page = bars(342, 400) + &show(350);
+        (page, format!("300 0 0 0 300 30 d1 {}", fill.repeat(n)))
+    };
+    let of = |draw: &'static str| {
+        let all = all.clone();
+        move |n| (all.clone() + &draw.repeat(n), String::new())
+    };
+    let (spaces, stencils, images) = (of(space), of(stencil), of(image));
+    let cases: [(&str, Made<'_>, u32); 6] = [
+        ("a wide glyph", &wide, 0),
+        ("a narrow glyph", &narrow, 0),
+        ("a glyph past the window", &past, 410),
+        ("text clips", &spaces, 0),
+        ("stencils", &stencils, 0),
+        ("images", &images, 0),
+    ];
+    let mut bad = Vec::new();
+    for (name, made, height) in cases {
+        let allocated = |n: usize| {
+            let (content, glyph) = made(n);
+            let mut pdf = Pdf::new("0 0 595 842", &content);
+            pdf.resources = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
+                             /T3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 595 842] \
+                             /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 5 0 R >> /Encoding << \
+                             /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
+                             /Widths [1] >> >> /XObject << /Im 6 0 R >>"
+                .into();
+            let gray = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace \
+                        /DeviceGray /BitsPerComponent 8";
+            pdf.objects = vec![
+                stream("", glyph.as_bytes()),
+                stream(gray, &[9, 99, 199, 50]),
+            ];
+            let doc = Document::open(Bytes::from(pdf.bytes()), &Limits::default()).expect("opens");
+            let page = doc.page(1).expect("a page").expect("the page");
+            let mut options = Options::new(72);
+            // An image row is a command of a list alone.
+            (options.threads, options.band_rows) = if name == "images" { (2, 16) } else { (1, 0) };
+            if name == "stencils" {
+                options.image_filter = ifpdf_render::ImageFilter::Greatest;
+            }
+            options.window = (height > 0).then_some(Window {
+                x: 0,
+                y: 0,
+                width: 595,
+                height,
+            });
+            let before = TOTAL.load(Ordering::Relaxed);
+            let drawn = render(&doc, &page, &options).expect("the render");
+            assert!(drawn.omitted.list.is_empty(), "{name}: {:?}", drawn.omitted);
+            TOTAL.load(Ordering::Relaxed) - before
+        };
+        allocated(20);
+        let more = allocated(40).saturating_sub(allocated(20));
+        eprintln!("{name}: {more} bytes");
+        if more >= 2 << 20 {
+            bad.push(format!("{name}: {more}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
 }

@@ -1365,3 +1365,117 @@ fn a_mark_that_is_not_an_images_has_a_price() {
     let close = ten("/Hue", "/G Do ") - ten("/Half", "/G Do ");
     assert_eq!(close, 10 * 3 * 32, "the close of a group");
 }
+
+// A clip that is built, and a cut of a complex one, have a price ----------
+
+/// A tiling whose cell paints a square of a pixel.
+const TILE: &str = "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 \
+                    /Resources << >>";
+
+/// The work of a page of `media` with the clip glyph fonts of T8 and the form `/F` of 257 clips. The
+/// glyphs of `/W` have no position: its `/W2` is no array (ISO 32000-2 9.7.4.3).
+fn clip_work(media: &str, content: &str, glyph: &str, window: Option<u32>) -> u64 {
+    let mut pdf = dots_pdf(media, content);
+    let fonts = pdf
+        .resources
+        .strip_suffix(" >>")
+        .expect("the fonts")
+        .to_string();
+    pdf.resources = format!(
+        "{fonts} /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /W << /Type /Font \
+         /Subtype /Type0 /BaseFont /PdfeTestDots /Encoding /Identity-V /DescendantFonts [9 0 R] >> \
+         /T3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 595 842] /FontMatrix [1 0 0 1 0 0] \
+         /CharProcs << /a 8 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
+         /Widths [1] >> >> /XObject << /F 7 0 R >> /Pattern << /P 10 0 R >>"
+    );
+    let form = format!("q {} 0 0 1 1 re f Q", "0 0 m W n ".repeat(257));
+    pdf.objects.extend([
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 595 842]",
+            form.as_bytes(),
+        ),
+        stream("", glyph.as_bytes()),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /PdfeTestDots /CIDSystemInfo << /Registry \
+          (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 6 0 R /DW 1000 /W2 (x) >>"
+            .to_vec(),
+        stream(TILE, b"0 0 1 1 re f"),
+    ]);
+    let mut options = Options::new(72);
+    options.window = window.map(|height| ifpdf_render::Window {
+        x: 0,
+        y: 0,
+        width: 595,
+        height,
+    });
+    run(&pdf, &options).unwrap().spent.work
+}
+
+/// A clip built again is paid again, 4 units for each, and a text clip that changes nothing or is
+/// empty pays its glyphs too: 300 clips, more than the cache holds with the 257 of the form, which
+/// is drawn once and three times.
+#[test]
+fn a_clip_built_again_is_paid() {
+    let text = |matrix: &str, letter: &str| {
+        let show = letter.repeat(40);
+        format!("BT /F1 10 Tf /H 10 Tf 7 Tr {matrix} Tm ({show}) Tj ET ")
+    };
+    for (name, clip, glyphs) in [
+        ("a point", "0 0 m W n ".to_string(), 0),
+        ("spaces", text("1 0 0 1 9 9", " "), 40),
+        ("flat letters", text("1 3 3 9 9 9", "A"), 40),
+    ] {
+        let work = |calls: usize| {
+            let content = format!("q {} {}", clip.repeat(300), "/F Do ".repeat(calls));
+            clip_work("0 0 100 100", &content, "", None)
+        };
+        let more = work(3) - work(1);
+        assert!(more >= 2 * 300 * (4 + glyphs), "{name}: {more}");
+    }
+}
+
+/// A text clip that one refused glyph empties has read the outlines of all others, and pays for
+/// each of them and for each of their segments, built whole and by the rows of a window. The paint
+/// is a tiling's: the cull of a window builds the clip of another one whole.
+#[test]
+fn outlines_read_for_an_empty_clip_are_paid() {
+    for window in [None, Some(100)] {
+        let work = |letters: usize| {
+            let clip = format!(
+                "BT 7 Tr /F1 10 Tf 9 800 Td ({}) Tj /W 10 Tf <0001> Tj ET",
+                "A".repeat(letters)
+            );
+            clip_work(
+                "0 0 595 842",
+                &format!("q {clip} /Pattern cs /P scn 0 0 595 842 re f Q"),
+                "",
+                window,
+            )
+        };
+        let more = work(20) - work(10);
+        assert!(more >= 10 * (1 + DOTS), "{window:?}: {more}");
+    }
+}
+
+/// A glyph of one paint narrower than the bars of the clip cuts it at each show and pays for the
+/// rows and an eighth of the segments of the cut, and past the window for those of the part of the
+/// clip in it.
+#[test]
+fn a_cut_of_the_clip_in_a_glyph_is_paid() {
+    let bars = |y: u32, height: u32| -> String {
+        let bar = |k| format!("{} {y} 1 {height} re ", 2 * k);
+        (0..298).map(bar).collect::<String>() + "W n "
+    };
+    let glyph = "300 0 0 0 300 30 d1 0 0 1 1 re f";
+    for (name, clip, window, rows, segments) in [
+        ("in the page", bars(0, 842), None, 33, 33 * 150),
+        ("past the window", bars(342, 400), Some(410), 310, 310 * 298),
+    ] {
+        let work = |shows: usize| {
+            let show = "BT /T3 1 Tf 0 350 Td (a) Tj ET ".repeat(shows);
+            clip_work("0 0 595 842", &format!("{clip}{show}"), glyph, window)
+        };
+        let more = work(20) - work(10);
+        let least = 10 * (rows + segments / 8);
+        assert!(more >= least, "{name}: {more} under {least}");
+    }
+}

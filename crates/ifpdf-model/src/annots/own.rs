@@ -394,6 +394,17 @@ pub enum OwnLayout {
     /// right-justified): x = x1 − 2 − the advance, the mirror of `/Q 0`; y as
     /// [`OwnLayout::Line`].
     Right { field: [f64; 4] },
+    /// The characters of a comb field of `cells` cells, its `/MaxLen`, in the field `[x0 y0 x1 y1]`,
+    /// the whole `/Rect`. ISO 32000-2 Table 231 says "equally spaced positions, or combs, as the value
+    /// of MaxLen" and no more; the rest is our reading. A cell is w = (x1 - x0) / `cells` wide. The
+    /// character i of n stands in the middle of the cell first + i: x = x0 + (first + i) * w + (w - a)
+    /// / 2, a its own advance with `Tz`, without `Tc` and `Tw`, which mean nothing between cells. By
+    /// `q` (Table 228) first is 0 at 0, (`cells` - n) / 2 rounded down at 1, `cells` - n at 2. y as
+    /// [`OwnLayout::Line`]. A space takes a cell; a character that no font has leaves its cell empty;
+    /// one without a picture takes none. No lines are drawn between the cells. A text of more
+    /// characters than cells is no comb: the caller, which alone knows n, lays it out as
+    /// [`OwnLayout::line`].
+    Comb { field: [f64; 4], cells: i64, q: i64 },
     /// `/Contents` in the field `[x0 y0 x1 y1]`: the first baseline y1 − h at x0, the line step
     /// h, wrapped by bytes, CR or LF a new line.
     Formatted { field: [f64; 4] },
@@ -402,6 +413,20 @@ pub enum OwnLayout {
     /// One `Stamp` caption line: x = 95 − W/2, baseline `y`; shown in gray 0.75 at
     /// (x + 1, y − 1), then in the colour at (x, y), each its own text object.
     Caption { y: f64 },
+}
+
+impl OwnLayout {
+    /// The line of a widget in `field` by its `/Q`.
+    pub fn line(field: [f64; 4], q: i64) -> OwnLayout {
+        if q == 2 {
+            OwnLayout::Right { field }
+        } else {
+            OwnLayout::Line {
+                field,
+                centred: q == 1,
+            }
+        }
+    }
 }
 
 /// A colour of a `/DA` in a space of `/ColorSpace` resources: the caller looks the name up where
@@ -2761,9 +2786,9 @@ impl Reader<'_> {
         Ok(Some(drawing))
     }
 
-    /// The `/MK` piece of a widget (this reader the `/MK` dictionary): `/R` not read, the `/BG`
-    /// fill, the `/BC` stroke of width 1; a wrong colour stops the annotation (P2 E11: a wrong
-    /// `/BG` draws nothing, a wrong `/BC` keeps the fill).
+    /// The `/MK` piece of a widget (this reader the `/MK` dictionary): `/R` turns the text of a field
+    /// alone ([`OwnField::turn`]), the `/BG` fill, the `/BC` stroke of width 1; a wrong colour stops
+    /// the annotation (P2 E11: a wrong `/BG` draws nothing, a wrong `/BC` keeps the fill).
     fn mk(
         &self,
         reads: &mut dyn Resolve,

@@ -46,6 +46,19 @@ impl PixelRect {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The segments compared or walked by [`Runs::clip_rect`] and [`Runs::intersect`].
+    static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A segment is compared or walked; only the tests count it.
+#[inline]
+fn looked() {
+    #[cfg(test)]
+    LOOKED.with(|n| n.set(n.get() + 1));
+}
+
 /// Pixels by rows: in a row, segments of columns [x0, x1) in ascending order, without overlaps and
 /// touches.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -88,6 +101,30 @@ impl Runs {
             (Some(&from), Some(&to)) => self.spans.get(from as usize..to as usize).unwrap_or(&[]),
             _ => &[],
         }
+    }
+
+    /// The segments of the row `row` that meet the columns [`x0`, `x1`), whole, in order: the first is
+    /// found by a search of the row, the last from it by steps that double ([`lead`]), so that a
+    /// narrow piece of a long row reads no segment far from it.
+    #[inline]
+    pub fn met(&self, row: i32, x0: i32, x1: i32) -> &[[i32; 2]] {
+        if x0 >= x1 {
+            return &[];
+        }
+        let spans = self.row(row);
+        let from = spans.partition_point(|s| {
+            looked();
+            s[1] <= x0
+        });
+        let spans = spans.get(from..).unwrap_or_default();
+        let to = lead(spans, |s| s[0] < x1);
+        spans.get(..to).unwrap_or_default()
+    }
+
+    /// The rows from the first one to the one after the last.
+    fn range(&self) -> (i32, i32) {
+        let rows = self.offsets.len().saturating_sub(1);
+        (self.top, self.top.saturating_add_unsigned(rows as u32))
     }
 
     /// Pixels in total.
@@ -297,12 +334,21 @@ impl Runs {
             return b.finish();
         }
         let mut buf = Vec::new();
-        for (row, spans) in self.rows() {
-            if row < rect.y0 || row >= rect.y1 {
-                continue;
-            }
+        let (top, end) = self.range();
+        for row in top.max(rect.y0)..end.min(rect.y1) {
             buf.clear();
-            for [a, z] in spans {
+            // Walked from the first one that is met to the first one past the columns: each segment
+            // is read once, where [`Runs::met`] would count them first.
+            let spans = self.row(row);
+            let from = spans.partition_point(|s| {
+                looked();
+                s[1] <= rect.x0
+            });
+            for [a, z] in spans.get(from..).unwrap_or_default() {
+                looked();
+                if *a >= rect.x1 {
+                    break;
+                }
                 let (a, z) = ((*a).max(rect.x0), (*z).min(rect.x1));
                 if a < z {
                     buf.push((i64::from(a), i64::from(z)));
@@ -313,18 +359,22 @@ impl Runs {
         b.finish()
     }
 
+    /// The rows that both sets may have pixels in.
+    fn shared_rows(&self, other: &Runs) -> (i32, i32) {
+        let ((top, end), (own, last)) = (self.range(), other.range());
+        (top.max(own), end.min(last))
+    }
+
     /// The rows and the segments of the intersection with `other` where one of the two has a single
     /// segment in each row of both: a rectangle or a box around the other set.
     fn met_by_one(&self, other: &Runs) -> Option<(usize, usize)> {
         let (mut first, mut last, mut sum) = (None, 0, 0);
-        for (row, spans) in self.rows() {
-            let met = match (spans, other.row(row)) {
-                (_, []) => continue,
-                ([one], many) | (many, [one]) => {
-                    let from = many.partition_point(|s| s[1] <= one[0]);
-                    let to = many.partition_point(|s| s[0] < one[1]);
-                    to.saturating_sub(from)
-                }
+        let (top, end) = self.shared_rows(other);
+        for row in top..end {
+            let met = match (self.row(row), other.row(row)) {
+                (_, []) | ([], _) => continue,
+                ([one], _) => other.met(row, one[0], one[1]).len(),
+                (_, [one]) => self.met(row, one[0], one[1]).len(),
                 _ => return None,
             };
             if met > 0 {
@@ -336,35 +386,71 @@ impl Runs {
         Some((usize::try_from(rows).unwrap_or(0), sum))
     }
 
-    /// The intersection of sets.
+    /// The intersection of sets: a merge of the segments of each row, in which a side that lies
+    /// before the other one catches up by a search ([`past`]).
     pub fn intersect(&self, other: &Runs) -> Runs {
         let mut b = match self.met_by_one(other) {
             Some(size) => Builder::sized(self.top.max(other.top), size),
             None => Builder::new(self.top.max(other.top)),
         };
         let mut buf = Vec::new();
-        for (row, spans) in self.rows() {
-            let theirs = other.row(row);
-            if theirs.is_empty() {
+        let (top, end) = self.shared_rows(other);
+        for row in top..end {
+            let (spans, theirs) = (self.row(row), other.row(row));
+            if spans.is_empty() || theirs.is_empty() {
                 continue;
             }
             buf.clear();
             let (mut i, mut j) = (0, 0);
+            looked();
             while let (Some([a0, a1]), Some([b0, b1])) = (spans.get(i), theirs.get(j)) {
                 let (lo, hi) = ((*a0).max(*b0), (*a1).min(*b1));
-                if lo < hi {
-                    buf.push((i64::from(lo), i64::from(hi)));
-                }
-                if a1 < b1 {
-                    i += 1;
+                if a1 <= b0 {
+                    i = past(spans, i, *b0);
+                } else if b1 <= a0 {
+                    j = past(theirs, j, *a0);
                 } else {
-                    j += 1;
+                    looked();
+                    buf.push((i64::from(lo), i64::from(hi)));
+                    if a1 < b1 {
+                        i += 1;
+                    } else {
+                        j += 1;
+                    }
                 }
             }
             b.row(row, &mut buf);
         }
         b.finish()
     }
+}
+
+/// The place of the first segment of `spans` after the one at `at` that ends past the column `x`,
+/// which that one does not.
+fn past(spans: &[[i32; 2]], at: usize, x: i32) -> usize {
+    let rest = spans.get(at + 1..).unwrap_or_default();
+    at + 1 + lead(rest, |s| s[1] <= x)
+}
+
+/// The number of the first segments of `spans` that `holds` is true of: by steps that double what is
+/// known, then by a search inside the last of them. So a count of none costs one comparison and of one
+/// two, as in a walk, and a large one few.
+#[inline]
+fn lead(spans: &[[i32; 2]], holds: impl Fn(&[i32; 2]) -> bool) -> usize {
+    let holds = |s: &[i32; 2]| {
+        looked();
+        holds(s)
+    };
+    let (mut known, mut step) = (0, 1);
+    while spans.get(known + step - 1).is_some_and(holds) {
+        known += step;
+        step = known;
+    }
+    if step == 1 {
+        return known;
+    }
+    let rest = spans.get(known..(known + step - 1).min(spans.len()));
+    known + rest.unwrap_or_default().partition_point(holds)
 }
 
 /// The [`Runs`] builder: rows ascending, spans in a row in any order; they are sorted and merged.
@@ -536,6 +622,18 @@ impl Area {
         }
     }
 
+    /// [`Area::cut`] and its price in [`Work::records`](crate::Work::records): an eighth of the
+    /// segments written, rounded down, where the region is no rectangle. A segment is copied in 3 to 4
+    /// ns, and each row of a piece has paid a record.
+    pub(crate) fn cut_paid(&self, runs: &Runs) -> (Runs, u64) {
+        let cut = self.cut(runs);
+        let price = match self {
+            Area::Rect(_) => 0,
+            Area::Runs(_) | Area::Cut { .. } => cut.spans() as u64 / 8,
+        };
+        (cut, price)
+    }
+
     /// An estimate of bytes.
     pub fn memory(&self) -> u64 {
         match self {
@@ -593,10 +691,15 @@ mod tests {
         assert_eq!(a.clip_rect(&rect), a.intersect(&Runs::from_rect(&rect)));
     }
 
-    /// The box stored from construction = the box by walking the rows — for sets from spans,
-    /// bitmaps, rectangles, intersections and clipping by a rectangle.
-    #[test]
-    fn stored_frame_equals_walked_bounds() {
+    const RECT: PixelRect = PixelRect {
+        x0: -7,
+        y0: -3,
+        x1: 9,
+        y1: 6,
+    };
+
+    /// Random sets, every fourth of up to 39 segments in a row.
+    fn random_sets() -> Vec<Runs> {
         let mut state = 0x5137_0009u64;
         let mut next = |n: u64| {
             state ^= state << 13;
@@ -605,15 +708,16 @@ mod tests {
             (state % n) as i64
         };
         let mut sets = Vec::new();
-        for _ in 0..3000 {
+        for k in 0..3000 {
+            let (most, wide) = if k % 4 == 3 { (40, 3) } else { (5, 8) };
             let mut b = Builder::new(next(20) as i32 - 10);
             let mut row = next(30) as i32 - 15;
             for _ in 0..next(12) {
                 row += next(3) as i32;
-                let mut spans: Vec<(i64, i64)> = (0..next(5))
+                let mut spans: Vec<(i64, i64)> = (0..next(most))
                     .map(|_| {
                         let a = next(60) - 30;
-                        (a, a + next(8) - 1)
+                        (a, a + next(wide) - 1)
                     })
                     .collect();
                 b.row(row, &mut spans);
@@ -623,13 +727,48 @@ mod tests {
         let bits: Vec<u8> = (0..64).map(|_| next(256) as u8).collect();
         sets.push(Runs::from_bitmap(-5, 3, 21, 7, 3, &bits));
         sets.push(Runs::from_bitmap(0, 0, 8, 2, 1, &[0, 0]));
-        let rect = PixelRect {
-            x0: -7,
-            y0: -3,
-            x1: 9,
-            y1: 6,
+        sets.push(Runs::from_rect(&RECT));
+        sets
+    }
+
+    /// A search finds the segments of a row, and two dense rows are merged as before, each of their
+    /// segments looked at once.
+    #[test]
+    fn a_row_of_many_segments_is_searched() {
+        let of = |spans: &[[i32; 2]]| Runs::from_bands(&mut [((0, 20), spans)]);
+        let comb = |shift: i32| -> Vec<[i32; 2]> {
+            let bar = |k: i32| [4 * k + shift, 4 * k + shift + 2];
+            (0..1000).map(bar).collect()
         };
-        sets.push(Runs::from_rect(&rect));
+        let all = of(&comb(0));
+        let looked = |name: &str, most: u64, run: &dyn Fn() -> Runs| {
+            LOOKED.set(0);
+            assert!(!run().is_empty(), "{name}");
+            let n = LOOKED.get();
+            assert!(n <= most, "{name}: {n} over {most}");
+        };
+        for (name, spans) in [
+            ("one at the right", &[[3996, 3998]][..]),
+            ("one at each end", &[[0, 2], [3996, 3998]]),
+        ] {
+            let few = of(spans);
+            looked(name, 20 * 63, &|| all.intersect(&few));
+            looked(name, 20 * 63, &|| few.intersect(&all));
+        }
+        for (name, y0, y1) in [("a column", 0, 20), ("a row", 7, 8)] {
+            let (x0, x1) = (3996, 3997);
+            let rect = PixelRect { x0, y0, x1, y1 };
+            looked(name, 63 * (y1 - y0) as u64, &|| all.clip_rect(&rect));
+        }
+        let moved = of(&comb(1));
+        looked("two dense sets", 20 * 2000, &|| all.intersect(&moved));
+    }
+
+    /// The box stored from construction = the box by walking the rows — for sets from spans,
+    /// bitmaps, rectangles, intersections and clipping by a rectangle.
+    #[test]
+    fn stored_frame_equals_walked_bounds() {
+        let (sets, rect) = (random_sets(), RECT);
         for k in 0..sets.len() - 1 {
             let (a, b) = (&sets[k], &sets[k + 1]);
             for set in [
@@ -647,6 +786,43 @@ mod tests {
                     y1: 0,
                 });
                 assert_eq!(area.outer(), walked);
+            }
+        }
+    }
+
+    /// What the searches find is what a table of pixels holds.
+    #[test]
+    fn searched_segments_equal_pixels() {
+        let sets = random_sets();
+        let held = |set: &Runs, y: i32, x: i32| set.row(y).iter().any(|s| s[0] <= x && x < s[1]);
+        let (ys, xs) = (-16..40, -31..46);
+        let of = |is: &dyn Fn(i32, i32) -> bool| {
+            let mut pixels = Vec::new();
+            for y in ys.clone() {
+                let row = xs.clone().filter(|&x| is(y, x));
+                pixels.extend(row.map(|x| (i64::from(y), i64::from(x))));
+            }
+            Runs::from_pixels(&mut pixels)
+        };
+        for (k, pair) in sets.windows(2).enumerate().step_by(3) {
+            let (a, b) = (&pair[0], &pair[1]);
+            let both = of(&|y, x| held(a, y, x) && held(b, y, x));
+            assert_eq!(a.intersect(b), both, "{k}");
+            assert_eq!(b.intersect(a), both, "{k}");
+            let side = k as i32 % 30;
+            let rect = PixelRect {
+                x0: RECT.x0 - side,
+                x1: RECT.x1 - side / 2,
+                ..RECT
+            };
+            let PixelRect { x0, y0, x1, y1 } = rect;
+            let inside = |y, x| (y0..y1).contains(&y) && (x0..x1).contains(&x);
+            let cut = of(&|y, x| inside(y, x) && held(a, y, x));
+            assert_eq!(a.clip_rect(&rect), cut, "{k}");
+            for y in ys.clone() {
+                let met = a.row(y).iter().filter(|s| s[0] < x1 && s[1] > x0);
+                assert!(a.met(y, x0, x1).iter().eq(met), "{k}: {y}");
+                assert!(a.met(y, x0, x0).is_empty(), "{k}: {y}");
             }
         }
     }

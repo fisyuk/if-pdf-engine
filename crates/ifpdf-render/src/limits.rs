@@ -23,6 +23,24 @@ pub(crate) const SHADING: u64 = 64;
 /// A glyph shown: 1 to 7 µs, from the cache or drawn as an outline.
 pub(crate) const GLYPH: u64 = 64;
 
+/// A node of a clip chain, paid where its area is looked up past the cache of clips, whether it
+/// is built or served by a record: 0.36 µs, a unit being about 64 ns.
+pub(crate) const CLIP_NODE: u64 = 4;
+
+#[cfg(test)]
+thread_local! {
+    /// The segments compared or walked by the loops over the pieces of a clip and the pixels asked of
+    /// a patch.
+    pub(crate) static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A segment is compared or walked; only the tests count it.
+#[inline]
+pub(crate) fn looked() {
+    #[cfg(test)]
+    LOOKED.with(|n| n.set(n.get() + 1));
+}
+
 /// The pieces that the clip `area` cuts out of the rows of `held`, the box an image or a stencil is
 /// painted in: for each row the segments that meet the columns of the box, less one. A piece is
 /// painted on its own, while the span it is cut from counts as one.
@@ -35,9 +53,7 @@ pub(crate) fn clip_pieces(area: &Area, held: &PixelRect) -> u64 {
         return 0;
     };
     (held.y0.max(bounds.y0)..held.y1.min(bounds.y1)).fold(0, |sum: u64, y| {
-        let row = runs.row(y);
-        let first = row.partition_point(|&[_, b]| b <= held.x0);
-        let end = row.partition_point(|&[a, _]| a < held.x1);
-        sum.saturating_add((end.saturating_sub(first) as u64).saturating_sub(1))
+        let met = runs.met(y, held.x0, held.x1).len() as u64;
+        sum.saturating_add(met.saturating_sub(1))
     })
 }

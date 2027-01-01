@@ -658,8 +658,8 @@ fn pair(d: &mut Doc, parent: &str, k_parent: u32, k_popup: u32, extra: &str) {
     });
 }
 
-/// Pairs: 5–6 is `Polygon` (outside D); 7–8 `Square`; 10–11 `Text`; 9 `Unknown1` with `/F 5`. The
-/// `/Annots` order: the parent, the popup.
+/// Pairs: 5–6 is `Polygon` (outside D); 7–8 `Square`; 10–11 `Text`; 9 `Unknown1` with `/F 5`, which
+/// `Invisible` hides. The `/Annots` order: the parent, the popup.
 pub fn pairs() -> Input {
     let mut d = Doc::new();
     pair(&mut d, "Polygon", 5, 6, "/Vertices [0 0 1 1 2 0]");

@@ -162,6 +162,9 @@ pub use memo::decode_charge;
 pub use ops::{
     BLACK_POINT_UNKNOWN, INTENT_UNKNOWN, black_point_read, blend_effective, intent_read,
 };
+pub use ops::{INVISIBLE_HIDES as ANNOT_INVISIBLE_HIDES, LINK_C_EMPTY as ANNOT_LINK_C_EMPTY};
+pub use own_codes::OWN_UNMARKED as ANNOT_OWN_UNMARKED;
+pub use own_run::{OWN_COMB as ANNOT_OWN_COMB, OWN_MK_R as ANNOT_OWN_MK_R};
 pub use own_text::{MARK_PPI, MARK_SIZE, marking_glyphs, own_number};
 pub use run::{DEFAULT_RGB_BY_STANDARD, ScopeKey};
 pub use space::DefaultKey;

@@ -8426,6 +8426,17 @@ fn cell_transparency(
     })
 }
 
+/// Bit 3 of `/F` of an annotation (ISO 32000-2 Table 167).
+const PRINT: u32 = 1 << 2;
+
+/// The `pdf.by_standard` note of a `Link` with an appearance stream and `/C []`.
+pub const LINK_C_EMPTY: &str = "Link with /C []: the border is transparent, the appearance alone is \
+     drawn (ISO 32000-2 Table 166)";
+
+/// The `pdf.by_standard` note of an annotation that `Invisible` hides.
+pub const INVISIBLE_HIDES: &str = "annotation of a type the standard does not define with the flag \
+     Invisible is not drawn (ISO 32000-2 Table 167)";
+
 /// The annotation number `index` in the page `/Annots`, if the run draws it (§12.5.5): the
 /// appearance is executed with the matrix `AA = Matrix × A`.
 pub(crate) fn annotation(
@@ -8448,10 +8459,15 @@ pub(crate) fn annotation(
     // The run of one annotation takes it as visible in the reading mode of its list: under
     // `-dPrinted=false` the plan flattens a shown annotation without `Print`. The page run draws what
     // its choice shows; under `Print` it asks `printed()`: the flattening census runs by the default
-    // options over a list read for the screen.
+    // options over a list read for the screen. One that `Invisible` alone hides goes on to its note,
+    // in the gs mode to its appearance.
+    //
+    let unseen = annotation.hidden_by_invisible();
     let drawn = match (run.pick, run.it.options.annotations) {
-        (None, AnnotationChoice::Print) => annotation.printed(),
-        _ => annotation.shown(),
+        (None, AnnotationChoice::Print) => {
+            annotation.printed() || unseen && annotation.flags & PRINT != 0
+        }
+        _ => annotation.shown() || unseen,
     };
     if !drawn {
         return Ok(());
@@ -8610,9 +8626,11 @@ pub(crate) fn annotation(
             // empty appearance and an empty own appearance (R3) gs does not draw either: there is
             // no divergence (of part 2, N1).
             let drawn = match annotation.appearance() {
-                // A `/Border` gs stops on counts as `OwnView::Stop` below.
+                // A `/Border` gs stops on counts as `OwnView::Stop` below. Nor of a `Link` with
+                // `/C []`.
                 Appearance::Stream(_) => {
                     annotation.link_ap_border() != Some(ifpdf_model::LinkApBorder::Stop)
+                        && !annotation.link_c_empty()
                 }
                 // A shape gs stops on is not processed when hidden either (§8.11.3.3);
                 // gs reads no annotation `/OC` and stops (`s1145_polyoc`).
@@ -8637,6 +8655,11 @@ pub(crate) fn annotation(
             }
             return Ok(());
         }
+    }
+    // By the standard `Invisible` hides it; gs draws it.
+    if unseen && !run.it.gs_mode {
+        note(run, crate::BY_STANDARD, INVISIBLE_HIDES);
+        return Ok(());
     }
     // What the reader left out of the annotation: a record where it is drawn.
     if run.pick.is_none() {
@@ -8688,11 +8711,19 @@ pub(crate) fn annotation(
     {
         answer.media = true;
     }
-    // A print `Link` with an appearance stream that gs draws its own border over (`/Border`
-    // corner not a number, a fourth item that is a string) or nothing at all, with an error (a
-    // third item a boolean, a stream `/Border`, a `/BS` that is not a dictionary, a `/C` that is
-    // not an array of numbers): by §12.5.5 the appearance only, as a `Link` whose border gs
-    // strokes before it.
+    // A print `Link` with an appearance stream that gs draws its own border over (`/Border` corner
+    // not a number, a fourth item that is a string) or nothing at all, with an error (a third item a
+    // boolean, a stream `/Border`, a `/BS` that is not a dictionary, a `/C` that is not an array of
+    // numbers): by §12.5.5 the appearance only, as a `Link` whose border gs strokes before it. By
+    // the standard the border of a `Link` with `/C []` is transparent and its stream is drawn; gs
+    // draws nothing.
+    //
+    if annotation.link_c_empty() {
+        if run.it.gs_mode {
+            return Ok(());
+        }
+        note(run, crate::BY_STANDARD, LINK_C_EMPTY);
+    }
     if pending.synth {
         // Once per page, as the model gives it (without an object number).
         run.memo.notes.push(ifpdf_model::Warning {

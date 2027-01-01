@@ -14,7 +14,7 @@ use ifpdf_content::cmap::CMapFaultKind;
 use ifpdf_content::{Feature, Font, FontKind, GState, Glyph, Paint};
 use ifpdf_font::{Fonts, GlyphImage, Refusal, Seg};
 use ifpdf_raster::clip::{clip, clip_with};
-use ifpdf_raster::{Area, Coverage, Fill, Path, PixelRect, Rule, Runs};
+use ifpdf_raster::{Area, Coverage, Fill, Path, PixelRect, Rule, Runs, Work};
 
 use super::Device;
 use super::compose::Look;
@@ -53,6 +53,37 @@ struct Type3Frame {
     cached: bool,
     /// Opened by `d1`: the number of open tiling cells at it.
     by_d1: Option<usize>,
+    /// The last area that [`Device::glyph_cut`] cut by `cut`.
+    last: Option<KeptCut>,
+    /// The last whole clip that [`Device::frame_clip`] took the held rows of, in the innermost frame
+    /// with a cut.
+    near: Option<KeptCut>,
+}
+
+/// A clip that a paint cut, kept for the next paint: of a clip of 4 million segments each copy is
+/// 34 MB. It answers by contents, not by address alone: a clip that left the cache is built anew by
+/// a fresh render and comes from the record in a served one, and both pay the same.
+struct KeptCut {
+    from: Arc<Area>,
+    cut: Arc<Area>,
+}
+
+impl KeptCut {
+    /// The cut of `area`, if it was made of an equal one. `area` takes its place, so that the next
+    /// paint under it is told by the address.
+    fn answer(&mut self, area: &Arc<Area>) -> Option<Arc<Area>> {
+        if !Arc::ptr_eq(&self.from, area) {
+            if self.from != *area {
+                return None;
+            }
+            self.from = Arc::clone(area);
+        }
+        Some(Arc::clone(&self.cut))
+    }
+
+    fn memory(&self) -> u64 {
+        self.from.memory().saturating_add(self.cut.memory())
+    }
 }
 
 /// A stroke in a `d1` glyph that gs would not cache, where the two colours are unlike.
@@ -344,9 +375,12 @@ impl<'d> Text<'d> {
         self.loads.clear();
     }
 
-    /// The bytes of the showing path being rasterized now and of the overlap-check glyphs.
+    /// The bytes of the showing path being rasterized now, of the overlap-check glyphs and of the
+    /// cuts the open glyphs keep: a clip that left the cache lives on in their input.
     pub(crate) fn held(&self) -> u64 {
-        self.held.saturating_add(self.watched)
+        let kept = (self.frames.iter()).flat_map(|frame| [&frame.last, &frame.near]);
+        let kept = kept.flatten().map(KeptCut::memory);
+        kept.fold(self.held.saturating_add(self.watched), u64::saturating_add)
     }
 
     pub(crate) fn spent(&self) -> ifpdf_font::Spent {
@@ -883,12 +917,23 @@ fn glyphs_miss(glyphs: &[Glyph], reach: f64, held: PixelRect) -> bool {
 
 /// What a text clip is built from.
 pub(super) enum TextClip {
-    /// The clip does not change.
-    Same,
-    /// Everything is clipped.
-    Empty,
+    /// The clip does not change; the work of finding that ([`clip_read`]).
+    Same(Work),
+    /// Everything is clipped; the work of finding that ([`clip_read`]).
+    Empty(Work),
     /// The glyphs' paths.
     Path(Path),
+}
+
+/// The work of a text clip of `glyphs` glyphs that leaves no path to fill: one for each of them and
+/// for each of the `segments` of their outlines. The segments are no `edges`: nothing is filled by
+/// them.
+fn clip_read(glyphs: usize, segments: u64) -> Work {
+    Work {
+        edges: glyphs,
+        records: segments,
+        ..Default::default()
+    }
 }
 
 /// The intersection of two regions. An area cut to the held rows does not come here (a rough
@@ -1309,7 +1354,7 @@ impl Device<'_> {
             (None, true) => self.held_clip(&paint.state.clip)?,
             (None, false) => self.draw_area(&paint.state.clip)?,
         };
-        let area = self.glyph_cut(area);
+        let area = self.glyph_cut(area)?;
         if area.is_empty() {
             return Ok(());
         }
@@ -1588,7 +1633,7 @@ impl Device<'_> {
             Some(_) => self.held_clip(&state.clip)?,
             None => self.draw_area(&state.clip)?,
         };
-        let area = self.glyph_cut(area);
+        let area = self.glyph_cut(area)?;
         let Some(show) = glyphs.iter().find_map(|g| g.gs).map(|g| g.matrix) else {
             for glyph in glyphs {
                 self.outline_path(font, glyph)?;
@@ -1807,7 +1852,7 @@ impl Device<'_> {
     ) -> Result<(), Error> {
         // A glyph cache takes no tall glyph, so its outlines are whole.
         let area = self.draw_area(&state.clip)?;
-        let area = self.glyph_cut(area);
+        let area = self.glyph_cut(area)?;
         let Some(show) = glyphs.iter().find_map(|g| g.gs).map(|g| g.matrix) else {
             for glyph in glyphs {
                 self.outline_path(font, glyph)?;
@@ -2772,21 +2817,27 @@ impl Device<'_> {
     /// is drawn).
     pub(super) fn text_clip_area(
         &mut self,
-        parent: &Area,
+        parent: Arc<Area>,
         glyphs: &[(Arc<Font>, Glyph)],
         flatness: f64,
         implicit: bool,
-    ) -> Result<Area, Error> {
-        let empty = Area::Runs(Runs::default());
+    ) -> Result<Arc<Area>, Error> {
+        let empty = Arc::new(Area::Runs(Runs::default()));
         let path = match self.text_clip_path(glyphs, implicit, 0)? {
-            TextClip::Same => return Ok(parent.clone()),
-            TextClip::Empty => return Ok(empty),
+            TextClip::Same(work) => {
+                self.account(&work)?;
+                return Ok(parent);
+            }
+            TextClip::Empty(work) => {
+                self.account(&work)?;
+                return Ok(empty);
+            }
             TextClip::Path(path) => path,
         };
         self.far |= path.beyond_fixed();
         let limits = self.raster_limits();
         let result = clip_with(
-            parent,
+            &parent,
             &path,
             Rule::NonZero,
             Coverage::Center,
@@ -2798,26 +2849,25 @@ impl Device<'_> {
         match result {
             Some((area, work)) => {
                 self.account(&work)?;
-                Ok(area)
+                Ok(Arc::new(area))
             }
             None => Ok(empty),
         }
     }
 
     /// The path of a text clip ([`Device::text_clip_area`]), beside `held` bytes that
-    /// [`Device::memory_now`] does not count.
+    /// [`Device::memory_now`] does not count. The caller pays the work of an answer without a path.
     pub(super) fn text_clip_path(
         &mut self,
         glyphs: &[(Arc<Font>, Glyph)],
         implicit: bool,
         held: u64,
     ) -> Result<TextClip, Error> {
-        let empty = TextClip::Empty;
         if glyphs.is_empty() || self.text.is_none() {
             if self.text.is_none() {
                 self.unexpected.insert(Feature::TextClip);
             }
-            return Ok(empty);
+            return Ok(TextClip::Empty(clip_read(glyphs.len(), 0)));
         }
         // The path is accumulated before the raster: its segments and memory estimate are checked
         // against the limits of one region (`edges`, the remainder `memory`) along the way, before
@@ -2834,7 +2884,7 @@ impl Device<'_> {
         let offset = self.offset();
         for (font, glyph) in glyphs {
             let Some(text) = self.text.as_mut() else {
-                return Ok(empty);
+                return Ok(TextClip::Empty(clip_read(glyphs.len(), segments_total)));
             };
             if !text.ready(font)? {
                 refused = true;
@@ -2884,8 +2934,9 @@ impl Device<'_> {
                 }
             }
         }
+        let work = clip_read(glyphs.len(), segments_total);
         if refused {
-            return Ok(empty);
+            return Ok(TextClip::Empty(work));
         }
         if path.is_empty() {
             // Glyphs without an outline (spaces): ISO 32000-1 §9.3.6 — 'no clipping shall occur';
@@ -2893,14 +2944,14 @@ impl Device<'_> {
             // is broken input: as gs. A glyph under a matrix without an inverse has an outline without
             // an area: everything is clipped, as gs.
             if implicit || flat {
-                return Ok(empty);
+                return Ok(TextClip::Empty(work));
             }
             if let Some(text) = self.text.as_mut() {
                 // The same text as for a clip without glyphs of the reading: repeats are merged by
                 // `render`.
                 text.by_standard(ifpdf_content::CLIP_NO_GLYPHS);
             }
-            return Ok(TextClip::Same);
+            return Ok(TextClip::Same(work));
         }
         Ok(TextClip::Path(path))
     }
@@ -2924,6 +2975,8 @@ impl Device<'_> {
                 collect: None,
                 cached: false,
                 by_d1: None,
+                last: None,
+                near: None,
             });
         }
         !matches!(render, 3 | 7)
@@ -3312,18 +3365,95 @@ impl Device<'_> {
     }
 
     /// The drawing region inside Type 3 glyphs: clipping by the cache frames of all open glyphs (a
-    /// nested one is drawn into the cache of the outer). Fills, glyphs and images (N3).
-    pub(crate) fn glyph_cut(&self, area: Arc<Area>) -> Arc<Area> {
-        let Some(text) = &self.text else {
-            return area;
-        };
-        let mut area = area;
-        for frame in &text.frames {
-            if let Some(cut) = &frame.cut {
-                area = Arc::new(meet(&area, cut));
+    /// nested one is drawn into the cache of the outer). Fills, glyphs and images (N3). A frame cuts
+    /// one area once for all its paints under it, and the cut is paid.
+    pub(crate) fn glyph_cut(&mut self, mut area: Arc<Area>) -> Result<Arc<Area>, Error> {
+        for at in 0..self.text.as_ref().map_or(0, |text| text.frames.len()) {
+            let Some(frame) = self.text.as_mut().and_then(|text| text.frames.get_mut(at)) else {
+                break;
+            };
+            let Some(cut) = &frame.cut else {
+                continue;
+            };
+            let outer = area.outer();
+            match (&*area, &**cut) {
+                (Area::Rect(_), Area::Rect(_)) => {
+                    area = Arc::new(meet(&area, cut));
+                    continue;
+                }
+                // An `Area::Cut` becomes `Runs`, whose outer box is another.
+                (Area::Runs(_), Area::Rect(cut)) if cut.intersect(&outer) == outer => continue,
+                _ => {}
             }
+            if let Some(cut) = frame.last.as_mut().and_then(|last| last.answer(&area)) {
+                area = cut;
+                continue;
+            }
+            let bounds = cut.outer();
+            let rows = (i64::from(outer.y1.min(bounds.y1)) - i64::from(outer.y0.max(bounds.y0)))
+                .max(0) as u64;
+            let cut = Arc::new(meet(&area, cut));
+            self.pay_cut(rows, &cut)?;
+            let last = KeptCut {
+                from: area,
+                cut: Arc::clone(&cut),
+            };
+            if let Some(frame) = self.text.as_mut().and_then(|text| text.frames.get_mut(at)) {
+                frame.last = Some(last);
+            }
+            area = cut;
         }
-        area
+        Ok(area)
+    }
+
+    /// The `near` of the innermost open glyph with a frame.
+    fn near(&mut self) -> Option<&mut Option<KeptCut>> {
+        let mut frames = self.text.as_mut()?.frames.iter_mut().rev();
+        Some(&mut frames.find(|frame| frame.cut.is_some())?.near)
+    }
+
+    /// The part in the rows of `held` of the whole clip `area`, whose pixels are `runs`, for the
+    /// paints of the innermost glyph with a frame: made once for all of them, and paid.
+    pub(super) fn near_cut(
+        &mut self,
+        area: Arc<Area>,
+        runs: &Runs,
+        held: PixelRect,
+    ) -> Result<Arc<Area>, Error> {
+        let same =
+            |kept: &&mut KeptCut| matches!(&*kept.cut, Area::Cut { held: h, .. } if *h == held);
+        if let Some(Some(kept)) = self.near()
+            && let Some(cut) = Some(kept).filter(same).and_then(|kept| kept.answer(&area))
+        {
+            return Ok(cut);
+        }
+        let cut = Arc::new(Area::Cut {
+            outer: area.outer(),
+            held,
+            runs: runs.clip_rect(&held),
+        });
+        self.pay_cut(u64::from(held.y1.abs_diff(held.y0)), &cut)?;
+        if let Some(near) = self.near() {
+            *near = Some(KeptCut {
+                from: area,
+                cut: Arc::clone(&cut),
+            });
+        }
+        Ok(cut)
+    }
+
+    //
+    //
+    fn pay_cut(&mut self, rows: u64, cut: &Area) -> Result<(), Error> {
+        let segments = match cut {
+            Area::Rect(_) => 0,
+            Area::Runs(runs) | Area::Cut { runs, .. } => runs.spans() as u64,
+        };
+        self.account(&Work {
+            records: rows.saturating_add(segments / 8),
+            memory: cut.memory(),
+            ..Default::default()
+        })
     }
 }
 
@@ -4230,5 +4360,27 @@ mod tests {
                 .any(|w| w.code == "pdf.content" && w.text.contains("MissingFont")),
             "{warnings:?}"
         );
+    }
+
+    /// A kept cut answers for an equal area at another address and keeps that one, so the next
+    /// paint compares no contents; it does not answer for another area.
+    #[test]
+    fn an_equal_area_is_answered_and_kept() {
+        let area = |x: i32| {
+            let bars = [[x, x + 1], [x + 3, x + 4]];
+            Arc::new(Area::Runs(Runs::from_bands(&mut [((0, 9), &bars[..])])))
+        };
+        let cut = area(7);
+        let mut kept = KeptCut {
+            from: area(0),
+            cut: Arc::clone(&cut),
+        };
+        let equal = area(0);
+        assert!(!Arc::ptr_eq(&kept.from, &equal));
+        let answer = kept.answer(&equal).expect("an answer");
+        assert!(Arc::ptr_eq(&answer, &cut));
+        assert!(Arc::ptr_eq(&kept.from, &equal));
+        assert!(kept.answer(&area(1)).is_none());
+        assert!(Arc::ptr_eq(&kept.from, &equal));
     }
 }

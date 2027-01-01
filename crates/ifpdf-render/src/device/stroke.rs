@@ -608,7 +608,7 @@ impl Device<'_> {
             (walked as u64).saturating_mul(super::tiles::WALK_WORK),
         )?;
         let over = self.area_over(node, Arc::new(ifpdf_raster::Area::Rect(cell)))?;
-        let found = self.glyph_cut(over).outer();
+        let found = self.glyph_cut(over)?.outer();
         self.strokes.cell_clip = Some((key, found));
         Ok(found)
     }
@@ -1167,12 +1167,12 @@ impl Device<'_> {
             // An unbuilt clip the stroke reaches is built in the window's rows.
             Some(super::LazyClip::Bound(bound)) => {
                 let area = self.cut_clip(&state.clip, bound)?;
-                self.glyph_cut(area)
+                self.glyph_cut(area)?
             }
-            Some(super::LazyClip::Area(area)) => self.glyph_cut(area),
+            Some(super::LazyClip::Area(area)) => self.glyph_cut(area)?,
             None => {
                 let area = self.draw_area(&state.clip)?;
-                self.glyph_cut(area)
+                self.glyph_cut(area)?
             }
         };
         // Nothing is left past H in the frame of a `d1` glyph, so the stroker walks nothing; where

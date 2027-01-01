@@ -737,7 +737,7 @@ fn own_appearance_is_the_twin_content() {
         Some((REP, super::OWN_FREETEXT_ROTATE)),
         "ft_rot_real: the note"
     );
-    // Widget field text (D5: `wd_da_w`, `wd_da_2tf`, `wd_comb`; D9 `eq`: `wd_bom8`):
+    // Widget field text (D5: `wd_da_w`, `wd_da_2tf`; D9 `eq`: `wd_bom8`):
     // the text the run lays out, of the field read with the key and without it.
     let field = |v: &str| {
         let OwnAppearance::Drawn(drawing) = own(&annot(&format!(
@@ -759,26 +759,37 @@ fn own_appearance_is_the_twin_content() {
     for (name, got, want) in [
         (
             "wd_da_w",
-            plain.text(b"/Helv 12 Tf 0 0 1 rg 3 w", 0, 0),
-            plain.text(da, 0, 0),
+            plain.text(b"/Helv 12 Tf 0 0 1 rg 3 w", 0, 0, None),
+            plain.text(da, 0, 0, None),
         ),
         (
             "wd_da_2tf",
-            plain.text(b"/Helv 12 Tf /TiBo 20 Tf 0 0 1 rg", 0, 0),
-            plain.text(b"/TiBo 20 Tf 0 0 1 rg", 0, 0),
+            plain.text(b"/Helv 12 Tf /TiBo 20 Tf 0 0 1 rg", 0, 0, None),
+            plain.text(b"/TiBo 20 Tf 0 0 1 rg", 0, 0, None),
         ),
-        ("wd_comb", plain.text(da, 0, 1 << 24), plain.text(da, 0, 0)),
         (
             "a device cs of a widget",
-            plain.text(b"/Helv 12 Tf /S cs 1 scn /DeviceRGB cs 0 0 1 sc", 0, 0),
-            plain.text(da, 0, 0),
+            plain.text(
+                b"/Helv 12 Tf /S cs 1 scn /DeviceRGB cs 0 0 1 sc",
+                0,
+                0,
+                None,
+            ),
+            plain.text(da, 0, 0, None),
         ),
     ] {
         assert!(got.is_some(), "{name}: drawn");
         assert_eq!(got, want, "{name}");
     }
+    // `wd_comb`: the cells are those of the run, which reads the flag.
+    let comb = plain.text(da, 1, 1 << 24, Some(12)).expect("wd_comb");
+    assert!(
+        matches!(comb.layout, OwnLayout::Comb { field, cells: 12, q: 1 } if field == plain.rect),
+        "wd_comb: {:?}",
+        comb.layout
+    );
     let bom8 = field("<EFBBBF4879>")
-        .text(da, 0, 0)
+        .text(da, 0, 0, None)
         .expect("wd_bom8: drawn");
     assert_eq!(
         bom8.bytes, b"\xEF\xBB\xBFHy",
@@ -788,7 +799,7 @@ fn own_appearance_is_the_twin_content() {
     // value stays whole for both (`wd_bom16`).
     for ff in [0, 1 << 12] {
         let bom16 = field("<FEFF00480079>")
-            .text(da, 0, ff)
+            .text(da, 0, ff, None)
             .expect("wd_bom16: drawn");
         assert_eq!(bom16.bytes, b"\xFE\xFF\x00H\x00y", "wd_bom16");
     }
@@ -2763,8 +2774,9 @@ fn widget_text_is_the_twin_layout() {
             q: None,
             ff: None,
             rect: [40.0, 40.0, 160.0, 160.0],
+            turn: Some(0),
         }
-        .text(da.as_bytes(), q, ff);
+        .text(da.as_bytes(), q, ff, None);
         let expected = expected.map(|(size, color, state, centred, flag)| OwnText {
             font: font(),
             size,
@@ -2788,8 +2800,11 @@ fn widget_text_is_the_twin_layout() {
         q: None,
         ff: None,
         rect: [40.0, 40.0, 160.0, 160.0],
+        turn: Some(0),
     };
-    let q2 = field.text(b"/Helv 12 Tf", 2, 0).expect("wd_q2: drawn");
+    let q2 = field
+        .text(b"/Helv 12 Tf", 2, 0, None)
+        .expect("wd_q2: drawn");
     assert_eq!(
         q2.layout,
         OwnLayout::Right {
@@ -2797,7 +2812,9 @@ fn widget_text_is_the_twin_layout() {
         },
         "wd_q2"
     );
-    let notf = field.text(b"0 0 1 rg", 0, 0).expect("wd_da_notf: drawn");
+    let notf = field
+        .text(b"0 0 1 rg", 0, 0, None)
+        .expect("wd_da_notf: drawn");
     assert_eq!(
         (notf.font, notf.size, notf.color),
         (
@@ -2816,8 +2833,9 @@ fn widget_text_is_the_twin_layout() {
         q: None,
         ff: None,
         rect: [40.0, 40.0, 160.0, 160.0],
+        turn: Some(0),
     }
-    .text(b"/Helv 12 Tf", 0, 1 << 12)
+    .text(b"/Helv 12 Tf", 0, 1 << 12, None)
     .expect("wd_multiline: drawn");
     assert_eq!(
         multi.layout,
@@ -2833,9 +2851,134 @@ fn widget_text_is_the_twin_layout() {
         q: None,
         ff: None,
         rect: [40.0, b, 160.0, 160.0],
+        turn: Some(0),
     };
-    let size = |b: f64, da: &[u8]| field(b).text(da, 0, 0).map(|text| text.size);
+    let size = |b: f64, da: &[u8]| field(b).text(da, 0, 0, None).map(|text| text.size);
     assert_eq!(size(94.0, b"/Helv 0 Tf"), Some(49.5));
     assert_eq!(size(130.0, b"/Helv 0 Tf"), Some(22.5));
     assert_eq!(size(40.0, b"/Helv 97.25 Tf 0 g 50 Tz"), Some(97.25));
+}
+
+/// `/MK /R` turns the text of a field counterclockwise in `/Rect`, here twice as wide as high, and
+/// the height of an automatic size is that of the turned box; a value that Table 192 does not allow
+/// is upright and told apart; null is no key. Object 5 refers to itself.
+#[test]
+fn the_text_of_a_field_is_turned_by_mk_r() {
+    let upright = ("", [40.0, 60.0, 160.0, 120.0]);
+    let quarter = ("0 1 -1 0 0 0 cm ", [60.0, -160.0, 120.0, -40.0]);
+    let half = ("-1 0 0 -1 0 0 cm ", [-160.0, -120.0, -40.0, -60.0]);
+    let three = ("0 -1 1 0 0 0 cm ", [-120.0, 40.0, -60.0, 160.0]);
+    for (key, turn, (prefix, field), size) in [
+        ("", Some(0), upright, 45.0),
+        ("/R 90", Some(90), quarter, 90.0),
+        ("/R 180", Some(180), half, 45.0),
+        ("/R 270", Some(270), three, 90.0),
+        ("/R -90", Some(270), three, 90.0),
+        ("/R 450", Some(90), quarter, 90.0),
+        ("/R null", Some(0), upright, 45.0),
+        ("/R 8 0 R", Some(0), upright, 45.0),
+        ("/R 45", None, upright, 45.0),
+        ("/R 90.0", None, upright, 45.0),
+        ("/R /A", None, upright, 45.0),
+        ("/R 5 0 R", None, upright, 45.0),
+    ] {
+        let OwnAppearance::Drawn(drawing) = own(&format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (Hy) /DA (/Helv 0 Tf 0 g) \
+                 /MK << /BG [0 1 0] {key} >> /Rect [40 60 160 120] /F 4 >>"
+        )) else {
+            panic!("{key}: drawn");
+        };
+        let notes = drawing.note.map(|note| note.text);
+        assert!(drawing.pieces.len() == 2, "{key}: {:?}", drawing.pieces);
+        assert!(
+            !notes.is_some_and(|text| text.contains("null")),
+            "{key}: {notes:?}"
+        );
+        let OwnKind::Field(found) = &drawing.pieces[1].kind else {
+            panic!("{key}: the field piece");
+        };
+        assert_eq!(found.turn, turn, "{key}");
+        let text = found.text(b"/Helv 0 Tf 0 g", 0, 0, None).expect("a text");
+        let line = OwnLayout::Line {
+            field,
+            centred: false,
+        };
+        assert_eq!((text.prefix.as_str(), text.size), (prefix, size), "{key}");
+        assert_eq!(text.layout, line, "{key}");
+        let lines = found
+            .text(b"/Helv 9 Tf 0 g", 0, 1 << 12, None)
+            .expect("a text");
+        let [l, b, r, t] = field;
+        let inside = OwnLayout::Formatted {
+            field: [l + 2.0, b + 2.0, r - 2.0, t - 2.0],
+        };
+        assert_eq!(
+            (lines.prefix.as_str(), lines.layout),
+            (prefix, inside),
+            "{key}"
+        );
+    }
+}
+
+/// The marks for the notes of the run, in the reading mode of the list; the model gives none
+/// itself. Catches a mark that another flag should have taken away, and one on a type of Table 171.
+///
+#[test]
+fn what_invisible_and_an_empty_c_do_is_marked() {
+    use crate::Purpose::{Print, View};
+    for (keys, purpose, hidden, transparent, drawn) in [
+        ("/Subtype /Foo /F 5", Print, true, false, false),
+        ("/Subtype /Foo /F 1", View, true, false, false),
+        ("/Subtype /Foo /F 1", Print, false, false, false),
+        ("/Subtype /Foo /F 7", Print, false, false, false),
+        ("/Subtype /Foo /F 4", Print, false, false, true),
+        ("/Subtype /Projection /F 5", Print, false, false, true),
+        ("/Subtype /RichMedia /F 1", View, false, false, true),
+        (
+            "/Subtype /Link /C [] /F 4 /AP << /N 5 0 R >>",
+            Print,
+            false,
+            true,
+            true,
+        ),
+        (
+            "/Subtype /Link /C [] /BS << /W 2 >> /F 4 /AP << /N 5 0 R >>",
+            Print,
+            false,
+            true,
+            true,
+        ),
+        ("/Subtype /Link /C [] /F 4", Print, false, false, true),
+        (
+            "/Subtype /Link /C [] /F 2 /AP << /N 5 0 R >>",
+            Print,
+            false,
+            false,
+            false,
+        ),
+    ] {
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".to_vec(),
+            format!("<< /Type /Annot {keys} /Rect [40 40 160 160] >>").into_bytes(),
+            b"<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 0 >>\nstream\n\nendstream"
+                .to_vec(),
+        ];
+        let bytes = ifpdf_cos::testing::document(&objects);
+        let doc = Document::open(Bytes::from(bytes), &Limits::default()).expect("the file opens");
+        let page = doc.page(1).expect("page 1").expect("the page reads");
+        let read = page.annotations_for(purpose).expect("the annotations read");
+        let annotation = &read.value[0];
+        assert_eq!(
+            (
+                annotation.hidden_by_invisible(),
+                annotation.link_c_empty(),
+                annotation.shown(),
+            ),
+            (hidden, transparent, drawn),
+            "{keys}"
+        );
+        assert!(read.warnings.is_empty(), "{keys}: {:?}", read.warnings);
+    }
 }

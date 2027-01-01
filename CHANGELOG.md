@@ -268,9 +268,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   run. Each answer that can be reused is read once, and what is read counts against a limit.
 - `Image::drawn_repairs`: the texts of the `pdf.gs_repair` notes of an image dictionary that is
   drawn as Ghostscript draws it.
+- `ANNOT_OWN_UNMARKED`, `ANNOT_OWN_COMB`, `ANNOT_OWN_MK_R`, `ANNOT_LINK_C_EMPTY` and
+  `ANNOT_INVISIBLE_HIDES`, the texts of the new `pdf.by_standard` notes on annotations.
 - `edit::Selection`: a list of chosen operators and objects of a document. Its
   `check_operators` checks that its operators are in the document and have one of the names
   given.
+- `edit::Rewrite::prepare_each`: as `prepare`, but an edit that cannot be made does not end
+  the call. It is given back with its reason, as is every other edit of its stream.
 
 #### ifpdf-cos
 
@@ -530,6 +534,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Layers::print_is_set`: whether an `/AS` entry sets the state of a layer.
 - The fields `AlternateConfiguration::intents`, `AlternateState::counts` and
   `AlternateState::print_set`. Code that builds these structs by hand has to name them.
+- `OwnField::turn`, the turn of a field's text by `/MK /R`; the variant `OwnLayout::Comb` and
+  the function `OwnLayout::line`.
+- `Annotation::link_c_empty` and `Annotation::hidden_by_invisible`.
 
 #### ifpdf-pdfa
 
@@ -627,6 +634,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   on a whole pixel coordinate. The new field `Work::touched` counts such parts.
 - The new fields `Grid::whole` (`false`: each line is placed by itself, across it only) and
   `StrokeKinds::width` (a line or a dot under `/SA true` took its width in whole pixels).
+- `Runs::met`: the segments of a row that meet a range of columns, found by a search.
 
 #### ifpdf-render
 
@@ -713,6 +721,28 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 #### ifpdf-text-paths
 
 - `codes::KNOCKOUT`, the code of this warning.
+- `run_with` with `RunOptions`: `only` turns into paths only the text-showing operators
+  (`Tj`, `TJ`, `'`, `"`) of a list (`Selection`, exported here too). `RunReport::items`
+  gives for each the outcome (`Outcome`) and the pages.
+- Text outside the list keeps its place, its order in the painting and its fonts, and what
+  `run` would refuse in it ends no run. No font leaves the document.
+- An item that cannot turn is `Outcome::Left` with the code and text of the reason, and the
+  others still turn where they can. Among these are text in a Type 3 glyph procedure, the
+  show of such a glyph, and `'` or `"` outside a text object. An item can also be left for
+  the sake of another: all items of a text object are left where splitting it would change
+  how it paints, under a clipping mode (4 to 7) or with transparency at `/TK true`. And where
+  a show that stays stands outside a text object, the items of all text objects of its page
+  that would be written whole are left, since that show begins where the last one ended.
+- A page whose run fails, a limit of the interpreter included, leaves the items it reaches,
+  a page that cannot be read leaves all items, and a stream that cannot be edited leaves its
+  items. None of these ends the run.
+- A text object whose shows are all named and turn is written as `run` writes it, except
+  that its `Tf` operators stay. Any other is split at each show that turns.
+- An item that is not a text-showing operator of the document is `transform.text_plan`, and
+  nothing is changed. An empty list, or a run in which no item changes, leaves the document
+  as it was.
+- `RunOptions::keep_unreachable` frees only what the run itself made unreachable, for an
+  incremental update.
 
 #### ifpdf-transform
 
@@ -1600,6 +1630,24 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `2 w` two, as with anti-aliasing. Before, and in Ghostscript, they are two and three. A
   round dot of such a width is likewise as many pixels across. The page reports both with
   `pdf.by_standard`.
+- The text of a field or a `FreeText` without `/AP`, where it has no byte order mark, is read
+  as PDFDocEncoding (ISO 32000-2 7.9.2.2) also in the font its `/DA` names: a byte stays a
+  code of the font only where the font maps it to the same character, or to another space or
+  hyphen in place of the space or the hyphen, or says nothing of it.
+  So in a WinAnsiEncoding font the byte 92 is the trade mark sign, and under `Identity-H` the
+  string is read as text, not as codes. A character the font has no code for is shown in
+  another face, and flattening refuses such a text (`annots.own_view`). Ghostscript shows
+  each byte as a code of the font.
+- A comb field without `/AP` has one character in each of its `/MaxLen` cells. Ghostscript
+  draws one line. A Comb flag that the field cannot carry is read as absent, with a
+  `pdf.content` note.
+- `/MK /R` of a field without `/AP` turns its text. Ghostscript draws it upright. A value that
+  is no integer multiple of 90 gives upright text with a `pdf.content` note.
+- A `Link` with an appearance stream and `/C []` shows the appearance, without a border.
+  Ghostscript draws nothing of it. The former `pdf.gs_reading` note is gone.
+- An annotation of a type the standard does not define with the flag `Invisible` is neither
+  printed nor shown, and flattening takes it out of the file. Ghostscript draws and stamps
+  it. The former `pdf.gs_reading` note is gone.
 - An ICC profile with a multi-process tag (`multiProcessElementsType`) that would take more
   than 1024 steps for one colour, or 2^(channels + 3) if that is more, is not supported. A
   JPEG 2000 image whose header has more than 255 `cdef` or `cmap` rows, or more than 255
@@ -2204,6 +2252,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   towards `Limits::items`, one item for every 16 bytes or part of them, and no longer towards
   `Limits::file_bytes`. A tree whose labels repeat one long text is refused before it takes much
   memory; the layers themselves and the drawing stay.
+- `OwnField::text` takes one more argument, `cells`, the number of cells of a comb field.
+- `Annotation::printed` and `Annotation::shown` are false for an annotation that `Invisible`
+  hides. `RichMedia` and `Projection` count as types of the standard.
 
 #### ifpdf-pdfa
 
@@ -2363,6 +2414,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   8.4 million pixels.
 - `Stroke::grid` acts at `Stroke::output_pixel` 1 as well: a stroke of a pixel and wider that
   adjusts has its horizontal and vertical lines on whole pixels, without a `grid` too.
+- `Work::records`, and with it `Limits::work`, also counts what a cut by a clip other than a
+  rectangle writes, a clip path that lies beside the clip around it and the further rounds of
+  a search for a pixel. `Limits::records` does not hold these prices.
 
 #### ifpdf-render
 
@@ -2578,6 +2632,15 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   its conversion. Transparency groups and soft masks inside the page come on top, as images,
   fonts, colours and the caches do. Before, it named the plates alone, and a caller that raised
   `memory` to that number was refused again.
+- Pages with many small marks, shadings or Type 3 glyphs under a complex clip, one of very
+  many separate pieces, are drawn faster, those with Type 3 glyphs also in less memory.
+- `Limits::work` also counts the clips built, the outlines read for a text clip that is empty
+  or changes nothing, the pieces a complex clip cuts a paint into, the rows of a rectangle
+  filled under such a clip with transparency, a blend mode or overprint and, in a window, the
+  edges of a path again for each further round of the search for its pixels. `Limits::pixels`
+  also counts the rows of a shading that meet nothing of the clip or shape it is painted in, where that is not
+  a rectangle. So a page near these limits can now be refused, and `Spent` reports the higher
+  counts. See [Limits](docs/guide/limits.md).
 - `KeptDocument` keeps no copy of the rows of an image without a filter: its record points
   into the bytes the document was opened from, takes little memory and is kept whatever the
   size of the image. If those bytes are a mapped file that is overwritten in place, the
@@ -3325,6 +3388,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   whole pixel coordinate it could paint nothing, as in Ghostscript.
 - A page whose height is a whole number of pixels and a half has the row at its top painted. It
   stayed white, as in Ghostscript.
+- A field or a `FreeText` without `/AP` whose text begins with a byte order mark could show
+  wrong characters in a `/DA` font that is not embedded: a `/TrueType` font without
+  `/Encoding`, a font whose `/Encoding` is a name the standard does not have, and Symbol or
+  ZapfDingbats whose `/Flags` say they are not symbolic.
 - Some damaged and hostile files no longer end the program or hang it.
 - Small damaged or hostile images, type 4 functions and ICC profiles that could take very much
   memory or time now end in a message or are read within the limits.

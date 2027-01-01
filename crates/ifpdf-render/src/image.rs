@@ -1619,7 +1619,7 @@ fn draw_event(dev: &mut Device<'_>, paint: &Paint<'_>, image: &Image) -> Result<
     //
     dev.frame_asks(paint.state, false);
     let area = dev.clip_of(&paint.state.clip)?;
-    let area = dev.glyph_cut(area);
+    let area = dev.glyph_cut(area)?;
     dev.images.own = image.inline_data().is_none() && !image.masks.stencil;
     let page = PixelRect {
         x0: 0,
@@ -1682,7 +1682,7 @@ fn draw_event(dev: &mut Device<'_>, paint: &Paint<'_>, image: &Image) -> Result<
         }
         (true, Area::Cut { .. }, _) => {
             let whole = dev.area(&paint.state.clip)?;
-            dev.glyph_cut(whole)
+            dev.glyph_cut(whole)?
         }
         _ => area,
     };
@@ -5017,10 +5017,9 @@ struct Rows {
     work: u64,
     /// The number of full clip rows of each place ([`Edges`]).
     full: Vec<u64>,
-    /// The partial clip rows (not full, with at least one piece): the place and the range of its
-    /// pieces in `pieces`.
-    partial: Vec<(usize, usize, usize)>,
-    pieces: Vec<(i32, i32)>,
+    /// The partial clip rows (not full, with at least one piece): the place and the device row, whose
+    /// pieces are read from the clip.
+    partial: Vec<(usize, i32)>,
     /// A command of the draw is in the list (the clip runs are counted with the first one).
     sent: bool,
 }
@@ -5034,22 +5033,21 @@ impl Rows {
             return None;
         }
         let edges = Edges::new(placement, &vis)?;
-        let (mut full, mut partial, mut pieces) = (vec![0; edges.places()], Vec::new(), Vec::new());
+        let (mut full, mut partial) = (vec![0; edges.places()], Vec::new());
         let _ = edges.pieces::<Error>((i32::MIN, i32::MAX), |y0, y1, place| {
             for y in y0..y1 {
-                let from = pieces.len();
-                clip_pieces(area, y, vis.x0, vis.x1, |a, b| {
-                    pieces.push((a, b));
-                    Ok(())
-                })?;
-                let to = pieces.len();
-                if to == from + 1 && pieces.last() == Some(&(vis.x0, vis.x1)) {
-                    pieces.truncate(from);
+                // The first piece tells: where it is the whole row, there is no other.
+                let mut first = None;
+                let _ = clip_pieces(area, y, vis.x0, vis.x1, |a, b| {
+                    first = Some((a, b));
+                    Err(Error::Cancelled)
+                });
+                if first == Some((vis.x0, vis.x1)) {
                     if let Some(full) = full.get_mut(place) {
                         *full += 1;
                     }
-                } else if to > from {
-                    partial.push((place, from, to));
+                } else if first.is_some() {
+                    partial.push((place, y));
                 }
             }
             Ok(())
@@ -5065,7 +5063,6 @@ impl Rows {
             work: u64::from(y1.abs_diff(y0)),
             full,
             partial,
-            pieces,
             sent: false,
         })
     }
@@ -5126,16 +5123,15 @@ impl Rows {
                 exact = exact.saturating_add(width.saturating_mul(full));
             }
         }
-        for &(place, from, to) in &self.partial {
+        for &(place, y) in &self.partial {
             if !painted(place) {
                 continue;
             }
-            for &(a, b) in self.pieces.get(from..to).unwrap_or_default() {
-                let (a, b) = (a.max(e0), b.min(e1));
-                if a < b {
-                    exact = exact.saturating_add(u64::from(b.abs_diff(a)));
-                }
-            }
+            let _ = clip_pieces(&self.draw.area, y, e0, e1, |a, b| {
+                limits::looked();
+                exact = exact.saturating_add(u64::from(b.abs_diff(a)));
+                Ok(())
+            });
         }
         exact
     }
@@ -6552,8 +6548,9 @@ fn clip_pieces(
         }
         Area::Runs(runs) | Area::Cut { runs, .. } => {
             // The row segments — in ascending order, without intersections: the first that ends to
-            // the right of x0 — by search, up to the first that starts not to the left of x1.
-            //
+            // the right of x0 — by search, up to the first that starts not to the left of x1. Each is
+            // read once, where [`ifpdf_raster::Runs::met`] would count them first: an image asks this
+            // for each of its rows in each row of the page.
             let row = runs.row(y);
             let first = row.partition_point(|&[_, b]| b <= x0);
             for &[a, b] in row.get(first..).unwrap_or_default() {
@@ -7677,7 +7674,7 @@ fn stencil(
     opened: &mut Reader<'_>,
     layout: &Layout,
     ctm: &[f32; 6],
-    area: &Area,
+    area: &Arc<Area>,
     visible: PixelRect,
     work: &mut Data,
     used_before: bool,
@@ -7796,14 +7793,13 @@ fn stencil(
             false => (&*values, &*mask),
         };
         let towards = dev.compose_towards(ink.0.len());
-        let area = Arc::new(area.clone());
         let place = greatest::Place {
             placement: &placement,
             held: match placement.orientation {
                 Orientation::Skew => dev.pass_part(vis),
                 _ => vis,
             },
-            area: &area,
+            area,
             least: &towards.least,
             light: (!towards.whole).then_some(towards.light),
             bits: layout.bits,
@@ -7833,7 +7829,7 @@ fn stencil(
             return Flow::Stop;
         }
         let by_runs = runs.as_ref().and_then(|runs| {
-            let at = (&placement, &vis, area);
+            let at = (&placement, &vis, &**area);
             runs.row(dev, at, (row, j), (&values, &mask))
         });
         let result = by_runs.unwrap_or_else(|| {
@@ -8837,6 +8833,66 @@ mod marks_tests {
                 ..Strip::new(turns(2))
             }
             .check("a piece beside a pixel", want);
+        }
+    }
+}
+
+#[cfg(test)]
+mod rows_tests {
+    use super::*;
+
+    /// The pixels of an image row under 300 bars are those counted one by one, also where its
+    /// columns begin and end inside a bar, and the pieces beside it are not walked.
+    #[test]
+    fn an_image_row_looks_at_its_own_pieces() {
+        let (whole, bars): (Vec<_>, Vec<_>) = (
+            vec![[0, 1200]],
+            (0..300).map(|k| [4 * k, 4 * k + 3]).collect(),
+        );
+        let bands = &mut [((0, 10), &whole[..]), ((10, 90), &bars)];
+        let runs = ifpdf_raster::Runs::from_bands(bands);
+        let held = |y: i32, x: i32| runs.row(y).iter().any(|s| s[0] <= x && x < s[1]);
+        let area = Arc::new(Area::Runs(runs.clone()));
+        let vis = PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 1200,
+            y1: 100,
+        };
+        let placement = Placement::new(
+            &[0.0, 100.0, -1200.0, 0.0, 1200.0, 0.0],
+            10,
+            40,
+            Branch::Mono,
+            Kind::Image,
+            Context::Page,
+            &Rules::default(),
+        );
+        let rows = Rows::new(&placement, vis, &area, 4).expect("a plan");
+        let mut place_of = vec![0; 100];
+        let edges = Edges::new(&placement, &vis).expect("a plan");
+        let _ = edges.pieces::<()>((i32::MIN, i32::MAX), |a, b, place| {
+            (a..b).for_each(|y| place_of[y as usize] = place);
+            Ok(())
+        });
+        let painted = |place: usize| !place.is_multiple_of(3);
+        let mut extents: Vec<_> = (0..40)
+            .map(|j| placement.row_extent(j, &vis).expect("columns"))
+            .collect();
+        extents.push((0, 1200));
+        for (e0, e1) in extents {
+            limits::LOOKED.set(0);
+            let exact = rows.exact((e0, e1), painted);
+            let looked = limits::LOOKED.get();
+            let ys = || (0..100).filter(|&y| painted(place_of[y as usize]));
+            let count = ys()
+                .flat_map(|y| (e0..e1).filter(move |&x| held(y, x)))
+                .count();
+            assert_eq!(exact, count as u64, "{e0}..{e1}");
+            let met = |s: &[i32; 2]| s[0] < e1 && s[1] > e0;
+            let pieces = ys().map(|y| runs.row(y).iter().filter(|s| met(s)).count());
+            let most = 80 * 16 + pieces.sum::<usize>() as u64;
+            assert!(looked <= most, "{e0}..{e1}: {looked} over {most}");
         }
     }
 }

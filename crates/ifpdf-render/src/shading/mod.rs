@@ -370,7 +370,7 @@ pub(crate) fn sh(
     let state = paint.state;
     // A fact reader of the clip (its emptiness, the layout rectangle).
     let area = dev.clip_of(&state.clip)?;
-    let area = dev.glyph_cut(area);
+    let area = dev.glyph_cut(area)?;
     if area.is_empty() {
         // The checks that leave the shading out run before this return.
         return check(dev, shading, Arc::new(space.clone()));
@@ -384,7 +384,7 @@ pub(crate) fn sh(
         Some(rect) => {
             let over = dev.area_over(&state.clip, Arc::new(Area::Rect(rect)))?;
             Some(Cell {
-                area: dev.glyph_cut(over),
+                area: dev.glyph_cut(over)?,
                 shift: dev.offset(),
             })
         }
@@ -541,7 +541,7 @@ fn kept_fill(
     kept: Arc<Kept>,
 ) -> Result<Option<(Region, Option<PixelRect>)>, Error> {
     let area = dev.held_clip(&state.clip)?;
-    if dev.glyph_cut(area).is_empty() {
+    if dev.glyph_cut(area)?.is_empty() {
         return Ok(None);
     }
     if let Some((work, far)) = &kept.fill {
@@ -603,7 +603,7 @@ pub(crate) fn pattern_fill_region(
         return Ok(whole.map(|(runs, frame)| ((Area::Runs(runs), None), frame)));
     };
     let area = dev.held_clip(&state.clip)?;
-    let area = dev.glyph_cut(area);
+    let area = dev.glyph_cut(area)?;
     if area.is_empty() {
         return Ok(None);
     }
@@ -650,7 +650,7 @@ pub(crate) fn pattern_fill_area(
     state: &GState<'_>,
 ) -> Result<Option<(ifpdf_raster::Runs, Option<PixelRect>)>, Error> {
     let area = dev.draw_area(&state.clip)?;
-    let area = dev.glyph_cut(area);
+    let area = dev.glyph_cut(area)?;
     if area.is_empty() {
         return Ok(None);
     }
@@ -1613,6 +1613,7 @@ fn draw(
         uncut_drew: false,
         drawn,
         pixels: 0,
+        missed: 0,
         left,
         smooth,
         // The 'smooth colour' source (R12): types 1–5 — the shading (their cubic kinds and ICC
@@ -1682,7 +1683,7 @@ fn draw(
         rect_user,
     };
     let broken = painting.paint(&mut filler);
-    let pixels = filler.canvas.pixels;
+    let pixels = (filler.canvas.pixels).saturating_add(filler.canvas.missed);
     let pieces = filler.pieces;
     let far = filler.far;
     let gs_reading = filler.gs_reading;
@@ -1739,6 +1740,7 @@ fn draw(
                     uncut_drew: false,
                     drawn,
                     pixels: 0,
+                    missed: 0,
                     left,
                     smooth: false,
                     source,

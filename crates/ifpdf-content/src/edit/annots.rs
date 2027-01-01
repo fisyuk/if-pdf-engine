@@ -2530,6 +2530,10 @@ fn choose<'d>(
             continue;
         }
         if !annotation.shown() {
+            // gs stamps it.
+            if annotation.hidden_by_invisible() && !ctx.drawing {
+                told.push(departs(annotation, crate::ops::INVISIBLE_HIDES));
+            }
             *fate = Fate::Drop;
             continue;
         }
@@ -2845,6 +2849,10 @@ fn choose<'d>(
             done.insert(annotation.id.unwrap_or_else(|| annotation.value.holder()));
         }
         over |= fate == Some(&Fate::Stamp) && annotation.link_ap_noted();
+        // gs writes nothing of it.
+        if fate == Some(&Fate::Stamp) && annotation.link_c_empty() {
+            told.push(departs(annotation, crate::ops::LINK_C_EMPTY));
+        }
     }
     // The page's notes merge as those of a page run.
     let mut notes = Notes::new(super::limits(doc).warnings);
@@ -2878,6 +2886,16 @@ fn choose<'d>(
             .count();
     }
     Ok(calls)
+}
+
+/// The `pdf.by_standard` note `text` at `annotation`.
+fn departs(annotation: &Annotation, text: &str) -> Warning {
+    Warning {
+        code: crate::BY_STANDARD,
+        text: text.into(),
+        object: Some(annotation.id.unwrap_or_else(|| annotation.value.holder())),
+        offset: None,
+    }
 }
 
 /// `/PieceInfo` is fit for `touch_contents`: a direct dictionary, `null`, a reference chain to a

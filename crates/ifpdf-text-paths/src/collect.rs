@@ -17,6 +17,10 @@ use crate::seen::{Seen, seen};
 use crate::write::{StateFont, extent, numbers, state_font};
 use crate::{Error, Invisible, Place, Report, TextPaths, Unembedded, codes};
 
+pub(crate) mod chosen;
+
+use chosen::{Chosen, Counts, Listed, Rank, Stand, Turn, codes_in, key};
+
 /// A path drawing operator: a fill (modes 0, 4), a stroke (1, 5; 2, 6 for a glyph of points alone), a
 /// fill and a stroke (2, 6; T4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -152,7 +156,12 @@ pub(crate) struct Facts {
     pub soft: bool,
     /// At any depth a paint has `op` or `OP` true in a call whose show has neither.
     pub own_over: bool,
+    /// In a run with a list: text is shown in a call, at any depth, whatever its mode.
+    pub text: bool,
 }
+
+/// What [`d1_form`] says of a form, or why it cannot be read ([`Chosen::text`]).
+type Against = Result<Option<String>, Arc<str>>;
 
 /// What was collected over the document.
 #[derive(Default)]
@@ -190,13 +199,40 @@ pub(crate) struct Collected {
     pub compared: usize,
     /// Values read for the line keys of a `gs` after `d1` ([`RESOLVED`]).
     pub resolved: usize,
-    /// Lexical pass over (font, `CharProcs` stream).
-    pub t3_lex: BTreeMap<(T3Key, ObjId), Arc<Lex>>,
-    /// Forms that a `d1` glyph calls: what stands against the call ([`d1_form`]).
-    pub t3_inner: BTreeMap<ObjId, Option<String>>,
+    /// Lexical pass over (font, `CharProcs` stream); with a list also why it refuses the glyph, which
+    /// ends no run there.
+    pub t3_lex: BTreeMap<(T3Key, ObjId), Result<Arc<Lex>, Arc<str>>>,
+    /// Lexical passes made.
+    #[cfg(test)]
+    pub lexed: usize,
+    /// Forms that a `d1` glyph calls: what stands against the call ([`d1_form`]); with a list also why
+    /// the form cannot be read.
+    pub t3_inner: BTreeMap<ObjId, Against>,
+    /// Calls of [`d1_form`].
+    #[cfg(test)]
+    pub inner_read: Cell<usize>,
+    /// Glyphs asked of the font for an outline.
+    #[cfg(test)]
+    pub outlines_read: usize,
     /// Type 3 font dictionaries whose shows were translated: their `/Resources` follow R7.
     pub type3_fonts: BTreeSet<ObjId>,
+    /// The list of a run with one: then `sites` and `gs_fonts` stay empty.
+    pub chosen: Option<Chosen>,
 }
+
+impl Collected {
+    /// Bytes that stay to the end of the run.
+    pub fn charge(&mut self, bytes: usize, limits: &crate::Limits) -> Result<(), Error> {
+        self.memory = self.memory.saturating_add(bytes);
+        if self.memory > limits.memory {
+            return Err(Error::limit("memory", limits.memory as u64));
+        }
+        Ok(())
+    }
+}
+
+/// What the font said of a glyph, by the font and the code; of a refusal the text.
+type Asked<T> = HashMap<(usize, u32), Result<T, Arc<str>>>;
 
 pub(crate) struct Pass<'d, 'l, 'c> {
     pub doc: &'d Document,
@@ -212,9 +248,9 @@ pub(crate) struct Pass<'d, 'l, 'c> {
     draws: Vec<Draw>,
     /// Glyphs in `draws`.
     drawn: usize,
-    outlines: HashMap<(usize, u32), Option<Arc<Outline>>>,
+    outlines: Asked<Option<Arc<Outline>>>,
     /// Whether a glyph of a clip without an outline is one under a FontMatrix without an inverse.
-    flat: HashMap<(usize, u32), bool>,
+    flat: Asked<bool>,
     /// Whether the stream has its own `/Resources`; if not (form, cell, appearance without them), a
     /// path in place instead of `Do` (T3).
     own: BTreeMap<ObjId, bool>,
@@ -241,6 +277,12 @@ pub(crate) struct Pass<'d, 'l, 'c> {
     pending: Option<Call>,
     /// Open Type 3 glyph calls.
     glyph_calls: Vec<Call>,
+    /// With a list, until the event of the show: why it cannot be drawn, and why a width of it cannot
+    /// be read.
+    refused: Option<Error>,
+    unread: Option<Error>,
+    /// With a list: what [`Pass::settle`] gives for the text object.
+    settled: Vec<(Span, Site)>,
 }
 
 /// Type 3 glyph call: CTM⁻¹ at entry, `CharProcs` stream, show mode.
@@ -340,6 +382,8 @@ struct Caller {
     drawn: usize,
     text: Option<TextObject>,
     open: Option<(ObjId, u64)>,
+    refused: Option<Error>,
+    unread: Option<Error>,
 }
 
 /// Draw of a show (the `paint` event) before the event of its operator: the draw mode and all the
@@ -395,11 +439,13 @@ struct Show {
     number: usize,
 }
 
-/// A show of a text object under `TK` and transparency: written at `ET`.
+/// A show of a text object under `TK` and transparency, with a list any show: written at `ET`.
 struct Waiting {
     span: Span,
     segment: usize,
     show: Show,
+    /// With a list.
+    turn: Option<Box<Turn>>,
 }
 
 /// Clip glyph: outline, M and the glyph CTM.
@@ -433,6 +479,8 @@ struct TextObject {
     clip_degenerate: u64,
     /// A clip glyph under a FontMatrix without an inverse: alone it clips everything.
     clip_flat: bool,
+    /// With a list.
+    listed: Option<Box<Listed>>,
 }
 
 impl TextObject {
@@ -441,6 +489,7 @@ impl TextObject {
         RECORD
             .saturating_mul(self.clip.len())
             .saturating_add(self.waits)
+            .saturating_add(self.listed.as_ref().map_or(0, |listed| listed.held()))
     }
 }
 
@@ -478,6 +527,9 @@ const EVERYWHERE: [f64; 4] = [
 const UNEVEN: &str = "a stroke with ca unlike CA";
 const OWN: &str = "the glyph sets a transparency parameter itself";
 const BOTH: &str = "a fill and a stroke in one operator with op and OP true";
+
+const STATE_TYPE3: &str =
+    "/Font of an ExtGState: a Type 3 font that is no reference (ISO 32000-2, Table 57)";
 
 /// Bytes of collection memory per replacement piece (an estimate, `Limits::memory`).
 const PIECE: usize = 72;
@@ -664,6 +716,25 @@ fn same_piece(a: &Piece, b: &Piece, spent: &mut usize) -> bool {
     }
 }
 
+/// Whether the variants of a place have `site`; `spent` counts the comparisons.
+fn known(variants: &[Site], site: &Site, spent: &mut usize) -> bool {
+    variants.iter().any(|v| {
+        *spent = spent.saturating_add(1);
+        v.ctm == site.ctm
+            && v.pieces.len() == site.pieces.len()
+            && v.pieces
+                .iter()
+                .zip(&site.pieces)
+                .all(|(a, b)| same_piece(a, b, spent))
+    })
+}
+
+/// The groups among `pieces`.
+fn groups(pieces: &[Piece]) -> u64 {
+    let groups = pieces.iter().filter(|p| matches!(p, Piece::Group(..)));
+    groups.count() as u64
+}
+
 /// The least decimal that reads back as the component `v`.
 fn component(out: &mut Vec<u8>, v: f64) {
     let text = (0..=17)
@@ -820,7 +891,7 @@ fn d1_state(dict: &Dict, mut out: Line<'_>) -> Result<Option<Vec<u8>>, Refused> 
             b"BM" | b"CA" | b"ca" | b"SMask" | b"AIS" | b"TK" | b"TR" | b"TR2" | b"HT" | b"BG"
             | b"BG2" | b"UCR" | b"UCR2" | b"UseBlackPtComp" => cut = Some(k),
             other => {
-                return Err(Refused::Key(format!("/{}", String::from_utf8_lossy(other))));
+                return Err(Refused::Key(format!("/{}", ifpdf_cos::quote(other))));
             }
         }
     }
@@ -1053,6 +1124,21 @@ fn inline_flag(o: &OpRecord, key: &[u8]) -> bool {
         .is_some_and(|v| matches!(v, Object::Bool(true)))
 }
 
+/// The text of a refusal to keep for the next that asks, its bytes charged. Without a list `e` ends the
+/// run, and so does a limit in any: then it is given back.
+fn kept(
+    e: Error,
+    chosen: &mut Option<Chosen>,
+    charge: &impl Fn(usize) -> Result<(), Error>,
+) -> Result<Arc<str>, Error> {
+    let Some(chosen) = chosen.as_mut().filter(|_| e.code != codes::LIMIT) else {
+        return Err(e);
+    };
+    let (why, bytes) = chosen.text(&e.text);
+    charge(bytes)?;
+    Ok(why)
+}
+
 impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
     pub fn new(
         doc: &'d Document,
@@ -1089,6 +1175,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             t3_names: BTreeMap::new(),
             pending: None,
             glyph_calls: Vec::new(),
+            refused: None,
+            unread: None,
+            settled: Vec::new(),
         }
     }
 
@@ -1111,12 +1200,11 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
     fn site(&mut self, span: Span, pieces: Vec<Piece>, ctm: f64) -> Result<(), Error> {
         let stream = span.from.stream.id();
         let site = Site { pieces, ctm };
-        let groups = site
-            .pieces
-            .iter()
-            .filter(|p| matches!(p, Piece::Group(..)))
-            .count();
-        self.report.knockout_groups += groups as u64;
+        self.report.knockout_groups += groups(&site.pieces);
+        if self.out.chosen.is_some() {
+            self.settled.push((span, site));
+            return Ok(());
+        }
         let variants = self
             .out
             .sites
@@ -1125,15 +1213,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             .entry(span)
             .or_default();
         let spent = &mut self.out.compared;
-        let known = variants.iter().any(|v| {
-            *spent = spent.saturating_add(1);
-            v.ctm == site.ctm
-                && v.pieces.len() == site.pieces.len()
-                && v.pieces
-                    .iter()
-                    .zip(&site.pieces)
-                    .all(|(a, b)| same_piece(a, b, spent))
-        });
+        let known = known(variants, &site, spent);
         if *spent > COMPARED {
             return Err(Error::limit("comparisons", COMPARED as u64));
         }
@@ -1195,15 +1275,21 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
 
     fn outline(&mut self, font: &Arc<Font>, code: u32) -> Result<Option<Arc<Outline>>, Error> {
         let key = (Arc::as_ptr(font) as *const () as usize, code);
-        if let Some(o) = self.outlines.get(&key) {
-            return Ok(o.clone());
+        let again = |why: &Arc<str>| Error::new(codes::FONT, &**why);
+        if let Some(known) = self.outlines.get(&key) {
+            return known.clone().map_err(|why| again(&why));
+        }
+        #[cfg(test)]
+        {
+            self.out.outlines_read += 1;
         }
         let o = match self.fonts.outline(font, code) {
             Ok(o) => o.map(Arc::new),
-            Err(Refusal::Limit { what, limit }) => return Err(Error::limit(what, limit)),
             Err(r) => {
-                let text = r.to_string();
-                return Err(Error::new(codes::FONT, text));
+                let why = self.refused(r)?;
+                let error = again(&why);
+                self.outlines.insert(key, Err(why));
+                return Err(error);
             }
         };
         // Outline points (`Outline::points`) are in the same limit: an outline in the cache holds
@@ -1214,7 +1300,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 return Err(Error::limit("segments", self.limits.segments as u64));
             }
         }
-        self.outlines.insert(key, o.clone());
+        self.outlines.insert(key, Ok(o.clone()));
         Ok(o)
     }
 
@@ -1225,15 +1311,29 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         }
         let key = (Arc::as_ptr(font) as *const () as usize, code);
         if let Some(known) = self.flat.get(&key) {
-            return Ok(*known);
+            return known.clone().map_err(|why| Error::new(codes::FONT, &*why));
         }
         let flat = match self.fonts.flat_outline(font, code) {
-            Ok(flat) => flat,
-            Err(Refusal::Limit { what, limit }) => return Err(Error::limit(what, limit)),
-            Err(r) => return Err(Error::new(codes::FONT, r.to_string())),
+            Ok(flat) => Ok(flat),
+            Err(r) => Err(self.refused(r)?),
         };
-        self.flat.insert(key, flat);
-        Ok(flat)
+        self.flat.insert(key, flat.clone());
+        flat.map_err(|why| Error::new(codes::FONT, &*why))
+    }
+
+    /// With a list, the text of a refusal of a glyph, for the next show that asks. Without one the
+    /// refusal ends the run, as a limit does in any: an error.
+    fn refused(&mut self, refusal: Refusal) -> Result<Arc<str>, Error> {
+        let e = match refusal {
+            Refusal::Limit { what, limit } => return Err(Error::limit(what, limit)),
+            r => Error::new(codes::FONT, r.to_string()),
+        };
+        let Some(chosen) = self.out.chosen.as_mut() else {
+            return Err(e);
+        };
+        let (why, bytes) = chosen.text(&e.text);
+        self.charge(bytes)?;
+        Ok(why)
     }
 
     /// Count of the glyphs of a show by font kind and mode.
@@ -1277,6 +1377,33 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
     /// refusal of item 8, like `BT`.
     ///
     fn lex(&mut self, font: &Font, proc: ObjId) -> Result<Lex, Error> {
+        #[cfg(test)]
+        {
+            self.out.lexed += 1;
+        }
+        let memory = Cell::new(self.out.memory.saturating_add(PIECE));
+        let mut resolved = self.out.resolved;
+        let mut inner = std::mem::take(&mut self.out.t3_inner);
+        let mut chosen = self.out.chosen.take();
+        let lex = self.read_glyph(font, proc, &memory, &mut resolved, &mut inner, &mut chosen);
+        // With a list a refusal ends no run: what the pass has read stays counted and known.
+        self.out.memory = memory.get();
+        self.out.resolved = resolved;
+        self.out.t3_inner = inner;
+        self.out.chosen = chosen;
+        lex
+    }
+
+    /// The pass of [`Pass::lex`], with the counts and the forms it shares with the others.
+    fn read_glyph(
+        &self,
+        font: &Font,
+        proc: ObjId,
+        memory: &Cell<usize>,
+        resolved: &mut usize,
+        inner: &mut BTreeMap<ObjId, Against>,
+        chosen: &mut Option<Chosen>,
+    ) -> Result<Lex, Error> {
         let doc = self.doc;
         let page = self.page;
         let limit = self.limits.memory;
@@ -1305,16 +1432,13 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                     page,
                     stream: Some(proc),
                     offset: Some(o.map_or(0, |o| o.span.from.offset)),
-                    operator: o.map(|o| String::from_utf8_lossy(&o.name).into_owned()),
+                    operator: o.map(|o| ifpdf_cos::quote(&o.name)),
                 },
             )
         };
         // `None` means the first operator has not come yet; `Some(None)` is `d0`.
         let mut d1: Option<Option<[f64; 4]>> = None;
         let mut cut: Vec<(u64, u64, Vec<u8>)> = Vec::new();
-        let memory = Cell::new(self.out.memory.saturating_add(PIECE));
-        let mut resolved = self.out.resolved;
-        let mut inner = std::mem::take(&mut self.out.t3_inner);
         let charge = |bytes: usize| {
             memory.set(memory.get().saturating_add(PIECE).saturating_add(bytes));
             if memory.get() > limit {
@@ -1403,7 +1527,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                                 bytes: Vec::new(),
                                 left: limit.saturating_sub(memory.get().saturating_add(PIECE)),
                                 limit,
-                                resolved: &mut resolved,
+                                resolved: &mut *resolved,
                             };
                             let line = d1_state(&state, out).map_err(|e| match e {
                                 Refused::Limit(e) => e,
@@ -1448,19 +1572,30 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                                         }
                                         std::collections::btree_map::Entry::Vacant(e) => {
                                             charge(0)?;
-                                            e.insert(
-                                                d1_form(doc, id, x)
-                                                    .map_err(|e| Error::model(&e))?,
-                                            )
+                                            #[cfg(test)]
+                                            {
+                                                let read = &self.out.inner_read;
+                                                read.set(read.get() + 1);
+                                            }
+                                            let why = d1_form(doc, id, x);
+                                            e.insert(match why.map_err(|e| Error::model(&e)) {
+                                                Ok(why) => Ok(why),
+                                                Err(e) => Err(kept(e, chosen, &charge)?),
+                                            })
                                         }
                                     };
-                                    if let Some(why) = why {
-                                        return Err(at(
-                                            Some(o),
-                                            &format!("d1: Do of a form with {why}"),
-                                        ));
+                                    match why {
+                                        Ok(None) => true,
+                                        Ok(Some(why)) => {
+                                            return Err(at(
+                                                Some(o),
+                                                &format!("d1: Do of a form with {why}"),
+                                            ));
+                                        }
+                                        Err(why) => {
+                                            return Err(Error::new(codes::NOT_READY, &**why));
+                                        }
                                     }
-                                    true
                                 }
                                 Some(x) => matches!(x.get(b"ImageMask"), Some(Object::Bool(true))),
                                 None => false,
@@ -1508,9 +1643,6 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 "first operator is not d0 and not d1 (Table 110: 'as its first operator')",
             ));
         };
-        self.out.memory = memory.get();
-        self.out.resolved = resolved;
-        self.out.t3_inner = inner;
         Ok(Lex { d1, cut })
     }
 
@@ -1609,7 +1741,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
     }
 
     /// Draw of a show (the `paint` event): a record before the operator event.
-    fn record(
+    fn record_draw(
         &mut self,
         paint: &Paint<'_>,
         font: &Arc<Font>,
@@ -1655,13 +1787,23 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                     let Some(proc) = t.procs.get(&g.code).and_then(|v| v.id()) else {
                         continue;
                     };
-                    if t.broken.contains(&g.code)
-                        || self.out.t3_lex.contains_key(&(key.clone(), proc))
-                    {
+                    if t.broken.contains(&g.code) {
                         continue;
                     }
-                    let lex = self.lex(font, proc)?;
-                    self.out.t3_lex.insert((key.clone(), proc), Arc::new(lex));
+                    let glyph = (key.clone(), proc);
+                    match self.out.t3_lex.get(&glyph) {
+                        Some(Ok(_)) => continue,
+                        Some(Err(why)) => return Err(Error::new(codes::NOT_READY, &**why)),
+                        None => {}
+                    }
+                    let lex = match self.lex(font, proc) {
+                        Ok(lex) => Ok(Arc::new(lex)),
+                        Err(e) => {
+                            self.keep_refusal(glyph, &e)?;
+                            return Err(e);
+                        }
+                    };
+                    self.out.t3_lex.insert(glyph, lex);
                 }
                 self.pending = Call::shown(st, font, glyphs);
                 Some((key, ink(st)))
@@ -1691,6 +1833,16 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             t3,
         });
         Ok(())
+    }
+
+    /// With a list, why the pass over a glyph refuses it: for the next show, which does not read it again.
+    fn keep_refusal(&mut self, glyph: (T3Key, ObjId), e: &Error) -> Result<(), Error> {
+        let Some(chosen) = self.out.chosen.as_mut().filter(|_| e.code != codes::LIMIT) else {
+            return Ok(());
+        };
+        let (why, bytes) = chosen.text(&e.text);
+        self.out.t3_lex.insert(glyph, Err(why));
+        self.charge(bytes)
     }
 
     /// Form by key: found or new (`make`), within the `Limits::forms` limit.
@@ -2006,7 +2158,8 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         }
         let mut shows = std::mem::take(&mut t.waiting).into_iter().peekable();
         while let Some(first) = shows.next() {
-            if !grouped.contains(&first.segment) {
+            let alone = first.turn.as_ref().is_some_and(|turn| !turn.groups);
+            if alone || !grouped.contains(&first.segment) {
                 self.site(first.span, first.show.pieces, first.show.ctm)?;
                 continue;
             }
@@ -2159,7 +2312,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 self.report.degenerate += 1;
                 continue;
             }
-            let Some(lex) = self.out.t3_lex.get(&(key.clone(), proc)).cloned() else {
+            let Some(Ok(lex)) = self.out.t3_lex.get(&(key.clone(), proc)).cloned() else {
                 continue;
             };
             if let Some(tx) = self.text.as_mut() {
@@ -2169,6 +2322,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 return Err(refuse("no /FontMatrix"));
             };
             let facts = self.out.t3_facts.get(&proc).copied().unwrap_or_default();
+            if facts.text && self.out.chosen.is_some() {
+                return Err(refuse_glyph("it shows text, which would stay in the form"));
+            }
             let d1 = lex.d1.is_some();
             let own_op = !d1 && facts.own_op;
             let over = d.over.map(|v| v || own_op);
@@ -2269,7 +2425,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             && self
                 .out
                 .seen
-                .get_or_insert_with(|| seen(doc, crate::options(limits)))
+                .get_or_insert_with(|| seen(doc, crate::content_options(limits)))
                 .as_ref()
                 .is_some_and(|s| s.opaque(proc))
     }
@@ -2397,7 +2553,14 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         if let Some(t) = self.text.as_mut() {
             t.mode = op.state.text.render;
         }
-        result?;
+        let listed = self.out.chosen.is_some();
+        if !listed {
+            result?;
+        } else if let Err(e) = result
+            && let Some(listed) = self.text.as_mut().and_then(|t| t.listed.as_mut())
+        {
+            listed.refused.get_or_insert(e);
+        }
         if op.name == b"Tf"
             && let Some(font) = &op.state.text.font
             && font.type3.is_some()
@@ -2408,26 +2571,15 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         {
             self.t3_names.insert(id, name.to_vec());
         }
+        if listed {
+            return self.operator_listed(op);
+        }
         match op.name {
             b"BT" => {
                 self.end_object();
                 self.report.text_objects += 1;
                 self.open = Some((stream, op.span.from.offset));
-                self.text = Some(TextObject {
-                    place: self.place(&op.span, op.name),
-                    tk: op.state.text_knockout,
-                    transparent: false,
-                    boxes: Vec::new(),
-                    segment: 0,
-                    over: Vec::new(),
-                    waiting: Vec::new(),
-                    waits: 0,
-                    mode: op.state.text.render,
-                    shown: false,
-                    clip: Vec::new(),
-                    clip_degenerate: 0,
-                    clip_flat: false,
-                });
+                self.text = Some(self.text_object(op));
                 self.site(op.span, Vec::new(), 0.0)?;
             }
             b"ET" => {
@@ -2445,58 +2597,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 self.site(op.span, pieces, ctm)?;
             }
             b"Td" | b"Tm" | b"T*" | b"Tf" => self.site(op.span, Vec::new(), 0.0)?,
-            b"TD" => {
-                let ty = op.operands.get(1).and_then(negated).ok_or_else(|| {
-                    Error::at(
-                        codes::NOT_READY,
-                        "TD operand",
-                        self.place(&op.span, op.name),
-                    )
-                })?;
-                self.site(
-                    op.span,
-                    vec![Piece::Bytes([ty, b" TL\n".to_vec()].concat())],
-                    0.0,
-                )?;
-            }
+            b"TD" => self.site(op.span, vec![self.leading(op)?], 0.0)?,
             b"Tj" | b"TJ" | b"'" | b"\"" => {
-                self.report.shows += 1;
-                let mut show = Show::default();
-                if op.name == b"\"" {
-                    let (Some(aw), Some(ac)) = (
-                        op.operands.first().and_then(lexeme),
-                        op.operands.get(1).and_then(lexeme),
-                    ) else {
-                        return Err(Error::at(
-                            codes::NOT_READY,
-                            "\" operands",
-                            self.place(&op.span, op.name),
-                        ));
-                    };
-                    show.pieces.push(Piece::Bytes(
-                        [&*aw, b" Tw ".as_slice(), &*ac, b" Tc\n".as_slice()].concat(),
-                    ));
-                }
-                let draws = std::mem::take(&mut self.draws);
-                self.drawn = 0;
-                let mode = op.state.text.render;
-                let draws = pairs(
-                    draws,
-                    mode,
-                    |d| d.mode,
-                    |a, b| {
-                        a.ctm == b.ctm
-                            && a.glyphs.len() == b.glyphs.len()
-                            && a.glyphs.iter().zip(&b.glyphs).all(|(x, y)| {
-                                x.code == y.code
-                                    && x.matrix.map(|m| m.exact) == y.matrix.map(|m| m.exact)
-                            })
-                    },
-                )
-                .map_err(|why| Error::at(codes::NOT_READY, why, self.place(&op.span, op.name)))?;
-                for d in draws {
-                    self.build(d, mode, &mut show)?;
-                }
+                let show = self.built(op)?;
                 let (see_fill, see_stroke) = see(op.state);
                 match self.text.as_mut() {
                     Some(t) if t.tk && (see_fill || see_stroke) => {
@@ -2507,6 +2610,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                             span: op.span,
                             segment: t.segment,
                             show,
+                            turn: None,
                         });
                         self.hold()?;
                     }
@@ -2527,8 +2631,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                         {
                             return Err(Error::at(
                                 codes::NOT_READY,
-                                "/Font of an ExtGState: a Type 3 font that is no reference \
-                                 (ISO 32000-2, Table 57)",
+                                STATE_TYPE3,
                                 self.place(&op.span, op.name),
                             ));
                         }
@@ -2543,6 +2646,471 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn text_object(&self, op: &Operator<'_>) -> TextObject {
+        TextObject {
+            place: self.place(&op.span, op.name),
+            tk: op.state.text_knockout,
+            transparent: false,
+            boxes: Vec::new(),
+            segment: 0,
+            over: Vec::new(),
+            waiting: Vec::new(),
+            waits: 0,
+            mode: op.state.text.render,
+            shown: false,
+            clip: Vec::new(),
+            clip_degenerate: 0,
+            clip_flat: false,
+            listed: None,
+        }
+    }
+
+    /// What is written for `TD`: the leading it sets (Table 106).
+    fn leading(&self, op: &Operator<'_>) -> Result<Piece, Error> {
+        let ty = op.operands.get(1).and_then(negated).ok_or_else(|| {
+            Error::at(
+                codes::NOT_READY,
+                "TD operand",
+                self.place(&op.span, op.name),
+            )
+        })?;
+        Ok(Piece::Bytes([ty, b" TL\n".to_vec()].concat()))
+    }
+
+    /// The pieces of a show, at its event.
+    fn built(&mut self, op: &Operator<'_>) -> Result<Show, Error> {
+        self.report.shows += 1;
+        let mut show = Show::default();
+        if op.name == b"\"" {
+            let (Some(aw), Some(ac)) = (
+                op.operands.first().and_then(lexeme),
+                op.operands.get(1).and_then(lexeme),
+            ) else {
+                return Err(Error::at(
+                    codes::NOT_READY,
+                    "\" operands",
+                    self.place(&op.span, op.name),
+                ));
+            };
+            show.pieces.push(Piece::Bytes(
+                [&*aw, b" Tw ".as_slice(), &*ac, b" Tc\n".as_slice()].concat(),
+            ));
+        }
+        let draws = std::mem::take(&mut self.draws);
+        self.drawn = 0;
+        let mode = op.state.text.render;
+        let draws = pairs(
+            draws,
+            mode,
+            |d| d.mode,
+            |a, b| {
+                a.ctm == b.ctm
+                    && a.glyphs.len() == b.glyphs.len()
+                    && a.glyphs.iter().zip(&b.glyphs).all(|(x, y)| {
+                        x.code == y.code && x.matrix.map(|m| m.exact) == y.matrix.map(|m| m.exact)
+                    })
+            },
+        )
+        .map_err(|why| Error::at(codes::NOT_READY, why, self.place(&op.span, op.name)))?;
+        for d in draws {
+            self.build(d, mode, &mut show)?;
+        }
+        Ok(show)
+    }
+
+    fn charge(&mut self, bytes: usize) -> Result<(), Error> {
+        self.out.charge(bytes, self.limits)
+    }
+
+    /// [`Pass::record_draw`]; with a list only for a show that turns, of any other what a text object
+    /// asks. What refuses the show waits for its event.
+    fn record(
+        &mut self,
+        paint: &Paint<'_>,
+        font: &Arc<Font>,
+        glyphs: &[ifpdf_content::Glyph],
+    ) -> Result<(), Error> {
+        let Some(chosen) = &self.out.chosen else {
+            return self.record_draw(paint, font, glyphs);
+        };
+        let type3 = font.type3.is_some();
+        let (fills, strokes) = match sides(paint) {
+            _ if type3 && !matches!(paint.state.text.render, 3 | 7) => (true, true),
+            sides => sides,
+        };
+        let (see_fill, see_stroke) = see(paint.state);
+        if let Some(listed) = self.text.as_mut().and_then(|t| t.listed.as_mut()) {
+            listed.transparent |= fills && see_fill || strokes && see_stroke;
+        }
+        let span = paint.spans.first();
+        if !span.is_some_and(|span| chosen.open(&key(span)))
+            || !self.glyph_calls.is_empty()
+            || self.refused.is_some()
+        {
+            return Ok(());
+        }
+        // The form of a Type 3 glyph is named by the object of its font.
+        let direct = || font.value.dict().and_then(StateFont::direct);
+        if type3
+            && !chosen.state_fonts.is_empty()
+            && font.value.id().is_none()
+            && direct().is_some_and(|font| chosen.state_fonts.contains(&font))
+        {
+            self.refused = Some(Error::new(codes::NOT_READY, STATE_TYPE3));
+            return Ok(());
+        }
+        match self.record_draw(paint, font, glyphs) {
+            Err(e) if e.code != codes::LIMIT => {
+                self.refused = Some(e);
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// `run` with its counts apart; its warnings are those of the run.
+    fn counted<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> (R, Counts) {
+        let outer = std::mem::take(&mut *self.report);
+        let result = run(self);
+        let mut inner = std::mem::replace(&mut *self.report, outer);
+        self.report.warnings.append(&mut inner.warnings);
+        (result, Counts::of(inner))
+    }
+
+    /// An operator in a run with a list.
+    fn operator_listed(&mut self, op: &Operator<'_>) -> Result<(), Error> {
+        match op.name {
+            b"BT" => {
+                self.end_listed(Some(op))?;
+                let mut text = self.text_object(op);
+                let mut listed = Box::new(Listed::new(op.span.from));
+                listed.push_move(op.span, Vec::new());
+                text.listed = Some(listed);
+                self.text = Some(text);
+            }
+            b"ET" => return self.end_listed(Some(op)),
+            b"Tj" | b"TJ" | b"'" | b"\"" => self.show_listed(op)?,
+            b"gs" => {
+                if let (Some(state), Some(font)) = (self.extgstate.take(), &op.state.text.font)
+                    && font.type3.is_some()
+                    && font.value.id().is_none()
+                    && let Some(Some(Object::Dict(set))) =
+                        state_dict(self.doc, &state, |d| font_item(self.doc, d))
+                    && Some(&set) == font.value.dict()
+                    && let Some(StateFont::Direct(bytes)) = StateFont::direct(&set)
+                    && let Some(chosen) = self.out.chosen.as_mut()
+                {
+                    let held = bytes.len() + size_of::<StateFont>();
+                    if chosen.state_fonts.insert(StateFont::Direct(bytes)) {
+                        self.charge(held)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        let leading = (op.name == b"TD").then(|| self.leading(op));
+        let Some(listed) = self.text.as_mut().and_then(|t| t.listed.as_mut()) else {
+            return Ok(());
+        };
+        listed.clips |= op.state.text.render >= 4;
+        listed.knocks |= op.state.text_knockout;
+        match leading {
+            Some(Ok(piece)) => listed.push_move(op.span, vec![piece]),
+            Some(Err(e)) => {
+                listed.refused.get_or_insert(e);
+            }
+            None if matches!(op.name, b"Td" | b"Tm" | b"T*") => {
+                listed.push_move(op.span, Vec::new());
+            }
+            None => listed.pair(op.name, op.span, op.state),
+        }
+        self.hold()
+    }
+
+    /// A show in a run with a list.
+    fn show_listed(&mut self, op: &Operator<'_>) -> Result<(), Error> {
+        for call in &mut self.glyph_calls {
+            call.facts.text = true;
+        }
+        let refused = self.unread.take().or(self.refused.take());
+        let at = key(&op.span);
+        let inside = self.text.is_some();
+        let Some(chosen) = self.out.chosen.as_mut() else {
+            return Ok(());
+        };
+        let named = chosen.has(&at);
+        let open = chosen.open(&at);
+        if named {
+            let bytes = chosen.runs(at, !inside);
+            self.charge(bytes)?;
+        }
+        let ready = |why: &str| Some(Error::new(codes::NOT_READY, why));
+        let refused = if !self.glyph_calls.is_empty() {
+            ready("a show in a Type 3 glyph procedure, or in what it calls")
+        } else if !inside && matches!(op.name, b"'" | b"\"") {
+            ready("a move to the next line outside a text object")
+        } else {
+            refused
+        };
+        let built = match refused {
+            _ if !open => None,
+            Some(e) => Some(Err(e)),
+            None => {
+                let (built, counts) = self.counted(|pass| pass.built(op));
+                Some(built.map(|show| (show, counts)))
+            }
+        };
+        self.draws.clear();
+        self.drawn = 0;
+        let turned = match built {
+            Some(Err(e)) if e.code == codes::LIMIT => return Err(e),
+            Some(Err(e)) => {
+                if let Some(chosen) = self.out.chosen.as_mut() {
+                    let bytes = chosen.leave(at, &e);
+                    self.charge(bytes)?;
+                }
+                None
+            }
+            Some(Ok(turned)) => Some(turned),
+            None => None,
+        };
+        let Some(text) = self.text.as_mut() else {
+            let Some((show, mut counts)) = turned else {
+                if let Some(chosen) = self.out.chosen.as_mut() {
+                    chosen.stays_outside();
+                }
+                return Ok(());
+            };
+            counts.grouped(groups(&show.pieces));
+            return self.turn(op.span, show, counts);
+        };
+        let Some(listed) = text.listed.as_mut() else {
+            return Ok(());
+        };
+        if named {
+            listed.items.push(at);
+        }
+        let Some((show, counts)) = turned else {
+            listed.stay();
+            text.boxes = Vec::new();
+            text.over = Vec::new();
+            text.clip = Vec::new();
+            return Ok(());
+        };
+        let head = show
+            .pieces
+            .iter()
+            .take_while(|p| matches!(p, Piece::Bytes(_)));
+        let head = head.count();
+        let stand = Stand::of(op.state);
+        let draws = show.pieces.len() > head;
+        let unchanged = !draws && (stand.draws_nothing() || !codes_in(op.operands));
+        listed.turns += usize::from(!unchanged);
+        let tail = if unchanged {
+            None
+        } else {
+            stand.operators(draws)
+        };
+        let (see_fill, see_stroke) = see(op.state);
+        let turn = Turn {
+            counts,
+            head,
+            tail,
+            unchanged,
+            groups: text.tk && (see_fill || see_stroke),
+        };
+        text.waits = text
+            .waits
+            .saturating_add(weight(&show.pieces).saturating_add(2 * PIECE))
+            .saturating_add(turn.size());
+        text.waiting.push(Waiting {
+            span: op.span,
+            segment: text.segment,
+            show,
+            turn: Some(Box::new(turn)),
+        });
+        Ok(())
+    }
+
+    /// The show at `span` is replaced by `show` in this run.
+    fn turn(&mut self, span: Span, show: Show, counts: Counts) -> Result<(), Error> {
+        let Some(chosen) = self.out.chosen.as_mut() else {
+            return Ok(());
+        };
+        let bytes = chosen.turned(key(&span), counts);
+        self.charge(bytes)?;
+        let site = Site {
+            pieces: show.pieces,
+            ctm: show.ctm,
+        };
+        self.put(span, Rank::Operator, None, site)
+    }
+
+    /// [`Chosen::place`], with its bytes in the limits.
+    fn put(
+        &mut self,
+        span: Span,
+        rank: Rank,
+        object: Option<usize>,
+        site: Site,
+    ) -> Result<(), Error> {
+        let Some(chosen) = self.out.chosen.as_mut() else {
+            return Ok(());
+        };
+        let bytes = chosen.place(span, rank, object, site, &mut self.out.compared);
+        if self.out.compared > COMPARED {
+            return Err(Error::limit("comparisons", COMPARED as u64));
+        }
+        self.charge(bytes)
+    }
+
+    /// The end of a text object with a list, at its `ET`, at a second `BT` or where its stream ends: it
+    /// goes whole, or it is split at each show that turns.
+    fn end_listed(&mut self, op: Option<&Operator<'_>>) -> Result<(), Error> {
+        let Some(mut text) = self.text.take() else {
+            return Ok(());
+        };
+        let Some(mut listed) = text.listed.take() else {
+            return Ok(());
+        };
+        let end = op.filter(|op| op.name == b"ET");
+        let to = op.map(|op| {
+            if op.name == b"ET" {
+                op.span.to
+            } else {
+                op.span.from
+            }
+        });
+        let whole = !listed.stays && !listed.items.is_empty();
+        let Some(chosen) = self.out.chosen.as_mut() else {
+            return Ok(());
+        };
+        let paired = !whole && !listed.ends.is_empty();
+        let (object, bytes) = chosen.object(listed.begin, to, &listed.items, whole, paired);
+        self.charge(bytes)?;
+        let Some(object) = object else {
+            return Ok(());
+        };
+        let result = match listed.refused.take() {
+            Some(e) => Err(e),
+            None if whole => self.whole(text, *listed, end, object),
+            None => self.split(text, *listed, object),
+        };
+        self.settled.clear();
+        match result {
+            Err(e) if e.code != codes::LIMIT => {
+                if let Some(chosen) = self.out.chosen.as_mut() {
+                    let bytes = chosen.leave_object(object, &e);
+                    self.charge(bytes)?;
+                }
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// The text object is written as a run without a list writes it, but for its `Tf`, which lasts
+    /// beyond `ET` (9.3.1).
+    fn whole(
+        &mut self,
+        mut text: TextObject,
+        listed: Listed,
+        end: Option<&Operator<'_>>,
+        object: usize,
+    ) -> Result<(), Error> {
+        let mut counts = Vec::with_capacity(text.waiting.len());
+        for waiting in &mut text.waiting {
+            if let Some(turn) = waiting.turn.as_mut() {
+                counts.push((key(&waiting.span), std::mem::take(&mut turn.counts)));
+            }
+        }
+        let (clip, own) = self.counted(|pass| {
+            pass.settle(&mut text)?;
+            end.map(|op| pass.clip(op, text).map(|clip| (op.span, clip)))
+                .transpose()
+        });
+        let clip = clip?;
+        let shows = std::mem::take(&mut self.settled);
+        let Some(chosen) = self.out.chosen.as_mut() else {
+            return Ok(());
+        };
+        let mut bytes = chosen.count(object, own);
+        for (show, counts) in counts {
+            bytes += chosen.turned(show, counts);
+        }
+        self.charge(bytes)?;
+        for (span, site) in shows {
+            self.put(span, Rank::Operator, None, site)?;
+        }
+        for (span, pieces) in listed.moves {
+            self.put(
+                span,
+                Rank::Operator,
+                Some(object),
+                Site { pieces, ctm: 0.0 },
+            )?;
+        }
+        if let Some((span, (pieces, ctm))) = clip {
+            self.put(span, Rank::Operator, Some(object), Site { pieces, ctm })?;
+        }
+        Ok(())
+    }
+
+    /// Each show that turns is taken out alone, and the object ends and begins around the pairs
+    /// that hold one (D5).
+    fn split(&mut self, text: TextObject, listed: Listed, object: usize) -> Result<(), Error> {
+        let ready = |why: &str| Error::new(codes::NOT_READY, why);
+        if listed.clips {
+            return Err(ready(
+                "a clipping mode in a text object with text that stays: the clip is made of all its \
+                 glyphs",
+            ));
+        }
+        if listed.knocks && listed.transparent {
+            return Err(ready(
+                "text knockout (TK, transparency) in a text object with text that stays: it is one group",
+            ));
+        }
+        let lost = || Error::new(codes::POSITION, "no operators give the position behind it");
+        if listed.ends.iter().any(|(_, _, bytes)| bytes.is_none()) {
+            return Err(lost());
+        }
+        for mut waiting in text.waiting {
+            let at = key(&waiting.span);
+            let (Some(turn), Some(chosen)) = (waiting.turn.take(), self.out.chosen.as_mut()) else {
+                continue;
+            };
+            let mut turn = *turn;
+            if turn.unchanged {
+                chosen.unchanged(at);
+                continue;
+            }
+            let Some(tail) = turn.tail else {
+                let bytes = chosen.leave(at, &lost());
+                self.charge(bytes)?;
+                continue;
+            };
+            let mut show = waiting.show;
+            turn.counts.grouped(groups(&show.pieces));
+            if show.pieces.len() > turn.head {
+                show.pieces
+                    .insert(turn.head, Piece::Bytes(b"ET\n".to_vec()));
+            }
+            if !tail.is_empty() {
+                show.pieces.push(Piece::Bytes(tail));
+            }
+            self.turn(waiting.span, show, turn.counts)?;
+        }
+        for (at, rank, bytes) in listed.ends {
+            let site = Site {
+                pieces: vec![Piece::Bytes(bytes.unwrap_or_default())],
+                ctm: 0.0,
+            };
+            self.put(Span { from: at, to: at }, rank, Some(object), site)?;
         }
         Ok(())
     }
@@ -2590,6 +3158,8 @@ impl Sink for Pass<'_, '_, '_> {
             drawn: std::mem::replace(&mut self.drawn, 0),
             text: self.text.take(),
             open: self.open.take(),
+            refused: self.refused.take(),
+            unread: self.unread.take(),
         });
         Flow::Continue
     }
@@ -2606,6 +3176,7 @@ impl Sink for Pass<'_, '_, '_> {
                     all.own_op |= facts.own_op;
                     all.soft |= facts.soft;
                     all.own_over |= facts.own_over;
+                    all.text |= facts.text;
                 }
                 if let Some(outer) = self.glyph_calls.last_mut() {
                     outer.include(&facts);
@@ -2614,12 +3185,20 @@ impl Sink for Pass<'_, '_, '_> {
         } else if let Some(call) = self.glyph_calls.last_mut() {
             call.leave();
         }
-        self.end_object();
+        if self.out.chosen.is_none() {
+            self.end_object();
+        } else if self.error.is_none()
+            && let Err(e) = self.end_listed(None)
+        {
+            self.error = Some(e);
+        }
         if let Some(c) = self.callers.pop() {
             self.draws = c.draws;
             self.drawn = c.drawn;
             self.text = c.text;
             self.open = c.open;
+            self.refused = c.refused;
+            self.unread = c.unread;
             self.held_below = self.held_below.saturating_sub(self.held());
         }
     }
@@ -2656,6 +3235,10 @@ impl Sink for Pass<'_, '_, '_> {
                 self.error.get_or_insert(Error::limit(what, limit));
                 None
             }
+            Err(Refusal::Pdf(e)) if !hidden && self.out.chosen.is_some() => {
+                self.unread.get_or_insert(Error::model(&e));
+                None
+            }
             Err(Refusal::Pdf(e)) if !hidden => {
                 self.error.get_or_insert(Error::model(&e));
                 None
@@ -2678,19 +3261,100 @@ impl Sink for Pass<'_, '_, '_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use ifpdf_model::{Bytes, Document};
+#[path = "../../ifpdf-font/tests/common/fd_matrix.rs"]
+mod fd_matrix;
 
-    use super::{COMPARED, Collected, Pass, pairs};
-    use crate::{Error, Limits, Report, TextPaths, Unembedded, codes};
+#[cfg(test)]
+mod tests {
+    use ifpdf_content::edit::{OpTarget, Selection, operators};
+    use ifpdf_model::{Bytes, Document, ObjId};
+
+    use super::{COMPARED, Chosen, Collected, Pass, fd_matrix, pairs};
+    use crate::{Error, Item, Limits, Outcome, Report, TextPaths, Unembedded, codes};
+
+    fn stream(keys: &str, data: &str) -> String {
+        let length = data.len();
+        format!("<< {keys} /Length {length} >>\nstream\n{data}\nendstream")
+    }
+
+    /// A document of `objects`, numbered from 1; the catalogue is the first.
+    fn document(objects: &[String]) -> Document {
+        document_within(objects, &Default::default())
+    }
+
+    fn document_within(objects: &[String], limits: &ifpdf_model::Limits) -> Document {
+        let size = objects.len() + 1;
+        let mut file = "%PDF-1.7\n".to_owned();
+        let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
+        for (i, object) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", file.len());
+            file += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+        }
+        let xref = file.len();
+        file +=
+            &format!("{table}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        Document::open(Bytes::from(file.into_bytes()), limits).unwrap()
+    }
+
+    /// Every `Tj` of the streams `streams`.
+    fn shows_of(doc: &Document, streams: impl IntoIterator<Item = u32>) -> Selection {
+        let mut list = Selection::default();
+        for num in streams {
+            let stream = OpTarget::Stream(ObjId { num, r#gen: 0 });
+            for o in operators(doc, stream).unwrap() {
+                if o.name == b"Tj" {
+                    list.add_operator(o.span);
+                }
+            }
+        }
+        list
+    }
+
+    /// What is done with each item of `chosen`: the code and the text where it is left.
+    fn outcomes(chosen: Chosen) -> Vec<Option<(&'static str, String)>> {
+        let items = chosen.finish(&mut Report::default());
+        let left = |item: &Item| match &item.outcome {
+            Outcome::Left { code, text } => Some((*code, text.to_string())),
+            _ => None,
+        };
+        items.iter().map(left).collect()
+    }
+
+    /// The pass over the pages of `doc`, into `out`.
+    fn pass(doc: &Document, out: &mut Collected, report: &mut Report) -> Option<Error> {
+        pass_within(doc, out, report, &Limits::default())
+    }
+
+    fn pass_within(
+        doc: &Document,
+        out: &mut Collected,
+        report: &mut Report,
+        limits: &Limits,
+    ) -> Option<Error> {
+        let plan = TextPaths {
+            unembedded: Some(Unembedded::Substitute),
+            ..TextPaths::default()
+        };
+        let library = ifpdf_font::Library::new(&limits.fonts.freetype).unwrap();
+        let options = crate::content_options(limits);
+        let interpreter =
+            ifpdf_content::Interpreter::with_layers(doc, doc.layers_ignored(), options);
+        (1..=doc.page_count()).find_map(|number| {
+            let page = doc.page(number).unwrap().unwrap();
+            if let Some(chosen) = out.chosen.as_mut() {
+                let parts = page.contents().unwrap().value;
+                chosen.begin(number, parts.iter().filter_map(|part| part.id()).collect());
+            }
+            let fonts = ifpdf_font::Fonts::new(doc, &library, &limits.fonts).unwrap();
+            let mut pass = Pass::new(doc, fonts, &plan, limits, number, out, report);
+            interpreter.run(&page, &mut pass).unwrap();
+            pass.error.take()
+        })
+    }
 
     /// The conversion of a page with one Type 3 glyph whose form draws `form`, /F its font,
     /// with `compared` steps spent before.
     fn collected(form: &str, compared: usize) -> (Option<Error>, Collected) {
-        let stream = |keys: &str, data: &str| {
-            let length = data.len();
-            format!("<< {keys} /Length {length} >>\nstream\n{data}\nendstream")
-        };
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
@@ -2711,33 +3375,11 @@ mod tests {
             ),
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
         ];
-        let mut file = "%PDF-1.7\n".to_owned();
-        let mut table = "xref\n0 9\n0000000000 65535 f \n".to_owned();
-        for (i, object) in objects.iter().enumerate() {
-            table += &format!("{:010} 00000 n \n", file.len());
-            file += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
-        }
-        let xref = file.len();
-        file += &format!("{table}trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
-        let doc = Document::open(Bytes::from(file.into_bytes()), &Default::default()).unwrap();
-        let (limits, mut report) = (Limits::default(), Report::default());
         let mut out = Collected {
             compared,
             ..Collected::default()
         };
-        let plan = TextPaths {
-            unembedded: Some(Unembedded::Substitute),
-            ..TextPaths::default()
-        };
-        let library = ifpdf_font::Library::new(&limits.fonts.freetype).unwrap();
-        let fonts = ifpdf_font::Fonts::new(&doc, &library, &limits.fonts).unwrap();
-        let mut pass = Pass::new(&doc, fonts, &plan, &limits, 1, &mut out, &mut report);
-        let page = doc.page(1).unwrap().unwrap();
-        let options = crate::options(&limits);
-        ifpdf_content::Interpreter::with_layers(&doc, doc.layers_ignored(), options)
-            .run(&page, &mut pass)
-            .unwrap();
-        let error = pass.error.take();
+        let error = pass(&document(&objects), &mut out, &mut Report::default());
         (error, out)
     }
 
@@ -2762,6 +3404,508 @@ mod tests {
         let error = error.unwrap();
         assert_eq!(error.code, codes::LIMIT, "{error}");
         assert!(error.text.contains("comparisons"), "{error}");
+    }
+
+    /// With a list a refused glyph ends no run: each font reads its stream once, whatever shows it, and
+    /// what was read before the refusal stays counted and known.
+    #[test]
+    fn a_refused_glyph_is_read_once() {
+        let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FirstChar 97 \
+                    /LastChar 97 /FontMatrix [0.001 0 0 0.001 0 0] /Widths [1000] \
+                    /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> \
+                    /Resources << /ExtGState << /G << /ca 0.5 /LW 7 >> >> /XObject << /X 7 0 R >> >> >>";
+        let shows = 1000;
+        let text = format!(
+            "BT /T 40 Tf 10 100 Td {}/S 40 Tf (a) Tj ET",
+            "(a) Tj ".repeat(shows)
+        );
+        let doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+             /Resources << /Font << /T 5 0 R /S 8 0 R >> >> >>"
+                .to_owned(),
+            stream("", &text),
+            font.to_owned(),
+            stream("", "1000 0 0 0 1000 1000 d1 /G gs /X Do BT ET"),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000]",
+                "0 0 500 500 re f",
+            ),
+            font.to_owned(),
+        ]);
+        let mut out = Collected {
+            chosen: Some(Chosen::new(&shows_of(&doc, [4])).0),
+            ..Collected::default()
+        };
+        let mut report = Report::default();
+        assert_eq!(pass(&doc, &mut out, &mut report), None);
+        let items = out.chosen.take().unwrap().finish(&mut report);
+        assert_eq!(items.len(), shows + 1);
+        for item in &items {
+            let Outcome::Left { code, text } = &item.outcome else {
+                panic!("{item:?}");
+            };
+            assert_eq!(*code, codes::NOT_READY);
+            assert!(text.contains("text inside a glyph"), "{text}");
+        }
+        assert_eq!(out.lexed, 2, "one for each font");
+        assert_eq!(out.resolved, 2, "the /LW of each");
+        assert_eq!(out.t3_inner.len(), 1, "the form of both");
+    }
+
+    /// A page with a list of its three shows, each of another glyph after `d1` that calls the form `form`;
+    /// the font is object 5, the form object 6, object 10 a dictionary of 100 keys.
+    fn glyphs_of_a_form(form: String, limits: &ifpdf_model::Limits) -> (Document, Collected) {
+        let glyph = || stream("", "1000 0 0 0 1000 1000 d1 /X Do");
+        let doc = document_within(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+                 /Resources << /Font << /T 5 0 R >> >> >>"
+                    .to_owned(),
+                stream("", "BT /T 40 Tf 10 100 Td (a) Tj (b) Tj (c) Tj ET"),
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FirstChar 97 \
+                 /LastChar 99 /FontMatrix [0.001 0 0 0.001 0 0] /Widths [1000 1000 1000] \
+                 /CharProcs << /a 7 0 R /b 8 0 R /c 9 0 R >> \
+                 /Encoding << /Type /Encoding /Differences [97 /a /b /c] >> \
+                 /Resources << /XObject << /X 6 0 R >> >> >>"
+                    .to_owned(),
+                form,
+                glyph(),
+                glyph(),
+                glyph(),
+                format!(
+                    "<< {}>>",
+                    (0..100).map(|i| format!("/K{i} 0 ")).collect::<String>()
+                ),
+            ],
+            limits,
+        );
+        let out = Collected {
+            chosen: Some(Chosen::new(&shows_of(&doc, [4])).0),
+            ..Collected::default()
+        };
+        (doc, out)
+    }
+
+    /// With a list a form that cannot be read ends no run: it is read once for all glyphs that call it,
+    /// and each is refused for what reading it says.
+    #[test]
+    fn a_form_with_a_broken_end_is_read_once() {
+        let form = stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000]",
+            "0 0 500 500 re f (cut",
+        );
+        let (doc, mut out) = glyphs_of_a_form(form, &Default::default());
+        let id = ObjId { num: 6, r#gen: 0 };
+        let why = operators(&doc, OpTarget::Stream(id)).unwrap_err();
+        let mut report = Report::default();
+        assert_eq!(pass(&doc, &mut out, &mut report), None);
+        let items = out.chosen.take().unwrap().finish(&mut report);
+        assert_eq!(items.len(), 3);
+        for item in &items {
+            let Outcome::Left { code, text } = &item.outcome else {
+                panic!("{item:?}");
+            };
+            assert_eq!((*code, &**text), (codes::NOT_READY, &*why.to_string()));
+        }
+        assert_eq!(out.lexed, 3, "one for each glyph");
+        assert_eq!(out.inner_read.get(), 1, "the form of the three");
+    }
+
+    /// A limit inside such a form ends the run at the first glyph, and nothing is kept of it.
+    #[test]
+    fn a_limit_inside_a_form_of_a_glyph_ends_the_run() {
+        let form = stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Group 10 0 R",
+            "0 0 500 500 re f (cut",
+        );
+        let limits = ifpdf_model::Limits {
+            items: 64,
+            ..Default::default()
+        };
+        let (doc, mut out) = glyphs_of_a_form(form, &limits);
+        let error = pass(&doc, &mut out, &mut Report::default()).unwrap();
+        assert_eq!(error.code, codes::LIMIT, "{error}");
+        assert_eq!((out.lexed, out.inner_read.get()), (1, 1));
+        assert!(out.t3_inner.is_empty() && out.t3_lex.is_empty());
+    }
+
+    /// A page with `shows` shows of CID 36 (A) of a CFF whose two Font DICTs differ and whose FDSelect gives
+    /// another glyph a dictionary that is not there: each glyph is loaded, then its matrix refuses it.
+    fn shows_of_a_refused_outline(shows: usize) -> (Document, Collected) {
+        let source = include_bytes!("../../ifpdf-font/tests/fixtures/cid-fdarray.cff");
+        let mut program = fd_matrix::with_matrices(source, None, [0.001, 0.002]);
+        // Format 3 at 347, six ranges of three bytes from 350; the fifth begins at glyph 66.
+        assert_eq!((program[347], &program[362..365]), (3, &[0, 66, 0][..]));
+        program[364] = 9;
+        let hex: String = program.iter().map(|byte| format!("{byte:02x}")).collect();
+        let doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+             /Resources << /Font << /T 5 0 R >> >> >>"
+                .to_owned(),
+            stream(
+                "",
+                &format!("BT /T 40 Tf 10 100 Td {}ET", "<0024> Tj ".repeat(shows)),
+            ),
+            "<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H \
+             /DescendantFonts [6 0 R] >>"
+                .to_owned(),
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /F /FontDescriptor 7 0 R \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"
+                .to_owned(),
+            "<< /Type /FontDescriptor /FontName /F /Flags 4 /FontFile3 8 0 R >>".to_owned(),
+            stream(
+                "/Subtype /CIDFontType0C /Filter /ASCIIHexDecode",
+                &format!("{hex}>"),
+            ),
+        ]);
+        let out = Collected {
+            chosen: Some(Chosen::new(&shows_of(&doc, [4])).0),
+            ..Collected::default()
+        };
+        (doc, out)
+    }
+
+    /// With a list a refused outline ends no run: the font is asked for it once, whatever shows it.
+    #[test]
+    fn a_refused_outline_is_asked_for_once() {
+        let shows = 50;
+        let (doc, mut out) = shows_of_a_refused_outline(shows);
+        assert_eq!(pass(&doc, &mut out, &mut Report::default()), None);
+        let why = "broken font program (CFF: FDSelect not readable)";
+        assert_eq!(
+            outcomes(out.chosen.take().unwrap()),
+            vec![Some((codes::FONT, why.to_owned())); shows]
+        );
+        assert_eq!(out.outlines_read, 1);
+    }
+
+    /// A limit met at the outline ends the run, with a list too, and leaves no item.
+    #[test]
+    fn a_limit_at_an_outline_ends_the_run() {
+        let (doc, mut out) = shows_of_a_refused_outline(2);
+        let mut limits = Limits::default();
+        limits.fonts.loads = 0;
+        let error = pass_within(&doc, &mut out, &mut Report::default(), &limits).unwrap();
+        assert_eq!(error.code, codes::LIMIT, "{error}");
+        assert_eq!(out.outlines_read, 1);
+        assert_eq!(out.chosen.unwrap().left(), 0);
+    }
+
+    /// A torn stream gives back the edit of each show of a text object: an item is asked for its own edit
+    /// and once for the object, not for the edit of every other.
+    #[test]
+    fn the_items_of_a_torn_stream_are_gone_over_once() {
+        let shows = 100;
+        let file = |end: &str| {
+            let text = format!("BT /T 40 Tf 10 100 Td {}ET{end}", "(a) Tj ".repeat(shows));
+            document(&[
+                "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+                 /Resources << /Font << /T 5 0 R >> >> >>"
+                    .to_owned(),
+                stream("", &text),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            ])
+        };
+        // The operators of a torn stream are not given: the offsets are those of the whole one.
+        let list = shows_of(&file(""), [4]);
+        let mut doc = file(" (torn");
+        let mut out = Collected {
+            chosen: Some(Chosen::new(&list).0),
+            ..Collected::default()
+        };
+        let mut report = Report::default();
+        assert_eq!(pass(&doc, &mut out, &mut report), None);
+        let mut chosen = out.chosen.take().unwrap();
+        chosen.settle(&out.forms, &mut out.compared).unwrap();
+        assert_eq!(chosen.left(), 0, "all turn until the stream is edited");
+        let before = chosen.asked;
+        let limits = Limits::default();
+        crate::write::commit_chosen(
+            &mut doc,
+            &mut out,
+            &mut chosen,
+            None,
+            false,
+            &limits,
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(chosen.left(), shows);
+        let asked = chosen.asked - before;
+        assert!(asked <= 2 * shows, "{asked} for {shows} items");
+    }
+
+    /// The text objects of `n` pages go into one part that the pages share, and the show of the first stays:
+    /// it takes each of the others with it, and the users of the part are gone over once.
+    #[test]
+    fn the_text_objects_of_a_shared_part_are_gone_over_once() {
+        let asked = |n: usize| {
+            let first = 7;
+            let kids: String = (0..=n).map(|i| format!("{} 0 R ", first + i)).collect();
+            let content = |i: usize| first + n + 1 + i % n;
+            let font = |name: &str| {
+                format!(
+                    "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>"
+                )
+            };
+            let mut objects = vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+                format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", n + 1),
+                stream("", "ET"),
+                font("Helvetica"),
+                font("Times-Roman"),
+                "null".to_owned(),
+            ];
+            // The last page runs the content of the first with another font.
+            objects.extend((0..=n).map(|i| {
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [{} 0 R 3 0 R] \
+                     /Resources << /Font << /T {} 0 R >> >> >>",
+                    content(i),
+                    if i == n { 5 } else { 4 },
+                )
+            }));
+            objects.extend((0..n).map(|_| stream("", "BT /T 40 Tf 10 100 Td (a) Tj")));
+            let doc = document(&objects);
+            let shows = (0..n).map(|i| content(i) as u32);
+            let mut out = Collected {
+                chosen: Some(Chosen::new(&shows_of(&doc, shows)).0),
+                ..Collected::default()
+            };
+            assert_eq!(pass(&doc, &mut out, &mut Report::default()), None);
+            let mut chosen = out.chosen.take().unwrap();
+            chosen.settle(&out.forms, &mut out.compared).unwrap();
+            let asked = chosen.objects_asked;
+            let left = outcomes(chosen);
+            assert_eq!(left.len(), n);
+            for (i, left) in left.iter().enumerate() {
+                let (code, text) = left.as_ref().unwrap();
+                let why = if i == 0 {
+                    "different replacements"
+                } else {
+                    "a text object that stays goes into it"
+                };
+                assert!(
+                    *code == codes::CONTEXT && text.ends_with(why),
+                    "{i}: {text}"
+                );
+            }
+            asked
+        };
+        let (one, two) = (asked(20), asked(40));
+        assert!(two <= 2 * one, "{one}, {two}");
+    }
+
+    /// A text object of `names` items goes into `parts` parts that another page has behind an object that
+    /// stays: its items are gone over once, not for each part.
+    #[test]
+    fn the_items_of_an_object_over_shared_parts_are_gone_over_once() {
+        let asked = |names: usize, parts: usize| {
+            let shared: String = (0..parts).map(|i| format!("{} 0 R ", 8 + i)).collect();
+            let page = |content: usize| {
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [{content} 0 R {shared}] \
+                     /Resources << /Font << /T 7 0 R >> >> >>"
+                )
+            };
+            let shows = |n: usize| {
+                stream(
+                    "",
+                    &format!("BT /T 40 Tf 10 100 Td {}", "(a) Tj ".repeat(n)),
+                )
+            };
+            let mut objects = vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+                page(5),
+                page(6),
+                shows(names),
+                shows(1),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            ];
+            objects.extend((1..=parts).map(|i| stream("", if i == parts { "ET" } else { "" })));
+            let doc = document(&objects);
+            let mut out = Collected {
+                chosen: Some(Chosen::new(&shows_of(&doc, [5])).0),
+                ..Collected::default()
+            };
+            assert_eq!(pass(&doc, &mut out, &mut Report::default()), None);
+            let mut chosen = out.chosen.take().unwrap();
+            chosen.settle(&out.forms, &mut out.compared).unwrap();
+            let asked = chosen.asked;
+            let why = "stream is executed in different contexts: different replacements";
+            assert_eq!(
+                outcomes(chosen),
+                vec![Some((codes::CONTEXT, why.to_owned())); names]
+            );
+            asked
+        };
+        assert_eq!(asked(20, 4), asked(20, 40));
+        assert_eq!(2 * asked(20, 4), asked(40, 4));
+    }
+
+    /// What is left is not gone over again: a text object that is refused on `pages` pages and has one
+    /// more item on each, the streams of a page whose names are not known, all items for a page that
+    /// does not open.
+    #[test]
+    fn what_is_left_is_not_gone_over_again() {
+        let asked = |pages: usize| {
+            let kids: String = (0..pages).map(|i| format!("{} 0 R ", 6 + i)).collect();
+            let show = |i: usize| 6 + pages + i;
+            let mut objects = vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+                format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>"),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+                stream("", "BT /T 40 Tf 7 Tr 10 100 Td (a) Tj"),
+                stream("", "ET"),
+            ];
+            objects.extend((0..pages).map(|i| {
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [4 0 R {} 0 R 5 0 R] \
+                     /Resources << /Font << /T 3 0 R >> >> >>",
+                    show(i)
+                )
+            }));
+            objects.extend((0..pages).map(|_| stream("", "(a) Tj")));
+            let doc = document(&objects);
+            let streams = || (0..pages).map(|i| show(i) as u32);
+            let list = shows_of(&doc, streams());
+            let mut out = Collected {
+                chosen: Some(Chosen::new(&list).0),
+                ..Collected::default()
+            };
+            assert_eq!(pass(&doc, &mut out, &mut Report::default()), None);
+            let mut chosen = out.chosen.take().unwrap();
+            assert_eq!(chosen.left(), pages);
+            let asked = chosen.asked;
+            let streams = streams().map(|num| ObjId { num, r#gen: 0 }).collect();
+            let error = Error::new(codes::NOT_READY, "again");
+            let _ = chosen.leave_on(&streams, &error);
+            let once = chosen.asked;
+            let _ = chosen.leave_on(&streams, &error);
+            let _ = chosen.leave_every(&error);
+            let again = chosen.asked - once;
+            for left in outcomes(chosen) {
+                let (code, text) = left.unwrap();
+                assert!(
+                    code == codes::NOT_READY && text.starts_with("a clipping mode"),
+                    "{text}"
+                );
+            }
+            assert_eq!(again, 0);
+            asked
+        };
+        assert_eq!(2 * asked(10), asked(20));
+    }
+
+    /// Pages whose run fails share what they reach: `/Resources`, an object or inherited, or `/Annots` of
+    /// `names` entries. It is gone over once, and only the appearance of an annotation counts.
+    #[test]
+    fn what_failed_pages_share_is_walked_once() {
+        let walk = |shape: &str, pages: usize, names: usize, limit: usize| {
+            let list = |entry: &str| -> String {
+                (0..names)
+                    .map(|i| entry.replace('#', &i.to_string()))
+                    .collect()
+            };
+            let show = stream("", "BT /T 40 Tf 10 100 Td (a) Tj ET");
+            let resources = format!("<< /XObject << {}>> >>", list("/X# 3 0 R "));
+            let (node, page, shared) = match shape {
+                "object" => ("".to_owned(), "/Resources 7 0 R", resources),
+                "inherited" => (format!("/Resources {resources}"), "", "null".to_owned()),
+                _ => (
+                    "".to_owned(),
+                    "/Annots 7 0 R",
+                    format!(
+                        "[{}]",
+                        list("<< /AP << /N 4 0 R >> /Parent 5 0 R /A 5 0 R >> ")
+                    ),
+                ),
+            };
+            let kids: String = (0..pages).map(|i| format!("{} 0 R ", 8 + i)).collect();
+            let mut objects = vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+                format!("<< /Type /Pages /Kids [{kids}] /Count {pages} {node} >>"),
+                show.clone(),
+                show.clone(),
+                show.clone(),
+                show,
+                shared,
+            ];
+            objects.extend((1..=pages).map(|number| {
+                let content = if number == pages {
+                    "/Contents 6 0 R"
+                } else {
+                    ""
+                };
+                format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] {page} {content} >>")
+            }));
+            let doc = document(&objects);
+            let mut chosen = Chosen::new(&shows_of(&doc, 3..=6)).0;
+            for number in 1..=pages {
+                let page = doc.page(number).unwrap().unwrap();
+                let error = Error::new(codes::NOT_READY, format!("page {number}"));
+                chosen.begin(number, Vec::new());
+                let _ = chosen.failed(&doc, &page, &error, limit)?;
+            }
+            let visited = chosen.visited;
+            let left = |number: usize| Some((codes::NOT_READY, format!("page {number}")));
+            let (form, appearance) = match shape {
+                "annotations" => (None, left(1)),
+                _ => (left(1), None),
+            };
+            assert_eq!(
+                outcomes(chosen),
+                [form, appearance, None, left(pages)],
+                "{shape}"
+            );
+            Ok::<usize, Error>(visited)
+        };
+        for shape in ["object", "inherited", "annotations"] {
+            let visited = |pages, names| walk(shape, pages, names, usize::MAX).unwrap();
+            let more = |names| visited(8, names) - visited(4, names);
+            assert_eq!(more(50), more(100), "{shape}");
+            // The values are in the limit, not the objects alone.
+            let all = visited(4, 50);
+            assert!(visited(4, 100) >= all + 50, "{shape}");
+            assert_eq!(walk(shape, 4, 50, all), Ok(all));
+            let error = walk(shape, 4, 50, all - 1).unwrap_err();
+            assert_eq!(error, Error::limit("reachable", all as u64 - 1));
+        }
+    }
+
+    /// The walk from a page whose run failed takes a resource of any name, `/P` and `/Parent` too, and
+    /// stops at a page or a node: behind the `/P` of an annotation another page stands.
+    #[test]
+    fn the_walk_of_a_failed_page_stops_at_pages_not_at_keys() {
+        let show = || stream("", "BT /T 40 Tf 10 100 Td (a) Tj ET");
+        let doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << \
+             /XObject << /P 5 0 R /Parent 6 0 R >> /Properties << /M 8 0 R >> >> >>"
+                .to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 7 0 R >>".to_owned(),
+            show(),
+            show(),
+            show(),
+            "<< /Type /Annot /Subtype /Link /P 4 0 R /Parent 2 0 R >>".to_owned(),
+        ]);
+        let mut chosen = Chosen::new(&shows_of(&doc, 5..=7)).0;
+        let page = doc.page(1).unwrap().unwrap();
+        let error = Error::new(codes::NOT_READY, "the page");
+        chosen.begin(1, Vec::new());
+        let _ = chosen.failed(&doc, &page, &error, usize::MAX).unwrap();
+        let left = Some((codes::NOT_READY, "the page".to_owned()));
+        assert_eq!(outcomes(chosen), [left.clone(), left, None]);
     }
 
     /// Pair check: a stroke repeating the fill is one record; not repeating it, a fill without a

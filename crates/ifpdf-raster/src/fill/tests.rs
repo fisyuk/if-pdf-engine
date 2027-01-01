@@ -2087,3 +2087,84 @@ fn the_order_of_walked_outlines_is_the_whole_sort() {
     }
     assert!(took[0] > 25 && took[1] > 25, "{took:?}");
 }
+
+/// A fill cut by a complex clip pays an eighth of a record for each segment it writes, by its
+/// outline and as the rectangle under transparency, which pays for its rows too, also where it
+/// writes none.
+#[test]
+fn a_fill_cut_by_a_complex_clip_is_paid() {
+    let p = page(72, 2000.0);
+    let (frame, limits) = (p.frame(), Limits::default());
+    let bars = |spans: Vec<[i32; 2]>| Area::Runs(Runs::from_bands(&mut [((0, 100), &spans)]));
+    let all = bars((0..1000).map(|k| [2 * k, 2 * k + 1]).collect());
+    let gap = bars(
+        (0..1000)
+            .filter(|k| !(100..900).contains(k))
+            .map(|k| [2 * k, 2 * k + 1])
+            .collect(),
+    );
+    let filled = |clip: &Area, content: &str, variant| {
+        let (path, rule) = parse(&p, content);
+        let f = Fill {
+            rule,
+            coverage: Coverage::AnyPart,
+            variant,
+            flatness: 1.0,
+            clip,
+            frame: &frame,
+            limits: &limits,
+        };
+        let (runs, work) = fill(&path, &f).unwrap();
+        (runs.spans(), work.records)
+    };
+    let page = "-10 -10 2100 2100 re f";
+    let outer = Area::Rect(all.outer());
+    for (variant, rows) in [(Variant::Opaque, 0), (Variant::Transparent, 100)] {
+        let (_, plain) = filled(&outer, page, variant);
+        assert_eq!(
+            filled(&all, page, variant),
+            (100_000, plain + rows + 12_500),
+            "{variant:?}"
+        );
+    }
+    assert_eq!(filled(&outer, page, Variant::Transparent).1, 0);
+    let hidden = filled(&gap, "1000 -10 1 2100 re f", Variant::Transparent);
+    assert_eq!(hidden, (0, 100));
+}
+
+/// Each round of a search reads the edges again and pays for them, and
+/// [`Work::edges`] stays the edges of the outline.
+#[test]
+fn each_round_of_a_walk_pays_its_edges() {
+    let p = page(72, 2000.0);
+    let side = |x: i32, k: i32| format!("{} {} l ", x + k % 2 * 5, 4 * k);
+    let down: String = (1..500).map(|k| side(10, k)).collect();
+    let up: String = (1..500).rev().map(|k| side(100, k)).collect();
+    let (path, rule) = parse(&p, &format!("10 0 m {down}{up}h f"));
+    let clip = p.clip();
+    let f = Fill {
+        rule,
+        coverage: Coverage::AnyPart,
+        variant: Variant::Opaque,
+        flatness: 1.0,
+        clip: &clip,
+        frame: &p.frame(),
+        limits: &Limits::default(),
+    };
+    // The records of each round, by a fill of its rows alone.
+    let (mut rounds, mut own) = (0, 0);
+    let work = fill_walk(&path, &f, None, &mut |runs| {
+        rounds += 1;
+        let rows = runs.bounds().map(|b| (b.y0, b.y1));
+        own += fill_rows(&path, &f, rows).unwrap().1.records;
+        0
+    })
+    .unwrap();
+    assert!(rounds > 1);
+    assert_eq!(work.edges, 1000);
+    // A chain that two rounds cut is walked to its end once: a few records fewer than `own`.
+    assert!(
+        work.records > own + (rounds - 2) * 1000,
+        "{rounds} rounds: {work:?}, {own}"
+    );
+}

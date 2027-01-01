@@ -479,7 +479,9 @@ fn selection_matches_gs() {
                     .into_iter()
                     .filter(|id| *id != pairs.by_view(6))
                     .collect(),
-                vec![pairs.by_view(5), pairs.by_view(6), pairs.by_view(9)],
+                // 9, a type the standard does not define with `Invisible`, leaves the file unstamped
+                // (Table 167).
+                vec![pairs.by_view(5), pairs.by_view(6)],
             ),
         ),
         // Step 0, item 4: `-dPrinted=false`: `/F 0` is visible on screen, everything outside D is
@@ -609,7 +611,7 @@ fn selection_matches_gs() {
             },
             Expect::Stamped(
                 vec![pairs.by_view(7)],
-                [5, 6, 8, 9, 10, 11]
+                [5, 6, 8, 10, 11]
                     .iter()
                     .map(|place| pairs.by_view(*place))
                     .collect(),
@@ -625,13 +627,13 @@ fn selection_matches_gs() {
             },
             Expect::Stamped(
                 vec![pairs.by_view(10)],
-                [5, 6, 7, 8, 9, 11]
+                [5, 6, 7, 8, 11]
                     .iter()
                     .map(|place| pairs.by_view(*place))
                     .collect(),
             ),
         ),
-        // §3 item 2: `[/Popup]`: the parents 5, 7, 10 and `Unknown1` 9 are flattened; the popups 6,
+        // §3 item 2: `[/Popup]`: the parents 5, 7, 10 are flattened (gs `Unknown1` 9 too); the popups 6,
         // 8, 11 stay alone in gs, in ours by T9 they lose `keep` and are candidates too: the class
         // 'by the standard: `Popup`'.
         (
@@ -643,7 +645,10 @@ fn selection_matches_gs() {
             },
             Expect::Stamped(
                 Vec::new(),
-                (5..=11).map(|place| pairs.by_view(place)).collect(),
+                [5, 6, 7, 8, 10, 11]
+                    .iter()
+                    .map(|place| pairs.by_view(*place))
+                    .collect(),
             ),
         ),
         // gs draws nothing for a `FileAttachment` without `/AP`, so its own appearance is empty:
@@ -1787,7 +1792,7 @@ fn own_drawings_are_written_as_the_page_shows_them() {
         [
             format!(
                 "<< /Type /Font /Subtype /Type0 /BaseFont {base} /Encoding /Identity-H \
-                 /DescendantFonts [7 0 R] >>"
+                 /ToUnicode 10 0 R /DescendantFonts [7 0 R] >>"
             )
             .into_bytes(),
             format!(
@@ -1802,6 +1807,12 @@ fn own_drawings_are_written_as_the_page_shows_them() {
             )
             .into_bytes(),
             inputs::stream("", b"\x00\x01\x00\x00"),
+            // The font has whole codes for the characters of an unmarked string.
+            inputs::stream(
+                "",
+                b"1 begincodespacerange <0000> <FFFF> endcodespacerange \
+                  2 beginbfchar <0041> <0041> <0042> <0042> endbfchar",
+            ),
         ]
     };
     let text = |size: u32| {
@@ -1817,7 +1828,7 @@ fn own_drawings_are_written_as_the_page_shows_them() {
     let [(dict, content)] = written.as_slice() else {
         panic!("{written:?}");
     };
-    assert!(content.contains("<41> Tj <42> Tj"), "{content}");
+    assert!(content.contains("<0041> Tj <0042> Tj"), "{content}");
     let font = match dict.get(b"Resources") {
         Some(Object::Dict(resources)) => match resources.get(b"Font") {
             Some(Object::Dict(fonts)) => fonts.iter().next().map(|(_, font)| font.clone()),
@@ -1978,6 +1989,10 @@ fn own_drawings_are_written_as_the_page_shows_them() {
         format!("{square} /CA 5 0 R >>"),
         "<< /Type /Annot /F 4 /Rect [20 20 60 60] /Subtype /Link /BS << /S /U >> >>".into(),
     ];
+    let hidden = [
+        "<< /Type /Annot /F 4 /Rect [20 20 60 60] /Subtype /Link /C [] /AP << /N 6 0 R >> >>",
+        "<< /Type /Annot /F 5 /Rect [20 80 60 120] /Subtype /Foo /AP << /N 6 0 R >> >>",
+    ];
     for (name, version, annots, least) in [
         ("an underline and its neighbour", "1.7", vec!["7 0 R"], 1),
         ("a looping /CA", "2.0", vec!["7 0 R", "8 0 R"], 2),
@@ -1985,6 +2000,13 @@ fn own_drawings_are_written_as_the_page_shows_them() {
             "two direct dictionaries",
             "1.7",
             direct.iter().map(String::as_str).collect(),
+            2,
+        ),
+        // The appearance stamped without its border, the one taken out.
+        (
+            "a Link with /C [] and a type hidden by Invisible",
+            "1.7",
+            hidden.to_vec(),
             2,
         ),
         (
@@ -1998,6 +2020,33 @@ fn own_drawings_are_written_as_the_page_shows_them() {
         assert!(page.len() >= least, "{name}: {page:?}");
         assert_eq!(report, page, "{name}");
     }
+    let mut doc = open(&inputs::pairs().bytes);
+    let report = annots::apply(&mut doc, &Annotations::gs(&flat()), &EditOptions::default())
+        .expect("flattened");
+    let gone = (report.warnings.iter())
+        .filter(|note| note.text == ifpdf_content::ANNOT_INVISIBLE_HIDES)
+        .count();
+    assert_eq!(gone, 1, "{:?}", report.warnings);
+    // On a page only drawn the hidden one stays in `/Annots`, and the render of the page gives the note.
+    let mut d = Doc::new();
+    d.page_extra = format!("/Annots [{} {}]", direct[1], hidden[1]);
+    d.ap(1, "");
+    d.ap(2, "");
+    let mut doc = open(&d.build("").bytes);
+    doc.edits_for_drawing();
+    let mut drawing = annots::flatten_for_drawing(&mut doc, &BTreeSet::from([1]), &(), |_, _| None);
+    let mut notes = drawing.pages.remove(&1).expect("the page is written");
+    let mut interpreter = Interpreter::new(&doc, Options::default())
+        .expect("interpreter")
+        .value;
+    interpreter.set_viewer_appearances(true);
+    let page = doc.page(1).expect("page").expect("readable");
+    let run = interpreter.census(&page, &mut NoSink).expect("the run");
+    notes.extend(run.warnings.into_iter().chain(run.repairs));
+    let gone = (notes.iter())
+        .filter(|note| note.text == ifpdf_content::ANNOT_INVISIBLE_HIDES)
+        .count();
+    assert_eq!(gone, 1, "only drawn: {notes:?}");
     let link = "<< /Type /Annot /F 4 /Rect [20 20 60 60] /Subtype /Link /BS << /W 2 >> \
                 /AP << /N 6 0 R >> >>";
     let kept = [

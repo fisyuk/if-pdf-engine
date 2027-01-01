@@ -21,6 +21,19 @@ fn marked(bytes: &[u8]) -> bool {
 /// warns and never stops on it.
 pub const OWN_FREETEXT_ROTATE: &str = "FreeText without /AP: /Rotate is a real, not an integer (ISO 32000-2 Table 166): read as its integral value";
 
+/// The matrix a text turned by `degrees`, 0, 90, 180 or 270 counterclockwise, is laid out under,
+/// written before it, and the box it then has in `rect`, whose sides change places at 90 and 270:
+/// `/Rotate` of a `FreeText` (ISO 32000-2 Table 166), `/R` of a widget (Table 192). Another number
+/// turns nothing.
+fn turned([l, b, r, t]: [f64; 4], degrees: i64) -> (&'static str, [f64; 4]) {
+    match degrees {
+        90 => ("0 1 -1 0 0 0 cm ", [b, -r, t, -l]),
+        180 => ("-1 0 0 -1 0 0 cm ", [-r, -t, -l, -b]),
+        270 => ("0 -1 1 0 0 0 cm ", [-t, l, -b, r]),
+        _ => ("", [l, b, r, t]),
+    }
+}
+
 impl OwnText {
     /// Whether the bytes are the same characters in every encoding of a font of a name (P2 E2):
     /// 0x20–0x7E but 0x27 and 0x60, CR and LF in a formatted text, no byte order mark. The engine does
@@ -55,18 +68,27 @@ pub struct OwnField {
     pub ff: Option<i64>,
     /// The normalised `/Rect` `[l b r t]`.
     pub rect: [f64; 4],
+    /// The turn of the text by `/MK /R` (ISO 32000-2 Table 192): 0, 90, 180 or 270 degrees
+    /// counterclockwise, 0 without the key. `None`: a value the table does not allow (an integer
+    /// that is no multiple of 90, another type, a reference that loops), which [`OwnField::text`]
+    /// reads as 0 and the run notes.
+    pub turn: Option<i64>,
 }
 
 impl OwnField {
     /// The text piece of the field with `da`, `q`, `ff` completed, its bytes the whole value: the
     /// run makes them the codes of the font where they are characters. `None`: not drawn here (`/Q`
-    /// other than 0, 1 or 2, a `/DA` operator outside `Tf`, `g`, `rg`, `k`, `G`, `RG`, `K`, `Tz`,
-    /// `Tc`, `Tw`, more than one `Tf`, a font operand that is not a name, or a size that is not
-    /// finite). A size of zero is 0.75 · the height (ISO 32000-2 12.7.4.3), noted where it is not
-    /// written `0`.
-    pub fn text(&self, da: &[u8], q: i64, ff: i64) -> Option<OwnText> {
-        // A comb field is one line (`wd_comb`); a multi-line one the `FreeText` layout in
-        // `/Rect` minus 2 (`wd_ml`).
+    /// other than 0, 1 or 2, a `/DA` operator outside `Tf`, `g`, `rg`, `k`, `G`, `RG`, `K`, `Tz`, `Tc`,
+    /// `Tw`, more than one `Tf`, a font operand that is not a name, or a size that is not finite). A
+    /// size of zero is 0.75 · the height (ISO 32000-2 12.7.4.3), noted where it is not written `0`. The
+    /// text is laid out in the box that [`OwnField::turn`] makes of `/Rect`; the height is that of this
+    /// box. `cells`: the field is a comb of that many cells ([`OwnLayout::Comb`]), which the run finds
+    /// by the type and the flags of the field and its `/MaxLen`; without them a field with the flag is
+    /// one line, as gs draws it (`wd_comb`).
+    ///
+    pub fn text(&self, da: &[u8], q: i64, ff: i64, cells: Option<i64>) -> Option<OwnText> {
+        // A multi-line field is the `FreeText` layout in `/Rect` minus 2 (`wd_ml`).
+        //
         let lines = ff & (1 << 12) != 0;
         if !matches!(q, 0..=2) {
             return None;
@@ -81,7 +103,7 @@ impl OwnField {
             Some(name) => (OwnTextFont::Da { name, widget: true }, da.size?),
             None => (OwnTextFont::Named("Helvetica"), (12.0, false)),
         };
-        let [l, b, r, t] = self.rect;
+        let (prefix, [l, b, r, t]) = turned(self.rect, self.turn.unwrap_or(0));
         let auto = size == 0.0;
         let size = if auto { 0.75 * (t - b) } else { size };
         if size == 0.0 || !size.is_finite() {
@@ -93,20 +115,17 @@ impl OwnField {
             color: da.fill,
             space: da.space,
             state: da.state,
-            prefix: String::new(),
-            layout: if lines {
-                OwnLayout::Formatted {
+            prefix: prefix.to_string(),
+            layout: match cells {
+                _ if lines => OwnLayout::Formatted {
                     field: [l + 2.0, b + 2.0, r - 2.0, t - 2.0],
-                }
-            } else if q == 2 {
-                OwnLayout::Right {
+                },
+                Some(cells) => OwnLayout::Comb {
                     field: [l, b, r, t],
-                }
-            } else {
-                OwnLayout::Line {
-                    field: [l, b, r, t],
-                    centred: q == 1,
-                }
+                    cells,
+                    q,
+                },
+                None => OwnLayout::line([l, b, r, t], q),
             },
             bytes: self.value.clone(),
             auto_size: auto && !zero,
@@ -477,11 +496,10 @@ impl Reader<'_> {
             if !size.is_finite() {
                 return Ok(None);
             }
-            let (prefix, field) = match rotate.unwrap_or(0) {
-                90 => ("0 1 -1 0 0 0 cm ", [b, -r, t, -l]),
-                180 => ("-1 0 0 -1 0 0 cm ", [-r, -t, -l, -b]),
-                270 => ("0 -1 1 0 0 0 cm ", [-t, l, -b, r]),
-                _ => ("", [l + 2.0, b + 2.0, r - 2.0, t - 2.0]),
+            // A turned text takes no margin; any other angle is upright (`/Rotate` of -90 or 450).
+            let (prefix, field) = match turned([l, b, r, t], rotate.unwrap_or(0)) {
+                ("", _) => ("", [l + 2.0, b + 2.0, r - 2.0, t - 2.0]),
+                turned => turned,
             };
             // ISO 32000-2 12.7.4.3, to which Table 177 sends the `/DA`: a size of zero is the
             // reader's; gs shows no text (A53).
@@ -658,6 +676,20 @@ impl Reader<'_> {
             return Ok(None);
         }
         let mut pieces = Vec::new();
+        // No marks: a null is the absent key (7.3.9) and a loop takes no widget away.
+        let turn = match &mk {
+            Some(mk) => match Self::look(reads, mk, b"R")?.0 {
+                Key::Absent => Some(0),
+                Key::Found(found) => match found.object() {
+                    Some(Object::Int(degrees)) if found.stream().is_none() => {
+                        (degrees % 90 == 0).then_some(degrees.rem_euclid(360))
+                    }
+                    _ => None,
+                },
+                Key::Loop => None,
+            },
+            None => Some(0),
+        };
         if let Some(mk) = mk {
             let Some(drawing) = self.on(&mk).mk(reads, opacities)? else {
                 return Ok(None);
@@ -691,6 +723,7 @@ impl Reader<'_> {
                 q,
                 ff,
                 rect: self.rect,
+                turn,
             })),
         });
         Ok(Some(OwnDrawing {

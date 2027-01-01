@@ -517,9 +517,17 @@ pub fn printing() -> Vec<Case> {
         shown(
             "foo_print_invisible",
             "/Subtype /Foo /F 5",
+            false,
+            false,
+            NONE,
+        ),
+        // The flag means nothing for a type of Table 171.
+        shown(
+            "projection_print_invisible",
+            "/Subtype /Projection /F 5",
             true,
             true,
-            READING,
+            NONE,
         ),
     ];
     let names: &'static [&'static str] = &SUBTYPES;
@@ -1222,16 +1230,19 @@ fn selection() -> Vec<Case> {
                 ifpdf_model::ANNOT_LINK_NO_STYLE,
             ),
         ),
-        selected(
+        // A transparent border, the appearance; the run gives the note.
+        selected_link(
             "link_c_empty",
             with_ap("/Subtype /Link /F 4 /C []"),
             true,
-            false,
-            READING,
+            true,
+            NONE,
             CLEAN,
-            Shown::Empty,
+            Shown::Stream,
             false,
             none,
+            None,
+            true,
         ),
         selected(
             "link_c_2",

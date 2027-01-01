@@ -6,7 +6,8 @@
 pub struct Limits {
     /// Edges after flattening and the guard box.
     pub edges: usize,
-    /// Row records: the sum over edges of the number of rows that an edge crosses (§4.3).
+    /// Row records: the sum over edges of the number of rows that an edge crosses (§4.3). The
+    /// prices that [`Work::records`] holds beside them are not held to this limit but to `work`.
     pub records: u64,
     /// The work of this fill or region: edges plus records ([`Work::total`]). The page count is
     /// kept by the caller: it puts the remainder of the page limit here, and afterwards adds
@@ -35,6 +36,10 @@ impl Default for Limits {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Work {
     pub edges: usize,
+    /// The row records, and beside them an eighth of the segments of the result where the clip is
+    /// no rectangle, with the rows of a rectangle painted under it; the items and subpaths of a
+    /// clip path that lies beside the old clip; the edges again for each further round of a search
+    /// for a pixel; of a text clip that leaves no path, the segments of the outlines read.
     pub records: u64,
     /// An estimate of bytes of the working structures: points, records, rows, the result.
     pub memory: u64,

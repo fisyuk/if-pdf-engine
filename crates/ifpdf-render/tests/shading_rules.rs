@@ -2702,3 +2702,88 @@ fn shading_of_a_rare_range_is_the_fill() {
     let (own, twin) = (gradient("[/ICCBased 6 0 R]"), gradient(&alternate));
     assert_eq!(hash_of(&own), hash_of(&twin));
 }
+
+// A shading under a clip of many pieces ----------
+
+/// A page of 700 × 300 whose clip is 300 bars with a gap: of the columns 310 to 410, or of the rows
+/// 100 to 200; `more`: a further rectangle of it. Then `draw`.
+fn gap_page(columns: bool, more: &str, draw: &str, shading: Vec<u8>, function: &str) -> Vec<u8> {
+    let bars: String = (0..150)
+        .flat_map(|k| [10 + 2 * k, 410 + 2 * k])
+        .map(|x| match columns {
+            true => format!("{x} 20 1 280 re "),
+            false => format!("{x} 20 1 80 re {x} 200 1 100 re "),
+        })
+        .collect();
+    let mut pdf = Pdf::new("0 0 700 300", &format!("{bars}{more} W n {draw}"));
+    pdf.resources = "/Shading << /Sh0 5 0 R >>".into();
+    pdf.objects = vec![shading, function.as_bytes().to_vec()];
+    pdf.bytes()
+}
+
+/// A type 4 mesh of one triangle in the gap of [`gap_page`].
+fn gap_triangle() -> Vec<u8> {
+    let data: Vec<u8> = [(0u8, 30u8), (255, 30), (0, 220)]
+        .iter()
+        .flat_map(|&(x, y)| [0, x, y, 128])
+        .collect();
+    stream(
+        "/ShadingType 4 /ColorSpace /DeviceCMYK /BitsPerCoordinate 8 /BitsPerComponent 8 \
+         /BitsPerFlag 8 /Decode [310 390 0 255 0 1] /Function 6 0 R",
+        &data,
+    )
+}
+
+/// A row of a shading that meets no segment of a complex region counts in `pixels`, in each way to
+/// draw it: the searched row of a mesh and of a type 1, the drawn row of an axial and its column:
+/// at least 100 of them in each, at 64, the price of a row with a segment. The error of the limit
+/// counts them in its need.
+#[test]
+fn a_row_in_a_gap_of_the_clip_is_paid() {
+    let axial = |coords: &str| t2("/DeviceCMYK", coords, "false false", FL, "").into_bytes();
+    let function = "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] /Length 9 >>\n\
+                    stream\n{ 0 0 }   \nendstream";
+    let patch = b"<< /ShadingType 1 /ColorSpace /DeviceCMYK /Matrix [80 0 0 200 310 50] \
+                  /Function 6 0 R >>";
+    for (name, columns, shading, function) in [
+        ("a triangle", true, gap_triangle(), FL),
+        ("a type 1", true, patch.to_vec(), function),
+        ("an axial", false, axial("350 100 350 200"), FL),
+        ("an axial, swapped", true, axial("310 50 390 50"), FL),
+    ] {
+        let pdf = gap_page(columns, "", "/Sh0 sh", shading, function);
+        let doc = open(&pdf);
+        let page = doc.page(1).unwrap().unwrap();
+        let mut options = Options::new(72);
+        let (drawn, spent, _) = ifpdf_render::render_measured(&doc, &page, &options);
+        let drawn = drawn.unwrap();
+        assert!(drawn.omitted.list.is_empty(), "{name}: {:?}", drawn.omitted);
+        assert!(spent.pixels >= 100 * 64, "{name}: {}", spent.pixels);
+        options.limits.pixels = 100;
+        match ifpdf_render::render_measured(&doc, &page, &options).0 {
+            Err(Error::Limit {
+                what: "pixels",
+                need,
+                limit: 100,
+            }) => assert!(need > 100, "{name}: {need}"),
+            other => panic!("{name}: {:?}", other.err()),
+        }
+    }
+}
+
+/// An axial beyond the fixed range with its parts in the gap of the clip alone draws nothing, so it
+/// is not noted as drawn by the standard; with a piece of the clip there it is.
+#[test]
+fn far_parts_in_a_gap_are_not_noted() {
+    let shading = || t2("/DeviceCMYK", "310 0 390 0", "false false", FL, "").into_bytes();
+    let far = |more: &str| {
+        let draw = "1 1000000 0 -1000000 0 0 cm /Sh0 sh";
+        let warnings = drawn(&gap_page(true, more, draw, shading(), FL)).warnings;
+        let noted = |w: &ifpdf_model::Warning| {
+            w.code == "pdf.by_standard" && w.text.contains("outside fixed")
+        };
+        warnings.iter().any(noted)
+    };
+    assert!(far("350 20 1 200 re"));
+    assert!(!far(""));
+}

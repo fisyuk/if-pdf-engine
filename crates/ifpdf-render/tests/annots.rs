@@ -40,6 +40,8 @@ const STROKE_SA: &str = "table 51 and 10.7.5";
 /// The standard clauses of the 'by the standard' rows.
 const PRINT_FLAG: &str = "ISO 32000-1 Table 165";
 const OC: &str = "ISO 32000-1 §8.11.3.3";
+const LINK_C: &str = "ISO 32000-2 Table 166, C";
+const INVISIBLE_FLAG: &str = "ISO 32000-2 Table 167, bit 1";
 const LINK_BS: &str = "ISO 32000-2 §12.5.5";
 const NO_ROTATE: &str = "ISO 32000-2 12.5.3";
 
@@ -397,8 +399,11 @@ fn z2_rows() -> Vec<Case> {
         case("З2-link_ap_border0", link("/F 4 /Border [0 0 0]")),
         case("З2-link_ap_border2", link("/F 4 /Border [0 0 2]"))
             .standard_as(LINK_BS, link("/F 4 /Border [0 0 0]")),
-        case("З2-link_ap_c_empty", link("/F 4 /C []")).warns("pdf.gs_reading"),
-        case("З2-link_ap_c_empty_bs", link("/F 4 /C [] /BS << /W 2 >>")).warns("pdf.gs_reading"),
+        // The border is transparent; gs draws nothing.
+        case("З2-link_ap_c_empty", link("/F 4 /C []"))
+            .standard_as(LINK_C, link("/F 4 /Border [0 0 0]")),
+        case("З2-link_ap_c_empty_bs", link("/F 4 /C [] /BS << /W 2 >>"))
+            .standard_as(LINK_C, link("/F 4 /Border [0 0 0]")),
         // The appearance, as gs draws it, with its warning; the drawn `pdf.gs_repair` note is in
         // `repairs`, which the harness does not read.
         //
@@ -1089,7 +1094,7 @@ fn z3_rows() -> Vec<Case> {
             plain(&format!("/Subtype /Link {keys}")),
         ));
     }
-    v.push(case("З3-link_c_empty", plain("/Subtype /Link /C []")).warns("pdf.gs_reading"));
+    v.push(case("З3-link_c_empty", plain("/Subtype /Link /C []")));
     // The border of a print `Link` without `/AP` is drawn (ISO 32000-2 §12.5.4, Tables 166 and
     // 168). gs adjusts the stroke below 150 ppi and the engine strokes by Table 52 (`/SA`
     // false), so gs differs on the input and draws as the engine on the twin: the same page
@@ -1657,7 +1662,12 @@ fn model_rows() -> Vec<Case> {
             .any(|(_, code)| *code == "pdf.by_standard"));
         // `Highlight` turns the gs compositor on even when non-printable; in 16 bits it is not
         // ready yet.
-        c = if standard && row.name == "link_print" {
+        c = if row.name == "foo_print_invisible" {
+            // Hidden by bit 1; the twin is hidden by bit 2.
+            let twin = String::from_utf8_lossy(&row.bytes)
+                .replace("/Subtype /Foo /F 5", "/Subtype /Foo /F 2");
+            c.standard_as(INVISIBLE_FLAG, twin.into_bytes())
+        } else if standard && row.name == "link_print" {
             // The twin — a `Text` with the same appearance, which gs draws alone: a replacement
             // of the same length, the xref does not shift.
             let twin = String::from_utf8_lossy(&row.bytes)
@@ -1820,17 +1830,92 @@ fn type0_rows() -> Vec<Case> {
                     "<00> <7F>,<8000> <FFFF>",
                     "<1F> <7F> 0,<8141> <815A> 34",
                 )),
-                "/Subtype /FreeText /Border [0 0 0] /Contents <41814142>",
+                "/Subtype /FreeText /Border [0 0 0] /Contents <41424142>",
             ),
-        )
-        .warns("pdf.content"),
-        // One code of two bytes, a CID the font has no glyph for.
-        case("З3-w_t0_id_q1", page("/Identity-H", None, field))
-            .match_counted("CID without a glyph in the CIDFont"),
+        ),
+        // The characters A and B, for which the font has no codes, are of the stand-in face; gs shows
+        // one code of two bytes, a CID the font has no glyph for. In the twin they stand at x = 10 +
+        // (180 - 2 * 1366 / 2048 * 24) / 2 and y = 10 + (80 - h) / 2 + (h + 6) / 10, h = 1409 / 2048 *
+        // 24 of the box the code "Hy" shows in the font of the field.
+        case("З3-w_t0_id_q1", page("/Identity-H", None, field)).standard_as(
+            "ISO 32000-2 7.9.2.2",
+            Page {
+                annot: "/Subtype /Text /F 2 /Rect [0 0 1 1]",
+                content: Some("BT /F2 24 Tf 0 0 1 rg 83.992 43.995 Td (AB) Tj ET"),
+                resources: "/Font << /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+                ..Page::default()
+            }
+            .pdf(),
+        ),
         case(
             "З3-w_t0_down_q1",
             page("11 0 R", Some(cmap(1, "<00> <FF>", one)), field),
         ),
+    ]
+}
+
+/// The text of a field without `/AP` by the standard where gs reads the key otherwise. The twin of
+/// each is the picture the standard describes, drawn by gs; the second row of each input is the gs
+/// mode against gs. Catches a rule that is not off there and a record missing from
+/// `GS_MODE_RECORDS`.
+fn field_rows() -> Vec<Case> {
+    let field = |keys: &str| {
+        Page {
+            annot: &format!(
+                "/Subtype /Widget /FT /Tx /T (a) /F 4 /DA (/H 24 Tf 0 0 1 rg) /DR << /Font << /H << \
+                 /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> \
+                 >> {keys}"
+            ),
+            ..Page::default()
+        }
+        .pdf()
+    };
+    // The code 92 of PDFDocEncoding is the trademark sign, 99 in WinAnsiEncoding.
+    let unmarked = field(&format!("{R} /V <92>"));
+    // Five cells of 20, the letters in the second and the third, H of 1479 and y of 1024 units of
+    // 2048; y as in `type0_rows`.
+    let comb = field(&format!("{R} /V (Hy) /Ff 16777216 /MaxLen 5 /Q 1"));
+    let cells = Page {
+        annot: "/Subtype /Text /F 2 /Rect [0 0 1 1]",
+        content: Some(
+            "1 0 0 0 k 0 0 100 100 re f BT /F2 24 Tf 0 0 1 rg 1 0 0 1 121.334 41.975 Tm (H) Tj \
+             1 0 0 1 144 41.975 Tm (y) Tj ET",
+        ),
+        resources: "/Font << /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        ..Page::default()
+    }
+    .pdf();
+    // The upright text of a field 80 by 40 in a stream that `/Matrix` turns clockwise.
+    let place = "/Rect [110 10 150 90]";
+    let turned = field(&format!("{place} /V (Hy) /MK << /R 270 >>"));
+    let stream = Page {
+        annot: &format!("/Subtype /Square /F 4 {place} {AP}"),
+        bbox: Some("/BBox [0 0 80 40]"),
+        view: "BT /F2 24 Tf 0 0 1 rg 2 11.975 Td (Hy) Tj ET",
+        view_dict: "/Matrix [0 -1 1 0 0 0] /Resources << /Font << /F2 << /Type /Font /Subtype \
+                    /Type1 /BaseFont /Helvetica >> >> >>",
+        ..Page::default()
+    }
+    .pdf();
+    // Their rows by the standard are `…link_ap_c_empty` above and `…foo_print_invisible` of the
+    // model's table.
+    let [link, hidden] = ["/Subtype /Link /F 4 /C []", "/Subtype /Foo /F 5"].map(|keys| {
+        Page {
+            annot: &format!("{keys} {R} {AP}"),
+            ..Page::default()
+        }
+        .pdf()
+    });
+    vec![
+        case("S460-unmarked", unmarked.clone())
+            .standard_as("ISO 32000-2 7.9.2.2", field(&format!("{R} /V <99>"))),
+        case("S460-unmarked_gs", unmarked).expect(Expect::StandardRec("own_unmarked")),
+        case("S460-comb", comb.clone()).standard_as("ISO 32000-2 Table 231", cells),
+        case("S460-comb_gs", comb).expect(Expect::StandardRec("own_comb")),
+        case("S460-turned", turned.clone()).standard_as("ISO 32000-2 Table 192", stream),
+        case("S460-turned_gs", turned).expect(Expect::StandardRec("own_mk_r")),
+        case("S460-link_gs", link).expect(Expect::StandardRec("link_c_empty")),
+        case("S460-invisible_gs", hidden).expect(Expect::StandardRec("invisible")),
     ]
 }
 
@@ -1843,6 +1928,7 @@ fn all() -> Vec<Case> {
     cases.extend(am_rows());
     cases.extend(group_rows());
     cases.extend(type0_rows());
+    cases.extend(field_rows());
     cases
 }
 

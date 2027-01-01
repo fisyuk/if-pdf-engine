@@ -18,7 +18,9 @@ use crate::font::{Code, Font, Unloaded, Width};
 use crate::matrix::Matrix;
 use crate::memo::{ENTRY, Memo, Place};
 use crate::ops::{PatternInfo, unless_broken};
-use crate::own_codes::{Codes, OWN_MARKED, OWN_PDFDOC, encodings_differ};
+use crate::own_codes::{
+    Codes, OWN_MARKED, OWN_PDFDOC, OWN_UNDEFINED, OWN_UNMARKED, encodings_differ,
+};
 use crate::own_faces::{self, Face};
 use crate::own_text::{Faced, MarkCode, OwnShow, OwnUnit, Segment, coded, mark_codes};
 use crate::read::{Bridge, resolve};
@@ -133,11 +135,23 @@ pub(crate) fn prepare(
     let mut lost = false;
     let mut stop = None;
     for piece in &mut drawing.pieces {
+        let mut uncombed = None;
+        let mut turn = None;
         let field = matches!(piece.kind, OwnKind::Field(_));
-        if let OwnKind::Field(field) = &piece.kind {
-            let Some((text, right)) = field_text(run, &annotation.value, field)? else {
+        if let OwnKind::Field(field) = &mut piece.kind {
+            turn = match field.turn {
+                _ if run.it.gs_mode => None,
+                Some(0) => None,
+                Some(_) => Some(("pdf.by_standard", OWN_MK_R)),
+                None => Some(("pdf.content", MK_R_WRONG)),
+            };
+            if run.it.gs_mode {
+                field.turn = Some(0);
+            }
+            let Some((text, right, broken)) = field_text(run, &annotation.value, field)? else {
                 return Ok(None);
             };
+            uncombed = broken;
             if right {
                 notes.push(BorderNote {
                     code: "pdf.by_standard",
@@ -216,8 +230,34 @@ pub(crate) fn prepare(
         if text.size.abs() > crate::MARK_SIZE && !text.bytes.is_empty() {
             by_standard(&mut notes, OWN_LARGE);
         }
-        let (unit, missing) = encoded(run, text, &source, field, &mut notes)?;
+        let (mut unit, missing) = encoded(run, text, &source, field, &mut notes)?;
         lost |= missing;
+        if let OwnLayout::Comb { field, cells, q } = text.layout {
+            let n = unit.characters(&text.bytes);
+            if n > 0 && i64::try_from(n).is_ok_and(|n| n <= cells) {
+                if unit == OwnUnit::Whole {
+                    unit = OwnUnit::Codes(vec![1; n]);
+                }
+                by_standard(&mut notes, OWN_COMB);
+                // That note tells the place of a line.
+                let line = |note: &BorderNote| note.text == ifpdf_model::ANNOT_OWN_WIDGET_Q2;
+                notes.retain(|note| !line(note));
+                drawing.note = drawing.note.take().filter(|note| !line(note));
+            } else {
+                text.layout = OwnLayout::line(field, q);
+                unit = unit.on_a_line();
+                uncombed = Some(COMB_LONG);
+            }
+        }
+        if text.bytes.is_empty() {
+            (uncombed, turn) = (None, None);
+        }
+        if let Some(why) = uncombed {
+            noted(&mut notes, "pdf.content", why);
+        }
+        if let Some((code, why)) = turn {
+            noted(&mut notes, code, why);
+        }
         units.push(unit);
         fonts.push(source);
     }
@@ -340,11 +380,12 @@ fn set_color(run: &mut Run<'_, '_>, color: OwnColor, fill: bool) -> Result<(), E
 }
 
 /// The unit of the shows of `text` in the font of `source`, and whether a character of it is left
-/// out with a record: the bytes of a string with a byte order mark, and of any in a font of a
-/// name, which has no encoding of the file (PDFDocEncoding, ISO 32000-2 7.9.2.2), become the
-/// codes of their characters; those of any other string are codes. A departure from gs is noted:
-/// gs shows the bytes, of a `field` the ones after FE FF where the string ends there or 00
-/// follows.
+/// out with a record: the bytes become the codes of the characters of the string, which without a
+/// byte order mark are those of PDFDocEncoding (ISO 32000-2 7.9.2.2). In a font of the file such a
+/// byte stays a code where the font does not tell it from its character, and a text of such bytes
+/// alone stays as it is; in the gs mode each byte does. A departure from gs is noted: gs shows the
+/// bytes, of a `field` with a mark the ones after FE FF where the string ends there or 00 follows.
+///
 fn encoded(
     run: &mut Run<'_, '_>,
     text: &mut OwnText,
@@ -354,18 +395,23 @@ fn encoded(
 ) -> Result<(OwnUnit, bool), Error> {
     run.memo.charge(text.bytes.len(), None)?;
     let lines = matches!(text.layout, OwnLayout::Formatted { .. });
+    let comb = matches!(text.layout, OwnLayout::Comb { .. });
     let unit = if lines { OwnUnit::Byte } else { OwnUnit::Whole };
     let named = matches!(source, Source::Named(_));
     let marked = ifpdf_model::marked_text(&text.bytes);
-    let departs = marked.is_some();
-    let Some(shown) = marked.or_else(|| named.then(|| ifpdf_model::text(&text.bytes))) else {
+    let unmarked = marked.is_none() && !named;
+    if unmarked && run.it.gs_mode {
         return Ok((unit, false));
-    };
+    }
     // A font that does not load is *not drawn here* by [`ready`].
     let font = match load(run, source)? {
         Ok(font) if laid_out(&font) => font,
         _ => return Ok((unit, false)),
     };
+    let codes = Codes::of(&mut run.memo, &mut run.cache.codes, &font)?;
+    if unmarked && codes.unchanged(&text.bytes, lines) {
+        return Ok((unit, false));
+    }
     // The faces beside the font of the text; a `Stamp` caption is in one font, and under vertical
     // writing a horizontal glyph would push the text along x.
     let stand = match source {
@@ -373,12 +419,21 @@ fn encoded(
         Source::Named(name) => Some(*name),
         Source::Found { .. } => Some(own_faces::text_face(&mut run.memo, &font)?),
     };
-    let codes = Codes::of(&mut run.memo, &mut run.cache.codes, &font)?;
-    let encoded = codes.encode(&shown, lines, stand);
+    let encoded = match &marked {
+        Some(shown) => codes.encode(shown, (lines, comb), stand),
+        None if unmarked => codes.encode_bytes(&text.bytes, (lines, comb), stand),
+        None => codes.encode(&ifpdf_model::text(&text.bytes), (lines, comb), stand),
+    };
     run.memo.retain(
         encoded.bytes.len() + encoded.lengths.len() + encoded.by.len(),
         None,
     )?;
+    if encoded.undefined {
+        noted(notes, "pdf.content", OWN_UNDEFINED);
+    }
+    if unmarked && !encoded.changed {
+        return Ok((unit, false));
+    }
     if encoded.other {
         by_standard(notes, own_faces::OWN_FACE);
     }
@@ -386,8 +441,10 @@ fn encoded(
         && encoded.faces.is_empty()
         && (text.bytes.strip_prefix(&[0xFE, 0xFF]))
             .is_some_and(|rest| *rest == encoded.bytes && rest.first().is_none_or(|b| *b == 0));
-    let note = if departs {
+    let note = if marked.is_some() {
         (!same).then_some(OWN_MARKED)
+    } else if unmarked {
+        Some(OWN_UNMARKED)
     } else {
         (text.bytes.iter().any(|byte| encodings_differ(*byte))).then_some(OWN_PDFDOC)
     };
@@ -402,7 +459,7 @@ fn encoded(
             faces: encoded.faces,
             name,
         }),
-        _ if lines => OwnUnit::Codes(encoded.lengths),
+        _ if lines || comb => OwnUnit::Codes(encoded.lengths),
         _ => unit,
     };
     Ok((unit, encoded.missing))
@@ -458,23 +515,81 @@ const OWN_AUTO_SIZE: &str = "annotation without /AP: a font size of zero in /DA 
 
 /// Add a `pdf.by_standard` note to `notes`, one of each text.
 fn by_standard(notes: &mut Vec<BorderNote>, text: &'static str) {
+    noted(notes, "pdf.by_standard", text);
+}
+
+/// Add a note of `code` to `notes`, one of each text.
+fn noted(notes: &mut Vec<BorderNote>, code: &'static str, text: &'static str) {
     if !notes.iter().any(|known| known.text == text) {
-        notes.push(BorderNote {
-            code: "pdf.by_standard",
-            text,
-        });
+        notes.push(BorderNote { code, text });
     }
 }
 
+/// The `pdf.by_standard` note of a comb field (measure `s460`, `cb_*`): gs draws it as one line.
+///
+pub const OWN_COMB: &str = "annotation without /AP: a comb field has one character in each of its \
+     /MaxLen cells (ISO 32000-2 Table 231)";
+
+/// The `pdf.by_standard` note of a text turned by `/MK /R` (measure `s460`, `r_*`): gs draws it
+/// upright.
+pub const OWN_MK_R: &str = "annotation without /AP: the text of a widget is turned by /MK /R (ISO \
+     32000-2 Table 192)";
+
+/// The `pdf.content` note of an `/MK /R` that Table 192 does not allow: gs says nothing.
+const MK_R_WRONG: &str = "annotation without /AP: /MK /R of a widget is not an integer multiple of 90 \
+     (ISO 32000-2 Table 192): the text is drawn upright";
+
+/// The `pdf.content` notes of a Comb flag that Table 231 does not allow: the text is drawn as
+/// without the flag, as gs draws it.
+const COMB_MULTILINE: &str = "annotation without /AP: the Comb flag of a field with the Multiline \
+     flag (ISO 32000-2 Table 231) is read as absent";
+const COMB_FILE: &str = "annotation without /AP: the Comb flag of a field with the FileSelect flag \
+     (ISO 32000-2 Table 231) is read as absent";
+const COMB_NO_CELLS: &str = "annotation without /AP: the Comb flag of a field without a /MaxLen above \
+     zero (ISO 32000-2 Table 231) is read as absent";
+const COMB_LONG: &str = "annotation without /AP: the Comb flag of a field whose value has more \
+     characters than its /MaxLen (ISO 32000-2 Table 232) is read as absent";
+
+/// The cells of a comb field (ISO 32000-2 Table 231, bit 25 of `/Ff`), or why it is none, with its
+/// note; both `None` for a field that is no text field or has not the flag. `/MaxLen` is its own or
+/// inherited from a parent; `/AcroForm` has none (Table 224).
+fn comb(
+    run: &mut Run<'_, '_>,
+    widget: &Value,
+    ff: i64,
+) -> Result<(Option<i64>, Option<&'static str>), Error> {
+    if ff & (1 << 24) == 0 || run.it.gs_mode {
+        return Ok((None, None));
+    }
+    let kind = inherited(run, widget, b"FT", false, name)?;
+    if !matches!(kind, Inherited::Found(kind) if kind == b"Tx") {
+        return Ok((None, None));
+    }
+    // The value of a field with the Password flag is not drawn at all.
+    for (bit, why) in [(12, COMB_MULTILINE), (20, COMB_FILE)] {
+        if ff & (1 << bit) != 0 {
+            return Ok((None, Some(why)));
+        }
+    }
+    Ok(match inherited(run, widget, b"MaxLen", false, integer)? {
+        Inherited::Found(cells) if cells > 0 => (Some(cells), None),
+        _ => (None, Some(COMB_NO_CELLS)),
+    })
+}
+
+/// The answer of [`field_text`].
+type FieldText = (OwnText, bool, Option<&'static str>);
+
 /// The text piece of a widget field (P2 E7): `/DA`, `/Q`, `/Ff` its own, else inherited
-/// ([`inherited`]; `/Q` and `/Ff` absent: 0), and whether an inherited `/Q` is 2, whose note
-/// ([`ifpdf_model::ANNOT_OWN_WIDGET_Q2`]) the builder sets for an own one alone. `None`: *not drawn
-/// here*, an inherited value that cannot be read included.
+/// ([`inherited`]; `/Q` and `/Ff` absent: 0), whether an inherited `/Q` is 2, whose note
+/// ([`ifpdf_model::ANNOT_OWN_WIDGET_Q2`]) the builder sets for an own one alone, and the note of a
+/// Comb flag read as absent ([`comb`]). `None`: *not drawn here*, an inherited value that cannot be
+/// read included.
 fn field_text(
     run: &mut Run<'_, '_>,
     widget: &Value,
     field: &OwnField,
-) -> Result<Option<(OwnText, bool)>, Error> {
+) -> Result<Option<FieldText>, Error> {
     let da = match &field.da {
         Some(da) => da.clone(),
         None => match inherited(run, widget, b"DA", true, string)? {
@@ -502,7 +617,9 @@ fn field_text(
     let [q, ff] = numbers;
     run.memo.charge(da.len(), None)?;
     let right = field.q.is_none() && q == 2;
-    Ok(field.text(&da, q, ff).map(|text| (text, right)))
+    let (cells, broken) = comb(run, widget, ff)?;
+    let text = field.text(&da, q, ff, cells);
+    Ok(text.map(|text| (text, right, broken)))
 }
 
 /// A key of a field looked up by [`inherited`].
@@ -1314,7 +1431,7 @@ fn text_content(
     Ok(Some((content, widths)))
 }
 
-/// `Tz`, `Tc` and `Tw` of the state of `text`.
+/// `Tz`, `Tc` and `Tw` of the state of `text`; in a comb the last two do not act.
 fn spacing(text: &OwnText) -> [f64; 3] {
     let mut out = [100.0, 0.0, 0.0];
     let [tz, tc, tw] = &mut out;
@@ -1325,6 +1442,9 @@ fn spacing(text: &OwnText) -> [f64; 3] {
             "Tw" => *tw = printed(*value),
             _ => {}
         }
+    }
+    if matches!(text.layout, OwnLayout::Comb { .. }) {
+        [*tc, *tw] = [0.0; 2];
     }
     out
 }

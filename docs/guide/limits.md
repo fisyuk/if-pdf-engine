@@ -498,7 +498,7 @@ The rasteriser: one fill or one clip area. A hit gives the `.limit` code of the 
 |---|---|---|
 | `edges` | 4194304 (2^22) | edges of one fill or clip area after flattening |
 | `records` | 33554432 (2^25) | scanline records of one fill or clip area |
-| `work` | 18446744073709551615 | work of one fill or clip area: edges plus records |
+| `work` | 18446744073709551615 | work of one fill or clip area: edges plus records, and as records an eighth of the segments of the result under a clip that is no rectangle, with the rows of a rectangle painted under it, the items and subpaths of a clip path beside the old clip, and the edges again for each further round of a search for a pixel |
 | `memory` | 18446744073709551615 | bytes of the working structures of one fill or clip area |
 
 ## `ifpdf_raster::stroke::StrokeLimits`
@@ -556,8 +556,8 @@ Page rendering: every raster device, preview and separation. Above 600 ppi, `ifp
 | `memory` | 4294967296 (2^32) | bytes of render memory per page (estimate): planes, clip cache, fill structures; for a large sheet see "In a library" above |
 | `edges` | 4194304 (2^22) | edges of one fill or clip area after flattening |
 | `records` | 33554432 (2^25) | scanline records of one fill or clip area |
-| `pixels` | 274877906944 (2^38) | samples written per page, one per pixel for all plates, in a transparent page one for each plane. Beside its samples a span of a fill, a stroke or a glyph counts 8, a segment of a shading, a mark of the compositor other than an image's and a row of a group or a mask 64, a pixel of a shading of types 1 and 4 to 7 64, and a pixel under `Hue`, `Saturation`, `Color` or `Luminosity` 32 |
-| `work` | 4294967296 (2^32) | drawing work per page: 1 for an edge and for a record of a fill, a stroke or a clip area, for a painted span of an image, and for each segment that a clip other than a rectangle has in the box of an image or a stencil mask beyond the first on a row; 128 for an image or a stencil mask drawn and for the mask of an image; 64 for a shading operator and for a glyph shown; 1/16 for a sample that a skewed image examines and does not paint and for a pixel of a repeated pattern cell, and 4 for a span of it, both in every tile of the box of the painted area, outside a window too; 1/4 for a sample or a row that a skewed image drawn by the greatest tint (`ImageFilter::Greatest`) examines; of the `/Interpolate` filter, 1/128 for a multiplication of its pass along the rows and 1/8 for one of its pass down the columns. A page whose passes each interpret it again may take four times this in all |
+| `pixels` | 274877906944 (2^38) | samples written per page, one per pixel for all plates, in a transparent page one for each plane. Beside its samples a span of a fill, a stroke or a glyph counts 8, a segment of a shading, a mark of the compositor other than an image's and a row of a group or a mask 64, a pixel of a shading of types 1 and 4 to 7 64, a row of a shading, or a pixel of one painted column by column, that meets nothing of a region that is no rectangle 64, and a pixel under `Hue`, `Saturation`, `Color` or `Luminosity` 32 |
+| `work` | 4294967296 (2^32) | drawing work per page: 1 for an edge and for a record of a fill, a stroke or a clip area, for a painted span of an image, and for each segment that a clip other than a rectangle has in the box of an image or a stencil mask beyond the first on a row; 4 for a clip built and, beside that, 1 for each item and subpath of a clip path that lies beside the clip around it and for each glyph and each outline segment read of a text clip that is empty or changes nothing; 1 for each row of a rectangle filled under a clip other than a rectangle with transparency, a blend mode or overprint; 1/8 for each segment that a fill, a stroke, a clip or the first paint of a Type 3 glyph is cut into by a clip other than a rectangle; in a window, the edges of a path again for each further round of the search for its pixels; 128 for an image or a stencil mask drawn and for the mask of an image; 64 for a shading operator and for a glyph shown; 1/16 for a sample that a skewed image examines and does not paint and for a pixel of a repeated pattern cell, and 4 for a span of it, both in every tile of the box of the painted area, outside a window too; 1/4 for a sample or a row that a skewed image drawn by the greatest tint (`ImageFilter::Greatest`) examines; of the `/Interpolate` filter, 1/128 for a multiplication of its pass along the rows and 1/8 for one of its pass down the columns. A page whose passes each interpret it again may take four times this in all |
 | `image_bytes` | 1073741824 (2^30) | bytes of one image's data or decoded output |
 | `codec_memory` | 1073741824 (2^30) | bytes of codec memory for one image |
 | `image_work` | 34359738368 (2^35) | bytes decoded by images per page, repeats included; for JPEG 2000 at least one per decoded sample; for JBIG2 one for each pixel of its page, regions and symbols, in each pass over the data, and before symbols are decoded a bound on their pixels; the output of every filter (before an image codec and for `/JBIG2Globals` too) and at least half of what the first one read, also where the image is then not drawn; the rows a stencil is filled up with where its data end early; and the items an array of an image (`/Decode`, a colour key `/Mask`, `/DecodeParms`, the `/Range` of its space) has over the number the standard allows, each at its size in memory |
@@ -616,7 +616,9 @@ fields. Comparing the outlines that repeated runs of a content stream need, and 
 of the text that a Type 3 glyph shows, stop together at 2^31 pieces, segments and points per
 document (`transform.limit`, `comparisons`). Comparing glyph boxes under transparency at
 `/TK true` stops at 2^24 pairs in one text object and 2^30 in a document, and the conversion
-is then refused with `transform.text_not_ready`.
+is then refused with `transform.text_not_ready`; with a list (`RunOptions::only`) the items of
+that text object are left with that code instead. With a list, a page whose run hits a limit
+of the interpreter (`content`) likewise leaves the items that it reaches, and the run goes on.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -627,7 +629,7 @@ is then refused with `transform.text_not_ready`.
 | `bytes` | 1073741824 (2^30) | bytes of new streams and replacements per document |
 | `memory` | 1073741824 (2^30) | bytes of memory while collecting (estimate) |
 | `holders` | 16777216 (2^24) | objects walked over the input holders, per document |
-| `reachable` | 16777216 (2^24) | objects walked after the edit, per document |
+| `reachable` | 16777216 (2^24) | objects walked after the edit, per document; in counts of their own, also those walked before it with `RunOptions::keep_unreachable`, and, with a list (`RunOptions::only`), the objects and values reached from the pages whose run fails |
 
 ## `ifpdf_transform::Limits`
 

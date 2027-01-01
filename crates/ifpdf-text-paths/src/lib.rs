@@ -57,8 +57,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use ifpdf_model::{Document, ObjId, Warning};
+
+pub use ifpdf_content::edit::Selection;
 
 /// What to do with text. Fields without a default (decision 2026-12-02): `None` where a
 /// choice is needed gives a refusal with its own code.
@@ -99,6 +102,8 @@ pub mod codes {
     pub const SUBSTITUTED: &str = "transform.text_substituted";
     pub const KEPT: &str = "transform.text_kept";
     pub const FONTS_REMAIN: &str = "transform.text_fonts_remain";
+    /// A list ([`crate::RunOptions::only`]) that names what is no text-showing operator.
+    pub const PLAN: &str = "transform.text_plan";
 }
 
 /// Place of a refusal: page (from 1), stream, offset in the decompressed stream, operator.
@@ -257,7 +262,7 @@ mod seen;
 mod write;
 
 /// How the pages are run: as they print.
-pub(crate) fn options(limits: &Limits) -> ifpdf_content::Options {
+pub(crate) fn content_options(limits: &Limits) -> ifpdf_content::Options {
     ifpdf_content::Options {
         limits: limits.content,
         annotations: ifpdf_model::AnnotationChoice::Print,
@@ -298,20 +303,190 @@ pub(crate) fn shows_text(doc: &Document, id: ObjId) -> bool {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn run(doc: &mut Document, plan: &TextPaths, limits: &Limits) -> Result<Report, Error> {
+    run_with(doc, plan, &RunOptions::default(), limits).map(|run| run.report)
+}
+
+/// What [`run_with`] does otherwise than [`run`]; the default is [`run`].
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunOptions {
+    /// The text-showing operators that turn, by the object of their stream and their offset in it;
+    /// `None` is all text. An object in the list, or an operator that is not `Tj`, `TJ`, `'` or `"`, is
+    /// the error [`codes::PLAN`].
+    pub only: Option<Selection>,
+    /// Free only the objects that this run made unreachable; what no reference of the input reached
+    /// stays. For an incremental update, which has entries only for objects "changed, replaced, or
+    /// deleted" (ISO 32000-2, 7.5.6).
+    pub keep_unreachable: bool,
+}
+
+/// Result of [`run_with`].
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunReport {
+    /// With a list the counts are those of the items that changed. A warning of a font,
+    /// [`codes::SUBSTITUTED`] or [`codes::KNOCKOUT`], comes where the font is met: it may be the font of
+    /// an item that is left in the end.
+    pub report: Report,
+    /// What was done with each operator of the list, by stream and offset; empty without a list.
+    pub items: Vec<Item>,
+}
+
+/// An operator of the list.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub stream: ObjId,
+    pub offset: u64,
+    /// The pages it runs on, from 1, ascending.
+    pub pages: Vec<usize>,
+    pub outcome: Outcome,
+}
+
+/// What was done with an operator: one for all pages and all callers of its stream.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Its text is paths now.
+    Changed,
+    /// It draws nothing and keeps its bytes.
+    Unchanged,
+    /// No page runs it as it prints.
+    NotPainted,
+    /// It keeps its bytes, for the reason of the error `code` with the text `text`.
+    /// Items with one reason share its text.
+    Left { code: &'static str, text: Arc<str> },
+}
+
+/// [`run`] with options: of the text a list names alone, with the freeing kept to what the run itself
+/// made unreachable.
+///
+/// A list holds for the document as it is at the call: the offsets are those of its decoded streams,
+/// and a run that writes a stream moves them. For a second run, name the operators anew.
+///
+/// With a list the text that is not named keeps its place, its order in the painting and its fonts, and
+/// what it has that [`run`] refuses ends no run: an item that cannot turn is [`Outcome::Left`] with its
+/// code. A text object whose shows are all named and turn is written as [`run`] writes it, but that its
+/// `Tf` stay; any other is split at the show. No font leaves the document. If no item changes, the
+/// document is as before.
+///
+/// A stream that is rewritten also sets `/LastModified` of its page or form where that has
+/// `/PieceInfo`, and `/ModDate` of `/Info` where the catalog has `/PieceInfo`, to
+/// [`TextPaths::modified`].
+///
+/// # Examples
+///
+/// The text below 6 pt turns, by the spans that a pass of the interpreter gives:
+///
+/// ```no_run
+/// use std::sync::Arc;
+///
+/// use ifpdf_content::{Flow, Font, Interpreter, Omitted, Options, Paint, PaintKind, Sink};
+/// use ifpdf_font::{Fonts, Library};
+/// use ifpdf_model::{Bytes, Document};
+/// use ifpdf_text_paths::{Limits, Outcome, RunOptions, Selection, TextPaths, run_with};
+///
+/// struct Small<'d, 'l> {
+///     fonts: Fonts<'d, 'l>,
+///     list: Selection,
+/// }
+///
+/// impl Sink for Small<'_, '_> {
+///     fn omitted(&mut self, _: Omitted) {}
+///
+///     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+///         if let PaintKind::Text { glyphs, .. } = &paint.kind {
+///             let size = |m: &[f64; 6]| m[2].hypot(m[3]);
+///             let small = glyphs
+///                 .iter()
+///                 .filter_map(|glyph| glyph.matrix)
+///                 .any(|m| size(&m.exact) < 6.0);
+///             if let (true, Some(span)) = (small, paint.spans.first()) {
+///                 self.list.add_operator(*span);
+///             }
+///         }
+///         Flow::Continue
+///     }
+///
+///     fn width(&mut self, font: &Arc<Font>, code: u32, _: bool) -> Option<f64> {
+///         self.fonts.metrics(font, code).ok().map(|metrics| metrics.advance)
+///     }
+/// }
+///
+/// let bytes = std::fs::read("input.pdf")?;
+/// let mut doc = Document::open(Bytes::from(bytes), &ifpdf_model::Limits::default())?;
+/// let limits = Limits::default();
+/// let library = Library::new(&limits.fonts.freetype)?;
+/// let mut small = Small {
+///     fonts: Fonts::new(&doc, &library, &limits.fonts)?,
+///     list: Selection::default(),
+/// };
+/// let interpreter = Interpreter::new(&doc, Options::default())?.value;
+/// for page in (1..=doc.page_count()).filter_map(|number| doc.page(number)) {
+///     interpreter.run(&page?, &mut small)?;
+/// }
+///
+/// let mut options = RunOptions::default();
+/// options.only = Some(small.list);
+/// let run = run_with(&mut doc, &TextPaths::default(), &options, &limits)?;
+/// for item in &run.items {
+///     if let Outcome::Left { code, text } = &item.outcome {
+///         println!("{} at {} stays: {code}, {text}", item.stream, item.offset);
+///     }
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn run_with(
+    doc: &mut Document,
+    plan: &TextPaths,
+    options: &RunOptions,
+    limits: &Limits,
+) -> Result<RunReport, Error> {
     let mut report = Report::default();
     let mut collected = collect::Collected::default();
+    if let Some(list) = &options.only {
+        if *list == Selection::default() {
+            return Ok(RunReport {
+                report,
+                items: Vec::new(),
+            });
+        }
+        let (chosen, bytes) = collect::chosen::Chosen::new(list);
+        collected.charge(bytes, limits)?;
+        collected.chosen = Some(chosen);
+    }
     let library = ifpdf_font::Library::new(&limits.fonts.freetype)
         .map_err(|e| Error::new(codes::LIMIT, e.to_string()))?;
     {
         let doc: &Document = doc;
         // Every layer is on: hidden text is converted like the rest, its marks stay in the stream.
-        let interpreter =
-            ifpdf_content::Interpreter::with_layers(doc, doc.layers_ignored(), options(limits));
+        let interpreter = ifpdf_content::Interpreter::with_layers(
+            doc,
+            doc.layers_ignored(),
+            content_options(limits),
+        );
         for number in 1..=doc.page_count() {
             let Some(page) = doc.page(number) else {
                 continue;
             };
-            let page = page.map_err(|e| Error::model(&e))?;
+            let page = match (page, collected.chosen.as_mut()) {
+                (Ok(page), None) => page,
+                (Ok(page), Some(chosen)) => {
+                    let parts = page.contents().map(|read| read.value).unwrap_or_default();
+                    let parts = parts
+                        .iter()
+                        .map(|part| part.id().unwrap_or_else(|| part.holder()));
+                    let held = chosen.begin(number, parts.collect());
+                    collected.memory = collected.memory.saturating_sub(held);
+                    page
+                }
+                (Err(e), None) => return Err(Error::model(&e)),
+                (Err(e), Some(chosen)) => {
+                    let bytes = chosen.leave_every(&Error::model(&e));
+                    collected.charge(bytes, limits)?;
+                    continue;
+                }
+            };
             let fonts = ifpdf_font::Fonts::new(doc, &library, &limits.fonts)
                 .map_err(|e| Error::new(codes::FONT, e.to_string()))?;
             let mut pass = collect::Pass::new(
@@ -327,7 +502,15 @@ pub fn run(doc: &mut Document, plan: &TextPaths, limits: &Limits) -> Result<Repo
             if let Some(e) = pass.error.take() {
                 return Err(e);
             }
-            let outcome = outcome.map_err(|e| Error::model(&e))?;
+            let outcome = match (outcome, pass.out.chosen.as_mut()) {
+                (Ok(outcome), _) => outcome,
+                (Err(e), None) => return Err(Error::model(&e)),
+                (Err(e), Some(chosen)) => {
+                    let bytes = chosen.failed(doc, &page, &Error::model(&e), limits.reachable)?;
+                    collected.charge(bytes, limits)?;
+                    continue;
+                }
+            };
             // Interpreter repair inside a text object (principle 7): the place is known, inside
             // BT…ET; unknown, with text on the page, is also a refusal.
             for w in &outcome.repairs {
@@ -339,6 +522,11 @@ pub fn run(doc: &mut Document, plan: &TextPaths, limits: &Limits) -> Result<Repo
                     || ifpdf_content::cmap::repaired(w)
                     || ifpdf_content::keeps_text(w)
                 {
+                    continue;
+                }
+                if let Some(chosen) = pass.out.chosen.as_mut() {
+                    let bytes = chosen.repaired(w);
+                    pass.out.charge(bytes, limits)?;
                     continue;
                 }
                 let inside = match (w.object, w.offset) {
@@ -363,10 +551,39 @@ pub fn run(doc: &mut Document, plan: &TextPaths, limits: &Limits) -> Result<Repo
             }
         }
     }
+    if let (Some(list), Some(mut chosen)) = (&options.only, collected.chosen.take()) {
+        chosen.check(doc, list)?;
+        let bytes = chosen.settle(&collected.forms, &mut collected.compared)?;
+        collected.charge(bytes, limits)?;
+        write::commit_chosen(
+            doc,
+            &mut collected,
+            &mut chosen,
+            plan.modified.clone(),
+            options.keep_unreachable,
+            limits,
+            &mut report,
+        )?;
+        let items = chosen.finish(&mut report);
+        return Ok(RunReport { report, items });
+    }
     // A translation without changes does not touch the document (T7).
     if collected.sites.is_empty() {
-        return Ok(report);
+        return Ok(RunReport {
+            report,
+            items: Vec::new(),
+        });
     }
-    write::commit(doc, &collected, plan.modified.clone(), limits, &mut report)?;
-    Ok(report)
+    write::commit(
+        doc,
+        &collected,
+        plan.modified.clone(),
+        options.keep_unreachable,
+        limits,
+        &mut report,
+    )?;
+    Ok(RunReport {
+        report,
+        items: Vec::new(),
+    })
 }

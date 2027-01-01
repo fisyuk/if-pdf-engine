@@ -136,7 +136,7 @@ pub(crate) enum OwnUnit {
     /// One byte: a formatted text of codes.
     Byte,
     /// The code of one character, by the lengths listed, 0 a line break: a formatted text of
-    /// characters.
+    /// characters. In a comb 0 is a character that no font has.
     Codes(Vec<u8>),
     /// A text of characters some of which are of stand-in fonts.
     Faced(Faced),
@@ -145,7 +145,8 @@ pub(crate) enum OwnUnit {
 /// The codes of a text in several fonts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Faced {
-    /// The length of the code of each character, 0 a line break.
+    /// The length of the code of each character, 0 a line break, in a comb a character that no font
+    /// has.
     pub(crate) lengths: Vec<u8>,
     /// The font of each: 0, that of the text, or one more than the place in `faces`.
     pub(crate) by: Vec<u8>,
@@ -166,6 +167,27 @@ pub(crate) fn coded<'b>(bytes: &'b [u8], lengths: &[u8]) -> impl Iterator<Item =
 }
 
 impl OwnUnit {
+    /// The number of the characters of the comb text `bytes`, each one byte where the unit is the
+    /// whole of it.
+    pub(crate) fn characters(&self, bytes: &[u8]) -> usize {
+        match self {
+            OwnUnit::Whole | OwnUnit::Byte => bytes.len(),
+            OwnUnit::Codes(lengths) | OwnUnit::Faced(Faced { lengths, .. }) => lengths.len(),
+        }
+    }
+
+    /// The unit of the same text on one line: no characters without a code.
+    pub(crate) fn on_a_line(self) -> OwnUnit {
+        match self {
+            OwnUnit::Faced(mut faced) => {
+                let kept = (faced.lengths.iter().zip(&faced.by)).filter(|(length, _)| **length > 0);
+                (faced.lengths, faced.by) = kept.unzip();
+                OwnUnit::Faced(faced)
+            }
+            _ => OwnUnit::Whole,
+        }
+    }
+
     /// The shows of `bytes`.
     pub(crate) fn parts<'b>(&self, bytes: &'b [u8]) -> Vec<&'b [u8]> {
         match self {
@@ -281,12 +303,50 @@ pub(crate) fn first_line(layout: &ifpdf_model::OwnLayout, h: f64, along: f64) ->
             let [_, y0, x1, y1] = field;
             [x1 - 2.0 - along, middle(y0, y1)]
         }
+        OwnLayout::Comb { field, .. } => {
+            let [x0, y0, _, y1] = field;
+            [x0, middle(y0, y1)]
+        }
         OwnLayout::Title { x0, width, y } => [x0 + (width - along) / 2.0, y],
         OwnLayout::Formatted { field } => {
             let [x0, _, _, y1] = field;
             [x0, y1 - h]
         }
         OwnLayout::Caption { y } => [0.0, y],
+    }
+}
+
+/// A comb of `n` characters ([`ifpdf_model::OwnLayout::Comb`]): the places of its cells.
+struct Comb {
+    /// The middle of the cell of the first character.
+    middle: f64,
+    /// The width of a cell.
+    step: f64,
+}
+
+impl Comb {
+    /// `None`: another layout.
+    fn of(layout: &ifpdf_model::OwnLayout, n: usize) -> Option<Comb> {
+        let ifpdf_model::OwnLayout::Comb { field, cells, q } = *layout else {
+            return None;
+        };
+        let [x0, _, x1, _] = field;
+        let free = cells.saturating_sub(i64::try_from(n).unwrap_or(i64::MAX));
+        let first = match q {
+            1 => free.div_euclid(2),
+            2 => free,
+            _ => 0,
+        };
+        let step = (x1 - x0) / cells as f64;
+        Some(Comb {
+            middle: x0 + (first as f64 + 0.5) * step,
+            step,
+        })
+    }
+
+    /// Where the character `index` of the advance `advance` begins.
+    fn start(&self, index: usize, advance: f64) -> f64 {
+        self.middle + index as f64 * self.step - advance / 2.0
     }
 }
 
@@ -313,7 +373,8 @@ impl Segment {
 }
 
 /// The segments of a text in several fonts, given to `take` in reading order: lines end as in
-/// [`formatted_lines`] and a line goes on by the `advance` of each code in its own font.
+/// [`formatted_lines`] and a line goes on by the `advance` of each code in its own font. In a comb
+/// each character is a segment of its own.
 pub(crate) fn segments<E>(
     text: &ifpdf_model::OwnText,
     faced: &Faced,
@@ -322,6 +383,19 @@ pub(crate) fn segments<E>(
     take: &mut dyn FnMut(Segment) -> Result<(), E>,
 ) -> Result<(), E> {
     let units = || (faced.by.iter().copied()).zip(coded(&text.bytes, &faced.lengths));
+    if let Some(comb) = Comb::of(&text.layout, faced.lengths.len()) {
+        let [_, y] = first_line(&text.layout, h, 0.0);
+        for (index, (by, part)) in units().enumerate() {
+            if !part.is_empty() {
+                take(Segment {
+                    by,
+                    at: [comb.start(index, advance(by, part)), y],
+                    bytes: part.to_vec(),
+                })?;
+            }
+        }
+        return Ok(());
+    }
     let width = match text.layout {
         ifpdf_model::OwnLayout::Formatted { field } => field[2] - field[0],
         _ => f64::INFINITY,
@@ -367,7 +441,7 @@ pub(crate) fn segments<E>(
 }
 
 /// A bound of the length of [`own_text_content`] of the same arguments: every unit of a formatted
-/// text on a line of its own.
+/// text on a line of its own, each character of a comb at its own position.
 pub(crate) fn own_text_bound(
     text: &ifpdf_model::OwnText,
     unit: &OwnUnit,
@@ -392,6 +466,7 @@ pub(crate) fn own_text_bound(
             });
             position + shown + words.sum::<usize>()
         }
+        OwnLayout::Comb { .. } => unit.parts(&text.bytes).len() * position + shown,
         _ => position + shown,
     };
     opening_bound(text) + shows
@@ -436,6 +511,18 @@ pub(crate) fn own_text_content(
         return out;
     }
     let mut out = opening(text);
+    let parts = unit.parts(&text.bytes);
+    if let Some(comb) = Comb::of(&text.layout, parts.len()) {
+        let [_, y] = first_line(&text.layout, h, 0.0);
+        for (index, part) in parts.into_iter().enumerate() {
+            if !part.is_empty() {
+                let x = n(comb.start(index, width(part)));
+                out.push_str(&format!("1 0 0 1 {x} {} Tm {} Tj ", n(y), hex(part)));
+            }
+        }
+        out.push_str("ET Q");
+        return out;
+    }
     let along = match text.layout {
         OwnLayout::Formatted { .. } => 0.0,
         _ => width(&text.bytes),
@@ -474,7 +561,7 @@ pub(crate) fn own_text_content(
 /// The layout with given h and advances, no font.
 #[cfg(test)]
 mod tests {
-    use super::{OwnShow, OwnUnit, formatted_lines, own_number, own_text_content};
+    use super::{OwnShow, OwnUnit, formatted_lines, own_number, own_text_bound, own_text_content};
     use ifpdf_model::{OwnLayout, OwnText, OwnTextFont};
 
     fn piece(layout: OwnLayout, bytes: &[u8]) -> OwnText {
@@ -621,6 +708,29 @@ mod tests {
             text(b"A BC", &OwnUnit::Byte, 3.0, true),
             "q BT 0 90 Td <4120> Tj 0 -10 Td <4243> Tj ET Q"
         );
+    }
+
+    /// The bound of a comb has the place of each character. Catches one place for the whole text: the
+    /// numbers are as long as they get.
+    #[test]
+    fn a_comb_is_within_its_bound() {
+        let comb = piece(
+            OwnLayout::Comb {
+                field: [1e-300, -1e300, 3e-300, -1e300],
+                cells: 12,
+                q: 0,
+            },
+            &[0xFF; 48],
+        );
+        let unit = OwnUnit::Codes(vec![4; 12]);
+        let show = |_: &[u8]| OwnShow {
+            advance: 1e-301,
+            word: 0.0,
+        };
+        let content = own_text_content(&comb, &unit, false, 9.0, 0.0, &show);
+        let bound = own_text_bound(&comb, &unit, 9.0, &show);
+        assert!(content.len() > 12 * 600, "{}", content.len());
+        assert!(bound >= content.len(), "{bound} < {}", content.len());
     }
 
     /// `%g` with 6 significant digits; a value whose `%g` form has an exponent in plain decimal

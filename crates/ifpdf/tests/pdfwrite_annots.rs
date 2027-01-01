@@ -268,15 +268,16 @@ fn keys_to_fields() {
         (vec![scr], "popup", vec![1, 2, 3, 4], vec![]),
         (vec![pre, scr], "popup", vec![], vec![3, 4]),
         (vec![off], "popup", vec![], vec![]),
-        // §3 items 2–3, 5; the popup 6 of the departed `Polygon` — by our rule (T9).
+        // §3 items 2–3, 5; the popup 6 of the departed `Polygon` — by our rule (T9). 9, hidden by
+        // `Invisible`, is not stamped (ISO 32000-2 Table 167).
         (
             vec!["-dPreserveAnnots=true"],
             "pairs",
             vec![7, 8, 10, 11],
-            vec![5, 6, 9],
+            vec![5, 6],
         ),
-        (vec![pre], "pairs", vec![], vec![5, 6, 7, 8, 9, 10, 11]),
-        (vec![scr], "pairs", vec![7, 8, 10, 11], vec![5, 6, 9]),
+        (vec![pre], "pairs", vec![], vec![5, 6, 7, 8, 10, 11]),
+        (vec![scr], "pairs", vec![7, 8, 10, 11], vec![5, 6]),
         (vec![off], "pairs", vec![], vec![]),
         // §3 item 6: an `/AcroForm` without widgets is removed.
         (vec!["-dPreserveAnnots=true"], "acro", vec![], vec![]),

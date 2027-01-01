@@ -66,7 +66,7 @@ and a report of its own; the rustdoc of the crate gives them.
 | Colour profiles | `ifpdf-color` | `Profiles::builtin`, `Profiles::new`, `proof_chains` |
 | Conversion | `ifpdf-transform` | `run` with a `Plan`: device settings, colour, black, inks, transparency flattening, annotations |
 | Conversion | `ifpdf-downsample` | `run`: image resolution and compression; `run_with`: the same over a list of chosen images and inline images (`Selection`), with an outcome and the pages for each |
-| Conversion | `ifpdf-text-paths` | `run`: text to outlines |
+| Conversion | `ifpdf-text-paths` | `run`: text to outlines; `run_with`: the same for the text-showing operators that a list names (`Selection`), with an outcome and the pages for each |
 | Conversion | `ifpdf-version` | `lower` with `Limits::for_ppi`: the PDF version lowered to 1.3–1.6 |
 | Conversion | `ifpdf-pdfx` | `convert`, then `write`: PDF/X-1a, PDF/X-3 and PDF/X-4 |
 | Conversion | `ifpdf-pdfa` | `convert`, then `write` or `write_with` (the cross-reference layout): PDF/A |
@@ -1006,6 +1006,9 @@ each of them:
 | `Screen` | those Ghostscript shows with `-dPrinted=false`: neither Hidden nor NoView, a `Popup` only when it is open; replies and states too |
 | `WithoutMarkup` | as `Print`, without the markup annotations and without `Popup` |
 | `MarkupOnScreen` | as `WithoutMarkup`, and in their places in `/Annots` the markup annotations with neither Hidden nor NoView, without replies and states |
+
+Every choice leaves out an annotation with the flag `Invisible` whose type ISO 32000-2, Table 171
+does not list (Table 167), which Ghostscript shows ([compatibility](compatibility.md#differs-by-the-standard)).
 
 Markup is the list of ISO 32000-2, Table 171, `Projection` included: comments, stamps, highlights,
 drawings. A form field, a link or a watermark is not markup and is drawn as in a print. A reply is

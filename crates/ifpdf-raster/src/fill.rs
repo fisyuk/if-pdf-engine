@@ -282,10 +282,11 @@ fn reach_axis(path: &Path, reach: f64, axis: fn((f64, f64)) -> f64) -> Option<(i
 /// Whether the uncut [`fill`] of `path` holds a span, for a fill whose row call with the window
 /// `rows` ([`fill_rows`]) built none. The range rows outside the window are searched from the
 /// range's top row down in rounds of 64 rows, doubled up to a work block ([`next_rows`]); each
-/// round is built as a window of its rows (each row equals the uncut fill's row, through the
-/// clip), and the search stops at the first round with a span. Its start does not depend on the
-/// window, so a window that misses the range gives the same rounds and work. The work: the rounds'
-/// records summed, edges and memory as maxima. `within`: only these rows are searched (a clip
+/// round is built as a window of its rows (each row equals the uncut fill's row, through the clip),
+/// and the search stops at the first round with a span. Its start does not depend on the window, so
+/// a window that misses the range gives the same rounds and work. The work: the edges of the
+/// outline once as `edges` and again in `records` for each later round, which reads them all,
+/// beside the rounds' records; memory as a maximum. `within`: only these rows are searched (a clip
 /// built a block of rows at a time).
 pub fn fill_search(
     path: &Path,
@@ -430,7 +431,12 @@ pub(crate) fn search_outline(
         let stop = if s0 < s1 && lo < s0 { s0 } else { end };
         let hi = lo.saturating_add(m).min(stop);
         let (runs, work, _) = round((lo as i32, hi as i32))?;
-        total.edges = total.edges.max(work.edges);
+        // Each round reads all edges: those of the later ones are records.
+        if total.edges == 0 {
+            total.edges = work.edges;
+        } else {
+            total.records = total.records.saturating_add(work.edges as u64);
+        }
         total.records = total.records.saturating_add(work.records);
         total.memory = total.memory.max(work.memory);
         total.need = total.need.max(work.need);
@@ -625,8 +631,15 @@ fn rect_pixels(
         .memory
         .saturating_add(rows.saturating_add(1).saturating_mul(12));
     check_need("memory", need, fill.limits.memory, &mut work.need.memory)?;
+    if !matches!(fill.clip, Area::Rect(_)) {
+        // The clip is searched in each row, also where it has no pixel.
+        work.records = rows;
+        let used = work.total();
+        check_need("work", used, fill.limits.work, &mut work.need.work)?;
+    }
     let built = Runs::from_rect(&rect);
-    let runs = fill.clip.cut(&built);
+    let (runs, price) = fill.clip.cut_paid(&built);
+    work.records = work.records.saturating_add(price);
     work.memory = work
         .memory
         .saturating_add(built.memory())
@@ -822,7 +835,8 @@ pub(crate) fn pixels_keep(
         }
         Coverage::Center => center(o, fill, paint, &mut work, window)?,
     };
-    let runs = fill.clip.cut(&runs);
+    let (runs, price) = fill.clip.cut_paid(&runs);
+    work.records = work.records.saturating_add(price);
     work.memory = work.memory.saturating_add(runs.memory());
     Ok((runs, work, cut))
 }

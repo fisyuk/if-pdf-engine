@@ -247,7 +247,7 @@ fn center_clip_is_center_fill() {
 }
 
 /// §4.2 item 2 before flattening: a clip of a curve below the page is an empty set with no point
-/// recording and no work; the same curve on the page is flattened.
+/// recording and no work but the steps of its plan; the same curve on the page is flattened.
 #[test]
 fn invisible_clip_is_not_flattened() {
     let p = page(72, 100.0);
@@ -263,7 +263,11 @@ fn invisible_clip_is_not_flattened() {
     };
     let (area, work) = run(-60.0);
     assert!(area.is_empty());
-    assert_eq!(work, Work::default());
+    let steps = Work {
+        records: 2,
+        ..Work::default()
+    };
+    assert_eq!(work, steps);
     let (area, work) = run(10.0);
     assert!(!area.is_empty() && work.edges > 200);
 }
@@ -404,5 +408,47 @@ fn covering_rectangle_changes_nothing() {
                 "{content}"
             );
         }
+    }
+}
+
+/// 1,000 bars a pixel wide over 100 rows, and the page of 2,000 pixels they stand on.
+fn bars() -> (Page, Area) {
+    let spans: Vec<[i32; 2]> = (0..1000).map(|k| [2 * k, 2 * k + 1]).collect();
+    let bars = Runs::from_bands(&mut [((0, 100), &spans)]);
+    (page(72, 2000.0), Area::Runs(bars))
+}
+
+/// A clip cut by a complex one pays for the segments it writes, an eighth of a record each.
+///
+#[test]
+fn a_cut_by_a_complex_clip_is_paid() {
+    let (p, old) = bars();
+    let (path, rule) = parse(&p, "-10 -10 2100 2100 re f");
+    let (frame, limits) = (p.frame(), Limits::default());
+    let cut = |old: &Area| {
+        let made = clip_with(old, &path, rule, Coverage::Center, 1.0, &frame, &limits);
+        made.unwrap().unwrap()
+    };
+    let (area, work) = cut(&old);
+    assert_eq!(area, old);
+    let (_, plain) = cut(&Area::Rect(old.outer()));
+    assert_eq!(work.records, plain.records + 100_000 / 8);
+}
+
+/// A path that does not reach the old clip pays the steps of its plan, one for each item and
+/// subpath, and no edge.
+#[test]
+fn a_path_beside_the_clip_pays_its_steps() {
+    let (p, old) = bars();
+    for (name, item) in [
+        ("lines", "-500 1990 l "),
+        ("curves", "-500 1990 -510 1980 -500 1970 c "),
+    ] {
+        let (path, rule) = parse(&p, &format!("-500 1900 m {} f", item.repeat(1000)));
+        let (area, work) = clip(&old, &path, rule, 1.0, &p.frame(), &Limits::default())
+            .unwrap()
+            .unwrap();
+        assert!(area.is_empty(), "{name}");
+        assert_eq!((work.records, work.edges), (1001, 0), "{name}");
     }
 }

@@ -640,8 +640,7 @@ impl Device<'_> {
             let y0 = rows.0.clamp(outer.y0, outer.y1);
             let y1 = rows.1.clamp(y0, outer.y1);
             let held = PixelRect { y0, y1, ..outer };
-            let runs = runs.clip_rect(&held);
-            area = Arc::new(Area::Cut { outer, held, runs });
+            area = self.near_cut(Arc::clone(&area), runs, held)?;
         }
         // What is painted under it past H is lost, as in [`Device::held_clip`].
         if matches!(*area, Area::Cut { .. }) {
@@ -735,7 +734,7 @@ impl Device<'_> {
         self.whole_base()?;
         let area = self.held_clip(node)?;
         let (Some(rows), Area::Cut { outer, .. }) = (self.clip_rows(), &*area) else {
-            let area = self.glyph_cut(area);
+            let area = self.glyph_cut(area)?;
             return Ok(!area.is_empty() && probe(self, &area, (None, 0))?);
         };
         let mut chain = self.clip_chain(node, rows)?;
@@ -824,17 +823,18 @@ impl Device<'_> {
                 implicit,
                 ..
             } => match self.text_clip_path(glyphs, *implicit, held)? {
-                TextClip::Same => {
+                TextClip::Same(work) => {
                     self.account(&Work {
-                        edges: glyphs.len(),
                         memory: held,
-                        ..Work::default()
+                        ..work
                     })?;
                     return Ok((Start::Same, false));
                 }
-                TextClip::Empty => {
+                // The caller pays it. No record holds a text clip ([`Nodes::pair`]), so a served draw
+                // comes here too.
+                TextClip::Empty(work) => {
                     let empty = Area::Runs(ifpdf_raster::Runs::default());
-                    return Ok((Start::Area(empty, Work::default()), false));
+                    return Ok((Start::Area(empty, work), false));
                 }
                 TextClip::Path(path) => (path, Rule::NonZero, Coverage::Center, *flatness),
             },
@@ -858,6 +858,7 @@ impl Device<'_> {
         // In the frame of a `d1` glyph the node's parents are whole in one window and in rows in
         // another, so no whole build here is another window's.
         let framed = self.in_glyph_frame();
+        crate::image::charge(self, crate::limits::CLIP_NODE)?;
         loop {
             // A record that a build over a cut parent would make without reading its rows.
             let kept = self.kept(&node).filter(|kept| {

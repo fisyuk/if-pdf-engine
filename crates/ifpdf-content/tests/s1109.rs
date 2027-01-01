@@ -2002,10 +2002,16 @@ impl Sink for Pieces {
 
 /// The run of the annotation `keys` with the font `font` as `/F` of the page, object 6 `map`.
 fn pieces(keys: &str, font: &str, map: &[u8]) -> (Vec<Piece>, Outcome) {
+    pieces_in("", keys, font, map)
+}
+
+/// [`pieces`] with the entries `catalog` of the catalog.
+fn pieces_in(catalog: &str, keys: &str, font: &str, map: &[u8]) -> (Vec<Piece>, Outcome) {
     let resources = format!("<< /Font << /F {font} >> >>");
     let pdf = Page::new(b"", resources.as_bytes())
         .size(200)
         .page_extra(b" /Annots [5 0 R]")
+        .catalog_extra(catalog.as_bytes())
         .obj(
             5,
             format!("<< /Type /Annot {keys} /Rect [40 40 160 160] /F 4 >>").as_bytes(),
@@ -2888,4 +2894,226 @@ fn a_render_holds_no_copy_of_the_resources_of_a_direct_dr() {
     let (shows, outcome) = limited(page, |limits| limits.held = 10 * LONG).expect("drawn");
     assert_eq!(shows, 50);
     assert!(!outcome.features.contains(&Feature::AnnotationSynth));
+}
+
+/// A comb field has each character in the middle of its cell. The cells are 120 / 12 = 10 wide, a
+/// letter 5, U+0416 7 of the stand-in face; y is that of a line, 97.
+#[test]
+fn a_comb_field_has_a_character_in_each_cell() {
+    const COMB: &str = "/Ff 16777216";
+    let field = |keys: &str| {
+        let state = if keys.contains("/DA") {
+            ""
+        } else {
+            "/DA (/F 10 Tf 0 g)"
+        };
+        let keys = format!("/Subtype /Widget /T (f) {state} {keys}");
+        pieces(&keys, P2_HELV, b"")
+    };
+    // But for the one note of every widget without `/AP`.
+    let notes = |outcome: &Outcome| -> Vec<(&'static str, String)> {
+        (outcome.warnings.iter())
+            .filter(|note| note.code != "pdf.gs_reading")
+            .map(|note| (note.code, note.text.to_string()))
+            .collect()
+    };
+    let comb = || ("pdf.by_standard", ifpdf_content::ANNOT_OWN_COMB.to_string());
+    let starts = |found: &[Piece], wanted: &[f64], name: &str| {
+        assert_eq!(found.len(), wanted.len(), "{name}: {found:?}");
+        for ((_, codes, at), x) in found.iter().zip(wanted) {
+            let near = (at[0] - x).abs() < 1e-3 && (at[1] - 97.0).abs() < 1e-3;
+            assert!(
+                near && codes.len() == 1,
+                "{name}: {found:?} and not {wanted:?}"
+            );
+        }
+    };
+    let hyk = format!("/FT /Tx /V (Hyk) {COMB}");
+    let inherited = format!("/Parent << /MaxLen 12 /Q 2 >> {hyk}");
+    for (name, keys, wanted) in [
+        ("left", format!("{hyk} /MaxLen 12"), [42.5, 52.5, 62.5]),
+        // (12 - 3) / 2 rounded down.
+        (
+            "centred",
+            format!("{hyk} /MaxLen 12 /Q 1"),
+            [82.5, 92.5, 102.5],
+        ),
+        (
+            "right",
+            format!("{hyk} /MaxLen 12 /Q 2"),
+            [132.5, 142.5, 152.5],
+        ),
+        ("keys of a parent", inherited, [132.5, 142.5, 152.5]),
+        (
+            "Tz, Tc and Tw",
+            format!("/FT /Tx /V (H k) {COMB} /MaxLen 12 /DA (/F 10 Tf 50 Tz 3 Tc 4 Tw 0 g)"),
+            [43.75, 53.75, 63.75],
+        ),
+    ] {
+        let (found, outcome) = field(&keys);
+        starts(&found, &wanted, name);
+        assert_eq!(notes(&outcome), [comb()], "{name}");
+    }
+    // T3: the comb is laid out in the turned box, its line from the bottom up at x = 200 - 97; laid out
+    // first and turned after, it would stand elsewhere.
+    let (found, outcome) = field(&format!("{hyk} /MaxLen 12 /Q 2 /MK << /R 90 >>"));
+    assert_eq!(found.len(), 3);
+    for ((.., at), y) in found.iter().zip([132.5, 142.5, 152.5]) {
+        let near = (at[0] - 103.0).abs() < 1e-3 && (at[1] - y).abs() < 1e-3;
+        assert!(near, "turned: {found:?}");
+    }
+    let turned = ("pdf.by_standard", ifpdf_content::ANNOT_OWN_MK_R.to_string());
+    assert_eq!(notes(&outcome), [comb(), turned]);
+    let (found, outcome) = field("/FT /Tx /V (Hyk) /MK << /R 45 >>");
+    assert_eq!((found.len(), found[0].2), (1, [42.0, 97.0]));
+    let wrong = notes(&outcome);
+    assert!(wrong.len() == 1 && wrong[0].0 == "pdf.content", "{wrong:?}");
+    let (found, outcome) = field(&format!("/FT /Tx /V <FEFF004804160079> {COMB} /MaxLen 12"));
+    starts(&found, &[42.5, 51.5, 62.5], "a stand-in face");
+    assert!(notes(&outcome).contains(&comb()));
+    for text in ["FEFF0048E0000079", "FEFF0048E00000790416"] {
+        let (found, outcome) = field(&format!("/FT /Tx /V <{text}> {COMB} /MaxLen 12"));
+        let wanted = [42.5, 62.5, 71.5];
+        starts(&found, &wanted[..found.len()], "a character no face has");
+        assert!(found.len() > 1 && outcome.features.contains(&Feature::AnnotationSynth));
+    }
+
+    // A flag the standard does not allow here: the text of the field without it, and why.
+    let form = " /AcroForm << /Fields [] /MaxLen 12 >>";
+    for (name, catalog, flags, cells, same, why) in [
+        ("no cells", "", 1 << 24, "", 0, "/MaxLen above zero"),
+        (
+            "no cells, a form",
+            form,
+            1 << 24,
+            "",
+            0,
+            "/MaxLen above zero",
+        ),
+        (
+            "zero cells",
+            "",
+            1 << 24,
+            "/MaxLen 0",
+            0,
+            "/MaxLen above zero",
+        ),
+        (
+            "a longer text",
+            "",
+            1 << 24,
+            "/MaxLen 2 /Q 2",
+            0,
+            "more characters",
+        ),
+        (
+            "Multiline",
+            "",
+            1 << 24 | 1 << 12,
+            "/MaxLen 12",
+            1 << 12,
+            "Multiline",
+        ),
+        (
+            "FileSelect",
+            "",
+            1 << 24 | 1 << 20,
+            "/MaxLen 12",
+            0,
+            "FileSelect",
+        ),
+    ] {
+        let run = |flags: i64| {
+            let keys = format!(
+                "/Subtype /Widget /T (f) /FT /Tx /DA (/F 10 Tf 0 g) /V (Hyk) /Ff {flags} {cells}"
+            );
+            pieces_in(catalog, &keys, P2_HELV, b"")
+        };
+        let ((found, outcome), (line, plain)) = (run(flags), run(same));
+        assert!(!line.is_empty(), "{name}");
+        assert_eq!(found, line, "{name}");
+        let (mut given, without) = (notes(&outcome), notes(&plain));
+        let at = given
+            .iter()
+            .position(|(code, text)| *code == "pdf.content" && text.contains(why));
+        given.remove(at.unwrap_or_else(|| panic!("{name}: {given:?}")));
+        assert_eq!(given, without, "{name}");
+        assert_eq!(
+            given.is_empty(),
+            !cells.contains("/Q 2"),
+            "{name}: {given:?}"
+        );
+    }
+    // The cell of the character no face has is not a line break there.
+    let mixed = "/FT /Tx /V <FEFF0048E00000790416> /MaxLen 2";
+    let ((found, _), (line, _)) = (field(&format!("{mixed} {COMB}")), field(mixed));
+    assert!(line.len() > 1, "{line:?}");
+    assert_eq!(found, line, "a longer text in two faces");
+    // The flag has another meaning, or none, in a choice field.
+    let (found, outcome) = field(&format!("/FT /Ch /V (Hyk) {COMB} /MaxLen 12"));
+    assert_eq!(
+        (found.len(), notes(&outcome).len()),
+        (1, 0),
+        "a choice field"
+    );
+}
+
+/// A page with a shape of each rule of the part has the five notes, each once, and none in the gs
+/// mode, where no stream of a `Link` with `/C []` runs and the hidden annotation does; gs runs no
+/// stream of that `Link` after a cut either.
+#[test]
+fn what_the_standard_adds_to_annotations_is_off_in_the_gs_mode() {
+    let run = |gs: bool| {
+        let keys = "/F 4 /Rect [40 40 160 160]";
+        let text = "/Subtype /Widget /FT /Tx /T (f) /DA (/F 10 Tf 0 g)";
+        let view = stream(
+            b"/Type /XObject /Subtype /Form /BBox [0 0 1 1]",
+            b"0 0 1 1 re f",
+        );
+        let annots = [
+            format!("<< {keys} {text} /V <92> >>"),
+            format!("<< {keys} {text} /V (H) /Ff 16777216 /MaxLen 2 >>"),
+            format!("<< {keys} {text} /V (H) /MK << /R 90 >> >>"),
+            format!("<< {keys} /Subtype /Link /C [] /AP << /N 7 0 R >> >>"),
+            "<< /F 5 /Rect [0 0 9 9] /Subtype /Foo /AP << /N 8 0 R >> >>".to_string(),
+        ];
+        let pdf = Page::new(b"", format!("<< /Font << /F {P2_HELV} >> >>").as_bytes())
+            .size(200)
+            .page_extra(format!(" /Annots [{}]", annots.join(" ")).as_bytes())
+            .objs(&[(7, view.clone()), (8, view)])
+            .bytes();
+        let doc = open(&pdf);
+        let page = doc.page(1).expect("page 1").expect("the page reads");
+        let list = page.annotations().expect("the annotations").value;
+        assert!(!ifpdf_content::stops_after_cut(&list[3]), "the Link");
+        let mut interpreter = Interpreter::new(&doc, Options::default())
+            .expect("an interpreter")
+            .value;
+        interpreter.set_viewer_appearances(true);
+        interpreter.set_gs_mode(gs);
+        let mut sink = Operators::default();
+        let outcome = interpreter.run(&page, &mut sink).expect("a run");
+        let ran = [7, 8].map(|id| {
+            let form = StreamRef::Object(ObjId::new(id, 0));
+            sink.0.iter().any(|(_, stream)| *stream == form)
+        });
+        let mut notes: Vec<String> = (outcome.warnings.iter())
+            .filter(|note| note.code == "pdf.by_standard")
+            .map(|note| note.text.to_string())
+            .collect();
+        notes.sort();
+        (ran, notes)
+    };
+    let mut all = [
+        ifpdf_content::ANNOT_OWN_UNMARKED,
+        ifpdf_content::ANNOT_OWN_COMB,
+        ifpdf_content::ANNOT_OWN_MK_R,
+        ifpdf_content::ANNOT_LINK_C_EMPTY,
+        ifpdf_content::ANNOT_INVISIBLE_HIDES,
+    ]
+    .map(str::to_string)
+    .to_vec();
+    all.sort();
+    assert_eq!(run(false), ([true, false], all), "the standard");
+    assert_eq!(run(true), ([false, true], Vec::new()), "the gs mode");
 }

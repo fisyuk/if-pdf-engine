@@ -5067,6 +5067,38 @@ fn gs_mode_gate_kinds() {
         count > 0 && kinds.contains(&"mask_after_q"),
         "mask_after_q: expected kind, got {count} {kinds:?}"
     );
+    // The text of a field without `/AP`, an empty `/C` and the flag Invisible; the scenes are in
+    // `tests/annots.rs`, `field_rows`.
+    let field = "/Subtype /Widget /FT /Tx /T (a) /F 4 /DA (/H 24 Tf 0 0 1 rg) /DR << /Font << /H << \
+                 /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >>";
+    for (code, keys) in [
+        ("own_unmarked", format!("{field} /V <92>")),
+        (
+            "own_comb",
+            format!("{field} /V (Hy) /Ff 16777216 /MaxLen 5 /Q 1"),
+        ),
+        ("own_mk_r", format!("{field} /V (Hy) /MK << /R 270 >>")),
+        (
+            "link_c_empty",
+            "/Subtype /Link /F 4 /C [] /AP << /N 5 0 R >>".into(),
+        ),
+        ("invisible", "/Subtype /Foo /F 5 /AP << /N 5 0 R >>".into()),
+    ] {
+        covered.push(code);
+        let mut annotated = Pdf::new("0 0 200 100", "");
+        annotated.page.push_str(&format!(
+            " /Annots [<< /Type /Annot /Rect [10 10 190 90] {keys} >>]"
+        ));
+        annotated.objects.push(stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 180 80]",
+            b"1 0 0 0 k 0 0 90 40 re f",
+        ));
+        let ((count, kinds), _) = gate(&annotated.bytes(), 72);
+        assert!(
+            count > 0 && kinds.contains(&code),
+            "{code}: expected kind, got {count} {kinds:?}"
+        );
+    }
     // A `Link` without `/AP` whose frame gs draws solid and square.
     for (code, keys) in [
         ("link_underline", "/BS << /S /U /W 2 >> /C [1 0 0]"),

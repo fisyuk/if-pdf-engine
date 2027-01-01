@@ -19,6 +19,11 @@ const SEGMENT: u64 = 64;
 /// The samples that a pixel computed for itself counts beside its own: 65 to 124 ns.
 const COMPUTED: u64 = 64;
 
+/// The samples that a row or a pixel counts where the region is no rectangle and holds nothing of
+/// it: with the walk of its piece of a mesh it takes 80 to 93 ns, as a row with a segment does
+/// ([`SEGMENT`]).
+const MISSED: u64 = 64;
+
 /// Where a shading writes: the planes, the region, `R`, the drawn plane mask, the count.
 pub(crate) struct Canvas<'a> {
     pub(crate) target: &'a mut Target,
@@ -39,6 +44,9 @@ pub(crate) struct Canvas<'a> {
     pub(crate) drawn: Vec<bool>,
     /// Pixels written (one sample for all planes).
     pub(crate) pixels: u64,
+    /// The price of the rows that met no segment of the region ([`MISSED`]), beside `pixels`, whose
+    /// growth says that a part drew something.
+    pub(crate) missed: u64,
     /// The remainder of the page `pixels` limit.
     pub(crate) left: u64,
     /// The 'smooth colour' mask is kept: writing a shading of any type sets its source. Under the
@@ -210,6 +218,31 @@ impl Canvas<'_> {
 
     /// Charges `price` for a segment of `n` pixels.
     fn charge(&mut self, n: u64, price: u64) -> bool {
+        if !self.pay(price) {
+            return false;
+        }
+        self.pixels += price;
+        self.uncut_drew |= self.whole > 0 && n > 0;
+        true
+    }
+
+    /// Charges [`MISSED`] for a row or a pixel that meets nothing of the region; the probe and a
+    /// rectangle count none. An uncut operation that misses keeps no record: a served draw would not
+    /// pay for it.
+    fn miss(&mut self) -> bool {
+        if self.probe || matches!(self.region, Area::Rect(_)) {
+            return true;
+        }
+        if !self.pay(MISSED) {
+            return false;
+        }
+        self.missed += MISSED;
+        self.uncut_drew |= self.whole > 0;
+        true
+    }
+
+    /// Takes `price` from what is left of the limit.
+    fn pay(&mut self, price: u64) -> bool {
         if self.error.is_some() {
             return false;
         }
@@ -221,14 +254,14 @@ impl Canvas<'_> {
         if price > self.left {
             self.error = Some(Error::Limit {
                 what: "pixels",
-                need: (self.before.saturating_add(self.pixels)).saturating_add(price),
+                need: (self.before.saturating_add(self.pixels))
+                    .saturating_add(self.missed)
+                    .saturating_add(price),
                 limit: self.limit,
             });
             return false;
         }
         self.left -= price;
-        self.pixels += price;
-        self.uncut_drew |= self.whole > 0 && n > 0;
         true
     }
 
@@ -259,11 +292,9 @@ impl Canvas<'_> {
                 }
             }
             Area::Runs(runs) | Area::Cut { runs, .. } => {
-                for &[s0, s1] in runs.row(row) {
-                    let (x0, x1) = (a.max(s0), b.min(s1));
-                    if x0 < x1 {
-                        out.push((x0, x1));
-                    }
+                for &[s0, s1] in runs.met(row, a, b) {
+                    crate::limits::looked();
+                    out.push((a.max(s0), b.min(s1)));
                 }
             }
         }
@@ -274,7 +305,7 @@ impl Canvas<'_> {
         match self.region {
             Area::Rect(rect) => x >= rect.x0 && x < rect.x1 && y >= rect.y0 && y < rect.y1,
             Area::Runs(runs) | Area::Cut { runs, .. } => {
-                runs.row(y).iter().any(|&[a, b]| x >= a && x < b)
+                !runs.met(y, x, x.saturating_add(1)).is_empty()
             }
         }
     }
@@ -341,6 +372,9 @@ impl Canvas<'_> {
     pub(crate) fn solid_row(&mut self, row: i32, a: i32, b: i32, cv: &[u16]) {
         let mut spans = std::mem::take(&mut self.spans);
         self.spans(row, a, b, &mut spans);
+        if spans.is_empty() && a < b {
+            self.miss();
+        }
         let row = self.y(row);
         for &(x0, x1) in &spans {
             if self.recording() {
@@ -369,6 +403,9 @@ impl Canvas<'_> {
         for row in a..b {
             let row = self.y(row);
             if !self.inside(col, row) {
+                if !self.miss() {
+                    return;
+                }
                 continue;
             }
             if self.recording() {
@@ -406,6 +443,9 @@ impl Canvas<'_> {
     ) {
         let mut spans = std::mem::take(&mut self.spans);
         self.spans(row, a, b, &mut spans);
+        if spans.is_empty() && a < b {
+            self.miss();
+        }
         let (row, il) = (self.y(row), self.x(il));
         for &(x0, x1) in &spans {
             if self.recording() {
@@ -1473,6 +1513,43 @@ mod tests {
 
     /// `draw` on a 20 × 30 canvas (one plane), and the plane.
     fn on_canvas(draw: impl FnOnce(&mut Canvas<'_>)) -> Target {
+        on_region(
+            &Area::Rect(PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 20,
+                y1: 30,
+            }),
+            draw,
+        )
+    }
+
+    /// A row and a column find their segment of the region by a search, and where there is none a row
+    /// and each pixel of a column count what a segment does.
+    #[test]
+    fn a_segment_of_a_region_is_searched() {
+        let bars: Vec<[i32; 2]> = (0..300).map(|k| [4 * k - 1186, 4 * k - 1184]).collect();
+        let region = Area::Runs(ifpdf_raster::Runs::from_bands(&mut [((0, 30), &bars)]));
+        on_region(&region, |canvas| {
+            crate::limits::LOOKED.set(0);
+            for y in 0..30 {
+                canvas.solid_row(y, 9, 13, &[500]);
+            }
+            let rows = crate::limits::LOOKED.replace(0);
+            canvas.solid_column(10, 0, 30, &[500]);
+            let column = crate::limits::LOOKED.get();
+            assert_eq!(canvas.pixels, 30 * (2 + SEGMENT) + 30 * (1 + SEGMENT));
+            assert!(rows < 30 * 32 && column < 30 * 32, "{rows}, {column}");
+            let pixels = canvas.pixels;
+            (0..30).for_each(|y| canvas.solid_row(y, 12, 20, &[500]));
+            assert_eq!(canvas.missed, 30 * SEGMENT);
+            canvas.solid_column(15, 0, 30, &[500]);
+            assert_eq!((canvas.missed, canvas.pixels), (60 * SEGMENT, pixels));
+        });
+    }
+
+    /// [`on_canvas`] in the region `region`.
+    fn on_region(region: &Area, draw: impl FnOnce(&mut Canvas<'_>)) -> Target {
         let mut planes = Target::Band(crate::band::Band::new(
             20,
             30,
@@ -1489,17 +1566,17 @@ mod tests {
             x1: 20,
             y1: 30,
         };
-        let region = Area::Rect(r);
         let cancel = ifpdf_host::Cancel::new();
         let mut canvas = Canvas {
             target: &mut planes,
-            region: &region,
+            region,
             r,
             uncut: r,
             whole: 0,
             uncut_drew: false,
             drawn: vec![true],
             pixels: 0,
+            missed: 0,
             left: u64::MAX,
             smooth: false,
             source: None,

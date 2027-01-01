@@ -192,7 +192,8 @@ pub struct Limits {
     /// span or a row counts beside its samples: 8 for a span of a fill, a stroke or a glyph that the
     /// raster writes, 64 for a segment of a shading, for a mark of the compositor that is not an
     /// image's and for a row of a group or a mask; a pixel of a shading of types 1 and 4 to 7 counts
-    /// 64 more and one under a mode of ISO 32000-2, 11.3.5.3 32 more. The raster and the compositor
+    /// 64 more and one under a mode of ISO 32000-2, 11.3.5.3 32 more; a row of a shading that meets
+    /// nothing of a region that is no rectangle counts 64. The raster and the compositor
     /// are held to it apart as they go and together at the end of the page.
     pub pixels: u64,
     /// The page work, a unit being 13 to 190 ns of one core: 2^32. An edge and a record of a fill or
@@ -203,7 +204,13 @@ pub struct Limits {
     /// device row. What a skewed image examines and does not paint counts a sixteenth, one drawn by
     /// [`ImageFilter::Greatest`] a quarter for all it examines, a multiplication of the
     /// `/Interpolate` filter a 128th along the rows and an eighth down the columns, a pixel of a
-    /// repeated tiling cell a sixteenth. The passes of a page that each interpret it again may
+    /// repeated tiling cell a sixteenth. A clip built counts 4 beside its edges and records, or the
+    /// steps of its path where it lies beside the clip around it, or the glyphs and the segments read
+    /// of a text clip that is empty or changes nothing. Under a clip that is no rectangle
+    /// a fill, a stroke, a clip and the first paint of a Type 3 glyph count an eighth of the segments
+    /// they are cut into, and a rectangle filled with transparency, a blend mode or overprint one for
+    /// each of its rows. In a window the edges of a path count again for each further round of the
+    /// search for its pixels. The passes of a page that each interpret it again may
     /// together take four times this. The largest production page at 600 ppi takes about a fifth
     /// of it.
     pub work: u64,
@@ -1540,6 +1547,27 @@ pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
         code: "mask_after_q",
         text: device::compose::MASK_AFTER_Q,
     },
+    //
+    GsModeRecord {
+        code: "own_unmarked",
+        text: ifpdf_content::ANNOT_OWN_UNMARKED,
+    },
+    GsModeRecord {
+        code: "own_comb",
+        text: ifpdf_content::ANNOT_OWN_COMB,
+    },
+    GsModeRecord {
+        code: "own_mk_r",
+        text: ifpdf_content::ANNOT_OWN_MK_R,
+    },
+    GsModeRecord {
+        code: "link_c_empty",
+        text: ifpdf_content::ANNOT_LINK_C_EMPTY,
+    },
+    GsModeRecord {
+        code: "invisible",
+        text: ifpdf_content::ANNOT_INVISIBLE_HIDES,
+    },
     // The two `Link` frames gs draws solid and square.
     GsModeRecord {
         code: "link_underline",
@@ -2025,7 +2053,8 @@ pub struct Spent {
     pub pixels: u64,
     /// The largest number of edges of one fill or clip area.
     pub edges: usize,
-    /// The largest number of line records of one fill or clip area.
+    /// The largest number of line records of one fill or clip area, with what a cut by a clip that
+    /// is no rectangle counts as such ([`Limits::work`]).
     pub records: u64,
     /// The page work: edges, records, spans of images and the prices of objects ([`Limits::work`]).
     pub work: u64,

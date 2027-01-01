@@ -1,10 +1,10 @@
 //! Page annotations (§12.5) and their display in print by the Ghostscript 10.08.0 rule.
 //!
 //! The Ghostscript rule in print: `Hidden` — never; the others — with `Print`; `Popup` — also with
-//! `/Open true`; `NoView` and `Invisible` do not act. A widget without `/FT` or `/T` along the
-//! `/Parent` chain Ghostscript does not draw and complains — where by the rule above it would be
-//! printed. Under the gs reading the list keeps it, marked ([`Annotation::no_field`]); in the
-//! default reading it refuses the list.
+//! `/Open true`; `NoView` does not act. A widget without `/FT` or `/T` along the `/Parent` chain
+//! Ghostscript does not draw and complains — where by the rule above it would be printed. Under the
+//! gs reading the list keeps it, marked ([`Annotation::no_field`]); in the default reading it
+//! refuses the list.
 //!
 //!
 //! A 3D without `Print` is not printed (Table 165, `pdf.by_standard`); a `Link` with an appearance
@@ -12,10 +12,11 @@
 //! [`Annotation::repair`], the not-ready 'R11+' — [`Annotation::pending`].
 //!
 //! The screen mode (gs `-dPrinted=false`) — [`Page::annotations_for`] with [`Purpose::View`]:
-//! visible is not `Hidden` and not `NoView`; `Popup` — with `/Open true`; `Invisible` and
-//! `ToggleNoView` do not act, as in print. The repairs, the not-ready, the widget check and the
-//! appearance choice warnings are counted for the visible ones in their own mode
-//! ([`Annotation::shown`]).
+//! visible is not `Hidden` and not `NoView`; `Popup` — with `/Open true`; `ToggleNoView` does not
+//! act, as in print. In both `Invisible` hides an annotation of a type the standard does not define
+//! (ISO 32000-2 Table 167, bit 1). The repairs, the not-ready, the widget check and the appearance
+//! choice warnings are counted for the visible ones in their own mode ([`Annotation::shown`]).
+//!
 //!
 //! Which annotations a page run draws is an [`AnnotationChoice`]: [`rule`] gives, for each entry,
 //! the purpose its flags are read by or that the choice leaves it out.
@@ -170,8 +171,8 @@ const NO_VIEW: u32 = 1 << 5;
 /// Bits 1–10 of Table 165; the others 'shall be set to 0'.
 const KNOWN: u32 = (1 << 10) - 1;
 
-/// The annotation types of Table 169 of ISO 32000-1.
-const STANDARD: [&[u8]; 26] = [
+/// The annotation types of ISO 32000-2 Table 171.
+const STANDARD: [&[u8]; 28] = [
     b"Text",
     b"Link",
     b"FreeText",
@@ -198,6 +199,8 @@ const STANDARD: [&[u8]; 26] = [
     b"Watermark",
     b"3D",
     b"Redact",
+    b"Projection",
+    b"RichMedia",
 ];
 
 /// The markup annotation types (ISO 32000-2 Table 171; ISO 32000-1 Table 169 has no `Projection`).
@@ -229,7 +232,7 @@ pub enum Appearance<'a> {
     Stream(&'a Value),
     /// No appearance: gs draws its own, as without `/AP`.
     Own,
-    /// Nothing: `/AS` names a missing state; a `Link` with `/C []`.
+    /// Nothing: `/AS` names a missing state; a `Link` with `/C []` and no appearance stream.
     Empty,
 }
 
@@ -431,8 +434,12 @@ pub struct Annotation {
     /// [`Annotation::link_ap_noted`].
     link_ap_noted: bool,
     /// A print `Link` with an appearance stream gs runs no appearance stream for: `/Border`
-    /// null (D1 (c)), or `/C` null ([`LINK_AP_C_NULL`]).
+    /// null (D1 (c)), `/C` null ([`LINK_AP_C_NULL`]), or `/C []`.
     gs_no_stream: bool,
+    /// [`Annotation::link_c_empty`].
+    link_c_empty: bool,
+    /// [`Annotation::hidden_by_invisible`].
+    hidden_by_invisible: bool,
     /// [`Annotation::omitted`]; a repeat of the item shares it.
     omitted: Option<std::sync::Arc<[Omitted]>>,
 }
@@ -503,8 +510,8 @@ impl Annotation {
         self.dict().get(b"OC")
     }
 
-    /// Whether the annotation is printed: the Ghostscript rule with a few differences.
-    ///
+    /// Whether the annotation is printed: the Ghostscript rule with a few differences; one that
+    /// `Invisible` hides is not ([`Annotation::hidden_by_invisible`]).
     pub fn printed(&self) -> bool {
         self.printed
     }
@@ -517,8 +524,9 @@ impl Annotation {
 
     /// Whether it is visible in the reading mode ([`Page::annotations_for`],
     /// [`Page::annotations_chosen`]): when printing —
-    /// [`printed`], on screen — not `Hidden` and not `NoView`, `Popup` — with `/Open true`. The
-    /// appearance, repairs and not-ready items are counted for visible ones.
+    /// [`printed`], on screen — not `Hidden` and not `NoView`, `Popup` — with `/Open true`; in both
+    /// not one that `Invisible` hides. The appearance, repairs and not-ready items are counted for
+    /// visible ones and for those that `Invisible` alone hides.
     ///
     /// [`printed`]: Annotation::printed
     pub fn shown(&self) -> bool {
@@ -619,11 +627,26 @@ impl Annotation {
 
     /// A print `Link` with an appearance stream that gs draws nothing for, running no appearance
     /// stream, where the engine draws the appearance by the standard: a `/Border` null (D1 (c),
-    /// [`LINK_AP_BORDER_NULL`]) or a `/C` null ([`LINK_AP_C_NULL`]), with `/BS` absent or null.
-    /// After a cut of the page content gs does not stop on it (`s1179_p2b`, `cut_k_cnull`).
-    ///
+    /// [`LINK_AP_BORDER_NULL`]) or a `/C` null ([`LINK_AP_C_NULL`]), with `/BS` absent or null, or a
+    /// `/C []` ([`Annotation::link_c_empty`]). After a cut of the page content gs does not stop on it
+    /// (`s1179_p2b`, `cut_k_cnull`).
     pub fn gs_runs_no_stream(&self) -> bool {
         self.gs_no_stream
+    }
+
+    /// A visible `Link` with an appearance stream and `/C []`: the border is transparent (ISO 32000-2
+    /// Table 166, `C`) and the appearance is drawn; gs draws nothing of it. The run of a page and the
+    /// flattening note it.
+    pub fn link_c_empty(&self) -> bool {
+        self.link_c_empty
+    }
+
+    /// An annotation that would be visible in the reading mode but for the flag `Invisible` (bit 1 of
+    /// `/F`), its `/Subtype` a name that ISO 32000-2 Table 171 does not list: by Table 167 it is
+    /// neither printed nor shown; gs draws it. The run of a page and the flattening note it.
+    ///
+    pub fn hidden_by_invisible(&self) -> bool {
+        self.hidden_by_invisible
     }
 
     /// A shown widget with no `/FT` or `/T` along its `/Parent` chain, read in the kept form
@@ -1315,6 +1338,7 @@ fn annotation(
     let name = subtype.as_bytes();
     // An entry the choice does not draw is left out before `/Rect`, `/FT` and `/AP` are read. One
     // without a usable `/Subtype` goes on: the run notes it.
+    let unseen = flags & INVISIBLE != 0 && no_subtype.is_none() && !STANDARD.contains(&name);
     let early = if context.choice.passes_broken() {
         let (printed, shown) = visible(reader, drawn_by, &value, (name, flags), &mut opened)?;
         if !shown && no_subtype.is_none() {
@@ -1323,7 +1347,7 @@ fn annotation(
             }
             let gs_reading = reader.gs_reading;
             return Ok(Annotation {
-                printed,
+                printed: printed && !unseen,
                 ..blank(value, (index, subtype, flags), gs_reading)
             });
         }
@@ -1407,21 +1431,6 @@ fn annotation(
             ..blank(value, (index, subtype, flags), reader.gs_reading)
         });
     }
-    if shown && !STANDARD.contains(&name) && flags & INVISIBLE != 0 {
-        reader.warn(warning(
-            file,
-            "pdf.gs_reading",
-            place,
-            match purpose {
-                Purpose::Print => {
-                    "standard: Invisible hides an annotation of a non-standard type (Table 165); taken: Invisible has no effect, the annotation is printed"
-                }
-                Purpose::View => {
-                    "standard: Invisible hides an annotation of a non-standard type (Table 165); taken: Invisible has no effect, the annotation is visible on screen"
-                }
-            },
-        ));
-    }
     not_printed(reader, purpose, name, flags);
     let chosen = appearance(reader, memo, &value, kept)?;
     let mut view = chosen.view;
@@ -1430,6 +1439,7 @@ fn annotation(
     let mut link_ap_border = None;
     let mut link_ap_noted = false;
     let mut gs_no_stream = false;
+    let mut link_c_empty = false;
     if shown {
         repair = chosen.repair;
         // ISO 32000-2 Table 166 requires `/AP` from PDF 2.0 only (ISO 32000-1 makes it
@@ -1468,6 +1478,7 @@ fn annotation(
             link_ap_border = link.mark;
             link_ap_noted = link.noted || link.synth;
             gs_no_stream = link.no_stream;
+            link_c_empty = link.transparent;
         }
         if name == b"Popup" {
             match view {
@@ -1504,8 +1515,9 @@ fn annotation(
         rect,
         appearance: chosen.stream,
         value,
-        printed,
-        shown,
+        // Table 167, bit 1: the appearance is read as of a visible one, for a run as gs draws it.
+        printed: printed && !unseen,
+        shown: shown && !unseen,
         view,
         repair,
         pending,
@@ -1517,6 +1529,8 @@ fn annotation(
         link_ap_border,
         link_ap_noted,
         gs_no_stream,
+        link_c_empty,
+        hidden_by_invisible: shown && unseen,
         omitted: None,
     })
 }
@@ -1589,6 +1603,8 @@ fn blank(
         link_ap_border: None,
         link_ap_noted: false,
         gs_no_stream: false,
+        link_c_empty: false,
+        hidden_by_invisible: false,
         omitted: None,
     }
 }
@@ -1684,7 +1700,8 @@ fn blend(reader: &mut Reader<'_>, value: &Value, v2: bool) -> Result<bool, Error
 /// A printable `Link` in gs.
 #[derive(Default)]
 struct Link {
-    /// `/C []` or a gs error by `/C`: neither a border nor an appearance.
+    /// `/C []` without an appearance stream or a gs error by `/C`: neither a border nor an
+    /// appearance.
     empty: bool,
     repair: Option<&'static str>,
     /// The gs border over an appearance of a shape the reading does not answer.
@@ -1693,8 +1710,10 @@ struct Link {
     mark: Option<LinkApBorder>,
     /// [`LINK_AP`] is given.
     noted: bool,
-    /// gs runs no appearance stream: D1 (c), or `/C` null.
+    /// gs runs no appearance stream: D1 (c), `/C` null, or `/C []`.
     no_stream: bool,
+    /// `/C []` with an appearance stream ([`Annotation::link_c_empty`]).
+    transparent: bool,
 }
 
 //
@@ -1806,6 +1825,7 @@ fn ap_border(reader: &mut Reader<'_>, value: &Value) -> Result<ApBorder, Error> 
 //
 //
 //
+//
 fn link(
     reader: &mut Reader<'_>,
     value: &Value,
@@ -1823,13 +1843,9 @@ fn link(
     {
         match items.len() {
             0 => {
-                reader.warn(warning(
-                    file,
-                    "pdf.gs_reading",
-                    place,
-                    "standard: /C [] — the border is transparent, the appearance is drawn (Table 164); taken: a Link with /C [] is not drawn at all",
-                ));
-                link.empty = true;
+                link.transparent = view == View::Stream;
+                link.no_stream = link.transparent;
+                link.empty = !link.transparent;
                 return Ok(link);
             }
             2 | 5.. if !own => {

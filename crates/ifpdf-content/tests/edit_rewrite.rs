@@ -789,6 +789,50 @@ fn edit_keeps_an_external_contents_part() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// A stream that ends in a torn token gives back its edits with its number, and so the edit that
+/// runs into it from the part before; the edit of another stream is written.
+#[test]
+fn prepare_each_gives_back_the_edits_of_a_torn_stream() {
+    let (first, torn, third) = ("q 1 0 0", "1 g 0 0 9 9 re f (torn", "0 0 1 rg");
+    let bytes = file(
+        &["/Contents [100 0 R 101 0 R]", "/Contents 102 0 R"],
+        &[(100, plain(first)), (101, plain(torn)), (102, plain(third))],
+    );
+    let mut doc = open(&bytes);
+    let across = span(part(0, 100, at(first, "1 0 0")), part(1, 101, 3));
+    let own = span(
+        part(1, 101, at(torn, "0 0 9")),
+        part(1, 101, at(torn, " (torn")),
+    );
+    let other = span(part(0, 102, 0), part(0, 102, third.len() as u64));
+    let edits = |spans: &[Span]| {
+        let mut rewrite = Rewrite::new();
+        for span in spans {
+            rewrite.replace(Scope::Object, *span, b"0 g".to_vec());
+        }
+        rewrite
+    };
+    let (_, back) = edits(&[across, other, own]).prepare_each(&doc).unwrap();
+    let spans: Vec<Span> = back.iter().map(|(span, _)| *span).collect();
+    assert_eq!(spans, [across, own]);
+    for (_, error) in &back {
+        assert_eq!(
+            (error.kind, error.object),
+            (ErrorKind::Unsupported, Some(id(101)))
+        );
+    }
+    assert_eq!(
+        edits(&[other, own]).prepare(&doc).err(),
+        Some(back[1].1.clone())
+    );
+    let (rest, back) = edits(&[other]).prepare_each(&doc).unwrap();
+    assert!(back.is_empty());
+    doc.edit_pages(|edit| rest.commit(edit, &EditOptions::default(), &[], &[]))
+        .unwrap();
+    assert_eq!(changed(&doc), BTreeSet::from([102]));
+    assert_eq!(text(&doc, 102), "0 g");
+}
+
 /// Removes a test's temporary folder when the test ends, also when an assertion fails
 /// first.
 struct Cleanup(std::path::PathBuf);

@@ -399,6 +399,14 @@ impl Asked {
         }
     }
 
+    /// The spans of the row that meet the columns `[x0, x1)`, the first found by a search.
+    fn met(&self, y: i32, x0: i32, x1: i32) -> impl Iterator<Item = &Span> {
+        let row = self.row(y);
+        let from = row.partition_point(|s| s.x1 <= x0);
+        let rest = row.get(from..).unwrap_or_default();
+        rest.iter().take_while(move |s| s.x0 < x1 && x0 < x1)
+    }
+
     /// The row after the last one.
     fn bottom(&self) -> i32 {
         self.top + self.rows.len().saturating_sub(1) as i32
@@ -420,7 +428,8 @@ impl Asked {
         let (y0, y1) = (first(b[1]).max(self.top), first(b[3]).saturating_add(1));
         let (x0, x1) = (first(b[0]).max(self.x0), first(b[2]).saturating_add(1));
         for y in y0..y1.min(self.bottom()) {
-            for s in self.row(y) {
+            for s in self.met(y, x0, x1) {
+                crate::limits::looked();
                 let from = x0.max(s.x0);
                 let at = s.at + from.abs_diff(s.x0) as usize;
                 for (x, at) in (from..x1.min(s.x1)).zip(at..) {
@@ -497,11 +506,9 @@ fn triangle(asked: &Asked, uv: &mut [[f32; 2]], t: [End; 3]) {
         }
         let dy = centre - a[1];
         let (own_u, own_v) = (qa[0] + u.1 * dy, qa[1] + v.1 * dy);
-        for s in asked.row(y) {
+        for s in asked.met(y, x0, x1) {
+            crate::limits::looked();
             let (from, to) = (x0.max(s.x0), x1.min(s.x1));
-            if from >= to {
-                continue;
-            }
             let at = s.at + from.abs_diff(s.x0) as usize;
             let own = uv.get_mut(at..at + from.abs_diff(to) as usize);
             for (k, held) in own.unwrap_or_default().iter_mut().enumerate() {
@@ -912,6 +919,40 @@ mod tests {
             let (done, paid) = run(most, last);
             assert_eq!((done, paid.len()), (None, pixels));
         }
+    }
+
+    /// A triangle and a box find the spans asked that they meet by a search.
+    #[test]
+    fn spans_asked_are_searched() {
+        let mut asked = Asked::default();
+        for y in 0..64u32 {
+            asked.rows.push(1000 * y);
+            asked.spans.extend((0..1000).map(|k| Span {
+                x0: 2 * k,
+                x1: 2 * k + 1,
+                at: (1000 * y) as usize + k as usize,
+            }));
+        }
+        asked.rows.push(64_000);
+        asked.x1 = 1999;
+        let looked = |name: &str, run: &mut dyn FnMut()| {
+            crate::limits::LOOKED.set(0);
+            run();
+            let n = crate::limits::LOOKED.get();
+            assert!(n < 64 * 32, "{name}: {n}");
+        };
+        let mut uv = vec![BARE; 64_000];
+        let end = |x: f64, y: f64| ([x, y], [0.5, 0.5]);
+        looked("a triangle", &mut || {
+            let t = [end(1997.0, -1.0), end(2001.0, -1.0), end(2001.0, 500.0)];
+            triangle(&asked, &mut uv, t);
+        });
+        assert!(uv[999] != BARE && uv[997] == BARE);
+        let mut met = 0;
+        looked("a box", &mut || {
+            asked.within([1997.5, 0.0, 1999.5, 64.0], |_, _, _| met += 1);
+        });
+        assert_eq!(met, 64);
     }
 
     /// T2. (a) Every value lies in the parameter square. (b) The map at the value of a pixel that a

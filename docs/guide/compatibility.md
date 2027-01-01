@@ -53,7 +53,8 @@ same synthetic files, recorded in the repository:
 - reading damaged files: which repair is made and what is read;
 - which annotations `pdfwrite` keeps;
 - the page of the screen, `-dPrinted=false` on the raster devices and `txtwrite`: every
-  annotation without Hidden and NoView, a `Popup` only with `/Open true`, a `Link` without
+  annotation without Hidden and NoView, but one that `Invisible` hides ("Differs by the
+  standard"), a `Popup` only with `/Open true`, a `Link` without
   `/AP`, and the layers by the `/AS` entries of the `View` event and `/ViewState` (measured: 48
   cases on `png16m` and `pamcmyk32`); an appearance the engine makes itself, of a `Link` or a
   `Square` without `/AP`, equals Ghostscript at 150 ppi and differs at 72 ppi by its outline, as
@@ -87,10 +88,9 @@ same synthetic files, recorded in the repository:
   in a `FreeText`; where Ghostscript shows no text for it (`0.0` or `-0`, and any zero in a
   `FreeText`; measured), with a `pdf.by_standard` note. Keys Ghostscript does not read there
   are read as absent, as it reads them (measured: Ghostscript draws each equal to its twin
-  without the key): `/BE`, `/RD` outside `Square`, `Circle`, `FreeText` and `Link`, `/MK /R`,
-  an `/IT` other than `/FreeTextCallout`, an empty `/C` or `/IC`, `/CA` and `/ca` of a `Line`
-  or an `Ink` without an ending fill, `w`, `d`, `J` and `j` in a `FreeText` `/DA`, the first
-  of two `Tf`, the comb flag of a field; a `FreeText` `/Rotate` real of an integral value is
+  without the key): `/BE`, `/RD` outside `Square`, `Circle`, `FreeText` and `Link`,
+  an `/IT` other than `/FreeTextCallout`, an empty `/C` or `/IC`, `w`, `d`, `J` and `j` in a
+  `FreeText` `/DA`, the first of two `Tf`; a `FreeText` `/Rotate` real of an integral value is
   read as that integer, with a `pdf.gs_repair` note. Also drawn as Ghostscript draws them: the
   `PolyLine` `/Path` and the `Ink` `/Path`, a `PolyLine` `/LE` that is one name (its ending at
   the first point only, with a `pdf.gs_reading` note), the ending fills of a `Line` under
@@ -105,11 +105,11 @@ same synthetic files, recorded in the repository:
   `/Btn` or `/Sig` without its own `/T` draws the `/MK` alone. The value of a text field with
   the Password flag in `/Ff`, own or inherited, is not drawn and not flattened (ISO 32000-2,
   Table 231: not to be shown in a readable form), with a `pdf.by_standard` note that does not
-  hold it; the `/MK` colours are. Ghostscript draws the value (measured). The text of a
-  `FreeText` or `Widget` whose `/DA` font is a Type 0 font is drawn as Ghostscript draws it
-  (measured): a `FreeText` and a multi-line `Widget` pass each byte to the CMap as a string of
-  its own, so under a two-byte CMap such as `Identity-H` each byte is an incomplete code (CID
-  0); a one-line `Widget` passes the whole string, split by the CMap. The text in a Type 3
+  hold it; the `/MK` colours are. Ghostscript draws the value (measured). Where every byte of
+  a text without a byte order mark stays a code of its Type 0 `/DA` font ("Differs by the
+  standard"), the bytes go to the CMap as in Ghostscript (measured): each as a string of its
+  own in a `FreeText` and a multi-line `Widget`, the whole string in a one-line `Widget`.
+  The text in a Type 3
   font is placed by the height of the `d1` boxes of its "H" and "y", or of `/FontBBox`,
   whatever that height is (measured up to 270 points); above a size of 97 points as in any
   other font, with the note. A `/DA` font found nowhere whose name the engine's font map holds
@@ -1462,9 +1462,9 @@ what the engine did; what Ghostscript does is listed on this page.
   `/RD` of a `FreeText` without `/AP` is read so too (Table 177), for its background, its
   border and its text field (measured).
 - A one-line text `Widget` without `/AP` with `/Q 2` is right-justified (ISO 32000-2 Table
-  228) at x₁ − 2 minus the advance of its text, the inset of 2 mirroring Ghostscript's left one
-  at `/Q 0`, with one `pdf.by_standard` note; Ghostscript places it at x₀ + x₁ minus the
-  advance, outside the field where x₀ is above 0 (measured).
+  228) at x₁ − 2 minus the advance of its text (a comb field has places of its own, below), the
+  inset of 2 mirroring Ghostscript's left one at `/Q 0`, with one `pdf.by_standard` note;
+  Ghostscript places it at x₀ + x₁ minus the advance, outside the field where x₀ is above 0 (measured).
 - A text string of an annotation without `/AP` that begins with FE FF or EF BB BF is decoded from
   UTF-16BE or UTF-8, without the mark and without language escape sequences (ISO 32000-2
   7.9.2.2): `/Contents` of a `FreeText` and a `Popup`, `/T` of a `Popup`, `/V` of a `Widget`. Each
@@ -1472,9 +1472,25 @@ what the engine did; what Ghostscript does is listed on this page.
   simple font, a predefined Unicode CMap, or WinAnsiEncoding in a stand-in face of the engine.
   Ghostscript shows the bytes or pairs of bytes as codes, and the engine gives a
   `pdf.by_standard` note (measured). A string without a mark
-  stays the codes of the found font, as in Ghostscript; in a stand-in face it is
-  PDFDocEncoding (7.9.2.2), where Ghostscript shows the byte in WinAnsiEncoding, with a note where
-  the two differ (measured). A character the font has no code for is shown in another face of the
+  is PDFDocEncoding (7.9.2.2). In a stand-in face Ghostscript shows its bytes in
+  WinAnsiEncoding, and the engine gives a note where the two differ (measured). In a simple or
+  Type 0 font found by the `/DA` name, Ghostscript shows each byte as a code of the font
+  (measured); the engine keeps a byte as a code where the font maps that code to the same
+  character or to one that looks the same (a no-break or another space for the space, a soft
+  hyphen, U+2010 or U+2011 for the hyphen), or says nothing of it (a code the encoding gives no known glyph name, a font
+  program's own encoding, as of Symbol and ZapfDingbats without a known `/Encoding`, a CMap
+  that is not Unicode, a Type 3 font without a `/ToUnicode` entry for it), and shows any other
+  byte by its character, as above, with one `pdf.by_standard` note. So in a WinAnsiEncoding
+  font the byte 90 is the right single quotation mark and 92 the trade mark sign, and under
+  `Identity-H`, where one byte is no code, the text is read as characters even where its bytes were meant as codes. A byte
+  PDFDocEncoding does not define (7F, 9F, AD) stays a code, with a `pdf.content` note where
+  the font gives that code a character; where it is no whole code of the font, it is left out
+  and the annotation is reported with `render.unmodelled`. To tell the character of a code,
+  and to find the code of a character, a simple font that is neither embedded nor symbolic and
+  names no known encoding is read by WinAnsiEncoding where it is a `/TrueType` font without
+  `/Encoding` or its `/Encoding` is a name the standard does not have, else by
+  StandardEncoding; Symbol and ZapfDingbats are symbolic whatever their `/Flags` say. A
+  character the font has no code for is shown in another face of the
   engine, at its place in the line, with one `pdf.by_standard` note: in the Liberation face the
   engine takes for a font of the `/DA` font's name and flags that is not embedded (Helvetica's
   where that gives no Liberation face), else in Symbol or ZapfDingbats, else in PDFE CJK Sans. A
@@ -1483,6 +1499,35 @@ what the engine did; what Ghostscript does is listed on this page.
   engine has is left out, and the annotation is reported with `render.unmodelled`; so are a
   character and a white space without a code in a text with vertical writing and in a `Stamp`
   caption.
+- A text field without `/AP` with the Comb flag (ISO 32000-2 Table 231) has one character in
+  each of its `/MaxLen` cells (its own or from its `/Parent` chain), with a `pdf.by_standard`
+  note; Ghostscript draws one line, as without the flag (measured). The standard asks for
+  equally spaced positions and says no more; the engine reads it so: a cell is the width of
+  `/Rect` divided by `/MaxLen`, with no margin, and each character stands in the middle of its
+  cell, `Tc` and `Tw` of `/DA` not acting. With `/Q 0` the text starts in the first cell, with
+  1 it leaves (`/MaxLen` − characters) / 2 empty cells before it, rounded down, and with 2 all
+  of them. Height and size are those of a one-line field; a space takes a cell, a character no
+  font has leaves its cell empty, and no lines are drawn between the cells. With the Multiline
+  or FileSelect flag, without a `/MaxLen` above zero, or with a value of more characters than
+  `/MaxLen`, the text is drawn as without the flag, with a `pdf.content` note.
+- `/MK /R` of a `Widget` without `/AP` (ISO 32000-2 Table 192: a multiple of 90,
+  counterclockwise) turns the text of a field, with a `pdf.by_standard` note; Ghostscript
+  draws it upright (measured). The text is laid out in the turned box that fills `/Rect`, as
+  wide as `/Rect` is high at 90 and 270, and an automatic size follows that box; a negative
+  value or one of 360 or more counts by its remainder. The `/BG` fill and `/BC` border do not
+  change. Any other value, such as 45, the real 90.0 or a name, gives upright text with a
+  `pdf.content` note; a null `/R` is an absent key.
+- A `Link` with `/AP` and an empty `/C` (ISO 32000-2 Table 166: the border is transparent) is
+  drawn and flattened as its appearance alone, whatever `/BS` and `/Border` say, with a
+  `pdf.by_standard` note; Ghostscript draws nothing of it (measured). Without `/AP` nothing is
+  drawn, with no note.
+- An annotation with the flag `Invisible` whose `/Subtype` is a name that ISO 32000-2 Table
+  171 does not list is neither printed nor shown (Table 167), with a `pdf.by_standard` note;
+  Ghostscript prints and shows it (measured). Flattening, `pdfwrite`'s too, takes one it
+  would write into the page out of the file, where Ghostscript stamps it (measured); inks,
+  `ifpdf-transform`, the PDF/X checks and the lists of fonts do not count it. For the types
+  of the table, `Projection` and `RichMedia` among them, the flag does nothing, as in
+  Ghostscript.
 - On an annotation without `/AP` of every kind but `Popup`, and on the border of a `Link`, `/CA`
   is the opacity of the strokes and `/ca` that of fills and text, `/ca` absent being `/CA` (ISO
   32000-2 Table 166). Ghostscript reads one value, `/CA`, else `/ca`, and only for the fill and

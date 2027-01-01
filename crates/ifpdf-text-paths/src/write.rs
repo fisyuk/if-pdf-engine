@@ -9,6 +9,7 @@ use ifpdf_model::{
     Body, Bytes, Chain, Dict, Document, EditOptions, Name, ObjId, Object, Put, StreamData,
 };
 
+use crate::collect::chosen::Chosen;
 use crate::collect::{COMPARED, Collected, Form, Op, Piece, Shape, Site, Stroke, Type3Form};
 use crate::{Error, Report, codes};
 
@@ -213,6 +214,29 @@ fn choose(variants: &[Site], forms: &[Form]) -> Option<Vec<Piece>> {
         }
     }
     Some(out)
+}
+
+/// What is written for the place with the variants `variants` in a stream of the modulus `m`; `None`
+/// where they do not agree. `spent` counts the comparisons.
+pub(crate) fn agreed(
+    variants: &[Site],
+    m: f64,
+    forms: &[Form],
+    spent: &mut usize,
+) -> Result<Option<Vec<Piece>>, Error> {
+    // The bytes of the first call are written.
+    let agree = variants
+        .split_first()
+        .is_none_or(|(first, rest)| rest.iter().all(|v| near_sites(first, v, m, forms, spent)));
+    if *spent > COMPARED {
+        return Err(Error::limit("comparisons", COMPARED as u64));
+    }
+    let chosen = if variants.is_empty() {
+        Some(Vec::new())
+    } else {
+        choose(variants, forms)
+    };
+    Ok(chosen.filter(|_| agree))
 }
 
 pub(crate) fn form_name(n: usize, k: usize) -> Vec<u8> {
@@ -1079,44 +1103,33 @@ fn shapes(pieces: &[Piece]) -> BTreeSet<usize> {
         .collect()
 }
 
-/// Transaction: replacements, forms, resources, freeing.
+/// A replacement or an insertion: the place, the modulus of its stream and the pieces.
+pub(crate) struct Write {
+    pub stream: ObjId,
+    pub span: ifpdf_content::Span,
+    pub m: f64,
+    pub pieces: Vec<Piece>,
+}
+
+/// Transaction: replacements, forms, resources, freeing (`keep_unreachable`: only of what the input
+/// reached).
 pub(crate) fn commit(
     doc: &mut Document,
     c: &Collected,
     modified: Option<Vec<u8>>,
+    keep_unreachable: bool,
     limits: &crate::Limits,
     report: &mut Report,
 ) -> Result<(), Error> {
     // Holders and form names are by entry.
-    let Holders {
-        all,
-        kept,
-        fonts: kept_fonts,
-        whole,
-        appearances,
-    } = holders(doc, &c.executed, &c.type3_fonts, limits.holders)?;
+    let holders = holders(doc, &c.executed, &c.type3_fonts, limits.holders)?;
     // One replacement per place: its variants must agree (R8), one d per stream.
     let mut spent = 0usize;
-    let mut written: Vec<(ObjId, ifpdf_content::Span, f64, Vec<Piece>)> = Vec::new();
-    let mut uses: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
-    let mut groups: BTreeMap<usize, (Vec<Piece>, f64)> = BTreeMap::new();
+    let mut writes = Vec::new();
     for (stream, sites) in &c.sites {
         let m = sites.values().flatten().fold(0.0f64, |m, s| m.max(s.ctm));
         for (span, variants) in sites {
-            // The bytes of the first call are written.
-            let agree = variants.split_first().is_none_or(|(first, rest)| {
-                rest.iter()
-                    .all(|v| near_sites(first, v, m, &c.forms, &mut spent))
-            });
-            if spent > COMPARED {
-                return Err(Error::limit("comparisons", COMPARED as u64));
-            }
-            let chosen = if variants.is_empty() {
-                Some(Vec::new())
-            } else {
-                choose(variants, &c.forms)
-            };
-            let Some(mut pieces) = chosen.filter(|_| agree) else {
+            let Some(pieces) = agreed(variants, m, &c.forms, &mut spent)? else {
                 return Err(Error::at(
                     codes::CONTEXT,
                     "stream is executed in different contexts: different replacements",
@@ -1128,19 +1141,153 @@ pub(crate) fn commit(
                     },
                 ));
             };
-            let mut called = shapes(&pieces);
-            for p in &mut pieces {
-                if let Piece::Group(i, inner) = p {
-                    called.insert(*i);
-                    groups.insert(*i, (std::mem::take(inner), m));
-                }
-            }
-            if !called.is_empty() {
-                uses.entry(*stream).or_default().append(&mut called);
-            }
-            written.push((*stream, *span, m, pieces));
+            writes.push(Write {
+                stream: *stream,
+                span: *span,
+                m,
+                pieces,
+            });
         }
     }
+    let ready = ready(doc, c, writes, Some(holders), limits, None)?;
+    write(doc, c, ready, modified, keep_unreachable, limits, report)
+}
+
+/// [`commit`] with a list: what cannot be written leaves its items, and the rest is made anew. Where no
+/// item changes, the document is not touched.
+pub(crate) fn commit_chosen(
+    doc: &mut Document,
+    c: &mut Collected,
+    chosen: &mut Chosen,
+    modified: Option<Vec<u8>>,
+    keep_unreachable: bool,
+    limits: &crate::Limits,
+    report: &mut Report,
+) -> Result<(), Error> {
+    loop {
+        let (writes, places) = chosen.writes();
+        if writes.is_empty() {
+            return Ok(());
+        }
+        let mut failed = Vec::new();
+        let ready = ready(doc, c, writes, None, limits, Some(&mut failed))?;
+        if failed.is_empty() {
+            return write(doc, c, ready, modified, keep_unreachable, limits, report);
+        }
+        let left = chosen.left();
+        let mut first = None;
+        let mut bytes = 0;
+        for (what, error) in failed {
+            for what in what {
+                bytes += match what {
+                    Failed::Place(k) => places
+                        .get(k)
+                        .map_or(0, |at| chosen.refused(at, false, &error)),
+                    Failed::Edit(k) => places
+                        .get(k)
+                        .map_or(0, |at| chosen.refused(at, true, &error)),
+                    Failed::Page(page) => {
+                        let ran = c.pages.iter().filter(|(_, pages)| pages.contains(&page));
+                        chosen.leave_on(&ran.map(|(stream, _)| *stream).collect(), &error)
+                    }
+                    Failed::All => chosen.leave_every(&error),
+                };
+            }
+            first.get_or_insert(error);
+        }
+        bytes += chosen.spread();
+        c.charge(bytes, limits)?;
+        if let Some(error) = first.filter(|_| chosen.left() == left) {
+            return Err(error);
+        }
+    }
+}
+
+/// What cannot be made in a run with a list.
+enum Failed {
+    /// The write of this number, for its pieces; for its edit, which was given back.
+    Place(usize),
+    Edit(usize),
+    /// The names of the page are not known.
+    Page(usize),
+    All,
+}
+
+/// Without a list the error ends the run, as a limit does in any.
+fn refuse(
+    failed: &mut Option<&mut Vec<(Vec<Failed>, Error)>>,
+    what: impl IntoIterator<Item = Failed>,
+    error: Error,
+) -> Result<(), Error> {
+    match failed {
+        Some(failed) if error.code != codes::LIMIT => {
+            let what: Vec<Failed> = what.into_iter().collect();
+            if !what.is_empty() {
+                failed.push((what, error));
+            }
+            Ok(())
+        }
+        _ => Err(error),
+    }
+}
+
+/// All that a transaction writes.
+struct Ready {
+    prepared: ifpdf_content::edit::Prepared,
+    names: Vec<Vec<u8>>,
+    groups: BTreeMap<usize, (Vec<Piece>, f64)>,
+    targets: BTreeMap<Holder, BTreeSet<usize>>,
+    puts: BTreeMap<usize, Put>,
+    state_fonts: StateFonts,
+    /// `None` with a list: no font leaves.
+    holders: Option<Holders>,
+}
+
+/// The work before the transaction for `writes`, in the order of their streams: names, forms,
+/// dictionaries, edits. What cannot be made goes to `failed`; then the result is not for use.
+fn ready(
+    doc: &Document,
+    c: &Collected,
+    mut writes: Vec<Write>,
+    mut holders: Option<Holders>,
+    limits: &crate::Limits,
+    mut failed: Option<&mut Vec<(Vec<Failed>, Error)>>,
+) -> Result<Ready, Error> {
+    let mut uses: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<usize, (Vec<Piece>, f64)> = BTreeMap::new();
+    for write in &mut writes {
+        let mut called = shapes(&write.pieces);
+        for p in &mut write.pieces {
+            if let Piece::Group(i, inner) = p {
+                called.insert(*i);
+                groups.insert(*i, (std::mem::take(inner), write.m));
+            }
+        }
+        if !called.is_empty() {
+            uses.entry(write.stream).or_default().append(&mut called);
+        }
+    }
+    // The writes whose pieces hold one of the forms `of`.
+    let holding = |writes: &[Write],
+                   groups: &BTreeMap<usize, (Vec<Piece>, f64)>,
+                   of: &dyn Fn(ObjId, usize) -> bool| {
+        let holds = |write: &Write| {
+            let inner = write.pieces.iter().filter_map(|p| match p {
+                Piece::Group(i, _) => Some(*i),
+                _ => None,
+            });
+            let own = shapes(&write.pieces);
+            inner
+                .flat_map(|i| {
+                    let pieces = groups.get(&i).map(|(pieces, _)| shapes(pieces));
+                    pieces.into_iter().flatten().chain([i])
+                })
+                .chain(own)
+                .any(|i| of(write.stream, i))
+        };
+        let found = writes.iter().enumerate().filter(|(_, write)| holds(write));
+        found.map(|(k, _)| Failed::Place(k)).collect::<Vec<_>>()
+    };
     // A form that no place calls is not written.
     let mut live: BTreeSet<usize> = uses.values().flatten().copied().collect();
     for (pieces, _) in groups.values() {
@@ -1157,7 +1304,7 @@ pub(crate) fn commit(
             None => stream_holder(doc, *stream, None).into_iter().collect(),
         };
         if hs.is_empty() {
-            return Err(Error::at(
+            let error = Error::at(
                 codes::NOT_READY,
                 "stream with glyph forms has no resource dictionary",
                 crate::Place {
@@ -1166,7 +1313,12 @@ pub(crate) fn commit(
                     offset: None,
                     operator: None,
                 },
-            ));
+            );
+            refuse(
+                &mut failed,
+                holding(&writes, &groups, &|s, _| s == *stream),
+                error,
+            )?;
         }
         for h in hs {
             targets.entry(h).or_default().extend(forms.iter().copied());
@@ -1196,13 +1348,20 @@ pub(crate) fn commit(
         let pages = form_pages.get(&i).cloned().unwrap_or_default();
         for p in &pages {
             if let std::collections::btree_map::Entry::Vacant(e) = taken.entry(*p) {
-                let names = ifpdf_content::edit::taken_names(doc, &[*p])
-                    .map_err(|e| Error::model(&e))?
-                    .into_iter()
-                    .filter(|(cat, _)| *cat == ifpdf_model::Category::XObject)
-                    .map(|(_, n)| n.as_bytes().to_vec())
-                    .collect();
-                e.insert(names);
+                let names = match ifpdf_content::edit::taken_names(doc, &[*p]) {
+                    Ok(names) => names,
+                    Err(error) => {
+                        refuse(&mut failed, [Failed::Page(*p)], Error::model(&error))?;
+                        Default::default()
+                    }
+                };
+                e.insert(
+                    names
+                        .into_iter()
+                        .filter(|(cat, _)| *cat == ifpdf_model::Category::XObject)
+                        .map(|(_, n)| n.as_bytes().to_vec())
+                        .collect(),
+                );
             }
         }
         let mut k = 0;
@@ -1221,12 +1380,23 @@ pub(crate) fn commit(
     }
     let mut rewrite = Rewrite::new();
     let mut bytes = 0usize;
-    for (_, span, m, pieces) in &written {
-        let b = render(pieces, *m, &names, limits.bytes.saturating_sub(bytes))?;
-        bytes += b.len();
-        rewrite.replace(Scope::Object, *span, b);
+    for (k, write) in writes.iter().enumerate() {
+        match render(
+            &write.pieces,
+            write.m,
+            &names,
+            limits.bytes.saturating_sub(bytes),
+        ) {
+            Ok(b) => {
+                bytes += b.len();
+                rewrite.replace(Scope::Object, write.span, b);
+            }
+            Err(error) => refuse(&mut failed, [Failed::Place(k)], error)?,
+        }
     }
-    drop(written);
+    if failed.is_none() {
+        writes = Vec::new();
+    }
     // Streams of forms are by entry, before the transaction (Type 3 decompresses `CharProcs`): those
     // of glyphs first, a group asks their boxes.
     let mut puts: BTreeMap<usize, Put> = BTreeMap::new();
@@ -1239,9 +1409,20 @@ pub(crate) fn commit(
             let budget = limits.bytes.saturating_sub(bytes);
             let put = match (f, groups.get(&i)) {
                 (Form::Group, Some((pieces, m))) => {
-                    group_stream(pieces, *m, &names, &boxes, budget)?
+                    group_stream(pieces, *m, &names, &boxes, budget)
                 }
-                _ => form_stream(doc, c, f, budget)?,
+                _ => form_stream(doc, c, f, budget),
+            };
+            let put = match put {
+                Ok(put) => put,
+                Err(error) => {
+                    refuse(
+                        &mut failed,
+                        holding(&writes, &groups, &|_, form| form == i),
+                        error,
+                    )?;
+                    continue;
+                }
             };
             if let Put::Stream { data, .. } = &put {
                 bytes += data.len();
@@ -1258,9 +1439,76 @@ pub(crate) fn commit(
             puts.insert(i, put);
         }
     }
-    let mut state_fonts = StateFonts::find(doc, c, &all, &kept, whole);
+    let state_fonts = match &mut holders {
+        Some(h) => StateFonts::find(doc, c, &h.all, &h.kept, std::mem::take(&mut h.whole)),
+        None => {
+            let (all, kept) = (BTreeSet::new(), BTreeMap::new());
+            StateFonts::find(doc, c, &all, &kept, BTreeSet::new())
+        }
+    };
+    let prepared = if failed.is_none() {
+        rewrite.prepare(doc).map_err(|e| Error::model(&e))?
+    } else {
+        match rewrite.prepare_each(doc) {
+            Ok((prepared, back)) => {
+                let mut at: BTreeMap<ifpdf_content::Span, Vec<usize>> = BTreeMap::new();
+                for (k, write) in writes.iter().enumerate().filter(|_| !back.is_empty()) {
+                    at.entry(write.span).or_default().push(k);
+                }
+                for (span, error) in back {
+                    let places = at.remove(&span).unwrap_or_default();
+                    let places = places.into_iter().map(Failed::Edit);
+                    refuse(&mut failed, places, Error::model(&error))?;
+                }
+                prepared
+            }
+            Err(error) => {
+                refuse(&mut failed, [Failed::All], Error::model(&error))?;
+                Rewrite::new().prepare(doc).map_err(|e| Error::model(&e))?
+            }
+        }
+    };
+    Ok(Ready {
+        prepared,
+        names,
+        groups,
+        targets,
+        puts,
+        state_fonts,
+        holders,
+    })
+}
+
+/// The transaction.
+fn write(
+    doc: &mut Document,
+    c: &Collected,
+    ready: Ready,
+    modified: Option<Vec<u8>>,
+    keep_unreachable: bool,
+    limits: &crate::Limits,
+    report: &mut Report,
+) -> Result<(), Error> {
+    let Ready {
+        prepared,
+        names,
+        groups,
+        targets,
+        puts,
+        mut state_fonts,
+        holders,
+    } = ready;
+    let fonts_leave = holders.is_some();
+    let (all, kept, kept_fonts, appearances) = match holders {
+        Some(h) => (h.all, h.kept, h.fonts, h.appearances),
+        None => (
+            targets.keys().copied().collect(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            0,
+        ),
+    };
     let count = puts.len() as u64;
-    let prepared = rewrite.prepare(doc).map_err(|e| Error::model(&e))?;
     let options = EditOptions { modified };
     let forms: Vec<Form> = c.forms.clone();
     let limit = limits.reachable;
@@ -1282,6 +1530,12 @@ pub(crate) fn commit(
                 .collect()
         })
         .unwrap_or_default();
+    let input: Option<BTreeSet<u32>> = if keep_unreachable {
+        let reached = reachable(doc.store(), limit)?;
+        Some(reached.iter().map(|id| id.num).collect())
+    } else {
+        None
+    };
     doc.edit_pages(|edit| {
         let rewritten = prepared.commit(edit, &options, &[], &[])?;
         warnings.extend(rewritten.warnings);
@@ -1348,7 +1602,7 @@ pub(crate) fn commit(
                         .collect()
                 })
                 .unwrap_or_default();
-            let drop_font = !kept.contains_key(h);
+            let drop_font = fonts_leave && !kept.contains_key(h);
             if add.is_empty() && !drop_font {
                 continue;
             }
@@ -1406,7 +1660,8 @@ pub(crate) fn commit(
         let changed: BTreeMap<u32, ObjId> = store.changed().map(|id| (id.num, id)).collect();
         let mut free = Vec::new();
         for (n, len) in candidates {
-            if reached_nums.contains(&n) {
+            let kept = input.as_ref().is_some_and(|input| !input.contains(&n));
+            if kept || reached_nums.contains(&n) {
                 continue;
             }
             let Some(id) = changed.get(&n).copied().or_else(|| live_id(store, n)) else {
@@ -1425,7 +1680,7 @@ pub(crate) fn commit(
         }
         // Remaining fonts (R7): from dictionaries with an unexecuted holder, with its reason; other
         // reachable font dictionaries (except Type0 descendants), 'otherwise'.
-        for id in &reached {
+        for id in reached.iter().filter(|_| fonts_leave) {
             let Ok(Some(p)) = store.get(*id) else {
                 continue;
             };

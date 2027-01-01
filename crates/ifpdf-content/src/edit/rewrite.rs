@@ -202,27 +202,87 @@ impl Rewrite {
     /// by streams and scopes, the checks of places and tokens, the new stream data. The document
     /// does not change; on an error there are no edits.
     pub fn prepare(self, doc: &Document) -> Result<Prepared, Error> {
+        Ok(self.prepare_by(doc, false)?.0)
+    }
+
+    /// As [`Rewrite::prepare`], but an edit that cannot be made is given back with its reason, and
+    /// so is every other edit of its stream. If any is given back, prepare the rest anew: an edit
+    /// across parts may have been made in one part only. `Err` is a limit, or what concerns no
+    /// single stream.
+    pub fn prepare_each(self, doc: &Document) -> Result<(Prepared, Vec<(Span, Error)>), Error> {
+        self.prepare_by(doc, true)
+    }
+
+    /// [`Rewrite::prepare_each`] with `each`; without it the first edit that cannot be made ends
+    /// the call.
+    fn prepare_by(
+        self,
+        doc: &Document,
+        each: bool,
+    ) -> Result<(Prepared, Vec<(Span, Error)>), Error> {
         if self.edits.is_empty() {
-            return Ok(Prepared::default());
+            return Ok(Default::default());
         }
         let index = Index::build(doc)?;
         let mut groups = Groups::default();
+        let spans: Vec<Span> = self.edits.iter().map(|edit| edit.span).collect();
+        // The edits given back by their number, and the streams that cannot be edited.
+        let mut edits: BTreeMap<usize, Error> = BTreeMap::new();
+        let mut streams = Refused {
+            each,
+            streams: BTreeMap::new(),
+        };
         for (seq, edit) in self.edits.into_iter().enumerate() {
-            split(&index, &mut groups, seq, edit, doc.page_count())?;
+            let (StreamRef::Object(from) | StreamRef::Contents { id: from, .. }) =
+                edit.span.from.stream;
+            if let Err(error) = split(&index, &mut groups, seq, edit, doc.page_count()) {
+                streams.add(error.object.unwrap_or(from), error.clone())?;
+                edits.insert(seq, error);
+            }
         }
         for (id, (object, page)) in &groups.kinds {
             if *object && *page {
-                return Err(argument(format!(
+                let error = argument(format!(
                     "stream {} is edited in one Rewrite by both the Object and Page scopes",
                     id.num
-                )));
+                ));
+                streams.add(*id, error)?;
             }
         }
-        let written = prepare(doc, &index, &groups)?;
-        Ok(Prepared {
+        let written = prepare(doc, &index, &groups, &mut streams)?;
+        for ((id, _), pieces) in &groups.pieces {
+            if let Some(error) = streams.streams.get(id) {
+                for piece in pieces {
+                    edits.entry(piece.seq).or_insert_with(|| error.clone());
+                }
+            }
+        }
+        let back = edits
+            .into_iter()
+            .filter_map(|(seq, error)| Some((*spans.get(seq)?, error)))
+            .collect();
+        let prepared = Prepared {
             index: Some(index),
             written,
-        })
+        };
+        Ok((prepared, back))
+    }
+}
+
+/// The streams that cannot be edited, each with its first reason.
+struct Refused {
+    /// Gather them ([`Rewrite::prepare_each`]); otherwise the first ends the call.
+    each: bool,
+    streams: BTreeMap<ObjId, Error>,
+}
+
+impl Refused {
+    fn add(&mut self, id: ObjId, error: Error) -> Result<(), Error> {
+        if !self.each || error.kind == ErrorKind::Limit {
+            return Err(error);
+        }
+        self.streams.entry(id).or_insert(error);
+        Ok(())
     }
 }
 
@@ -642,8 +702,14 @@ fn borders(
 /// read one at a time: the unpacked data of the previous one is released before the next (the
 /// groups of one stream follow in a row); the decompression budget is per stream. The new data of
 /// all streams of a call is at most the document's `file_bytes` (the edit memory), beyond that
-/// `Limit` before reading the next stream.
-fn prepare(doc: &Document, index: &Index, groups: &Groups) -> Result<Vec<Written>, Error> {
+/// `Limit` before reading the next stream. A stream that cannot be edited goes to `refused`, and
+/// nothing of it is written.
+fn prepare(
+    doc: &Document,
+    index: &Index,
+    groups: &Groups,
+    refused: &mut Refused,
+) -> Result<Vec<Written>, Error> {
     let limits = limits(doc);
     let file_bytes = limits.operands.file_bytes;
     let steps = Steps::new();
@@ -653,8 +719,8 @@ fn prepare(doc: &Document, index: &Index, groups: &Groups) -> Result<Vec<Written
     };
     let mut current: Option<(ObjId, Dict, Arc<[u8]>)> = None;
     let mut held = 0usize;
-    let mut out = Vec::new();
-    for (key, pieces) in &groups.pieces {
+    let mut out: Vec<Written> = Vec::new();
+    let mut stream = |key: &Key, pieces: &[Piece]| -> Result<Option<Written>, Error> {
         let id = key.0;
         if !matches!(&current, Some((at, _, _)) if *at == id) {
             // Release the unpacked data of the previous stream before reading the next.
@@ -673,7 +739,7 @@ fn prepare(doc: &Document, index: &Index, groups: &Groups) -> Result<Vec<Written
             current = Some((id, stream.dict.clone(), bytes));
         }
         let Some((_, dict, original)) = &current else {
-            continue;
+            return Ok(None);
         };
         let rewritten = |border| {
             rewrite_stream(
@@ -696,7 +762,7 @@ fn prepare(doc: &Document, index: &Index, groups: &Groups) -> Result<Vec<Written
             data => data?,
         };
         let Some(data) = data else {
-            continue;
+            return Ok(None);
         };
         held = held.saturating_add(data.len());
         if data.len() > file_bytes || held > file_bytes {
@@ -713,14 +779,27 @@ fn prepare(doc: &Document, index: &Index, groups: &Groups) -> Result<Vec<Written
         let length = i64::try_from(data.len()).map_err(|_| argument("data longer than i64"))?;
         let (dict, data, refiltered) = stream_put(doc, dict, data)?;
         let plain = matches!(data, StreamData::Plain(_));
-        out.push(Written {
+        Ok(Some(Written {
             key: *key,
             dict,
             data,
             refiltered,
             plain,
             length,
-        });
+        }))
+    };
+    for (key, pieces) in &groups.pieces {
+        let id = key.0;
+        if refused.streams.contains_key(&id) {
+            continue;
+        }
+        match stream(key, pieces) {
+            Ok(written) => out.extend(written),
+            Err(error) => {
+                refused.add(id, error)?;
+                out.retain(|written| written.key.0 != id);
+            }
+        }
     }
     Ok(out)
 }

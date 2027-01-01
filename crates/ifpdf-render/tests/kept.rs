@@ -3455,3 +3455,114 @@ fn left_out_paints_and_the_store() {
     assert!(sixth.prepared_held >= bytes, "{sixth:?}");
     assert!(sixth.held < fifth.held + 2 * bytes, "{fifth:?} {sixth:?}");
 }
+
+/// A clip served by the prepared page is paid as a built one. Two pages of 200 × 600: all that has
+/// a price there, and a glyph whose clip leaves the cache between two of its paints. Three pairs of
+/// windows, put and served: clips built whole, by rows, and by rows where the served one misses the
+/// bars, so that it takes the record of a shading. (A clip taller than a block that a put built
+/// whole and a window under half of the rows walks counts otherwise on `main` too; no pair here has
+/// it.)
+#[test]
+fn a_complex_clip_served_is_paid_as_built() {
+    let bars: String = (0..60)
+        .map(|k| 2 * k + 50 * (k / 30))
+        .map(|x| format!("{x} 250 1 150 re "))
+        .collect();
+    let other: String = (0..40)
+        .map(|k| format!("{} 260 2 130 re ", 3 * k))
+        .collect();
+    let points = "0 0 m W n ".repeat(300);
+    let fill = "0 0 1 1 re f ";
+    let glyph = |body: &str| format!("70 0 0 0 70 60 d1 {body}");
+    let two = format!("q {other} W n {fill} Q {fill} ").repeat(3);
+    let gone = format!("{fill} q {points} {fill} Q {fill}");
+    // A text clip of glyphs without an area: no record holds it, each draw reads and pays it.
+    // Under a tiling, whose clip no cull builds whole.
+    let empty =
+        "q BT /H 9 Tf 7 Tr 1 3 3 9 9 90 Tm (AAA) Tj ET /Pattern cs /P scn 0 0 200 600 re f Q";
+    // The axial in parts beyond the fixed range, all of them in the gap of the bars.
+    let far = "q 1 80000 0 -80000 0 0 cm /Sh2 sh Q";
+    let all = format!(
+        "q {bars} W n {empty} {far} /Sh0 sh /Sh1 sh BT /T3 1 Tf 0 300 Td (a) Tj 0 90 Td (a) Tj ET \
+         {points} /F Do {} Q",
+        "BT /H 9 Tf 7 Tr (   ) Tj ET /F Do ".repeat(2)
+    );
+    let few = format!("q {bars} W n BT /T3 1 Tf 0 300 Td (a) Tj 0 90 Td (a) Tj ET Q");
+    for (name, content, glyph) in [("all", all, glyph(&two)), ("one glyph", few, glyph(&gone))] {
+        let mut pdf = Pdf::new("0 0 200 600", &content);
+        pdf.resources = "/Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
+                         /T3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 200 600] \
+                         /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 5 0 R >> /Encoding << /Type \
+                         /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] \
+                         >> >> /XObject << /F 6 0 R >> /Shading << /Sh0 7 0 R /Sh1 8 0 R /Sh2 9 0 R >> \
+                         /Pattern << /P 10 0 R >>"
+            .into();
+        let ramp = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 1] /C1 [1 0 0 0] /N 1 >>";
+        let form = format!("q {} {fill} Q", "0 0 m W n ".repeat(257));
+        pdf.objects = vec![
+            stream("", glyph.as_bytes()),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 600]",
+                form.as_bytes(),
+            ),
+            // In the gap of the bars, the columns 60 to 110.
+            stream(
+                &format!(
+                    "/ShadingType 4 /ColorSpace /DeviceCMYK /BitsPerCoordinate 8 \
+                     /BitsPerComponent 8 /BitsPerFlag 8 /Decode [65 105 100 500 0 1] /Function {ramp}"
+                ),
+                &[0, 0, 0, 9, 0, 255, 0, 99, 0, 0, 255, 200],
+            ),
+            format!(
+                "<< /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [65 0 105 0] /Function {ramp} >>"
+            )
+            .into_bytes(),
+            // One colour: no steps along 40 million pixels.
+            b"<< /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [84 0 86 0] /Function << \
+              /FunctionType 2 /Domain [0 1] /C0 [0 0 0 1] /C1 [0 0 0 1] /N 1 >> >>"
+                .to_vec(),
+            stream(
+                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 \
+                 /Resources << >>",
+                b"0 0 1 1 re f",
+            ),
+        ];
+        let doc = open(pdf.bytes());
+        let page = doc.page(1).unwrap().unwrap();
+        for (put, served, grows) in [
+            ((0, 600), (75, 450), true),
+            ((200, 40), (150, 260), false),
+            ((200, 40), (350, 250), false),
+        ] {
+            let kept = KeptDocument::new(doc.clone(), u64::MAX);
+            let window = |(y, height): (i32, u32)| {
+                let mut options = Options::new(72);
+                options.threads = 1;
+                options.window = Some(Window {
+                    x: 0,
+                    y,
+                    width: 200,
+                    height,
+                });
+                options
+            };
+            render(&doc, &page, &with(&window(put), &kept)).expect("the put");
+            let before = kept.stats().clip_areas;
+            let options = window(served);
+            let own = render(&doc, &page, &options).expect("a fresh render").spent;
+            let spent = render(&doc, &page, &with(&options, &kept)).expect("a served one");
+            assert_eq!(
+                format!("{:?}", spent.spent),
+                format!("{own:?}"),
+                "{name}: {put:?}, served {served:?}"
+            );
+            if grows {
+                assert!(
+                    kept.stats().clip_areas > before,
+                    "{name}: {:?}",
+                    kept.stats()
+                );
+            }
+        }
+    }
+}

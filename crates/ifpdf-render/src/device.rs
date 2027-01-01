@@ -2323,6 +2323,7 @@ impl<'d> Device<'d> {
         base: &Arc<Area>,
         whole: bool,
     ) -> Result<Arc<Area>, Error> {
+        crate::image::charge(self, crate::limits::CLIP_NODE)?;
         let whole = whole && !self.in_tile();
         if whole && let Some(area) = self.kept_area(node)? {
             return Ok(area);
@@ -2362,7 +2363,7 @@ impl<'d> Device<'d> {
                 flatness,
                 implicit,
                 ..
-            } => Arc::new(self.text_clip_area(&area, glyphs, *flatness, *implicit)?),
+            } => self.text_clip_area(area, glyphs, *flatness, *implicit)?,
             Clip::Page => Arc::clone(base),
         })
     }
@@ -3415,7 +3416,7 @@ impl<'d> Device<'d> {
                     (None, Some(bound)) => self.cut_clip(&state.clip, bound)?,
                     (None, None) => self.draw_area(&state.clip)?,
                 };
-                let area = self.glyph_cut(area);
+                let area = self.glyph_cut(area)?;
                 if area.is_empty() {
                     return Ok(Runs::default());
                 }

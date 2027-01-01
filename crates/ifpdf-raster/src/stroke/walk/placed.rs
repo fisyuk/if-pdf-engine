@@ -508,7 +508,11 @@ impl Walker<'_, '_> {
             buf.push((i64::from(rect.x0), i64::from(rect.x1)));
             b.row(row, &mut buf);
         }
-        let runs = ctx.s.clip.cut(&b.finish());
+        let (runs, price) = ctx.s.clip.cut_paid(&b.finish());
+        if !line.thin {
+            let total = &mut self.spent.fill;
+            total.records = total.records.saturating_add(price);
+        }
         if runs.is_empty() {
             return Ok(());
         }
@@ -560,6 +564,16 @@ mod tests {
 
     /// The samples of strokes of `width` pixels with `/SA true`, one after another, k 4.
     fn paint(subs: &[Subpath], width: f32, clip: &Area, edit: &dyn Fn(&mut Stroke<'_>)) -> Runs {
+        worked(subs, width, clip, edit).0
+    }
+
+    /// [`paint`] and its work.
+    fn worked(
+        subs: &[Subpath],
+        width: f32,
+        clip: &Area,
+        edit: &dyn Fn(&mut Stroke<'_>),
+    ) -> (Runs, StrokeWork) {
         let frame = Frame::new(400, 400).unwrap();
         let mut stroke = Stroke {
             width: 4.0 * width,
@@ -596,7 +610,20 @@ mod tests {
                 }
             }
         }
-        Runs::from_pixels(&mut pixels)
+        (Runs::from_pixels(&mut pixels), work)
+    }
+
+    /// A placed line cut by a complex clip pays an eighth of a record for each segment it writes.
+    ///
+    #[test]
+    fn a_placed_line_cut_by_a_complex_clip_is_paid() {
+        let spans: Vec<[i32; 2]> = (0..200).map(|k| [2 * k, 2 * k + 1]).collect();
+        let bars = Area::Runs(Runs::from_bands(&mut [((0, SIDE), &spans)]));
+        let line = [sub(&[(0.0, 50.0), (100.0, 50.0)], false)];
+        let (runs, work) = worked(&line, 25.0, &bars, &|_| ());
+        assert_eq!(runs.spans(), 200 * 100);
+        let (_, plain) = worked(&line, 25.0, &Area::Rect(bars.outer()), &|_| ());
+        assert_eq!(work.fill.records, plain.fill.records + 200 * 100 / 8);
     }
 
     fn whole(subs: &[Subpath], width: f32, edit: &dyn Fn(&mut Stroke<'_>)) -> Runs {

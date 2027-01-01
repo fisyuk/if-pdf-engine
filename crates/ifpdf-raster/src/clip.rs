@@ -234,7 +234,13 @@ pub fn start(
     let any_part = by_vertices(coverage);
     let rect_case = any_part && matches!(old, Area::Rect(_)) && !path.is_curved();
     if !rect_case && !plan.source.is_some_and(|source| reaches(&source, old)) {
-        return Ok(Start::Area(Area::Runs(Runs::default()), Work::default()));
+        // The steps of the plan, a curve being counted in one: no edges, whose limit refuses no
+        // such path.
+        let work = Work {
+            records: (path.items as u64).saturating_add(path.subpaths_len() as u64),
+            ..Work::default()
+        };
+        return Ok(Start::Area(Area::Runs(Runs::default()), work));
     }
     plan.check()?;
     let mut need = Need::default();
